@@ -53,7 +53,7 @@ struct ConnectView: View {
                 #endif
 
                 if let error {
-                    Text(error).font(.system(size: 14)).foregroundStyle(.red).padding(.top, 12)
+                    Text(error).font(.system(size: 14)).foregroundStyle(p.danger).padding(.top, 12)
                 }
 
                 Button(action: connect) {

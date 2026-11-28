@@ -302,12 +302,13 @@ struct NotesShelf: View {
 struct PendingBadge: View {
     let path: String
     @Environment(Vault.self) private var vault
+    @Environment(\.palette) private var p
 
     var body: some View {
         if vault.pendingNotice(path) != nil {
-            Text("没进电脑").font(.system(size: 11, weight: .medium)).foregroundStyle(Color.hex(0xb42318))
+            Text("没进电脑").font(.system(size: 11, weight: .medium)).foregroundStyle(p.danger)
                 .padding(.horizontal, 6).padding(.vertical, 1)
-                .background(Color.hex(0xb42318).opacity(0.1), in: Capsule())
+                .background(p.danger.opacity(0.1), in: Capsule())
                 .accessibilityLabel("手机上这一版没进电脑")
         }
     }
@@ -381,7 +382,7 @@ struct JottingEditor: View {
                     .background(p.paper2)
                 }
                 if let error {
-                    Text(error).font(.system(size: 13)).foregroundStyle(Color.hex(0xb42318))
+                    Text(error).font(.system(size: 13)).foregroundStyle(p.danger)
                         .padding(.horizontal, 20).padding(.top, 8)
                 }
                 TextField("标题（可不填，用正文第一行）", text: $title)

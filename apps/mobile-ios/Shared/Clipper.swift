@@ -694,8 +694,8 @@ enum ClipInbox {
     }
 
     /// 存为论文的链接（paper: true）
-    static func addPaper(url: String, later: Bool = false) throws -> Entry {
-        var e = try add(url: url, note: "", later: later)
+    static func addPaper(url: String, note: String = "", later: Bool = false) throws -> Entry {
+        var e = try add(url: url, note: note, later: later)
         e.paper = true
         try save(e)
         return e

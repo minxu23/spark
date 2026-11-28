@@ -466,7 +466,7 @@ struct ReadingNoteView: View {
                         Text(meta(note)).font(.system(size: 13)).foregroundStyle(p.ink2).lineLimit(1)
                     }
                     if !note.legacy { reflectionCard(note) }
-                    if let error { Text(error).font(.system(size: 13)).foregroundStyle(Color.hex(0xb42318)) }
+                    if let error { Text(error).font(.system(size: 13)).foregroundStyle(p.danger) }
                     if !note.items.isEmpty {
                         HStack {
                             Text(note.legacy ? "划线（以前在电脑上划的）" : "划线和批注").font(.system(size: 13, weight: .medium)).foregroundStyle(p.ink2)
@@ -655,7 +655,7 @@ struct ReflectionSheet: View {
                     }
                     .buttonStyle(.plain).disabled(drafting)
                 }
-                if let error { Text(error).font(.system(size: 13)).foregroundStyle(Color.hex(0xb42318)) }
+                if let error { Text(error).font(.system(size: 13)).foregroundStyle(p.danger) }
                 Spacer()
             }
             .padding(20)

@@ -13,7 +13,7 @@ struct PageStatus: View {
     var body: some View {
         Text(text)
             .font(.system(size: 13.5))
-            .foregroundStyle(warning ? Color.hex(0xb42318) : p.ink2)
+            .foregroundStyle(warning ? p.danger : p.ink2)
             .lineLimit(1).minimumScaleFactor(0.85)
             .frame(maxWidth: .infinity, alignment: .leading)
             .listRowBackground(Color.clear).listRowSeparator(.hidden)

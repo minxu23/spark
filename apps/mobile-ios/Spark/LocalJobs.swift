@@ -535,7 +535,7 @@ struct LocalJobRows: View {
                 .buttonStyle(.borderless)
                 HStack(spacing: 8) {
                     if job.running { ProgressView().controlSize(.small) }
-                    Text(line.text).font(.system(size: 13)).foregroundStyle(line.error ? .red : p.ink2)
+                    Text(line.text).font(.system(size: 13)).foregroundStyle(line.error ? p.danger : p.ink2)
                 }
                 if job.failedSources?.isEmpty == false {
                     Button("重试打不开的来源") { jobs.retrySources(job.id, vault: vault) }

@@ -159,7 +159,7 @@ struct LibraryView: View {
                             if badge.count > 0 {
                                 Text("\(badge.count)").font(.system(size: 10.5, weight: .bold)).foregroundStyle(.white)
                                     .padding(.horizontal, 4).frame(minWidth: 16, minHeight: 16)
-                                    .background(badge.failed ? Color.hex(0xb42318) : p.accent, in: Capsule())
+                                    .background(badge.failed ? p.danger : p.accent, in: Capsule())
                                     .offset(x: 8, y: -6)
                             }
                         }

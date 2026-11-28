@@ -60,7 +60,13 @@ struct ChatView: View {
     @State private var status = ""
     @State private var failed = false
     @State private var saved = 0   // incremental：前几组已经存过
+    @State private var confirmClear = false
     @FocusState private var focused: Bool
+
+    /// 还没存的问答组数：incremental 时前 saved 组算存过；否则没有「存过」的记录，全算没存
+    private var unsavedTurns: Int { max(0, turns.count - (incremental ? saved : 0)) }
+
+    private func clearAll() { turns = []; saved = 0; input = ""; status = ""; failed = false }
 
     private var trimmed: String { input.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -76,7 +82,7 @@ struct ChatView: View {
                         question(asking)
                     }
                     if !status.isEmpty {
-                        Text(status).font(.system(size: 13.5)).foregroundStyle(failed ? Color.red : p.ink2).id("status")
+                        Text(status).font(.system(size: 13.5)).foregroundStyle(failed ? p.danger : p.ink2).id("status")
                     }
                 }
                 .padding(.horizontal, 20).padding(.vertical, 14)
@@ -87,10 +93,14 @@ struct ChatView: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom) { inputBar }
+        .confirmationDialog("清空这次对话？没存的问答会丢掉。", isPresented: $confirmClear, titleVisibility: .visible) {
+            Button("清空", role: .destructive) { clearAll() }
+            Button("取消", role: .cancel) {}
+        }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Button(saveLabel) { saveAll() }.disabled(busy || turns.count <= (incremental ? saved : 0))
-                Button("重新开始") { turns = []; saved = 0; input = ""; status = ""; failed = false }.disabled(busy || (turns.isEmpty && input.isEmpty))
+                Button(saveLabel) { saveAll() }.disabled(busy || unsavedTurns == 0)
+                Button("重新开始") { if unsavedTurns > 0 { confirmClear = true } else { clearAll() } }.disabled(busy || (turns.isEmpty && input.isEmpty))
             }
         }
     }

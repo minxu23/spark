@@ -80,7 +80,7 @@ struct TasksView: View {
                 .padding(12).background(p.chip, in: RoundedRectangle(cornerRadius: 10))
                 .listRowBackground(Color.clear).listRowSeparator(.hidden)
             if let error {
-                Text(error).font(.system(size: 14)).foregroundStyle(.red).listRowBackground(Color.clear)
+                Text(error).font(.system(size: 14)).foregroundStyle(p.danger).listRowBackground(Color.clear)
             }
             RunningTaskCards(link: false)
             let _ = CrashLog.list("任务页", [jobs.jobs.filter { !$0.running }.map(\.id), cable.filter { $0.state != "running" }.map(\.id)]
@@ -212,7 +212,7 @@ struct TasksView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(Markdown.latinQuotes(t.title)).font(.heading(16)).foregroundStyle(p.ink).lineLimit(2)
                         Text(t.text).font(.system(size: 13.5)).lineSpacing(3)
-                            .foregroundStyle(t.state == "failed" ? .red : p.ink2)
+                            .foregroundStyle(t.state == "failed" ? p.danger : p.ink2)
                         if t.state == "failed" || t.state == "queued" {
                             HStack(spacing: 18) {
                                 if t.retryable { Button("重试") { retryCable(t) } }
@@ -248,7 +248,7 @@ struct TasksView: View {
             Text(t.kind).font(.system(size: 12.5)).foregroundStyle(p.ink2)
             Text(t.subject).font(.heading(16)).foregroundStyle(p.ink).lineLimit(2)
             Text(line(t)).font(.system(size: 13.5)).lineSpacing(3)
-                .foregroundStyle(t.state == .failed ? .red : p.ink2)
+                .foregroundStyle(t.state == .failed ? p.danger : p.ink2)
             if t.state == .running, let v = t.progress {
                 ProgressView(value: v).tint(p.accent)
             }
@@ -385,7 +385,7 @@ struct NewTaskView: View {
                 }
 
                 if let error {
-                    Text(error).foregroundStyle(.red)
+                    Text(error).foregroundStyle(p.danger)
                 }
             }
             .scrollContentBackground(.hidden)

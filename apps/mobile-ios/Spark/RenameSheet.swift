@@ -23,6 +23,11 @@ struct RenameSheet: View {
         s.replacingOccurrences(of: #"\s*\n\s*"#, with: " ", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// 输入时的换行（粘贴、键盘上的换行）换成一个空格；首尾的留给 cleaned 去
+    static func oneLine(_ s: String) -> String {
+        s.replacingOccurrences(of: #"\s*[\r\n]+\s*"#, with: " ", options: .regularExpression)
+    }
+
     private var canSave: Bool {
         let t = Self.cleaned(text)
         return !t.isEmpty && t != Self.cleaned(current)
@@ -40,12 +45,15 @@ struct RenameSheet: View {
                     .padding(.horizontal, 12).padding(.vertical, 10)
                     .background(p.paper2, in: RoundedRectangle(cornerRadius: 10))
                     .overlay(RoundedRectangle(cornerRadius: 10).stroke(p.rule))
-                    // 折行的输入框里按「完成」会输进一个换行：去掉，能保存就当是点了保存
-                    .onChange(of: text) { _, new in
-                        guard new.contains("\n") else { return }
-                        text = new.replacingOccurrences(of: "\n", with: "")
-                        if canSave { save() }
+                    // 粘贴进来的换行当成一个空格，不自动保存。键盘上按「完成」：有的系统走 onSubmit，
+                    // 有的往末尾输进恰好一个换行（新值 == 旧值 + "\n"，粘贴不会是这样），两种都当作保存
+                    .onChange(of: text) { old, new in
+                        guard new.contains(where: \.isNewline) else { return }
+                        let returnKey = new == old + "\n"
+                        text = Self.oneLine(returnKey ? old : new)
+                        if returnKey, canSave { save() }
                     }
+                    .onSubmit { if canSave { save() } }
                 Text("只改显示的名称，文件名不变")
                     .font(.system(size: 13)).foregroundStyle(p.ink2)
             }

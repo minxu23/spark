@@ -68,7 +68,7 @@ struct ModelSettingsView: View {
                 Section {
                     Toggle("复盘和出报告在手机上生成", isOn: $jobs.runOnPhone)
                     Button(testing ? "正在试…" : "测试一下") { Task { await test() } }
-                        .disabled(testing)
+                        .disabled(testing || !canTest)
                     if let note { Text(note).font(.system(size: 13)).foregroundStyle(p.ink2) }
                 } footer: {
                     Text("关掉就还像原来那样交给电脑生成。在手机上生成的复盘和报告先存在手机上，下次同步时也存进电脑上的笔记库。")
@@ -96,6 +96,15 @@ struct ModelSettingsView: View {
         }
     }
 
+    /// 能试的条件：有 Key（新填的或钥匙串里已有的）；第三方接口还要接口地址和模型名
+    private var canTest: Bool {
+        guard hasKey || !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        if provider == .openaiCompatible {
+            return !apiBase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        return true
+    }
+
     private func load() {
         let s = LLM.Config.stored(provider)
         model = s.model
@@ -120,8 +129,12 @@ struct ModelSettingsView: View {
     }
 
     private func test() async {
-        guard save() else { return }
-        guard let c = LLM.Config.load() else { note = "先填 Key"; return }
+        // 只用表单里现填的值试，不写钥匙串和 UserDefaults：保存只在点「保存」时做
+        let typed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        if typed.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) || $0.value < 32 }) {
+            note = "Key 里夹着空格或换行，请检查一下"; return
+        }
+        guard let c = LLM.Config.draft(provider: provider, model: model, apiBase: apiBase, key: typed) else { note = "先填 Key"; return }
         testing = true
         defer { testing = false }
         do {

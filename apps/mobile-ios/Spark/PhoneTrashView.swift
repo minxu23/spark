@@ -11,7 +11,7 @@ struct PhoneTrashView: View {
     var body: some View {
         List {
             if let problem = Vault.trashProblem {
-                Text(problem).font(.system(size: 13)).foregroundStyle(Color.hex(0xb42318))
+                Text(problem).font(.system(size: 13)).foregroundStyle(p.danger)
                     .listRowBackground(Color.clear).listRowSeparator(.hidden)
             }
             if vault.trashOffline && !vault.trash.isEmpty {

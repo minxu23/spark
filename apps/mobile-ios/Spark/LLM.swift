@@ -49,6 +49,14 @@ enum LLM {
                           apiBase: d.string(forKey: "llm.base.\(p.rawValue)") ?? "", key: key)
         }
 
+        /// 表单里现填的值拼成配置，不写任何地方（设置页「测试一下」用）。key 为空时沿用钥匙串里已有的；都没有返回 nil
+        static func draft(provider p: Provider, model: String, apiBase: String, key: String) -> Config? {
+            let typed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let k = typed.isEmpty ? readKey(p) : typed, !k.isEmpty else { return nil }
+            return Config(provider: p, model: model.trimmingCharacters(in: .whitespacesAndNewlines),
+                          apiBase: apiBase.trimmingCharacters(in: .whitespacesAndNewlines), key: k)
+        }
+
         /// 各家的设置分开存，切换时不用重填
         static func stored(_ p: Provider) -> (model: String, apiBase: String, hasKey: Bool) {
             let d = UserDefaults.standard

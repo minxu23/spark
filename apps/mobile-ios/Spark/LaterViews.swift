@@ -141,7 +141,7 @@ struct LaterShelf: View {
                     .accessibilityIdentifier("later-count")
             }
             if let note {
-                Text(note).font(.system(size: 13)).foregroundStyle(Color.hex(0xb42318))
+                Text(note).font(.system(size: 13)).foregroundStyle(p.danger)
                     .listRowBackground(Color.clear).listRowSeparator(.hidden)
             }
             let _ = CrashLog.list("书架·稍后再读", items.map(\.id))

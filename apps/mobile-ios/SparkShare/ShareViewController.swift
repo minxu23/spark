@@ -43,7 +43,7 @@ final class ShareViewController: UIViewController {
 @MainActor
 @Observable
 final class ShareModel {
-    enum Phase: Equatable { case loading, ready, sending, sent, failed(String) }
+    enum Phase: Equatable { case loading, ready, sending, sent, notFetched, failed(String) }
     enum Mode: String { case clip, task }
 
     var url = ""
@@ -121,7 +121,7 @@ final class ShareModel {
                 pdfName = entry.file ?? pdfName
                 clipped = "《\(pdfName)》，打开 Spark 时取字、写摘要。原件只留在这台手机上"
             } else {
-                _ = try ClipInbox.addPaper(url: url, later: later)
+                _ = try ClipInbox.addPaper(url: url, note: note.trimmingCharacters(in: .whitespacesAndNewlines), later: later)
                 clipped = "，打开 Spark 时取内容、写摘要"
             }
             phase = .sent
@@ -137,6 +137,7 @@ final class ShareModel {
         if isPaper { await savePaper(); return }
         phase = .sending
         progress = "正在保存全文…"
+        var fetchFailed = false
         do {
             var e = try ClipInbox.add(url: url, note: note.trimmingCharacters(in: .whitespacesAndNewlines), later: later)
             let deadline = Date().addingTimeInterval(15)
@@ -158,11 +159,16 @@ final class ShareModel {
                 let rest = a.images.count - n
                 clipped = (later ? "（稍后再读）" : "") + "《\(a.title)》" + (a.images.isEmpty ? "" : rest > 0 ? "，图片还有 \(rest) 张打开 Spark 时接着存" : "，\(n) 张图片")
             } else {
+                fetchFailed = true
                 clipped = "全文这次没抓到（\(e.error ?? "原因不明")），打开 Spark 时" + (later ? "先存一篇占位，之后可以补抓" : "再试")
             }
-            phase = .sent
-            try? await Task.sleep(for: .milliseconds(1600))
-            close()
+            if fetchFailed {
+                phase = .notFetched   // 条目已在收件箱，打开 Spark 时重试：只是让人读完这句再关
+            } else {
+                phase = .sent
+                try? await Task.sleep(for: .milliseconds(1600))
+                close()
+            }
         } catch {
             phase = .failed(error.localizedDescription)
         }
@@ -274,6 +280,12 @@ struct ShareView: View {
                     if model.phase == .sending, !model.progress.isEmpty {
                         Section { Label(model.progress, systemImage: "arrow.down.circle") }
                     }
+                    if model.phase == .notFetched {
+                        Section {
+                            Text(model.clipped).font(.system(size: 14))
+                            Button("好") { model.close() }
+                        }
+                    }
                     if model.phase == .sent {
                         Section {
                             if model.mode == .clip {
@@ -298,7 +310,7 @@ struct ShareView: View {
                     Button(model.phase == .sending ? (model.mode == .clip ? "保存中…" : "提交中…") : (model.mode == .clip ? "存下来" : "交给电脑")) {
                         Task { model.mode == .clip ? await model.clip() : await model.send() }
                     }
-                    .disabled((model.mode == .task && !model.canSend) || (model.url.isEmpty && model.pdf == nil) || model.phase == .sending || model.phase == .sent)
+                    .disabled((model.mode == .task && !model.canSend) || (model.url.isEmpty && model.pdf == nil) || model.phase == .sending || model.phase == .sent || model.phase == .notFetched)
                 }
             }
         }

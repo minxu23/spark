@@ -243,7 +243,7 @@ struct MeView: View {
     /// 卡片里的一行操作（换令牌、断开）
     private func action(_ title: String, destructive: Bool = false, _ run: @escaping () -> Void) -> some View {
         Button(action: run) {
-            Text(title).foregroundStyle(destructive ? Color.hex(0xb42318) : p.accent)
+            Text(title).foregroundStyle(destructive ? p.danger : p.accent)
                 .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading).contentShape(Rectangle())
         }
         .buttonStyle(.plain)

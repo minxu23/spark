@@ -259,7 +259,7 @@ struct AddFontView: View {
                     .buttonStyle(.plain).padding(.top, 16)
                 }
 
-                if let error { Text(error).font(.system(size: 14)).foregroundStyle(.red).padding(.top, 14) }
+                if let error { Text(error).font(.system(size: 14)).foregroundStyle(p.danger).padding(.top, 14) }
 
                 if let added {
                     VStack(alignment: .leading, spacing: 8) {

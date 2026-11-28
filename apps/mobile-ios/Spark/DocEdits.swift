@@ -865,7 +865,7 @@ struct FollowUpSheet: View {
                 } footer: {
                     Text(jobs.config == nil ? "要先在「我的」里填模型 Key。" : "根据这份小结和当初选的文章回答，答案接在小结末尾。")
                 }
-                if let error { Text(error).foregroundStyle(.red) }
+                if let error { Text(error).foregroundStyle(p.danger) }
                 if asking {
                     HStack(spacing: 8) { ProgressView(); Text("正在想").foregroundStyle(p.ink2) }
                 }

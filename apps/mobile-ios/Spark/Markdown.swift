@@ -622,7 +622,7 @@ struct MDImage: View {
                         }
                         .font(.system(size: 14)).buttonStyle(.borderless)
                     }
-                    if let note { Text(note).font(.system(size: 12.5)).foregroundStyle(.red) }
+                    if let note { Text(note).font(.system(size: 12.5)).foregroundStyle(p.danger) }
                 }
                 .padding(.vertical, 10).frame(maxWidth: .infinity)
                 .background(p.paper2, in: RoundedRectangle(cornerRadius: 6))
