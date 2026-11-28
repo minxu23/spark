@@ -825,7 +825,7 @@ final class Vault {
         if let items = try? JSONDecoder().decode([PhoneTrash.Item].self, from: data) { return items }
         let bad = trashURL.deletingLastPathComponent().appending(path: "phone-trash.json.bad-\(Int(Date().timeIntervalSince1970))")
         try? FileManager.default.moveItem(at: trashURL, to: bad)
-        trashProblem = "手机废纸篓的记录读不出来，已经挪到 \(bad.lastPathComponent)，里面的文章没有丢，但废纸篓里暂时看不到它们。"
+        trashProblem = "手机废纸篓的记录文件坏了，读不出来。App 已把它单独收起来，里面的文章没有丢，但废纸篓里暂时看不到它们。（收起来的文件：\(bad.lastPathComponent)）"
         return []
     }
 
@@ -1093,7 +1093,7 @@ final class Vault {
         let bad = pendingURL.deletingLastPathComponent()
             .appending(path: "pending-edits.json.bad-\(Int(Date().timeIntervalSince1970))")
         try? FileManager.default.moveItem(at: pendingURL, to: bad)
-        pendingProblem = "手机上待确认的修改记录读不出来，已经挪到 \(bad.lastPathComponent)，里面的修改没有丢，但这次不再自动保护。"
+        pendingProblem = "手机上「待确认的修改」记录文件坏了，读不出来。App 已把它单独收起来，里面的修改没有丢，但这次不再自动保护。（收起来的文件：\(bad.lastPathComponent)）"
         return [:]
     }
 

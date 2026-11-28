@@ -85,7 +85,7 @@ struct ReviewView: View {
     var body: some View {
         List {
             PageStatus(text: reviewNote)
-            SectionTabs(items: [(0, "笔记"), (1, "报告"), (2, "主题")], selection: $tab)
+            SectionTabs(items: [(0, "笔记"), (1, "复盘报告"), (2, "主题")], selection: $tab)
 
             if let note {
                 Text(note).font(.system(size: 13.5)).foregroundStyle(p.ink2)
@@ -289,7 +289,7 @@ struct ReviewView: View {
                 Text("随手翻一条").font(.system(size: 12.5, weight: .medium)).foregroundStyle(p.ink2)
                 Spacer()
                 Button { withAnimation(.easeOut(duration: 0.2)) { shuffle() } } label: {
-                    Label("换一条", systemImage: "arrow.triangle.2.circlepath").font(.system(size: 12.5))
+                    Label("换一条", systemImage: "arrow.triangle.2.circlepath").font(.system(size: 12.5)).tapTarget()
                 }
                 .buttonStyle(.borderless).foregroundStyle(p.accent)
             }
@@ -343,7 +343,7 @@ struct ReviewView: View {
             }
             .listRowBackground(Color.clear).listRowSeparator(.hidden)
             .listRowInsets(EdgeInsets(top: 4, leading: 20, bottom: 4, trailing: 20))
-            .swipeActions { Button("删除", role: .destructive) { deleting = d } }
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) { Button("删除", role: .destructive) { deleting = d } }
             .contextMenu {
                 if DocEdit.editable(d.path) {
                     Button("改名称", systemImage: "pencil") { renaming = d }

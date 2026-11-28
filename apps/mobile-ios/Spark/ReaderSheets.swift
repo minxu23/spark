@@ -80,7 +80,7 @@ struct TocSheet: View {
                 .scrollContentBackground(.hidden)
             }
             .background(p.paper.ignoresSafeArea())
-            .navigationTitle("这一期").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("目录").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
         }
         .task(id: tab) {

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 书架「笔记」上点开的：一条随手记（文档页），或一篇读后感（读书笔记详情页，读后感在最上面）
+/// 书架「随手记」上点开的：一条随手记（文档页），或一篇读后感（读书笔记详情页，读后感在最上面）
 enum NoteOpen: Hashable, Identifiable {
     case doc(Doc)
     case note(ReadingNoteRef)
@@ -12,7 +12,7 @@ enum NoteOpen: Hashable, Identifiable {
     }
 }
 
-/// 书架「笔记」：最上面一张卡（最近更新、篇数、近 7 天、最近三条，只写数字不调模型），下面切换「随手记 | 读后感」，一次列一种。
+/// 书架「随手记」：最上面一张卡（最近更新、篇数、近 7 天、最近三条，只写数字不调模型），下面切换「随手记 | 读后感」，一次列一种。
 /// 读后感是写了「## 读后感」的文档（随手记除外），从复盘页的读书笔记（vault.readingNotes()）里挑出来；
 /// 这里的行跟随手记一个样子，点开是读书笔记详情页（ReadingNoteView）。「复盘 → 读书笔记」的卡片（ReadingNoteRow）不变。
 /// 只有划线、批注的不在这里，在「复盘 → 读书笔记」里（同 core/jottings.reflection_docs）
@@ -89,7 +89,7 @@ struct NotesShelf: View {
                 .pickerStyle(.segmented)
                 Button { editor = EditTarget(id: "") } label: {
                     Label("写一条", systemImage: "square.and.pencil").font(.system(size: 13.5, weight: .medium))
-                        .lineLimit(1).fixedSize()
+                        .lineLimit(1).fixedSize().tapTarget()
                 }
                 .buttonStyle(.borderless).foregroundStyle(p.accent)
                 if !showReflections && metas.count > 1 { SortMenu(options: Self.sorts, selection: $sort) }
@@ -179,7 +179,7 @@ struct NotesShelf: View {
     private var invitation: some View {
         VStack(spacing: 12) {
             Image(systemName: "square.and.pencil").font(.system(size: 26)).foregroundStyle(p.accent.opacity(0.7))
-            Text("还没有笔记。想到什么随手记一条；读完一篇在文末写下读后感，也会收在这里。")
+            Text("还没有随手记和读后感。想到什么随手记一条；读完一篇在文末写下读后感，也会收在这里。")
                 .font(.system(size: 13.5)).foregroundStyle(p.ink2).multilineTextAlignment(.center).lineSpacing(3)
             Button { editor = EditTarget(id: "") } label: {
                 Text("写一条").font(.system(size: 15, weight: .semibold)).padding(.horizontal, 22).frame(minHeight: 40)
@@ -369,13 +369,13 @@ struct JottingEditor: View {
                     HStack(alignment: .firstTextBaseline, spacing: 12) {
                         Text(restored).font(.system(size: 13)).foregroundStyle(p.ink2)
                         Spacer(minLength: 0)
-                        Button("丢掉草稿") {
+                        Button {
                             title = original.title
                             text = original.text
                             start = path.flatMap { vault.localText($0) }
                             JottingDrafts.set(target, nil)
                             self.restored = nil
-                        }
+                        } label: { Text("丢掉草稿").tapTarget() }
                         .font(.system(size: 13)).buttonStyle(.borderless)
                     }
                     .padding(.horizontal, 20).padding(.vertical, 8)

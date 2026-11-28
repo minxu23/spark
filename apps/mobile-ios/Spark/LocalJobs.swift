@@ -429,7 +429,7 @@ final class LocalJobs {
     func saveGenerated(path: String, title: String, content: String, vault: Vault) async throws -> String {
         try vault.addGenerated(path: path, text: content)
         let route = try await vault.submitTask((title: "存进笔记库：\(title)", task: ["type": "save", "path": path, "content": content]))
-        return "存好了，在「报告」里。\(vault.routeNote(route))"
+        return "存好了，在「复盘 → 复盘报告」里。\(vault.routeNote(route))"
     }
 
     /// 交给电脑存进笔记库（Vault.submitTask：GitHub 交不上就放发件箱）
@@ -525,10 +525,10 @@ struct LocalJobRows: View {
                     Text(Markdown.latinQuotes(job.title)).font(.heading(15)).foregroundStyle(p.ink)
                     Spacer()
                     if job.state == .failed {
-                        Button("重试") { jobs.retry(job.id, vault: vault) }.font(.system(size: 14)).foregroundStyle(p.accent)
+                        Button { jobs.retry(job.id, vault: vault) } label: { Text("重试").tapTarget() }.font(.system(size: 14)).foregroundStyle(p.accent)
                     }
                     if job.state == .queued || job.running {
-                        Button(job.running ? "停止" : "不跑了") { jobs.remove(job.id) }
+                        Button { jobs.remove(job.id) } label: { Text(job.running ? "停止" : "不跑了").tapTarget() }
                             .font(.system(size: 14)).foregroundStyle(p.accent)
                     }
                 }
@@ -538,30 +538,30 @@ struct LocalJobRows: View {
                     Text(line.text).font(.system(size: 13)).foregroundStyle(line.error ? p.danger : p.ink2)
                 }
                 if job.failedSources?.isEmpty == false {
-                    Button("重试打不开的来源") { jobs.retrySources(job.id, vault: vault) }
+                    Button { jobs.retrySources(job.id, vault: vault) } label: { Text("重试打不开的来源").tapTarget() }
                         .font(.system(size: 14)).foregroundStyle(p.accent).buttonStyle(.borderless)
                 }
                 if let skipped = job.skipped, !skipped.isEmpty {
                     Text(skipped.prefix(3).map { "《\($0.title)》" }.joined(separator: "、") + (skipped.count > 3 ? " 等 \(skipped.count) 期" : ""))
                         .font(.system(size: 13)).foregroundStyle(p.ink2).lineLimit(3)
-                    Button("交给电脑处理") { Task { await jobs.handOff(job.id, vault: vault) } }
+                    Button { Task { await jobs.handOff(job.id, vault: vault) } } label: { Text("交给电脑处理").tapTarget() }
                         .font(.system(size: 14)).foregroundStyle(p.accent).buttonStyle(.borderless)
                 }
                 if job.running {
                     Text("在手机上生成，要几分钟。切到后台久了会被系统打断，回到 App 会接着跑，读过的材料不会重复花钱。")
                         .font(.system(size: 12)).foregroundStyle(p.ink2)
                 } else if job.state == .queued, !jobs.canRun {
-                    Text("要在「我的」里填好模型 Key、打开「在手机上生成」才会跑。").font(.system(size: 12)).foregroundStyle(p.ink2)
+                    Text("要在「设置」里填好模型 Key、打开「在手机上生成」才会跑。").font(.system(size: 12)).foregroundStyle(p.ink2)
                 }
             }
             .padding(.vertical, 4)
             .listRowBackground(Color.clear).listRowSeparatorTint(p.rule)
-            .swipeActions {
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                 if !job.running { Button("移除", role: .destructive) { jobs.remove(job.id) } }
             }
         }
         if rows.contains(where: { $0.state == .done }) {
-            Button("清掉做好的") { jobs.clearFinished() }
+            Button { jobs.clearFinished() } label: { Text("清掉做好的").tapTarget() }
                 .font(.system(size: 13)).foregroundStyle(p.accent).buttonStyle(.borderless)
                 .listRowBackground(Color.clear).listRowSeparator(.hidden)
         }

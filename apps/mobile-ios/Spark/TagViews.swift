@@ -237,6 +237,11 @@ struct AllTagsView: View {
             .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
             .accessibilityLabel("\(t.tag)，\(t.count) 篇")
         }
+        .overlay {
+            if rows.isEmpty {
+                Text(q.isEmpty ? "还没有标签" : "没找到「\(q)」").font(.system(size: 14)).foregroundStyle(p.ink2)
+            }
+        }
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜标签")
         .listStyle(.plain)
         .pageStyle()

@@ -364,7 +364,7 @@ extension Vault {
         let lib = library, root = Self.root
         let others = await Task.detached(priority: .userInitiated) { () -> [ReadingNote] in
             var out: [ReadingNote] = []
-            // 随手记划了线、写了批注的也算读书笔记（书架「笔记」的读后感里不算随手记，见 Jottings.summarize）
+            // 随手记划了线、写了批注的也算读书笔记（书架「随手记」的读后感里不算随手记，见 Jottings.summarize）
             let docs = lib.notes + lib.reports + lib.shows.flatMap(\.docs)
                 + lib.shows.compactMap { s in s.summaryPath.map { Doc(path: $0, kind: s.kind, source: s.name) } }
             for d in docs where DocEdit.annotatable(d.path) {
@@ -398,7 +398,7 @@ extension Vault {
 }
 
 /// 一篇读书笔记一张卡：标题，读后感第一句（没写就是第一处划线），多少划线批注。
-/// 复盘页的「笔记」和书架的「笔记」共用这一张
+/// 复盘页的「笔记」和书架的「随手记」共用这一张
 struct ReadingNoteRow: View {
     let note: ReadingNote
     @Environment(\.palette) private var p
@@ -652,6 +652,7 @@ struct ReflectionSheet: View {
                         .font(.system(size: 14, weight: .medium)).foregroundStyle(p.accent)
                         .padding(.horizontal, 12).frame(minHeight: 36)
                         .background(p.accent.opacity(0.1), in: Capsule())
+                        .tapTarget()
                     }
                     .buttonStyle(.plain).disabled(drafting)
                 }

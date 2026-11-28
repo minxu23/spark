@@ -651,7 +651,7 @@ struct OtherArticlesPicker: View {
     @State private var query = ""
 
     private var rows: [(path: String, title: String, meta: String)] {
-        let q = query.lowercased()
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let eps = vault.library.allEpisodes.filter { q.isEmpty || $0.title.lowercased().contains(q) || $0.showName.lowercased().contains(q) }
             .sorted { ($0.date, $0.id) > ($1.date, $1.id) }.compactMap { e -> (String, String, String)? in
                 (e.notePath ?? e.articlePath ?? e.speechPath ?? e.transcriptPath).map { ($0, e.title, "\(e.showName)　\(Dates.label(e.date))") }
@@ -677,6 +677,12 @@ struct OtherArticlesPicker: View {
                     }
                 }
                 .listRowBackground(Color.clear)
+            }
+            .overlay {
+                if rows.isEmpty {
+                    let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                    Text(q.isEmpty ? "还没有节目、信息或报告的文章" : "没找到「\(q)」").font(.system(size: 14)).foregroundStyle(p.ink2)
+                }
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
@@ -906,7 +912,7 @@ struct ClipShelf: View {
             Text(picked.isEmpty ? "点文章勾选，挑 2 到 \(ReviewRunner.maxPicked) 篇放在一起写一份小结。可以先用上面的标签筛。"
                                 : "已选 \(picked.count) 篇" + (picked.count < 2 ? "，再挑至少 1 篇" : ""))
                 .font(.system(size: 13.5)).foregroundStyle(p.ink2)
-            Button("加入节目、信息、报告（已选 \(picked.filter { !Clips.isClip($0) }.count) 篇）") { addingOthers = true }
+            Button { addingOthers = true } label: { Text("加入节目、信息、报告（已选 \(picked.filter { !Clips.isClip($0) }.count) 篇）").tapTarget() }
                 .font(.system(size: 14)).foregroundStyle(p.accent).buttonStyle(.borderless)
             HStack(spacing: 10) {
                 Button { Task { await summarize() } } label: {
@@ -999,6 +1005,7 @@ struct ClipShelf: View {
                 .foregroundStyle(on ? p.paper : p.ink)
                 .background(on ? p.accent : .clear, in: Capsule())
                 .overlay(Capsule().stroke(on ? p.accent : p.rule))
+                .tapTarget()
         }
         .buttonStyle(.plain)
     }
@@ -1200,7 +1207,7 @@ struct AddMenu: View {
         .accessibilityLabel("添加")
         .sheet(isPresented: $writing) {
             // 手写的不再存成剪藏：存成一条随手记（Spark/笔记/），以后能改
-            JottingEditor(path: nil) { _ in message = "已保存，在「书架 → 笔记」里。" }
+            JottingEditor(path: nil) { _ in message = "已保存，在「书架 → 随手记」里。" }
         }
         .sheet(item: Binding(get: { newTask.map(TaskKind.init) }, set: { newTask = $0?.id })) { k in
             NewTaskView(initialKind: k.id)

@@ -102,7 +102,7 @@ struct TasksView: View {
             group("等电脑接手", .waiting)
             group("没成功", .failed)
             group("完成", .done)
-            Text(vault.api == nil ? "" : "每个任务是仓库里的一个 Issue，在 GitHub 网页上也能看到。")
+            Text(vault.api == nil ? "" : "每个任务在你的 GitHub 仓库里对应一条待办，在 GitHub 网页上也能看到。")
                 .font(.system(size: 12.5)).foregroundStyle(p.ink2).listRowBackground(Color.clear).listRowSeparator(.hidden)
         }
         .readableColumn()
@@ -225,15 +225,15 @@ struct TasksView: View {
                             .foregroundStyle(t.state == "failed" ? p.danger : p.ink2)
                         if t.state == "failed" || t.state == "queued" || t.state == "done" {
                             HStack(spacing: 18) {
-                                if t.retryable, t.state != "done" { Button("重试") { retryCable(t) } }
-                                Button(t.state == "done" ? "清除" : "删除", role: .destructive) { deleteCable(t) }
+                                if t.retryable, t.state != "done" { Button { retryCable(t) } label: { Text("重试").tapTarget() } }
+                                Button(role: .destructive) { deleteCable(t) } label: { Text(t.state == "done" ? "清除" : "删除").tapTarget() }
                             }
-                            .font(.system(size: 14)).buttonStyle(.borderless).padding(.top, 2)
+                            .font(.system(size: 14)).buttonStyle(.borderless)
                         }
                     }
                     .padding(.vertical, 6)
                     .listRowBackground(Color.clear).listRowSeparatorTint(p.rule)
-                    .swipeActions { Button("删除", role: .destructive) { deleteCable(t) } }
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) { Button("删除", role: .destructive) { deleteCable(t) } }
                 }
             } header: {
                 HStack {
@@ -278,7 +278,7 @@ struct TasksView: View {
         }
         .padding(.vertical, 6)
         .listRowBackground(Color.clear).listRowSeparatorTint(p.rule)
-        .swipeActions {
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             if t.state != .done { Button("删除", role: .destructive) { Task { await close(t) } } }
         }
     }
@@ -448,7 +448,7 @@ struct NewTaskView: View {
                 }
                 .pickerStyle(.segmented)
             } header: { Text("小结篇幅") } footer: {
-                Text(linkOnPhone ? "在手机上取字幕、写小结，模型用「我的」里填的。没有字幕的手机上处理不了，到时候会提示。整理稿要电脑来做。"
+                Text(linkOnPhone ? "在手机上取字幕、写小结，模型用「设置」里填的。没有字幕的手机上处理不了，到时候会提示。整理稿要电脑来做。"
                      : jobs.canRun && !url.isEmpty ? "这个平台没有字幕，手机上处理不了，只能交给电脑。" : "模型和整理稿语言用电脑上设置页里的默认值。")
             }
         }
@@ -501,7 +501,7 @@ struct NewTaskView: View {
                     Image(systemName: "magnifyingglass").foregroundStyle(p.ink2)
                     TextField("搜索名称或分类", text: $subQuery).textInputAutocapitalization(.never).autocorrectionDisabled()
                     if !subQuery.isEmpty {
-                        Button { subQuery = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(p.ink2) }
+                        Button { subQuery = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(p.ink2).frame(minWidth: 44).tapTarget() }
                             .buttonStyle(.borderless).accessibilityLabel("清空搜索")
                     }
                 }
@@ -509,7 +509,7 @@ struct NewTaskView: View {
                     HStack {
                         Text("已选 \(subs.count) 个").foregroundStyle(p.ink)
                         Spacer()
-                        Button("清空") { subs = [] }.buttonStyle(.borderless)
+                        Button { subs = [] } label: { Text("清空").tapTarget() }.buttonStyle(.borderless)
                     }
                 }
             } header: { Text("检查哪些订阅有新内容") }
@@ -549,14 +549,14 @@ struct NewTaskView: View {
                     Text(g.name).foregroundStyle(p.ink)
                     Text(picked > 0 ? "\(picked)/\(g.items.count)" : "\(g.items.count)").foregroundStyle(picked > 0 ? p.accent : p.ink2)
                 }
-                .frame(minHeight: 32).contentShape(Rectangle())
+                .tapTarget()
             }
             .accessibilityLabel("\(g.name)，\(g.items.count) 个，已选 \(picked) 个")
             .accessibilityHint(open ? "收起" : "展开")
             Spacer()
-            Button(picked == names.count ? "取消全选" : "全选") {
+            Button {
                 if picked == names.count { subs.subtract(names) } else { subs.formUnion(names) }
-            }
+            } label: { Text(picked == names.count ? "取消全选" : "全选").tapTarget() }
             .foregroundStyle(p.accent)
         }
         .font(.system(size: 14, weight: .medium))
@@ -589,8 +589,8 @@ struct NewTaskView: View {
             .pickerStyle(.navigationLink)
         } footer: {
             Text(jobs.canRun
-                 ? ((jobs.busy ? "手机上正在生成另一份，这份排在后面。" : "") + "在手机上生成（\(jobs.config?.label ?? "")），选材料和写法跟电脑上 Notes2Insight 的「按主题自动选」一样，要调二三十次模型、几分钟。报告出来后在书架的「报告」里，也会存进电脑上的笔记库：连着 GitHub 马上交，不然等下次接数据线同步。")
-                 : "和电脑上 Notes2Insight 的「按主题自动选」一样，报告出来后在书架的「报告」里。")
+                 ? ((jobs.busy ? "手机上正在生成另一份，这份排在后面。" : "") + "在手机上生成（\(jobs.config?.label ?? "")），选材料和写法跟电脑上出报告的「按主题自动选」一样，要调二三十次模型、几分钟。报告出来后在书架的「报告」里，也会存进电脑上的笔记库：连着 GitHub 马上交，不然等下次接数据线同步。")
+                 : "和电脑上出报告的「按主题自动选」一样，报告出来后在书架的「报告」里。")
         }
     }
 

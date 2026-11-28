@@ -166,6 +166,16 @@ enum LLM {
         String(decoding: data.prefix(800), as: UTF8.self)
     }
 
+    /// 给人看的报错原因：接口返回的 JSON 里有 error.message（或 error、message）就只显示那句话，没有再显示开头一小段
+    private static func readable(_ data: Data) -> String {
+        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            let err = obj["error"]
+            let said = ((err as? [String: Any])?["message"] as? String) ?? (err as? String) ?? (obj["message"] as? String)
+            if let said, !said.isEmpty { return String(said.prefix(300)) }
+        }
+        return String(detail(data).prefix(300))
+    }
+
     private static func anthropic(_ prompt: String, _ images: [Data], _ c: Config, maxTokens: Int, timeout: TimeInterval) async throws -> String {
         let content: Any = images.isEmpty ? prompt : images.map {
             ["type": "image", "source": ["type": "base64", "media_type": "image/jpeg", "data": $0.base64EncodedString()]] as [String: Any]
@@ -188,11 +198,11 @@ enum LLM {
                 let msg = detail(data)
                 // 只在报错确实指向 thinking 参数时换写法重试；额度、鉴权、模型名写错照实报
                 guard status == 400, msg.lowercased().contains("thinking") else {
-                    throw Failure(message: "Anthropic API 调用失败（HTTP \(status)）：\(msg)")
+                    throw Failure(message: "Anthropic API 调用失败（HTTP \(status)）：\(readable(data))")
                 }
                 if tried == "disabled", msg.contains("between_tools") { tried = "between_tools" }
                 else if tried != nil { tried = nil }
-                else { throw Failure(message: "Anthropic API 调用失败：\(msg)") }
+                else { throw Failure(message: "Anthropic API 调用失败：\(readable(data))") }
             }
         }
 
@@ -228,11 +238,11 @@ enum LLM {
             var body: [String: Any] = ["model": c.model, "messages": [["role": "user", "content": content]], "max_tokens": tokens]
             if let reasoning { body["reasoning"] = reasoning }
             let (status, data) = try await post(url, headers: headers, body: body, timeout: timeout)
-            guard status == 200 else { throw HTTPStatus(code: status, message: "模型接口请求失败（HTTP \(status)）：\(detail(data))") }
+            guard status == 200 else { throw HTTPStatus(code: status, message: "模型接口请求失败（HTTP \(status)）：\(readable(data))") }
             guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let choice = (obj["choices"] as? [[String: Any]])?.first,
                   let message = choice["message"] as? [String: Any] else {
-                throw Failure(message: "模型接口返回格式不兼容：\(detail(data))")
+                throw Failure(message: "模型接口返回的内容读不懂，这家接口可能不兼容：\(readable(data))")
             }
             var content = ""
             if let s = message["content"] as? String { content = s }

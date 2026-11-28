@@ -32,6 +32,7 @@ struct SectionTabs<T: Hashable>: View {
     @State private var barAt: T?      // 短线停在哪一项：单独带动画，nil 时跟着 selection
 
     var body: some View {
+        ScrollViewReader { proxy in
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 22) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
@@ -58,17 +59,36 @@ struct SectionTabs<T: Hashable>: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(on ? [.isSelected, .isButton] : .isButton)
+                    .id(item.label)
                 }
             }
             .padding(.horizontal, 20)
         }
         .contentMargins(.horizontal, 0, for: .scrollContent)
         // 别处改了 selection（比如代码里切到某一栏）：短线直接跟过去
-        .onChange(of: selection) { _, now in if barAt != now { barAt = now } }
+        .onChange(of: selection) { _, now in
+            if barAt != now { barAt = now }
+            // 选中的那一项滚到中间：切换时带动画
+            if let label = items.first(where: { $0.value == now })?.label {
+                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(label, anchor: .center) }
+            }
+        }
+        // 出现时（比如切回这一页）：不带动画直接放到中间
+        .onAppear {
+            if let label = items.first(where: { $0.value == selection })?.label {
+                proxy.scrollTo(label, anchor: .center)
+            }
+        }
+        }
         .overlay(alignment: .bottom) { Rectangle().fill(p.rule).frame(height: 0.5) }
         .listRowBackground(Color.clear).listRowSeparator(.hidden)
         .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 8, trailing: 0))
     }
+}
+
+extension View {
+    /// 只把点击区域放大到 44pt 高（HIG 的最小触控尺寸）：看得见的大小不变，放在按钮的 label 里、背景和描边之后
+    func tapTarget() -> some View { frame(minHeight: 44).contentShape(Rectangle()) }
 }
 
 /// 列表右上角的排序：一个小圆图标，点开选怎么排（剪藏、书架各分类、节目页共用）。

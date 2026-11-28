@@ -20,7 +20,7 @@ final class NetMonitor {
     }
 
     #if DEBUG
-    /// 模拟器一直是「Wi-Fi」，开发时在「我的」里打开这个假装在用流量
+    /// 模拟器一直是「Wi-Fi」，开发时在「设置」里打开这个假装在用流量
     var pretendCellular = UserDefaults.standard.bool(forKey: "debug.pretendCellular") {
         didSet { UserDefaults.standard.set(pretendCellular, forKey: "debug.pretendCellular") }
     }

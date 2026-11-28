@@ -162,8 +162,7 @@ struct MeView: View {
                 driveNote = "没选上：\(error.localizedDescription)"
             }
         }
-        .confirmationDialog("断开后手机上的笔记会全部删掉，令牌也从钥匙串里删掉。仓库里的内容不受影响。"
-                            + (vault.phoneOnlyPDFs > 0 ? "有 \(vault.phoneOnlyPDFs) 份只存在这台手机上的论文 PDF 不在仓库里，会一起删掉。" : ""),
+        .confirmationDialog(wipeMessage,
                             isPresented: $confirmWipe, titleVisibility: .visible) {
             Button("断开并删除", role: .destructive) {
                 vault.wipe()
@@ -172,6 +171,17 @@ struct MeView: View {
                 session.cableOnly = false
             }
         }
+    }
+
+    /// 「断开并删除」的确认说明：删什么、留什么（Vault.wipe 只删笔记库那份拷贝，废纸篓、待确认的修改、发件箱不动）、电脑上不变
+    private var wipeMessage: String {
+        let pdfs = vault.phoneOnlyPDFs
+        let waiting = Outbox.counts.tasks
+        return "会从手机上删掉：笔记库的本地拷贝，令牌也从钥匙串里删掉。"
+            + (pdfs > 0 ? "其中有 \(pdfs) 份只存在这台手机上的论文 PDF（电脑和仓库里没有），会一起删掉。" : "")
+            + "会留着：废纸篓里的 \(vault.trash.count) 篇、还没经电脑确认的 \(vault.pending.count) 处修改、"
+            + "发件箱里等着交给电脑的 \(waiting) 个任务，以及已经拷到「文件」App 里的论文 PDF。"
+            + "电脑和仓库里的内容都不会变。"
     }
 
     /// 一张数字卡：点了去看是哪些。alert：要留意的（还有没交给电脑的）数字用强调色。数是 0 也能点，进去是空状态和说明

@@ -131,11 +131,11 @@ struct LaterShelf: View {
             if !loaded {
                 ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear).listRowSeparator(.hidden)
             } else if items.isEmpty {
-                Text("还没有稍后再读。读文章时点右上角「更多」里的「稍后再读」，在列表里长按一篇也能加；也可以在「最新」页右上角的 + 里选「粘贴链接，稍后再读」。")
+                Text("还没有稍后再读。读文章时点右上角「更多」里的「稍后再读」，在剪藏、随手记、复盘报告和星标的列表里长按一篇也能加；也可以在「最新」页右上角的 + 里选「粘贴链接，稍后再读」。")
                     .font(.system(size: 13.5)).foregroundStyle(p.ink2).lineSpacing(3)
                     .listRowBackground(Color.clear).listRowSeparator(.hidden)
             } else {
-                Text("\(items.count) 篇，新加的在前。读完后长按一篇，选「移出稍后再读」。")
+                Text("\(items.count) 篇，新加的在前。读完后左滑一篇点「移出」，或长按选「移出稍后再读」。")
                     .font(.system(size: 13)).foregroundStyle(p.ink2)
                     .listRowBackground(Color.clear).listRowSeparator(.hidden)
                     .accessibilityIdentifier("later-count")
@@ -151,10 +151,12 @@ struct LaterShelf: View {
                     PlainLink(value: e) { line(it, [e.short ? "简讯" : e.kind.label, e.showName, Dates.label(e.date)]) }
                         .listRowBackground(Color.clear).listRowSeparatorTint(p.rule)
                         .contextMenu { menu(it) }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) { swipeOut(it) }
                 case .doc(let d):
                     PlainLink(value: d) { line(it, [d.kind.label, d.source, Dates.label(d.date)]) }
                         .listRowBackground(Color.clear).listRowSeparatorTint(p.rule)
                         .contextMenu { menu(it) }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) { swipeOut(it) }
                 }
             }
         }
@@ -168,6 +170,16 @@ struct LaterShelf: View {
             note = err
             Task { await load() }
         }
+    }
+
+    /// 左滑「移出」：跟长按菜单里的「移出稍后再读」同一个动作，不是删除，文章还在原处
+    private func swipeOut(_ it: LaterItem) -> some View {
+        Button {
+            Task {
+                note = await vault.setLater(path: it.path, on: false)
+                await load()
+            }
+        } label: { Label("移出", systemImage: "clock.badge.xmark") }.tint(p.accent)
     }
 
     private func load() async {

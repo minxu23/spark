@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 「我的」里的模型设置：选哪家、填 Key、模型名。Key 存进钥匙串，存过的不再显示出来。
+/// 「设置」里的模型设置：选哪家、填 Key、模型名。Key 存进钥匙串，存过的不再显示出来。
 struct ModelSettingsView: View {
     @Environment(LocalJobs.self) private var jobs
     @Environment(\.palette) private var p

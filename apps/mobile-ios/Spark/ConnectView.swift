@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 第一次打开：填仓库和令牌，选先下载多少。「我的」里「更换令牌或仓库」也用这一页。
+/// 第一次打开：填仓库和令牌，选先下载多少。「设置」里「更换令牌或仓库」也用这一页。
 struct ConnectView: View {
     var onDone: (() -> Void)? = nil
     @Environment(Session.self) private var session
@@ -20,7 +20,7 @@ struct ConnectView: View {
                 Text("连接你的笔记库")
                     .font(.heading(28))
                     .padding(.top, 40)
-                Text("电脑上的 Spark 会把笔记推到你的 GitHub 私有仓库，手机从那里读，不改动里面的笔记。在手机上添加的任务记成这个仓库的 Issue，电脑上的 Spark 看到后去处理。")
+                Text("电脑上的 Spark 会把笔记推到你的 GitHub 私有仓库，手机从那里读，不改动里面的笔记。在手机上添加的任务会在这个仓库里记成一条待办，电脑上的 Spark 看到后去处理。")
                     .font(.system(size: 15)).foregroundStyle(p.ink2).lineSpacing(4)
                     .padding(.top, 10).padding(.bottom, 22)
 
@@ -67,7 +67,7 @@ struct ConnectView: View {
                 }
                 .disabled(checking || token.isEmpty)
                 .padding(.top, 24)
-                Text("之后随时可以在「我的」里改").font(.system(size: 12.5)).foregroundStyle(p.ink2)
+                Text("之后随时可以在「设置」里改").font(.system(size: 12.5)).foregroundStyle(p.ink2)
                     .frame(maxWidth: .infinity).padding(.top, 8)
 
                 if session.connection == nil {

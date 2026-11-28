@@ -14,9 +14,11 @@ struct LibraryView: View {
     /// 书架上分类的顺序：剪藏放第一
     private static let order = LatestView.order
     @State private var query = ""
+    /// 去掉首尾空格和换行的搜索词（输入法常带一个空格）；全是空格当没搜
+    private var needle: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     @State private var pickClips = false
     @State private var hasStarredOthers = false
-    /// 书架「笔记」卡片上点开的随手记、读后感（一张卡里几处能点，不能用一行一个链接）
+    /// 书架「随手记」卡片上点开的随手记、读后感（一张卡里几处能点，不能用一行一个链接）
     @State private var noteOpen: NoteOpen?
     /// 播客、信息跟进卡片上点开的一期、一篇或一份简报（同上，交给书架页去开）
     @State private var leadOpen: LeadOpen?
@@ -91,14 +93,14 @@ struct LibraryView: View {
 
     var body: some View {
         List {
-            if query.isEmpty {
+            if needle.isEmpty {
                 PageStatus(text: shelfNote, warning: badge.failed)
                 SectionTabs(items: [(Self.starred, "星标"), (Self.later, "稍后再读")] + Self.order.map { ($0.rawValue, $0.label) }, selection: $tabRaw)
             }
 
             RunningTaskCards()
 
-            if !query.isEmpty {
+            if !needle.isEmpty {
                 searchResults
             } else if tabRaw == Self.starred {
                 StarredOthers(hasOthers: $hasStarredOthers)
@@ -171,7 +173,7 @@ struct LibraryView: View {
         // 存进剪藏的成功提示：离开书架（打开文章、换到别的标签）或换页签后不再显示；失败的留着（ClipProcessor.statusSticky）
         .onDisappear { ClipProcessor.shared.dropFinishedResult() }
         .onChange(of: tabRaw) { ClipProcessor.shared.dropFinishedResult() }
-        .task(id: query.isEmpty ? "" : "search|\(vault.libraryVersion)") { if !query.isEmpty { await loadCorpus() } }
+        .task(id: needle.isEmpty ? "" : "search|\(vault.libraryVersion)") { if !needle.isEmpty { await loadCorpus() } }
         .searchable(text: $query, prompt: "搜索笔记、节目、文章、剪藏和报告")
         .navigationDestination(for: Show.self) { ShowView(show: $0) }
         .navigationDestination(for: Episode.self) { ReaderView(episode: $0) }
@@ -227,20 +229,21 @@ struct LibraryView: View {
 
     @ViewBuilder
     private var searchResults: some View {
-        let q = query.lowercased()
+        let q = needle.lowercased()
         let shows = vault.library.shows.filter { $0.name.lowercased().contains(q) }
-        let eps = vault.library.allEpisodes.filter {
+        let allEps = vault.library.allEpisodes.filter {
             $0.title.lowercased().contains(q) || $0.tldr.lowercased().contains(q)
-        }.sorted { ($0.date, $0.id) > ($1.date, $1.id) }.prefix(80)   // 先按日期、同一天按 id 排定，再取前 80 条
+        }.sorted { ($0.date, $0.id) > ($1.date, $1.id) }
+        let eps = allEps.prefix(80)   // 先按日期、同一天按 id 排定，再取前 80 条
         // 剪藏按标题、来源、一句话、标签找；报告和复盘按标题找
         let clips = (ClipProcessor.shared.clipMetas(vault) + ClipProcessor.shared.clipMetas(vault, folder: PathRules.paperFolder)).filter { m in
             ([m.title, m.source, m.tldr, m.note] + m.tags).contains { $0.lowercased().contains(q) }
         }.sorted { ($0.clipped, $0.path) > ($1.clipped, $1.path) }
         let reports = vault.library.reports.filter { $0.title.lowercased().contains(q) }.sorted { ($0.date, $0.path) > ($1.date, $1.path) }
         // 随手记按标题和正文找；读后感按出处标题和读后感找（正文在 corpus 里，见 loadCorpus）
-        let notes = vault.library.notes.filter { ShelfText.matches(query, [$0.title, corpus.jottings[$0.path] ?? ""]) }
+        let notes = vault.library.notes.filter { ShelfText.matches(needle, [$0.title, corpus.jottings[$0.path] ?? ""]) }
             .sorted { ($0.date, $0.path) > ($1.date, $1.path) }
-        let refl = corpus.reflections.filter { ShelfText.matches(query, [$0.meta.title, $0.reflection]) }
+        let refl = corpus.reflections.filter { ShelfText.matches(needle, [$0.meta.title, $0.reflection]) }
         ForEach(notes) { d in
             PlainLink(value: d) { row(d.title, "随手记　\(Dates.label(d.date))", unread: 0) }
                 .listRowBackground(Color.clear).listRowSeparatorTint(p.rule)
@@ -268,8 +271,18 @@ struct LibraryView: View {
             PlainLink(value: e) { row(e.title, "\(e.showName)　\(Dates.label(e.date))", unread: 0) }
                 .listRowBackground(Color.clear).listRowSeparatorTint(p.rule)
         }
+        if allEps.count > eps.count {
+            Text("只显示前 \(eps.count) 条，换个更具体的词").font(.system(size: 13)).foregroundStyle(p.ink2)
+                .listRowBackground(Color.clear).listRowSeparator(.hidden)
+        }
         if shows.isEmpty && eps.isEmpty && clips.isEmpty && reports.isEmpty && notes.isEmpty && refl.isEmpty {
-            Text("没找到「\(query)」").foregroundStyle(p.ink2).listRowBackground(Color.clear)
+            // 随手记和读后感的正文还在读：这时说「没找到」可能不准
+            if corpus.version != "\(vault.libraryVersion)" {
+                HStack(spacing: 8) { ProgressView().controlSize(.small); Text("正在搜索…").foregroundStyle(p.ink2) }
+                    .listRowBackground(Color.clear).listRowSeparator(.hidden)
+            } else {
+                Text("没找到「\(needle)」").foregroundStyle(p.ink2).listRowBackground(Color.clear)
+            }
         }
     }
 
@@ -566,8 +579,8 @@ struct ShowView: View {
                                            : [.init(color: .black, location: 0.55), .init(color: .clear, location: 1)],
                                            startPoint: .top, endPoint: .bottom)
                         }
-                    Button(expanded ? "收起" : "展开全文") { withAnimation { expanded.toggle() } }
-                        .font(.system(size: 14, weight: .medium)).foregroundStyle(p.accent).frame(minHeight: 36)
+                    Button { withAnimation { expanded.toggle() } } label: { Text(expanded ? "收起" : "展开全文").tapTarget() }
+                        .font(.system(size: 14, weight: .medium)).foregroundStyle(p.accent)
                         .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 6)
@@ -587,6 +600,7 @@ struct ShowView: View {
                                     Text(Markdown.latinQuotes(d.title)).font(.system(size: 13.5)).foregroundStyle(p.ink).lineLimit(1)
                                         .padding(.horizontal, 12).frame(minHeight: 36)
                                         .background(p.paper2, in: Capsule()).overlay(Capsule().stroke(p.rule))
+                                        .tapTarget()
                                 }
                             }
                         }
@@ -713,6 +727,7 @@ struct ShowView: View {
                 .foregroundStyle(on ? p.paper : p.ink)
                 .background(on ? p.accent : .clear, in: Capsule())
                 .overlay(Capsule().stroke(on ? p.accent : p.rule))
+                .tapTarget()
         }
         .buttonStyle(.plain)
     }
@@ -739,10 +754,12 @@ private struct StarredOthers: View {
                         PlainLink(value: e) { line(e.title, [e.short ? "简讯" : e.kind.label, e.showName, Dates.label(e.date)], item.flagPath) }
                             .listRowBackground(Color.clear).listRowSeparatorTint(p.rule)
                             .contextMenu { menu(item) }
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) { unstarButton(item) }
                     case .doc(let d):
                         PlainLink(value: d) { line(d.title, [d.kind.label, d.source, Dates.label(d.date)], item.flagPath) }
                             .listRowBackground(Color.clear).listRowSeparatorTint(p.rule)
                             .contextMenu { menu(item) }
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) { unstarButton(item) }
                     }
                 }
             }
@@ -761,6 +778,24 @@ private struct StarredOthers: View {
     private func menu(_ item: FeedItem) -> some View {
         if let path = item.flagPath {
             LaterMenuButton(path: path, on: later.contains(path)) { _ in Task { await load() } }
+            Button("取消星标", systemImage: "star.slash") { unstar(path) }
+        }
+    }
+
+    @ViewBuilder
+    private func unstarButton(_ item: FeedItem) -> some View {
+        if let path = item.flagPath {
+            Button { unstar(path) } label: { Label("取消星标", systemImage: "star.slash.fill") }.tint(.yellow)
+        }
+    }
+
+    /// 取消星标：改那份文件的文件头（同阅读页的 toggleStar），存好交给电脑
+    private func unstar(_ path: String) {
+        Task {
+            guard let text = try? await vault.text(path) else { return }
+            let new = DocEdit.starring(text, false)
+            if new != text { try? await vault.saveEdited(path: path, text: new) }
+            await load()
         }
     }
 

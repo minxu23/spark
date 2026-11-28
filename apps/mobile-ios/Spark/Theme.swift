@@ -64,7 +64,7 @@ enum Category: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .note: "笔记"
+        case .note: "随手记"
         case .summit: "会议"
         case .series: "播客"
         case .track: "信息"
