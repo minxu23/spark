@@ -34,7 +34,7 @@ if (aa && panel && window.SparkRead) {
 
   function sync() {
     syncMore();
-    for (const key of ['theme', 'font', 'width', 'lineGap', 'paraGap']) {
+    for (const key of ['theme', 'font', 'width', 'lineGap', 'paraGap', 'align']) {
       const attr = key.replace(/[A-Z]/g, c => '-' + c.toLowerCase());   // lineGap → data-line-gap
       for (const b of panel.querySelectorAll(`[data-${attr}]`)) {
         // 用着导入的主题时，内置配色一个都不算选中
@@ -84,7 +84,7 @@ if (aa && panel && window.SparkRead) {
       // 点内置配色 = 不用导入的主题了
       set({ theme: b.dataset.theme, customTheme: '', customThemeName: '' });
     } else {
-      for (const key of ['font', 'width', 'lineGap', 'paraGap']) if (b.dataset[key]) set({ [key]: b.dataset[key] });
+      for (const key of ['font', 'width', 'lineGap', 'paraGap', 'align']) if (b.dataset[key]) set({ [key]: b.dataset[key] });
     }
   });
 

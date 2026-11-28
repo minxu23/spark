@@ -609,6 +609,8 @@ _WIDTHS = [("narrow", "窄"), ("normal", "中"), ("wide", "宽")]
 # 行间距、段间距：跟 /static/common/read-prefs.js 的 LINE_GAPS、PARA_GAPS 同一份档位（也跟手机一样）
 _LINE_GAPS = [("tight", "紧凑"), ("standard", "标准"), ("loose", "舒展"), ("looser", "宽松")]
 _PARA_GAPS = [("tight", "紧凑"), ("standard", "标准"), ("loose", "宽松")]
+# 对齐：跟 read-prefs.js 的 ALIGNS 同一份，默认左对齐
+_ALIGNS = [("left", "左对齐"), ("justify", "两端对齐")]
 
 
 def _choices(key: str, items: list[tuple[str, str]], cls: str = "") -> str:
@@ -633,6 +635,7 @@ _SETTINGS = (
     f'<div class="row" role="group" aria-label="栏宽">{_choices("width", _WIDTHS)}</div>'
     f'<div class="row" role="group" aria-label="行间距"><span class="row-label">行距</span>{_choices("line-gap", _LINE_GAPS)}</div>'
     f'<div class="row" role="group" aria-label="段间距"><span class="row-label">段距</span>{_choices("para-gap", _PARA_GAPS)}</div>'
+    f'<div class="row" role="group" aria-label="对齐"><span class="row-label">对齐</span>{_choices("align", _ALIGNS)}</div>'
     '<a class="more-prefs" href="/settings#reading">更多字体、导入主题…</a>'
     '</div>'
 )
@@ -1439,6 +1442,31 @@ def _mtime(path: str) -> str:
     return str(os.stat(path).st_mtime_ns)
 
 
+# 判正文语言时不算的块：折起的元信息、代码、公式、读后感卡（那是读者自己写的）、脚本样式
+_LANG_SKIP_RE = re.compile(
+    r'<(pre|code|script|style)\b[^>]*>.*?</\1>|<details class="docmeta">.*?</details>'
+    r'|<section class="reflection"[^>]*>.*?</section>|<(span|div)[^>]*class="math[^"]*"[^>]*>.*?</\2>', re.S)
+_LANG_TAG_RE = re.compile(r"<[^>]+>")
+_LANG_URL_RE = re.compile(r"(?:https?://|www\.)\S+")
+_LANG_CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
+_LANG_LATIN_RE = re.compile(r"[A-Za-z]")
+EN_MIN_LATIN = 200      # 拉丁字母少于这个数就不判（太短，不如按中文排）
+EN_MAX_CJK_SHARE = 0.10  # 汉字占（汉字 + 拉丁字母）不到这个比例才算英文
+
+
+def body_language(body_html: str) -> str:
+    """判一篇文档的正文主要是不是英文：是返回 "en"，否则 ""。只数文档自己的正文：去掉元信息、代码、公式、
+    读后感、网址和标签；拉丁字母至少 200 个，汉字占 10% 以下才算英文。中英对照稿有中文译文，汉字够多，按中文排。"""
+    text = _LANG_SKIP_RE.sub(" ", body_html)
+    text = html.unescape(_LANG_TAG_RE.sub(" ", text))
+    text = _LANG_URL_RE.sub(" ", text)
+    cjk = len(_LANG_CJK_RE.findall(text))
+    latin = len(_LANG_LATIN_RE.findall(text))
+    if latin < EN_MIN_LATIN or cjk >= EN_MAX_CJK_SHARE * (cjk + latin):
+        return ""
+    return "en"
+
+
 def _article(path: str, body: str, *, view: str = "") -> str:
     """正文外面这一层带上高亮 / 摘录要用的信息：哪个文件、打开时的修改时间、按哪种排法（高亮后重排正文要一致）。"""
     rel = _rel(path)
@@ -1446,7 +1474,8 @@ def _article(path: str, body: str, *, view: str = "") -> str:
     view_attr = f' data-view="{view}"' if view else ""
     # 能不能批注、撤销、写读后感由服务端定（core/annotations.annotatable），脚本不按路径猜
     notes = "true" if view != "home" and core_notes.annotatable(_vault_rel(path)) else "false"
-    return (f'<article class="doc" data-path="{html.escape(rel)}" data-mtime="{_mtime(path)}" '
+    lang_attr = ' lang="en"' if body_language(body) == "en" else ""   # 页面还是 zh-CN，只有这篇正文标英文（行距收紧用）
+    return (f'<article class="doc"{lang_attr} data-path="{html.escape(rel)}" data-mtime="{_mtime(path)}" '
             f'data-api="{request.script_root}/api" data-excerptable="{excerptable}" data-notes="{notes}"{view_attr}>{body}</article>')
 
 

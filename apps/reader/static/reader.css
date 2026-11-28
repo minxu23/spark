@@ -102,11 +102,25 @@ a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outlin
 main { max-width: var(--measure); margin: 0 auto; padding: 40px 24px 96px; }
 main.wide { max-width: 1240px; }
 
-h1, h2, h3, h4, h5 { font-weight: 500; line-height: 1.25; margin: 1.8em 0 .6em; }
+/* 标题：半粗（衬线栈上 500 常退到 400，比正文里的加粗还轻，所以用 600）；字号 2 / 1.47 / 1.2 / 1.08em，
+   h4 起改用次要墨色，跟正文在字重和颜色两处都不同；上下间距约 2.3:1，标题贴近它下面的内容 */
+h1, h2, h3, h4, h5, h6 { font-weight: 600; line-height: 1.25; margin: 1.4em 0 .6em; text-wrap: balance; }
 h1 { font-size: 2em; margin-top: .2em; letter-spacing: -.01em; }
 h2 { font-size: 1.47em; padding-top: .9em; border-top: 1px solid var(--rule); }
-h3 { font-size: 1.18em; }
-h4 { font-size: 1.03em; }
+h3 { font-size: 1.2em; }
+h4 { font-size: 1.08em; color: var(--ink-2); }
+h5, h6 { font-size: 1em; color: var(--ink-2); }
+/* 中西文之间自动留空、标点避头尾从严；只加排版属性，不动文字（划线按文字定位）。不支持的浏览器会忽略 */
+article.doc { text-autospace: normal; line-break: strict; }
+/* 英文文档（server.py 的 body_language 判出来，article 上带 lang="en"）行距收紧到 0.86 倍：1.75 → 约 1.5，各档同比例 */
+article.doc[lang="en"] { line-height: calc(var(--lh, 1.75) * .86); }
+:root[data-font="sans"] article.doc[lang="en"] { line-height: calc(var(--lh, 1.7) * .86); }
+/* 论文的「导读」页签（摘要、追问）是中文写的：正文是英文的论文，这一页仍用中文的行距 */
+article.doc[lang="en"] .paper-pane[data-pane="guide"] { line-height: var(--lh, 1.75); }
+:root[data-font="sans"] article.doc[lang="en"] .paper-pane[data-pane="guide"] { line-height: var(--lh, 1.7); }
+/* 对齐「两端对齐」：只给正文段落和列表项，标题、表格、代码、图注不动；拉丁文段落再开自动断词 */
+html.reader[data-align="justify"] article.doc :is(p, li):not(:is(table, pre, figcaption, .meta, .docmeta) *) { text-align: justify; }
+html.reader[data-align="justify"] article.doc[lang="en"] :is(p, li):not(:is(table, pre, figcaption, .meta, .docmeta) *) { hyphens: auto; }
 p { margin: 0 0 var(--pg, 1em); }
 ul, ol { padding-left: 1.4em; margin: 0 0 var(--pg, 1em); }
 li { margin: .3em 0; }
@@ -120,7 +134,7 @@ hr { border: 0; border-top: 1px solid var(--rule); margin: 2.4em 0; }
 code { font: .82em/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--paper-2); padding: 1px 4px; }
 pre { background: var(--paper-2); padding: 14px 16px; overflow-x: auto; }
 pre code { padding: 0; }
-table { border-collapse: collapse; width: 100%; margin: 1.2em 0; font-size: .88em; display: block; overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; margin: 1.2em 0; font-size: .88em; display: block; overflow-x: auto; font-variant-numeric: tabular-nums; }
 img { max-width: 100%; height: auto; }
 th, td { border-bottom: 1px solid var(--rule); padding: 8px 10px; text-align: left; vertical-align: top; }
 th { font-weight: 600; }
