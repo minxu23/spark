@@ -439,7 +439,7 @@ struct MarkdownView: View {
         Button { guideFolded.toggle() } label: {
             HStack(spacing: 6) {
                 view(.heading(level: 2, text: text), first: false)
-                Image(systemName: guideFolded ? "chevron.right" : "chevron.down").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.ink2)
+                foldArrow(open: !guideFolded)
                 Spacer(minLength: 0)
             }
         }
@@ -447,12 +447,20 @@ struct MarkdownView: View {
         .accessibilityHint(guideFolded ? "展开导读" : "折叠导读")
     }
 
+    /// 折叠标题旁边的箭头。标题那一块上面留白多、下面少（ReaderSpacing.heading），一行里按整块居中的话箭头会偏到字的上方：
+    /// 给箭头垫上同样的上下留白，它就正对着标题那行字的中线
+    private func foldArrow(open: Bool) -> some View {
+        let sp = ReaderSpacing.heading(level: 2, line: prefs.lineStep, para: prefs.paraSpacing, first: false)
+        return Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.ink2)
+            .padding(.top, sp.top).padding(.bottom, sp.bottom)
+    }
+
     /// 参考文献的标题：点一下展开或折起
     private func refsHeading(_ text: String) -> some View {
         Button(action: toggleRefs) {
             HStack(spacing: 6) {
                 view(.heading(level: 2, text: text), first: false)
-                Image(systemName: refsOpen ? "chevron.down" : "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(p.ink2)
+                foldArrow(open: refsOpen)
                 Spacer(minLength: 0)
             }
         }

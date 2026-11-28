@@ -155,6 +155,16 @@ struct TasksView: View {
         loadCable()
     }
 
+    /// 跑完的一次清掉：只是手机上不再列（电脑的记录不动）。连没显示出来的那些旧的一起藏掉，不然清完又顶上来几条
+    private func clearDone() {
+        let done = vault.cableTaskResults().filter { $0.value["state"] as? String == "done" }.map(\.key)
+        UserDefaults.standard.set(Array(hidden.union(done)).sorted(), forKey: Self.hiddenKey)
+        loadCable()
+    }
+
+    /// 跑完的最多列几条
+    private static let doneShown = 5
+
     /// 重试：发件箱里换个新 id 再放一份，电脑按新任务收
     private func retryCable(_ t: CableTask) {
         guard let item = Outbox.items().first(where: { $0.id == t.id }), (try? Outbox.add(title: item.title, task: item.task)) != nil else { return }
@@ -192,10 +202,10 @@ struct TasksView: View {
             out.append(CableTask(id: id, title: r["title"] as? String ?? "任务", state: r["state"] as? String ?? "",
                                  text: r["text"] as? String ?? "", when: when, retryable: items.contains { $0.id == id }))
         }
-        // 没成功、没跑完的全都列出来（书架右上角的数字也是这么算的）；跑完的只留最近 20 个
+        // 没成功、没跑完的全都列出来（书架右上角的数字也是这么算的）；跑完的只留最近几个（doneShown），想清干净点「清除已完成」
         let order = ["failed": 0, "running": 1, "waiting": 2, "queued": 3]
         let open = out.filter { $0.state != "done" }.sorted { (order[$0.state] ?? 4, $1.when, $0.id) < (order[$1.state] ?? 4, $0.when, $1.id) }
-        let done = out.filter { $0.state == "done" }.sorted { ($0.when, $0.id) > ($1.when, $1.id) }.prefix(20)
+        let done = out.filter { $0.state == "done" }.sorted { ($0.when, $0.id) > ($1.when, $1.id) }.prefix(Self.doneShown)
         cable = open + done
     }
 
@@ -213,10 +223,10 @@ struct TasksView: View {
                         Text(Markdown.latinQuotes(t.title)).font(.heading(16)).foregroundStyle(p.ink).lineLimit(2)
                         Text(t.text).font(.system(size: 13.5)).lineSpacing(3)
                             .foregroundStyle(t.state == "failed" ? p.danger : p.ink2)
-                        if t.state == "failed" || t.state == "queued" {
+                        if t.state == "failed" || t.state == "queued" || t.state == "done" {
                             HStack(spacing: 18) {
-                                if t.retryable { Button("重试") { retryCable(t) } }
-                                Button("删除", role: .destructive) { deleteCable(t) }
+                                if t.retryable, t.state != "done" { Button("重试") { retryCable(t) } }
+                                Button(t.state == "done" ? "清除" : "删除", role: .destructive) { deleteCable(t) }
                             }
                             .font(.system(size: 14)).buttonStyle(.borderless).padding(.top, 2)
                         }
@@ -226,7 +236,13 @@ struct TasksView: View {
                     .swipeActions { Button("删除", role: .destructive) { deleteCable(t) } }
                 }
             } header: {
-                Text("走数据线的任务").font(.system(size: 13, weight: .semibold)).foregroundStyle(p.ink2).textCase(nil)
+                HStack {
+                    Text("走数据线的任务").font(.system(size: 13, weight: .semibold)).foregroundStyle(p.ink2).textCase(nil)
+                    Spacer()
+                    if rows.contains(where: { $0.state == "done" }) {
+                        Button("清除已完成") { clearDone() }.font(.system(size: 13)).textCase(nil)
+                    }
+                }
             }
         }
     }

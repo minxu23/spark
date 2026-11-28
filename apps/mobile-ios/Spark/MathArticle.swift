@@ -315,7 +315,8 @@ private final class DocFiles: NSObject, WKURLSchemeHandler {
             } else if url.host == "font" {
                 // 字体文件：按 PostScript 名取 Fonts 登记过的或打包在 App 里的
                 let ps = url.path.removingPercentEncoding?.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? ""
-                file = Fonts.shared.fileURL(postScript: ps)
+                // 名字只认一段（PostScript 名里没有 /），不让它带着路径去找别的文件
+                if !ps.isEmpty, !ps.contains("/"), !ps.contains("..") { file = Fonts.shared.fileURL(postScript: ps) }
             } else if url.host == "vault" {
                 let path = url.path.removingPercentEncoding?.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? ""
                 if !path.isEmpty, !path.split(separator: "/").contains("..") { file = await vault.fileURL(forDownloading: path) }
