@@ -1485,6 +1485,7 @@ final class Vault {
         lastSync = nil
         headSHA = ""
         library = .empty
+        libraryCache.clear()
         github = nil
     }
 
@@ -1492,7 +1493,32 @@ final class Vault {
 
     func rebuildLibrary() {
         library = Library.build(tree: tree.isEmpty ? Dictionary(uniqueKeysWithValues: local.keys.map {
-            ($0, TreeItem(path: $0, sha: local[$0]!, size: 0)) }) : tree, read: { self.localText($0) })
+            ($0, TreeItem(path: $0, sha: local[$0]!, size: 0)) }) : tree, read: { self.localText($0) },
+                                cache: libraryCache, stamp: { self.libraryStamp($0) })
+        #if DEBUG
+        // 自查：defaults write <bundle id> debug.verifyLibraryCache -bool YES 之后，每次建完再不带缓存建一遍，逐字段比；不一样就停下
+        if UserDefaults.standard.bool(forKey: "debug.verifyLibraryCache") {
+            let plain = Library.build(tree: tree.isEmpty ? Dictionary(uniqueKeysWithValues: local.keys.map {
+                ($0, TreeItem(path: $0, sha: local[$0]!, size: 0)) }) : tree, read: { self.localText($0) })
+            var a = "", b = ""
+            dump(library, to: &a); dump(plain, to: &b)
+            assert(a == b, "书架缓存的结果跟不带缓存建的不一样")
+        }
+        #endif
+    }
+
+    /// 建书架读文件的缓存（只在内存里；wipe 清空）
+    private let libraryCache = LibraryCache()
+
+    /// 这个文件现在的版本戳，跟 localText 读到什么一一对应：
+    /// 有待确认的修改就按那份修改（改的时刻 + 长度 + 内容的哈希）；没下载的是 none；
+    /// 其余按下载记录的 sha + 文件大小 + 修改时间。只当缓存键用：对不上就重读，不影响任何写入或删除
+    func libraryStamp(_ path: String) -> String {
+        if let r = pending[path] { return "p:\(r.editedAt):\(r.content.utf8.count):\(r.content.hashValue)" }
+        guard let sha = local[path] else { return "none" }
+        guard let v = try? fileURL(path).resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
+              let mtime = v.contentModificationDate, let size = v.fileSize else { return "gone:\(sha)" }
+        return "f:\(sha):\(size):\(mtime.timeIntervalSinceReferenceDate.bitPattern)"
     }
 }
 

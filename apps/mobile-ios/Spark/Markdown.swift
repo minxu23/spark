@@ -585,6 +585,47 @@ extension EnvironmentValues {
     @Entry var mdBaseDir: String? = nil
 }
 
+/// 文章里的图按屏幕宽度缩小着解码（ImageIO 缩略图），不把原图整张解成位图；解好的存在内存缓存里，
+/// 键是路径 + 文件大小和修改时间 + 目标宽度（文件换了就换键）。解码在后台线程做
+enum ImageThumb {
+    private static let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.totalCostLimit = 64 * 1024 * 1024   // 约 64 MB 的位图
+        return c
+    }()
+
+    /// 目标宽度（像素）：整个屏幕宽
+    @MainActor static var targetWidth: Int { Int((UIScreen.main.bounds.width * UIScreen.main.scale).rounded()) }
+
+    /// ImageIO 认不出的格式返回 nil（调用方照旧用 UIImage(contentsOfFile:)）
+    static func load(_ url: URL, width: Int) async -> UIImage? {
+        let v = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+        let key = "\(url.path)|\(v?.fileSize ?? -1)|\(v?.contentModificationDate?.timeIntervalSinceReferenceDate.bitPattern ?? 0)|\(width)" as NSString
+        if let hit = cache.object(forKey: key) { return hit }
+        let img = await Task.detached(priority: .userInitiated) { downsample(url, width: width) }.value
+        if let img, let cg = img.cgImage { cache.setObject(img, forKey: key, cost: cg.bytesPerRow * cg.height) }
+        return img
+    }
+
+    nonisolated static func downsample(_ url: URL, width: Int) -> UIImage? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+              let w = props[kCGImagePropertyPixelWidth] as? Int, let h = props[kCGImagePropertyPixelHeight] as? Int, w > 0, h > 0
+        else { return nil }
+        // 最长边的上限：宽缩到 width（比 width 窄的不放大），高跟着等比
+        let longest = max(w, h)
+        let maxPixel = w > width ? Int((Double(longest) * Double(width) / Double(w)).rounded(.up)) : longest
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,   // 按拍摄方向转正，同 UIImage(contentsOfFile:)
+            kCGImageSourceShouldCacheImmediately: true,         // 现在就解码，不留到主线程画的时候
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+        return UIImage(cgImage: cg)
+    }
+}
+
 /// 文章里的一张图：笔记库里的文件（没下载的先下载），或者网址
 struct MDImage: View {
     let alt: String
@@ -662,8 +703,9 @@ struct MDImage: View {
         for piece in src.removingPercentEncoding?.split(separator: "/") ?? [] {
             if piece == ".." { _ = parts.popLast() } else if piece != "." { parts.append(String(piece)) }
         }
-        guard let url = await vault.fileURL(forDownloading: parts.joined(separator: "/")),
-              let img = UIImage(contentsOfFile: url.path) else { failed = true; return }
+        guard let url = await vault.fileURL(forDownloading: parts.joined(separator: "/")) else { failed = true; return }
+        // 缩小着在后台解码；ImageIO 认不出的格式照旧整张读
+        guard let img = await ImageThumb.load(url, width: ImageThumb.targetWidth) ?? UIImage(contentsOfFile: url.path) else { failed = true; return }
         image = img
     }
 }

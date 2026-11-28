@@ -39,7 +39,16 @@ struct Library {
     static let reportsDir = "output/"
     static let reviewsDir = "output/复盘/"     // 电脑上生成的复盘（core/review.py）
 
-    static func build(tree: [String: TreeItem], read: (String) -> String?) -> Library {
+    /// cache 和 stamp 一起给才起作用：stamp(path) 是这个文件现在的版本戳（Vault.libraryStamp），对得上缓存里的就不再读、不再拆。
+    /// 不给时每个文件都读，结果一样
+    static func build(tree: [String: TreeItem], read: (String) -> String?,
+                      cache: LibraryCache? = nil, stamp: ((String) -> String)? = nil) -> Library {
+        let cache = stamp == nil ? nil : cache
+        cache?.prune(keeping: tree.keys)
+        func front(_ path: String) -> [String: String] {
+            guard let cache, let stamp else { return read(path).map(Clips.frontmatter) ?? [:] }
+            return cache.frontmatter(path, stamp: stamp(path)) { read(path).map(Clips.frontmatter) ?? [:] }
+        }
         // 每个文件夹里有哪些文件
         var folders: [String: [String]] = [:]
         for path in tree.keys {
@@ -52,7 +61,7 @@ struct Library {
             let isTop = dir.hasPrefix(sparkDir) && !dir.dropFirst(sparkDir.count).contains("/") && dir != "Spark/信息跟进"
                 && !PathRules.clipFolders.contains(dir) && dir != Jottings.folder   // 剪藏、论文、随手记不是节目
             guard isTrack || isTop else { continue }
-            if let s = Show.load(folder: dir, track: isTrack, files: folders, read: read) { shows.append(s) }
+            if let s = Show.load(folder: dir, track: isTrack, files: folders, read: read, cache: cache, stamp: stamp) { shows.append(s) }
         }
         shows.sort { $0.id < $1.id }   // 来自字典遍历：按文件夹路径排好，顺序每次一样
         // output/ 下的报告，和按主题分的一层子文件夹里的（电脑上现在写进 output/<主题>/技术洞察报告_….md）
@@ -65,12 +74,13 @@ struct Library {
             + tree.keys.filter { $0.hasPrefix(reviewsDir) && $0.hasSuffix(".md") && !$0.dropFirst(reviewsDir.count).contains("/") }
             .map { path in
                 // 复盘的标题写在文件第一行，手机上改名改的也是它
-                let head = read(path).flatMap { RX.first(#"(?m)^# +(.+)$"#, $0) }?.trimmingCharacters(in: .whitespaces) ?? ""
+                func heading() -> String { read(path).flatMap { RX.first(#"(?m)^# +(.+)$"#, $0) }?.trimmingCharacters(in: .whitespaces) ?? "" }
+                let head = cache.map { $0.reportHeading(path, stamp: stamp!(path), compute: heading) } ?? heading()
                 return Doc(path: path, kind: .report, source: "复盘", fullTitle: head)
             }
         // 剪藏和论文（剪藏式文档）：来源（公众号名）、原标题、一句话写在文件头里
         let clipLike = tree.keys.filter(Clips.isClip).sorted(by: >).map { path in
-            let f = read(path).map(Clips.frontmatter) ?? [:]
+            let f = front(path)
             var d = Doc.clip(path: path, source: f["source"] ?? "", title: f["title"] ?? "", tldr: f["tldr"] ?? "")
             (d.day, d.instant) = Doc.clipDay(clipped: Clips.clippedDay(path: path, front: f), clippedAt: f["clipped_at"] ?? "")
             return d
@@ -78,7 +88,7 @@ struct Library {
         let clips = clipLike.filter { !PathRules.isPaper($0.path) }, papers = clipLike.filter { PathRules.isPaper($0.path) }
         // 随手记：标题、新建的时刻在文件头里；「最新」里按新建那天排
         let notes = tree.keys.filter(Jottings.isJotting).sorted(by: >).map { path in
-            let f = read(path).map(Clips.frontmatter) ?? [:]
+            let f = front(path)
             var d = Doc(path: path, kind: .note, source: Jottings.kindJotting, fullTitle: f["title"] ?? "")
             (d.day, d.instant) = Doc.clipDay(clipped: "", clippedAt: f["created_at"] ?? "")
             return d
@@ -125,13 +135,16 @@ struct Show: Identifiable, Hashable {
         && a.multiDay == b.multiDay && a.eventText == b.eventText }
     func hash(into h: inout Hasher) { h.combine(id) }
 
-    static func load(folder: String, track: Bool, files: [String: [String]], read: (String) -> String?) -> Show? {
+    static func load(folder: String, track: Bool, files: [String: [String]], read: (String) -> String?,
+                     cache: LibraryCache? = nil, stamp: ((String) -> String)? = nil) -> Show? {
+        let cache = stamp == nil ? nil : cache
         let name = (folder as NSString).lastPathComponent
         let manifestPath = "\(folder)/.manifest.json"
-        var m: [String: Any] = [:]
-        if let text = read(manifestPath), let obj = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] {
-            m = obj
+        func parse() -> [String: Any] {
+            if let text = read(manifestPath), let obj = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] { return obj }
+            return [:]
         }
+        let m = cache.map { $0.manifest(manifestPath, stamp: stamp!(manifestPath), compute: parse) } ?? parse()
         let mine = files[folder] ?? []
         let kind: Category = track ? .track : ((m["content_type"] as? String) == "series" ? .series : .summit)
         var episodes: [Episode] = []
@@ -146,7 +159,10 @@ struct Show: Identifiable, Hashable {
             .map { path in
                 // 信息简报的文件名只到日期，同一天几份按正文里的「生成时间：2026-10-30 21:16」排先后
                 var d = Doc(path: path, kind: kind, source: name)
-                if track { d.time = read(path).flatMap { Doc.generatedTime($0) } ?? "" }
+                if track {
+                    func time() -> String { read(path).flatMap { Doc.generatedTime($0) } ?? "" }
+                    d.time = cache.map { $0.generatedTime(path, stamp: stamp!(path), compute: time) } ?? time()
+                }
                 return d
             }
         if episodes.isEmpty && docs.isEmpty && summaryPath == nil { return nil }

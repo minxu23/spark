@@ -72,8 +72,18 @@ struct ReaderShell: View {
 
     private var rawBlocks: [MDBlock] {
         if let b = loaded[tab] { return b }
-        return features.fromRecord ? Markdown.parse(input.recordBody) : []
+        return features.fromRecord ? recordParse.blocks(input.recordBody) : []
     }
+    /// 处理记录里的小结拆成块：按文本记着，body 里 rawBlocks 要读好几次，不用每次重拆
+    private final class RecordParse {
+        private var text: String?
+        private var parsed: [MDBlock] = []
+        func blocks(_ t: String) -> [MDBlock] {
+            if text != t { parsed = Markdown.parse(t); text = t }
+            return parsed
+        }
+    }
+    @State private var recordParse = RecordParse()
     /// 开关里有语言切换、内容又确实是中英对照稿，才显示语言切换
     private var bilingual: Bool { features.languageSwitch && Markdown.isBilingual(rawBlocks) }
     /// 按语言过滤后显示的块；translated：只看中文时当正文显示的译文（划线时要知道它们在文件里带「> 」）

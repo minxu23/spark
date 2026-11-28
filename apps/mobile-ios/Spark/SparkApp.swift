@@ -116,7 +116,9 @@ struct RootView: View {
         .onChange(of: phase) { _, now in
             // 数据线拷来的东西只是本地文件，回到前台就看一眼，不花流量
             if now == .active, session.ready {
-                if vault.importCable() { Task { await syncDevices() } }
+                // 清单和任务结果文件的修改时间都没变就什么都不做（每次回到前台全收一遍太重）；
+                // 对账、重拷被拒的 PDF 的输入只有这两个文件，变了就照样走 importCable
+                if vault.importCableIfChanged() { Task { await syncDevices() } }
                 jobs.resume(vault: vault)
                 // 分享扩展存进收件箱的剪藏：收进笔记库、写摘要
                 Task { await ClipProcessor.shared.run(vault: vault) }

@@ -506,7 +506,10 @@ struct ShowView: View {
     private var splitFlashes: Bool { show.kind == .series }
     private var flashIDs: Set<String> { Set(show.episodes.filter(\.short).map(\.entryID)) }
     /// 主题里有几期单集（简讯不算）
-    private func topicCount(_ ids: [String]) -> Int { ids.filter { !flashIDs.contains($0) }.count }
+    private func topicCount(_ ids: [String]) -> Int {
+        let flash = flashIDs   // 算一次：flashIDs 是算出来的，写在 filter 里每个 id 都重算一遍
+        return ids.filter { !flash.contains($0) }.count
+    }
     private var flashes: [Episode] { splitFlashes ? episodes.filter(\.short) : [] }
     private var flashCount: Int { show.kind == .series ? show.episodes.filter(\.short).count : 0 }
     /// 列表里显示的：切到简讯就只列简讯，不然列单集（简讯不混进来）
