@@ -24,7 +24,10 @@ enum PaperRead {
     }
 
     private static func has(_ t: U, _ p: U, at i: Int) -> Bool {
-        i >= 0 && i + p.count <= t.count && Array(t[i..<(i + p.count)]) == p
+        // 就地比，不为每个位置另建一个数组（几十万字的论文找一次标记就是几十万次分配，打开时会卡住）
+        guard i >= 0, i + p.count <= t.count else { return false }
+        guard let first = p.first else { return true }
+        return t[i] == first && t[i..<(i + p.count)].elementsEqual(p)
     }
     private static func find(_ t: U, _ p: U, from: Int = 0) -> Int? {
         guard p.count <= t.count else { return nil }

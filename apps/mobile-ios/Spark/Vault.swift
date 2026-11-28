@@ -897,10 +897,11 @@ final class Vault {
     /// 查图片有没有人用时要读的文档：路径、同步来的版本、下没下载。查完再对一遍，中间变了这一轮就不删
     private func purgeDocs() -> [PurgeDoc] {
         tree.keys.filter { $0.hasSuffix(".md") || $0.hasSuffix(".canvas") }.sorted()
-            .map { PurgeDoc(path: $0, sha: tree[$0]?.sha ?? "", downloaded: isDownloaded($0)) }
+            .map { PurgeDoc(path: $0, sha: tree[$0]?.sha ?? "", downloaded: isDownloaded($0), lazy: isLazy($0)) }
     }
 
-    private struct PurgeDoc: Equatable, Sendable { let path: String, sha: String, downloaded: Bool }
+    /// lazy：整理稿、字幕稿（transcripts/、speech/），默认不下到手机，点开才下（isLazy）
+    private struct PurgeDoc: Equatable, Sendable { let path: String, sha: String, downloaded: Bool, lazy: Bool }
 
     /// 不在笔记库文件里的文字：废纸篓里别的条目、待确认的修改、发件箱里没交的存
     private func purgeExtra() -> [String] {
@@ -931,6 +932,9 @@ final class Vault {
             var scan = PhoneTrash.OrphanScan(candidates: queue)
             for t in extra { scan.see(text: t) }
             for doc in docs where !scan.done {
+                // 没下到手机的整理稿、字幕稿跳过，不算「读不出来」：它们默认就不下（几千篇），算进去每一轮都中止，待清的图永远清不掉。
+                // 只跳过没下载的；已经下到手机的照样查。电脑那边删图前自己查全库（remote_tasks.purge_images），这里删的只是手机上这一份
+                if doc.lazy && !doc.downloaded { continue }
                 guard doc.downloaded, let data = try? Data(contentsOf: root.appending(path: doc.path, directoryHint: .notDirectory)) else {
                     if doc.path.hasPrefix(Library.sparkDir) || doc.path.hasPrefix(Library.reportsDir) { return nil }
                     continue

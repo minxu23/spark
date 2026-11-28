@@ -188,18 +188,21 @@ extension ReadState {
 
 /// 列表页通用的底色和导航栏
 struct PageStyle: ViewModifier {
+    /// 配色变了要不要整页重建。对话页（讨论、追问）传 false：重建会把页面里的状态清掉，问到一半的对话就没了；
+    /// 它们里面没有系统画的分隔线，不重建也不会留黑线
+    var rebuild = true
     @Environment(\.palette) private var p
     func body(content: Content) -> some View {
         content
             // 系统画的分隔线在切换深浅色时不跟着变色（浅色下会留一条黑线），配色变了就整页重建
-            .id(p)
+            .id(rebuild ? AnyHashable(p) : AnyHashable(0))
             .scrollContentBackground(.hidden)
             .background(p.paper.ignoresSafeArea())
     }
 }
 
 extension View {
-    func pageStyle() -> some View { modifier(PageStyle()) }
+    func pageStyle(rebuild: Bool = true) -> some View { modifier(PageStyle(rebuild: rebuild)) }
 }
 
 /// 列表里点进下一页的一行，不带系统的「›」：读东西的列表里那个箭头只是噪音，还把右边的日期、时长往里挤

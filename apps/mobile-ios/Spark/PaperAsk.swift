@@ -37,7 +37,7 @@ struct PaperAskView: View {
                     .padding(28).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .pageStyle()
+            .pageStyle(rebuild: false)   // 配色变了不重建：对话还在
             .navigationTitle("追问").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("完成") { dismiss() } } }
             .sheet(isPresented: $showSettings) { ModelSettingsView() }

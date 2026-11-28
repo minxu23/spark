@@ -33,7 +33,7 @@ struct DiscussView: View {
                 .padding(28).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .pageStyle()
+        .pageStyle(rebuild: false)   // 配色变了不重建：对话还在
         .navigationTitle(tag.isEmpty ? "讨论" : "讨论：\(tag)").navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showSettings) { ModelSettingsView() }
     }
