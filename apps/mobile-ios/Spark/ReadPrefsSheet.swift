@@ -123,6 +123,13 @@ struct ReadPrefsSheet: View {
                         ForEach(ReadPrefs.Margin.allCases) { Text($0.label).tag($0) }
                     }
                     .pickerStyle(.segmented)
+                    section("对齐").padding(.top, 8)
+                    Picker("对齐", selection: $prefs.align) {
+                        ForEach(ReadPrefs.Align.allCases) { Text($0.label).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    Text("两端对齐只用在正文段落和列表，标题、表格、代码不变。英文长段落会自动断词加连字符。")
+                        .font(.system(size: 12.5)).foregroundStyle(p.ink2).padding(.top, 8)
                     Text("调的时候后面的文章跟着变，可以对照着看。")
                         .font(.system(size: 12.5)).foregroundStyle(p.ink2).padding(.top, 8)
 

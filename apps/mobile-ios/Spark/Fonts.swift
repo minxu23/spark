@@ -13,6 +13,8 @@ final class Fonts {
     static let heading = "SourceHanSansCN-Medium"
 
     private(set) var userFonts: [BodyFont] = []
+    /// 注册过的字体文件（PostScript 名 → 文件）：公式网页（MathArticle）用 @font-face 从这里取，网页进程看不到 App 里注册的字体
+    private(set) var files: [String: URL] = [:]
     /// 正在下载的系统字体（PostScript 名 → 进度 0…1）
     private(set) var downloading: [String: Double] = [:]
     private(set) var downloadError: [String: String] = [:]
@@ -45,9 +47,19 @@ final class Fonts {
         guard let descs = CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) as? [CTFontDescriptor] else { return [] }
         return descs.compactMap { d in
             guard let ps = CTFontDescriptorCopyAttribute(d, kCTFontNameAttribute) as? String else { return nil }
+            files[ps] = url
             let family = CTFontDescriptorCopyAttribute(d, kCTFontDisplayNameAttribute) as? String ?? ps
             return (ps, family)
         }
+    }
+
+    /// 这个 PostScript 名的字体文件：注册过的，或打包在 App 里的
+    func fileURL(postScript ps: String) -> URL? {
+        if let u = files[ps] { return u }
+        for ext in ["ttf", "otf"] {
+            if let u = Bundle.main.url(forResource: ps, withExtension: ext) { return u }
+        }
+        return nil
     }
 
     private func loadUserFonts() {

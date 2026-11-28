@@ -99,17 +99,19 @@ enum MathHTML {
         return t
     }
 
-    static func body(_ blocks: [MDBlock]) -> String {
-        blocks.map { b -> String in
+    /// hyphenate：两端对齐时，主要是拉丁字母的段和列表项标 lang="en"，CSS 才会断词加连字符
+    static func body(_ blocks: [MDBlock], hyphenate: Bool = false) -> String {
+        func lang(_ t: String) -> String { hyphenate && TextLanguage.isMainlyLatin(t) ? " lang=\"en\"" : "" }
+        return blocks.map { b -> String in
             switch b {
             case .heading(let level, let text):
                 return "<h\(level)>\(inline(text))</h\(level)>"
             case .paragraph(let text):
                 let html = inline(text)
-                return html.hasPrefix("<div class=\"math\">") && html.hasSuffix("</div>") ? html : "<p>\(html)</p>"
+                return html.hasPrefix("<div class=\"math\">") && html.hasSuffix("</div>") ? html : "<p\(lang(text))>\(html)</p>"
             case .bullet(let text, let ordered, let depth):
                 let mark = ordered.map { "\(esc($0))." } ?? (depth == 0 ? "•" : "◦")
-                return "<div class=\"li\" style=\"margin-left:\(Double(depth) * 1.2)em\"><span class=\"mk\">\(mark)</span><div>\(inline(text))</div></div>"
+                return "<div class=\"li\" style=\"margin-left:\(Double(depth) * 1.2)em\"><span class=\"mk\">\(mark)</span><div\(lang(text))>\(inline(text))</div></div>"
             case .quote(let text):
                 return "<blockquote>\(body(Markdown.parse(text)))</blockquote>"
             case .code(let text):
@@ -132,26 +134,67 @@ enum MathHTML {
     static let fixtureCSP = #"<meta http-equiv="Content-Security-Policy" content="default-src sparkdoc: data:; "#
         + #"script-src sparkdoc: 'unsafe-inline'; style-src sparkdoc: 'unsafe-inline'; img-src sparkdoc: data:; font-src sparkdoc: data:">"#
 
+    /// 阅读设置里的正文字体、标题字体换成网页能用的 CSS：
+    /// 网页在另一个进程里，看不到 App 里注册的字体（自带的霞鹜文楷、思源黑体和自己添加的字体），这几种用 @font-face
+    /// 从 sparkdoc://font/<PostScript 名> 取文件（DocFiles 供应）；苹方、宋体、楷体等系统字体直接写 CSS 家族名
+    /// （宋体、楷体、仿宋等「可下载」的字体，下载过的能不能被网页按家族名找到未验证，找不到就退到后面的苹方）
+    static func cssFonts(_ prefs: ReadPrefs) -> (faces: String, body: String, heading: String) {
+        let system = ["pingfang": "PingFang SC", "songti": "Songti SC", "kaiti": "Kaiti SC", "fangsong": "STFangsong",
+                      "yuanti": "Yuanti SC", "lantinghei": "Lantinghei SC", "libian": "Libian SC", "weibei": "Weibei SC",
+                      "xingkai": "Xingkai SC"]
+        func one(_ f: BodyFont, family: String, fallback: String) -> (face: String, stack: String) {
+            if let ps = f.fontName, system[f.id] == nil, Fonts.shared.fileURL(postScript: ps) != nil {
+                let enc = ps.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? ps
+                let face = "@font-face { font-family: \"\(family)\"; src: url(\"sparkdoc://font/\(enc)\"); font-weight: 100 900; }"
+                return (face, "\"\(family)\", \(fallback)")
+            }
+            if let name = system[f.id] { return ("", "\"\(name)\", \(fallback)") }
+            return ("", fallback)
+        }
+        let b = one(prefs.bodyFont, family: "SparkBody", fallback: #""Songti SC", "PingFang SC", -apple-system, serif"#)
+        let h = one(prefs.headingFontChoice, family: "SparkHeading", fallback: #""PingFang SC", -apple-system, sans-serif"#)
+        return ([b.face, h.face].filter { !$0.isEmpty }.joined(separator: "\n        "), b.stack, h.stack)
+    }
+
     static func page(_ blocks: [MDBlock], prefs: ReadPrefs, palette p: Palette) -> String {
         func css(_ c: Color) -> String {
             var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
             UIColor(c).getRed(&r, green: &g, blue: &b, alpha: &a)
             return String(format: "#%02x%02x%02x", Int(r * 255), Int(g * 255), Int(b * 255))
         }
-        let size = prefs.size, line = (prefs.size + prefs.lineSpacing) / prefs.size
-        let s = prefs.headingSize.scales
+        let size = prefs.size
+        let latin = TextLanguage.isLatinBody(MarkdownView.shownText(blocks))
+        // 行高跟原生一样算：正文字体行高 + 行距（英文正文收到 0.86 倍），除以字号
+        let line = (prefs.bodyUIFont.lineHeight + prefs.lineSpacing(latin: latin)) / size
+        let justify = prefs.align == .justify
+        let fonts = cssFonts(prefs)
+        // 标题上下的空隙跟原生（ReaderSpacing.heading）一样：总间距 = 段间距 + 加减量，上方约是下方的 2.3 倍。
+        // 上方的 margin 跟前一段的 margin-bottom 合并取大，所以直接写总间距
+        func gap(_ level: Int) -> (top: Double, bottom: Double) {
+            let h = ReaderSpacing.heading(level: level, line: prefs.lineStep, para: prefs.paraSpacing, first: false)
+            return (h.top + prefs.paraSpacing, h.bottom + prefs.paraSpacing)
+        }
+        let headings = (1...6).map { lv -> String in
+            let g = gap(lv)
+            return "h\(lv) { font-size: \(prefs.headingPoints(lv))px; color: \(css(prefs.levelColor(lv, p))); margin: \(g.top)px 0 \(g.bottom)px; }"
+        }.joined(separator: "\n        ")
+        let align = justify
+            ? "p, .li > div { text-align: justify; } p[lang=en], .li > div[lang=en] { hyphens: auto; -webkit-hyphens: auto; }\n        blockquote p { text-align: left; }"
+            : ""
         return """
         <!DOCTYPE html><html><head><meta charset="utf-8">\(Fixture.isOn ? fixtureCSP : "")
-        <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+        <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=3">
         <link rel="stylesheet" href="sparkdoc://katex/katex.min.css">
         <style>
+        \(fonts.faces)
         html, body { margin: 0; padding: 0; background: transparent; -webkit-text-size-adjust: 100%; }
-        body { color: \(css(p.ink)); font: \(size)px/\(line) "Songti SC", "PingFang SC", -apple-system, serif; overflow-wrap: anywhere; }
+        body { color: \(css(p.ink)); font: \(size)px/\(line) \(fonts.body); overflow-wrap: anywhere; }
         body > *:first-child { margin-top: 0; }
         p, .li, blockquote, pre, .table, div.math { margin: 0 0 \(prefs.paraSpacing)px; }
-        h1, h2, h3, h4, h5, h6 { font-family: "PingFang SC", -apple-system, sans-serif; font-weight: 600; line-height: 1.35;
-          color: \(css(prefs.headingTint(p))); margin: \(size * 1.1)px 0 \(prefs.paraSpacing)px; }
-        h1, h2 { font-size: \(size * s.section)px; } h3, h4, h5, h6 { font-size: \(size * s.sub)px; color: \(css(p.ink)); }
+        \(align)
+        h1, h2, h3, h4, h5, h6 { font-family: \(fonts.heading); font-weight: 600; line-height: \(ReaderSpacing.headingLineRatio); }
+        \(headings)
+        body > h1:first-child, body > h2:first-child, body > h3:first-child, body > h4:first-child, body > h5:first-child, body > h6:first-child { margin-top: 0; }
         a { color: \(css(p.accent)); text-decoration: none; }
         .li { display: flex; gap: 8px; } .li .mk { color: \(css(p.ink2)); flex: none; }
         p.cap { color: \(css(p.ink2)); font-size: 0.78em; text-align: center; margin-top: -0.4em; }
@@ -164,13 +207,13 @@ enum MathHTML {
         hr { border: 0; border-top: 1px solid \(css(p.rule)); }
         mark { background: \(css(p.chip)); color: inherit; }
         .table { overflow-x: auto; } table { border-collapse: collapse; font-size: 0.9em; }
-        th, td { border: 1px solid \(css(p.rule)); padding: 6px 8px; text-align: left; vertical-align: top; }
+        th, td { font-variant-numeric: tabular-nums; border: 1px solid \(css(p.rule)); padding: 6px 8px; text-align: left; vertical-align: top; }
         div.math { overflow-x: auto; overflow-y: hidden; }
         .katex { font-size: 1.08em; } .katex-display { margin: 0.4em 0; }
         </style>
         <script src="sparkdoc://katex/katex.min.js"></script>
         </head><body>
-        \(body(blocks))
+        \(body(blocks, hyphenate: justify))
         <script src="sparkdoc://katex/math.js"></script>
         <script>
         (() => {
@@ -269,6 +312,10 @@ private final class DocFiles: NSObject, WKURLSchemeHandler {
             if url.host == "katex" {
                 let name = url.lastPathComponent as NSString
                 file = Bundle.main.url(forResource: name.deletingPathExtension, withExtension: name.pathExtension)
+            } else if url.host == "font" {
+                // 字体文件：按 PostScript 名取 Fonts 登记过的或打包在 App 里的
+                let ps = url.path.removingPercentEncoding?.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? ""
+                file = Fonts.shared.fileURL(postScript: ps)
             } else if url.host == "vault" {
                 let path = url.path.removingPercentEncoding?.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? ""
                 if !path.isEmpty, !path.split(separator: "/").contains("..") { file = await vault.fileURL(forDownloading: path) }
@@ -279,7 +326,7 @@ private final class DocFiles: NSObject, WKURLSchemeHandler {
                 return
             }
             let types = ["js": "text/javascript", "css": "text/css", "woff2": "font/woff2", "png": "image/png",
-                         "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp", "svg": "image/svg+xml"]
+                         "ttf": "font/ttf", "otf": "font/otf", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif", "webp": "image/webp", "svg": "image/svg+xml"]
             let mime = types[file.pathExtension.lowercased()] ?? "application/octet-stream"
             task.didReceive(URLResponse(url: url, mimeType: mime, expectedContentLength: data.count, textEncodingName: nil))
             task.didReceive(data)

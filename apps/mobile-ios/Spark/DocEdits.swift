@@ -322,6 +322,7 @@ struct MarkableText: UIViewRepresentable {
     let linkColor: UIColor
     let lineSpacing: Double
     var paraSpacing: Double = 0           // 块与块之间多空的
+    var justify = false                   // 正文段和列表项两端对齐（引用不对齐）；主要是拉丁字母的段才开断词连字符
     let onMark: ([Piece]) -> Void                       // 每项里选中的范围
     let onUnmark: ([Piece]) -> Void                     // 取消选区碰到的划线（每项里选中的范围）
     var onAnnotate: (([Piece]) -> Void)? = nil          // 给选中的字写批注
@@ -485,9 +486,24 @@ struct MarkableText: UIViewRepresentable {
         }
     }
 
-    private func paragraph(_ l: Look, first: Bool, spacing: Double) -> NSParagraphStyle {
+    /// 一段的对齐：justified 只给正文段和列表项（引用、列表符号那一行以外的样式不动）
+    private struct Fit { var justify = false, hyphenate = false }
+
+    private func fit(_ b: Block) -> Fit {
+        guard justify, b.style != .quote else { return Fit() }
+        return Fit(justify: true, hyphenate: TextLanguage.isMainlyLatin(String(b.text.characters)))
+    }
+
+    private func paragraph(_ l: Look, first: Bool, spacing: Double, fit: Fit = Fit()) -> NSParagraphStyle {
         let p = NSMutableParagraphStyle()
         p.lineSpacing = lineSpacing
+        // 避免最后一行只剩一个词；汉字的避头尾由系统排版自己管。iOS 没有 CSS text-autospace 那样的公开接口（见 README），不往文字里插空格
+        p.lineBreakStrategy = .pushOut
+        p.allowsDefaultTighteningForTruncation = false
+        if fit.justify {
+            p.alignment = .justified
+            if fit.hyphenate { p.hyphenationFactor = 1 }
+        }
         p.paragraphSpacing = spacing
         p.firstLineHeadIndent = first ? l.first : l.head
         p.headIndent = l.head
@@ -505,7 +521,8 @@ struct MarkableText: UIViewRepresentable {
             let l = look(b.style)
             // 块与块之间空段距；同一块拆出来的几行之间、最后一项后面不空（跟单独排时一样，文本框底下不多出空白）
             let spacing = b.joinsNext || i == blocks.count - 1 ? 0 : paraSpacing
-            let firstPara = paragraph(l, first: true, spacing: b.joinsNext ? 0 : spacing)
+            let fit = fit(b)
+            let firstPara = paragraph(l, first: true, spacing: b.joinsNext ? 0 : spacing, fit: fit)
             if let prev {
                 // 换行属于上一项的最后一段：用上一项的样子；同一段引用的几行之间的换行也算进竖线
                 var a: [NSAttributedString.Key: Any] = [.font: prev.look.font, .paragraphStyle: prev.para]
@@ -533,13 +550,13 @@ struct MarkableText: UIViewRepresentable {
                 k = nl.location + 1
             }
             if !lineStarts.isEmpty {
-                let firstLine = paragraph(l, first: true, spacing: 0)
+                let firstLine = paragraph(l, first: true, spacing: 0, fit: fit)
                 out.addAttribute(.paragraphStyle, value: firstLine, range: NSRange(location: r.location, length: lineStarts[0] - r.location))
                 if let mr = excluded.last, NSMaxRange(mr) == r.location { out.addAttribute(.paragraphStyle, value: firstLine, range: mr) }
                 for (j, s) in lineStarts.enumerated() {
                     let e = j + 1 < lineStarts.count ? lineStarts[j + 1] : NSMaxRange(r)
                     let last = j == lineStarts.count - 1
-                    let p = paragraph(l, first: false, spacing: last ? (b.joinsNext ? 0 : spacing) : 0)
+                    let p = paragraph(l, first: false, spacing: last ? (b.joinsNext ? 0 : spacing) : 0, fit: fit)
                     if e > s { out.addAttribute(.paragraphStyle, value: p, range: NSRange(location: s, length: e - s)) }
                     if last { lastPara = p }
                 }

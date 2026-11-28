@@ -391,6 +391,22 @@ struct MarkdownView: View {
     /// 长文导读折起来了（只在这一屏记着，不写文件）
     @State private var guideFolded = false
 
+    /// 这一屏显示的正文主要是不是英文（论文的导读页签是中文、原文页签是英文，各算各的）：是就收紧行距
+    private var latin: Bool { TextLanguage.isLatinBody(Self.shownText(blocks)) }
+
+    /// 判语言用的字：标题、正文、列表、引用、表格、图注；代码和图片不算
+    static func shownText(_ blocks: [MDBlock]) -> String {
+        var out: [String] = []
+        for b in blocks {
+            switch b {
+            case .heading(_, let t), .paragraph(let t), .bullet(let t, _, _), .quote(let t), .caption(let t): out.append(t)
+            case .table(let h, let rows): out.append((h + rows.flatMap { $0 }).joined(separator: " "))
+            case .code, .rule, .image: break
+            }
+        }
+        return out.joined(separator: "\n")
+    }
+
     var body: some View {
         // 带公式的文章整篇交给网页排（MathArticle）
         if MathHTML.hasMath(blocks) {
@@ -448,14 +464,23 @@ struct MarkdownView: View {
     private func view(_ block: MDBlock, first: Bool = false) -> some View {
         switch block {
         case .heading(let level, let text):
-            Text(Markdown.inline(text))
-                .font(prefs.heading(level))
-                .foregroundStyle(level <= 3 ? prefs.headingTint(p) : p.ink)
-                .lineSpacing(prefs.lineSpacing * 0.6)
+            // 标题的行高定死为字号 × 1.3（跟篇名同一做法，不随正文行距变）：SwiftUI 的 lineSpacing 压不到字体自带的行高以下，交给 UIKit 排。
+            // 只有纯文字的标题这样排。标题里有行内样式（划线的底色、链接、行内代码）的照旧用 SwiftUI 画，样式一样不少，
+            // 行距用字体自带的（不再跟着正文行距放大）
+            let sp = ReaderSpacing.heading(level: level, line: prefs.lineStep, para: prefs.paraSpacing, first: first)
+            let inline = Markdown.inline(text)
+            Group {
+                if String(inline.characters) == text {
+                    TitleText(text: text, font: prefs.headingUIFont(level), color: UIColor(prefs.levelColor(level, p)),
+                              lineHeight: prefs.headingPoints(level) * ReaderSpacing.headingLineRatio, hugsWidth: true)
+                } else {
+                    Text(inline).font(prefs.heading(level)).foregroundStyle(prefs.levelColor(level, p)).lineSpacing(0)
+                        .accessibilityAddTraits(.isHeader)
+                }
+            }
                 // 上方明显比下方宽，标题跟它下面那段贴近（数值见 ReaderSpacing.heading，按正文一行的高度算）
-                .padding(.top, ReaderSpacing.heading(level: level, line: prefs.lineStep, para: prefs.paraSpacing, first: first).top)
-                .padding(.bottom, ReaderSpacing.heading(level: level, line: prefs.lineStep, para: prefs.paraSpacing, first: first).bottom)
-                .accessibilityAddTraits(.isHeader)
+                .padding(.top, sp.top)
+                .padding(.bottom, sp.bottom)
         case .paragraph(let text):
             bodyText(text, raw: text)
         case .bullet(let text, let ordered, let depth):
@@ -527,6 +552,7 @@ struct MarkdownView: View {
     @ViewBuilder
     private func runText(_ r: Range<Int>, _ ord: [MarkRun.Unit.ID: (ordinal: Int, total: Int)]) -> some View {
         let units = MarkRun.units(blocks, r, translated: translated, listed: listed)
+        let ls = prefs.lineSpacing(latin: latin)
         if let edit, let mark = edit.mark {
             let target = { (piece: MarkableText.Piece) -> MarkAnchor.Target in
                 MarkRun.target(units[piece.para], ord, display: piece.display, selection: piece.range, render: Markdown.displayed)
@@ -534,8 +560,8 @@ struct MarkdownView: View {
             MarkableText(blocks: units.map { .init(text: Markdown.inline($0.text), style: $0.style, block: $0.block, joinsNext: $0.joinsNext) },
                          font: prefs.bodyUIFont,
                          color: UIColor(p.ink), softColor: UIColor(p.ink2), ruleColor: UIColor(p.rule),
-                         linkColor: UIColor(p.accent), lineSpacing: prefs.lineSpacing,
-                         paraSpacing: max(0, prefs.paraSpacing - prefs.lineSpacing),
+                         linkColor: UIColor(p.accent), lineSpacing: ls,
+                         paraSpacing: max(0, prefs.paraSpacing - ls), justify: prefs.align == .justify,
                          onMark: { mark($0.map(target)) },
                          onUnmark: { edit.unmark?($0.map(target)) },
                          onAnnotate: edit.annotate.map { f in { f($0.map(target)) } },
@@ -546,7 +572,7 @@ struct MarkdownView: View {
     /// 正文一段字（不并进文本框的：里面有标题或列表的引用里的段落、列表项）。这几处在文件里没法按整行定位，只读、能选字拷贝
     @ViewBuilder
     private func bodyText(_ text: String, raw: String, scale: Double = 1, color: Color? = nil) -> some View {
-        Text(Markdown.inline(text)).font(prefs.body(scale)).lineSpacing(prefs.lineSpacing).textSelection(.enabled)
+        Text(Markdown.inline(text)).font(prefs.body(scale)).lineSpacing(prefs.lineSpacing(latin: latin)).textSelection(.enabled)
     }
 
     /// 手机屏幕窄，报告里的表格格子又常是一整段话，排成网格挤不下：
@@ -556,7 +582,7 @@ struct MarkdownView: View {
             ForEach(Array(rows.enumerated()), id: \.offset) { r, row in
                 VStack(alignment: .leading, spacing: prefs.size * 0.7) {
                     if let first = row.first, !first.isEmpty {
-                        Text(Markdown.inline(first)).font(prefs.headingFont(prefs.size * 0.95)).lineSpacing(prefs.lineSpacing * 0.6)
+                        Text(Markdown.inline(first)).font(prefs.headingFont(prefs.size * 0.95).monospacedDigit()).lineSpacing(prefs.lineSpacing * 0.6)
                     }
                     ForEach(Array(row.enumerated().dropFirst()), id: \.offset) { c, cell in
                         if !cell.isEmpty {
@@ -564,7 +590,7 @@ struct MarkdownView: View {
                                 if c < header.count, !header[c].isEmpty {
                                     Text(Markdown.inline(header[c])).font(.heading(prefs.size * 0.72, weight: .regular)).foregroundStyle(p.ink2)
                                 }
-                                Text(Markdown.inline(cell)).font(prefs.body(0.92)).lineSpacing(prefs.lineSpacing)
+                                Text(Markdown.inline(cell)).font(prefs.body(0.92).monospacedDigit()).lineSpacing(prefs.lineSpacing(latin: latin))
                             }
                         }
                     }

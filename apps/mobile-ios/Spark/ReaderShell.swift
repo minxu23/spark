@@ -852,13 +852,15 @@ struct FloatingCapsule: ViewModifier {
     }
 }
 
-/// 阅读页顶上的篇名：行高定死（UIKit 段落样式 minimumLineHeight = maximumLineHeight），基线校正到行框正中，字形不裁切。
+/// 阅读页顶上的篇名，也是正文里的标题（MarkdownView）：行高定死（UIKit 段落样式 minimumLineHeight = maximumLineHeight），基线校正到行框正中，字形不裁切。
 /// 辅助功能里是标题；字体、颜色跟着阅读设置和配色走
 struct TitleText: UIViewRepresentable {
     let text: String
     let font: UIFont
     let color: UIColor
     let lineHeight: Double
+    /// 正文里的标题：宽度只要内容那么宽（旁边的折叠箭头紧挨着字）；篇名撑满一行
+    var hugsWidth = false
 
     func makeUIView(context: Context) -> UILabel {
         let l = UILabel()
@@ -881,8 +883,8 @@ struct TitleText: UIViewRepresentable {
             let s = uiView.sizeThatFits(CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude))
             return CGSize(width: ceil(s.width), height: ceil(s.height))
         }
-        let h = uiView.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude)).height
-        return CGSize(width: w, height: ceil(h))
+        let s = uiView.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude))
+        return CGSize(width: hugsWidth ? min(w, ceil(s.width)) : w, height: ceil(s.height))
     }
 
     static func attributed(_ text: String, font: UIFont, color: UIColor, lineHeight: Double) -> NSAttributedString {

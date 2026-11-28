@@ -21,7 +21,7 @@ WENKAI_LINE = 1.184                       # 霞鹜文楷行高 / 字号
 SIZES = [15.0, 17.0, 20.0, 23.0]          # ReadPrefs.sizes 15...23
 LINE_GAPS = [0.5, 0.7, 0.9, 1.1]          # ReadPrefs.LineGap.factor：紧凑、标准、舒展、宽松
 PARA_GAPS = [0.9, 1.3, 1.7]               # ReadPrefs.ParaGap.factor
-TITLE_SCALES = [1.15, 1.3, 1.5]           # ReadPrefs.HeadingSize.scales.title
+TITLE_SCALES = [1.42, 1.6, 1.85]           # ReadPrefs.HeadingSize.scales.title
 
 COMBOS = list(itertools.product(SIZES, LINE_GAPS, PARA_GAPS, TITLE_SCALES))
 
@@ -74,9 +74,9 @@ def results(tmp_path_factory):
 
 # 三组必须核对的设置：最小字号 + 最紧行距、默认、最大字号 + 最松行距（段间距、标题大小取对应的一头）
 NAMED = {
-    "最小字号+最紧行距": (15.0, 0.5, 0.9, 1.15),
-    "默认": (17.0, 0.7, 1.3, 1.3),
-    "最大字号+最松行距": (23.0, 1.1, 1.7, 1.5),
+    "最小字号+最紧行距": (15.0, 0.5, 0.9, 1.42),
+    "默认": (17.0, 0.7, 1.3, 1.6),
+    "最大字号+最松行距": (23.0, 1.1, 1.7, 1.85),
 }
 
 
@@ -102,7 +102,7 @@ def test_默认设置的实际数值(results):
     r = results[NAMED["默认"]]
     # 默认 L = 17 × 1.184 + 11.9 = 32.03
     assert round(r["top"], 1) == 40.0 and round(r["toMeta"], 1) == 16.0 and round(r["toBody"], 1) == 40.0
-    assert round(r["line"], 2) == 28.73
+    assert round(r["line"], 2) == 35.36   # 篇名 17 × 1.6 = 27.2，× 1.3
     assert round(r["box"], 1) == 24.0 and r["small"] == r["toMeta"]
 
 

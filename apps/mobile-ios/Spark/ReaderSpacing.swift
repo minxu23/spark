@@ -23,6 +23,8 @@ enum ReaderSpacing {
     }
 
     static let titleLineRatio = 1.3
+    /// 正文里的标题行高 = 标题字号 × 1.3（同篇名）
+    static let headingLineRatio = 1.3
 
     static func title(line: Double, titleSize: Double) -> Title {
         let toMeta = max(12, 0.5 * line)

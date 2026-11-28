@@ -30,21 +30,23 @@ enum ReadTheme: String, CaseIterable, Identifiable {
     }
 }
 
+/// 六套色（paper、ink、ink2、accent、rule、chip）跟 static/common/read-prefs.css 逐个一致，包括浅色羊皮纸的强调色 #1e4a8c；
+/// ink2（次要字色）在每套的 paper、paper2、chip 上都 >= 4.5:1（tests/test_mobile_typography.py 核对）。danger 是手机自己的
 struct Palette: Hashable {
     var paper: Color, paper2: Color, ink: Color, ink2: Color, accent: Color, rule: Color, chip: Color
     /// 错误、警告的文字色：浅色主题用深红，深色主题用浅红（对各自的 paper、paper2 都 >= 4.5:1）
     var danger: Color
     var isDark: Bool
 
-    static let parchment = Palette(paper: .hex(0xf5f4ed), paper2: .hex(0xefeee5), ink: .hex(0x1f1d18), ink2: .hex(0x6b665b),
+    static let parchment = Palette(paper: .hex(0xf5f4ed), paper2: .hex(0xefeee5), ink: .hex(0x1f1d18), ink2: .hex(0x6a655b),
                                    accent: .hex(0x1e4a8c), rule: .hex(0xd4d1c5), chip: .hex(0xe6e3d7), danger: .hex(0xb42318), isDark: false)
     static let parchmentDark = Palette(paper: .hex(0x1c1b18), paper2: .hex(0x24231f), ink: .hex(0xe8e4d8), ink2: .hex(0xa39e90),
                                        accent: .hex(0x9fb6d8), rule: .hex(0x3a3831), chip: .hex(0x2e2c27), danger: .hex(0xff8a80), isDark: true)
     static let white = Palette(paper: .hex(0xffffff), paper2: .hex(0xf4f4f2), ink: .hex(0x1b1b1b), ink2: .hex(0x5f5f5f),
                                accent: .hex(0x1a56b0), rule: .hex(0xdcdcdc), chip: .hex(0xececea), danger: .hex(0xb42318), isDark: false)
-    static let sepia = Palette(paper: .hex(0xf8f0e0), paper2: .hex(0xefe4cc), ink: .hex(0x4b3a2a), ink2: .hex(0x7a6650),
+    static let sepia = Palette(paper: .hex(0xf8f0e0), paper2: .hex(0xefe4cc), ink: .hex(0x4b3a2a), ink2: .hex(0x715e4a),
                                accent: .hex(0x8b4a1c), rule: .hex(0xdccdb0), chip: .hex(0xe9dcc0), danger: .hex(0xb42318), isDark: false)
-    static let gray = Palette(paper: .hex(0x4a4a4f), paper2: .hex(0x55555b), ink: .hex(0xececee), ink2: .hex(0xbdbdc3),
+    static let gray = Palette(paper: .hex(0x4a4a4f), paper2: .hex(0x55555b), ink: .hex(0xececee), ink2: .hex(0xd6d6d9),
                               accent: .hex(0xb3cdf7), rule: .hex(0x66666d), chip: .hex(0x5d5d63), danger: .hex(0xffd0ca), isDark: true)
     static let night = Palette(paper: .hex(0x121212), paper2: .hex(0x1c1c1c), ink: .hex(0xd2d2d2), ink2: .hex(0x8f8f8f),
                                accent: .hex(0x8ab4f8), rule: .hex(0x2c2c2c), chip: .hex(0x262626), danger: .hex(0xff8a80), isDark: true)
@@ -124,6 +126,8 @@ final class ReadPrefs {
     var lineGap: LineGap { didSet { save() } }
     var paraGap: ParaGap { didSet { save() } }
     var margin: Margin { didSet { save() } }
+    /// 正文段落的对齐：左对齐（默认）或两端对齐
+    var align: Align { didSet { save() } }
     static let sizes: ClosedRange<Double> = 15...23
     /// 上次在这台设备上改设置的时间：几台设备之间谁后改用谁的（DeviceSync）
     private(set) var changedAt: Double
@@ -139,12 +143,13 @@ final class ReadPrefs {
         case small, standard, large
         var id: String { rawValue }
         var label: String { ["small": "小", "standard": "标准", "large": "大"][rawValue]! }
-        /// 篇名、章节标题（##）、小标题（### 和整行加粗的）相对正文字号的倍数
-        var scales: (title: Double, section: Double, sub: Double) {
+        /// 篇名、章节标题（# 和 ##）、小标题（### 和整行加粗的）、四级以下标题相对正文字号的倍数（数值在 ReadTypography.swift）。
+        /// 标准：1.6 / 1.35 / 1.15 / 1.0；小、大两档按原来跟标准档的比例缩放，三级标题在任何一档都比正文大
+        var scales: HeadingScales {
             switch self {
-            case .small: (1.15, 1.08, 1.0)
-            case .standard: (1.3, 1.2, 1.08)
-            case .large: (1.5, 1.35, 1.18)
+            case .small: .small
+            case .standard: .standard
+            case .large: .large
             }
         }
     }
@@ -166,12 +171,20 @@ final class ReadPrefs {
         var factor: Double { ["tight": 0.9, "standard": 1.3, "loose": 1.7][rawValue]! }
     }
 
-    /// 页面左右边距（点）
+    /// 页面左右边距（点）。没设置过的人默认 medium（20，393pt 宽的屏幕上一行约 22 个汉字）；
+    /// 原来选过「标准」（24）的人，存的值还是 standard，保持 24
     enum Margin: String, CaseIterable, Identifiable {
-        case narrow, standard, wide
+        case narrow, medium, standard, wide
         var id: String { rawValue }
-        var label: String { ["narrow": "窄", "standard": "标准", "wide": "宽"][rawValue]! }
-        var points: Double { ["narrow": 16, "standard": 24, "wide": 32][rawValue]! }
+        var label: String { ["narrow": "窄", "medium": "适中", "standard": "标准", "wide": "宽"][rawValue]! }
+        var points: Double { ["narrow": 16, "medium": 20, "standard": 24, "wide": 32][rawValue]! }
+    }
+
+    /// 正文段落和列表项的对齐。只管正文，标题、表格、代码、图注不受影响
+    enum Align: String, CaseIterable, Identifiable {
+        case left, justify
+        var id: String { rawValue }
+        var label: String { self == .left ? "左对齐" : "两端对齐" }
     }
 
     init() {
@@ -186,7 +199,8 @@ final class ReadPrefs {
         headingSize = HeadingSize(rawValue: d.string(forKey: "read.headingSize") ?? "") ?? .standard
         lineGap = LineGap(rawValue: d.string(forKey: "read.lineGap") ?? "") ?? .standard
         paraGap = ParaGap(rawValue: d.string(forKey: "read.paraGap") ?? "") ?? .standard
-        margin = Margin(rawValue: d.string(forKey: "read.margin") ?? "") ?? .standard
+        margin = Margin(rawValue: d.string(forKey: "read.margin") ?? "") ?? .medium
+        align = Align(rawValue: d.string(forKey: "read.align") ?? "") ?? .left
         // 加同步之前就改过设置的：记成很早以前改的。各台设备先保持自己的，之后在哪台改一次，那一整套就带到别的设备；
         // 新装的（0）直接用别的设备上的
         changedAt = d.object(forKey: "read.changedAt") as? Double ?? (d.object(forKey: "read.font") == nil ? 0 : 1)
@@ -207,6 +221,7 @@ final class ReadPrefs {
         d.set(lineGap.rawValue, forKey: "read.lineGap")
         d.set(paraGap.rawValue, forKey: "read.paraGap")
         d.set(margin.rawValue, forKey: "read.margin")
+        d.set(align.rawValue, forKey: "read.align")
         if !applying { DeviceSync.writePrefs(self) }
     }
 
@@ -214,7 +229,7 @@ final class ReadPrefs {
     var snapshot: [String: Any] {
         ["theme": theme.rawValue, "font": bodyFontID, "size": size, "speechLang": speechLang.rawValue,
          "headingFont": headingFontID, "headingColor": headingColor.rawValue, "headingSize": headingSize.rawValue,
-         "lineGap": lineGap.rawValue, "paraGap": paraGap.rawValue, "margin": margin.rawValue]
+         "lineGap": lineGap.rawValue, "paraGap": paraGap.rawValue, "margin": margin.rawValue, "align": align.rawValue]
     }
 
     /// 用别的设备上更新的设置。不认识的值（比如那台设备自己添加的字体）保持原样
@@ -232,6 +247,7 @@ final class ReadPrefs {
         if let v = (s["lineGap"] as? String).flatMap(LineGap.init(rawValue:)), v != lineGap { lineGap = v }
         if let v = (s["paraGap"] as? String).flatMap(ParaGap.init(rawValue:)), v != paraGap { paraGap = v }
         if let v = (s["margin"] as? String).flatMap(Margin.init(rawValue:)), v != margin { margin = v }
+        if let v = (s["align"] as? String).flatMap(Align.init(rawValue:)), v != align { align = v }
         changedAt = at
         UserDefaults.standard.set(at, forKey: "read.changedAt")
         // 选的是系统可下载的字体（宋体、楷体……）：这台设备上没下过就下
@@ -256,19 +272,23 @@ final class ReadPrefs {
     var headingFontChoice: BodyFont { allFonts.first { $0.id == headingFontID } ?? BodyFont.builtins[1] }
     func headingFont(_ size: Double) -> Font { Fonts.font(headingFontChoice.fontName, size: size).weight(.semibold) }
     /// 正文里的标题：## 及以上算章节标题，### 及以下（含整行加粗的小标题）算小标题
-    func heading(_ level: Int) -> Font {
-        let s = headingSize.scales
-        return headingFont(size * (level <= 2 ? s.section : s.sub))
-    }
+    func heading(_ level: Int) -> Font { headingFont(headingPoints(level)) }
+    /// 第 level 级标题的字号（点）
+    func headingPoints(_ level: Int) -> Double { size * headingSize.scales.scale(level: level) }
+    /// 正文里标题的颜色：一到三级用标题颜色设置（强调色或跟正文同色），四到六级用次要字色
+    func levelColor(_ level: Int, _ p: Palette) -> Color { level <= 3 ? headingTint(p) : p.ink2 }
+    /// 正文里标题的 UIKit 字体（HeadingLabel 用，要定死行高）
+    func headingUIFont(_ level: Int) -> UIFont { uiHeadingFont(size: headingPoints(level)) }
     /// 阅读页顶上的篇名
     var titleFont: Font { headingFont(titleSize) }
     var titleSize: Double { size * headingSize.scales.title }
     /// 篇名的 UIKit 字体（TitleText 用，要定死行高）：同 titleFont，标题字体 + semibold
-    var titleUIFont: UIFont {
-        let base = headingFontChoice.fontName.flatMap { UIFont(name: $0, size: titleSize) }
-        guard let base else { return .systemFont(ofSize: titleSize, weight: .semibold) }
+    var titleUIFont: UIFont { uiHeadingFont(size: titleSize) }
+    private func uiHeadingFont(size: Double) -> UIFont {
+        let base = headingFontChoice.fontName.flatMap { UIFont(name: $0, size: size) }
+        guard let base else { return .systemFont(ofSize: size, weight: .semibold) }
         let d = base.fontDescriptor.addingAttributes([.traits: [UIFontDescriptor.TraitKey.weight: UIFont.Weight.semibold]])
-        return UIFont(descriptor: d, size: titleSize)
+        return UIFont(descriptor: d, size: size)
     }
     /// 正文字体（MarkableText 用的就是它；SwiftUI Text 用的 body() 是同一款字、同一个字号）
     var bodyUIFont: UIFont { bodyFont.fontName.flatMap { UIFont(name: $0, size: size) } ?? .systemFont(ofSize: size) }
@@ -276,6 +296,10 @@ final class ReadPrefs {
     var lineStep: Double { bodyUIFont.lineHeight + lineSpacing }
     func headingTint(_ p: Palette) -> Color { headingColor == .accent ? p.accent : p.ink }
     var lineSpacing: Double { size * lineGap.factor }
+    /// 这篇（这个页签）正文的行距：英文正文把整行高度收到 0.86 倍（TypeRule），中文照设置
+    func lineSpacing(latin: Bool) -> Double {
+        latin ? TypeRule.latinLineSpacing(fontLineHeight: bodyUIFont.lineHeight, lineSpacing: lineSpacing) : lineSpacing
+    }
     var paraSpacing: Double { size * paraGap.factor }
 }
 
