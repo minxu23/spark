@@ -357,7 +357,8 @@ def test_论文页签的接线():
     assert "PaperRead.pdfKey(text)" in view and "PaperRead.fromPDF(text)" in view
     shell = open(os.path.join(ROOT, "Spark", "ReaderShell.swift"), encoding="utf-8").read()
     assert "input.startTab ?? input.pages.first?.tab" in shell
-    assert "if tab == .pdf, let url = input.pdfURL" in shell
+    # PDF 页签打开过就一直留着那块 PDFView（切走只藏起来，页码不丢）；没打开过不建
+    assert "if pdfShown, let url = input.pdfURL" in shell and "if new == .pdf { pdfShown = true }" in shell
     assert "save(PaperRead.appending(text, turns: turns), tab: t)" in shell   # 存进本文走阅读页的保存（DocNotes / saveEdited）
 
 

@@ -94,40 +94,71 @@ enum MathHTML {
         t = RX.sub(#"(?<![*\w])\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?![*\w])"#, "<em>$1</em>", t)
         t = RX.sub("~~(.+?)~~", "<del>$1</del>", t)
         t = RX.sub(MarkRule.pattern, "<mark>$1</mark>", t)
+        // 批注号：上标小记号，批注的字在文末「批注」里（notesSection）
+        t = RX.sub(#"\[\^note-(\d+)\]"#, "<sup class=\"fn\">$1</sup>", t)
         for (i, c) in codes.enumerated() { t = t.replacingOccurrences(of: "SPARKCODE\(i)X", with: "<code>\(esc(c))</code>") }
         for (i, m) in maths.enumerated() { t = t.replacingOccurrences(of: "SPARKMATH\(i)X", with: mathHTML(m)) }
         return t
     }
 
-    /// hyphenate：两端对齐时，主要是拉丁字母的段和列表项标 lang="en"，CSS 才会断词加连字符
-    static func body(_ blocks: [MDBlock], hyphenate: Bool = false) -> String {
+    /// 每个顶层块的网页 id：b + 块号（跟 MarkdownView 里的块号一样，目录、笔记跳转按它找）
+    static func blockID(_ i: Int) -> String { "b\(i)" }
+
+    /// 在一块的开头标签上加 id（不改版式）
+    private static func tagged(_ html: String, _ i: Int) -> String {
+        guard html.hasPrefix("<"), let end = html.firstIndex(where: { $0 == " " || $0 == ">" }) else { return html }
+        return String(html[..<end]) + " id=\"\(blockID(i))\"" + String(html[end...])
+    }
+
+    /// hyphenate：两端对齐时，主要是拉丁字母的段和列表项标 lang="en"，CSS 才会断词加连字符。
+    /// refs：参考文献一节的块范围（Markdown.referencesRange）：包进默认合上的 <details>，标题那块当 <summary>。
+    /// notes：这篇的批注，接在文末（不占块号）
+    static func body(_ blocks: [MDBlock], hyphenate: Bool = false, refs: Range<Int>? = nil, notes: [DocEdit.Note] = []) -> String {
+        var parts = blocks.indices.map { tagged(block(blocks[$0], hyphenate: hyphenate), $0) }
+        if let r = refs, r.lowerBound < parts.count, r.upperBound <= parts.count, !r.isEmpty {
+            parts[r.lowerBound] = "<details class=\"refs\"><summary>" + parts[r.lowerBound] + "</summary>"
+            parts[r.upperBound - 1] += "</details>"
+        }
+        return parts.joined(separator: "\n") + notesSection(notes)
+    }
+
+    /// 文末的「批注」：每条批注的号、批注的那段字、批注的话。只读
+    static func notesSection(_ notes: [DocEdit.Note]) -> String {
+        guard !notes.isEmpty else { return "" }
+        let items = notes.map { n -> String in
+            let quote = n.quote.isEmpty ? "" : "<div class=\"nq\">\(inline(n.quote))</div>"
+            return "<li value=\"\(n.id)\">\(quote)<div>\(inline(n.text))</div></li>"
+        }.joined()
+        return "\n<section class=\"notes\"><h3>批注</h3><ol>\(items)</ol></section>"
+    }
+
+    private static func block(_ b: MDBlock, hyphenate: Bool) -> String {
         func lang(_ t: String) -> String { hyphenate && TextLanguage.isMainlyLatin(t) ? " lang=\"en\"" : "" }
-        return blocks.map { b -> String in
-            switch b {
-            case .heading(let level, let text):
-                return "<h\(level)>\(inline(text))</h\(level)>"
-            case .paragraph(let text):
-                let html = inline(text)
-                return html.hasPrefix("<div class=\"math\">") && html.hasSuffix("</div>") ? html : "<p\(lang(text))>\(html)</p>"
-            case .bullet(let text, let ordered, let depth):
-                let mark = ordered.map { "\(esc($0))." } ?? (depth == 0 ? "•" : "◦")
-                return "<div class=\"li\" style=\"margin-left:\(Double(depth) * 1.2)em\"><span class=\"mk\">\(mark)</span><div\(lang(text))>\(inline(text))</div></div>"
-            case .quote(let text):
-                return "<blockquote>\(body(Markdown.parse(text)))</blockquote>"
-            case .code(let text):
-                return "<pre><code>\(esc(text))</code></pre>"
-            case .table(let header, let rows):
-                let head = header.map { "<th>\(inline($0))</th>" }.joined()
-                let trs = rows.map { "<tr>" + $0.map { "<td>\(inline($0))</td>" }.joined() + "</tr>" }.joined()
-                return "<div class=\"table\"><table><thead><tr>\(head)</tr></thead><tbody>\(trs)</tbody></table></div>"
-            case .rule:
-                return "<hr>"
-            case .image(let alt, let src):
-                return "<p><img alt=\"\(esc(alt))\" src=\"\(esc(src))\"></p>"
-            case .caption(let text):
-                return "<p class=\"cap\">\(inline(text))</p>"
-            }
-        }.joined(separator: "\n")
+        switch b {
+        case .heading(let level, let text):
+            return "<h\(level)>\(inline(text))</h\(level)>"
+        case .paragraph(let text):
+            let html = inline(text)
+            return html.hasPrefix("<div class=\"math\">") && html.hasSuffix("</div>") ? html : "<p\(lang(text))>\(html)</p>"
+        case .bullet(let text, let ordered, let depth):
+            let mark = ordered.map { "\(esc($0))." } ?? (depth == 0 ? "•" : "◦")
+            return "<div class=\"li\" style=\"margin-left:\(Double(depth) * 1.2)em\"><span class=\"mk\">\(mark)</span><div\(lang(text))>\(inline(text))</div></div>"
+        case .quote(let text):
+            // 引用里面的块不加 id（块号是顶层的）
+            return "<blockquote>\(Markdown.parse(text).map { block($0, hyphenate: false) }.joined(separator: "\n"))</blockquote>"
+        case .code(let text):
+            return "<pre><code>\(esc(text))</code></pre>"
+        case .table(let header, let rows):
+            let head = header.map { "<th>\(inline($0))</th>" }.joined()
+            let trs = rows.map { "<tr>" + $0.map { "<td>\(inline($0))</td>" }.joined() + "</tr>" }.joined()
+            return "<div class=\"table\"><table><thead><tr>\(head)</tr></thead><tbody>\(trs)</tbody></table></div>"
+        case .rule:
+            return "<hr>"
+        case .image(let alt, let src):
+            return "<p><img alt=\"\(esc(alt))\" src=\"\(esc(src))\"></p>"
+        case .caption(let text):
+            return "<p class=\"cap\">\(inline(text))</p>"
+        }
     }
 
     /// 样例库模式：网页只许读 App 里的 KaTeX 和笔记库里的文件（sparkdoc:），正文里的网络图片一律不加载
@@ -156,7 +187,7 @@ enum MathHTML {
         return ([b.face, h.face].filter { !$0.isEmpty }.joined(separator: "\n        "), b.stack, h.stack)
     }
 
-    static func page(_ blocks: [MDBlock], prefs: ReadPrefs, palette p: Palette) -> String {
+    static func page(_ blocks: [MDBlock], prefs: ReadPrefs, palette p: Palette, refs: Range<Int>? = nil, notes: [DocEdit.Note] = []) -> String {
         func css(_ c: Color) -> String {
             var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
             UIColor(c).getRed(&r, green: &g, blue: &b, alpha: &a)
@@ -210,10 +241,18 @@ enum MathHTML {
         th, td { font-variant-numeric: tabular-nums; border: 1px solid \(css(p.rule)); padding: 6px 8px; text-align: left; vertical-align: top; }
         div.math { overflow-x: auto; overflow-y: hidden; }
         .katex { font-size: 1.08em; } .katex-display { margin: 0.4em 0; }
+        sup.fn { font-size: 0.7em; color: \(css(p.accent)); margin-left: 1px; }
+        details.refs > summary { list-style: none; display: flex; align-items: center; gap: 6px; cursor: pointer; }
+        details.refs > summary::-webkit-details-marker { display: none; }
+        details.refs > summary::after { content: "\\25B8"; color: \(css(p.ink2)); font-size: 0.8em; }
+        details.refs[open] > summary::after { content: "\\25BE"; }
+        .notes { margin-top: 1.6em; border-top: 1px solid \(css(p.rule)); }
+        .notes ol { padding-left: 1.6em; margin: 0; color: \(css(p.ink2)); font-size: 0.95em; }
+        .notes li { margin: 0 0 0.6em; } .notes .nq { color: \(css(p.ink)); }
         </style>
         <script src="sparkdoc://katex/katex.min.js"></script>
         </head><body>
-        \(body(blocks, hyphenate: justify))
+        \(body(blocks, hyphenate: justify, refs: refs, notes: notes))
         <script src="sparkdoc://katex/math.js"></script>
         <script>
         (() => {
@@ -232,6 +271,12 @@ enum MathHTML {
 /// 正文网页：高度跟着内容变，外面的 ScrollView 负责滚动
 struct MathArticle: View {
     let blocks: [MDBlock]
+    /// 参考文献一节的块范围：网页里折成默认合上的 <details>
+    var refs: Range<Int>? = nil
+    /// 这篇的批注（只读，文末「批注」里列出）
+    var notes: [DocEdit.Note] = []
+    /// 目录、笔记要跳到第几块：ReaderShell 发这个通知，object 是块号（Int）
+    static let scrollToBlock = Notification.Name("MathArticle.scrollToBlock")
     @Environment(ReadPrefs.self) private var prefs
     @Environment(\.palette) private var p
     @Environment(\.mdBaseDir) private var base
@@ -239,7 +284,7 @@ struct MathArticle: View {
     @State private var height: CGFloat = 600
 
     var body: some View {
-        MathWebView(html: MathHTML.page(blocks, prefs: prefs, palette: p), base: base, vault: vault, height: $height)
+        MathWebView(html: MathHTML.page(blocks, prefs: prefs, palette: p, refs: refs, notes: notes), base: base, vault: vault, height: $height)
             .frame(height: height)
     }
 }
@@ -263,6 +308,9 @@ private struct MathWebView: UIViewRepresentable {
         web.scrollView.isScrollEnabled = false
         web.scrollView.bounces = false
         web.navigationDelegate = context.coordinator
+        context.coordinator.attach(web, evaluate: { [weak web] js, done in
+            web?.evaluateJavaScript(js) { result, _ in done(result) }
+        })
         return web
     }
 
@@ -276,12 +324,64 @@ private struct MathWebView: UIViewRepresentable {
 
     static func dismantleUIView(_ web: WKWebView, coordinator: Coordinator) {
         web.configuration.userContentController.removeScriptMessageHandler(forName: "height")
+        coordinator.detach()
     }
 
     final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         var height: Binding<CGFloat>
         var loaded = ""
         init(height: Binding<CGFloat>) { self.height = height }
+
+        private weak var web: UIView?
+        private var evaluate: ((String, @escaping (Any?) -> Void) -> Void)?
+        private var observer: NSObjectProtocol?
+
+        /// web：网页那块视图；evaluate：在网页里跑一段 JS 取结果（makeUIView 里接上，这里只管滚动）
+        func attach(_ web: UIView, evaluate: @escaping (String, @escaping (Any?) -> Void) -> Void) {
+            self.web = web
+            self.evaluate = evaluate
+            observer = NotificationCenter.default.addObserver(forName: MathArticle.scrollToBlock, object: nil, queue: .main) { [weak self] n in
+                guard let block = n.object as? Int else { return }
+                MainActor.assumeIsolated { self?.scroll(toBlock: block) }
+            }
+        }
+
+        func detach() {
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+            observer = nil
+        }
+
+        /// 滚到第 block 块：先在网页里量那个元素离网页顶多远（它在合上的 <details> 里就先打开），
+        /// 再把外面那层 SwiftUI 的 ScrollView（UIScrollView）滚到「网页顶 + 这段距离」
+        @MainActor
+        private func scroll(toBlock block: Int) {
+            guard let evaluate else { return }
+            let js = """
+            (() => { const e = document.getElementById("\(MathHTML.blockID(block))"); if (!e) return null;
+              const d = e.closest("details"); const opened = !!d && !d.open; if (opened) d.open = true;
+              return [e.getBoundingClientRect().top + window.scrollY, opened]; })()
+            """
+            evaluate(js) { [weak self] result in
+                guard let a = result as? [Any], a.count == 2, let y = (a[0] as? NSNumber)?.doubleValue else { return }
+                let opened = (a[1] as? NSNumber)?.boolValue ?? false
+                // 刚打开的 <details> 让网页变高：等高度报上来、外面的内容撑开了再滚
+                DispatchQueue.main.asyncAfter(deadline: .now() + (opened ? 0.3 : 0)) {
+                    MainActor.assumeIsolated { self?.driveOuter(CGFloat(y)) }
+                }
+            }
+        }
+
+        @MainActor
+        private func driveOuter(_ y: CGFloat) {
+            guard let web else { return }
+            var v = web.superview
+            while let s = v, !(s is UIScrollView) { v = s.superview }
+            guard let outer = v as? UIScrollView else { return }
+            let inContent = web.convert(CGPoint(x: 0, y: y), to: outer).y
+            let minY = -outer.adjustedContentInset.top
+            let maxY = max(minY, outer.contentSize.height + outer.adjustedContentInset.bottom - outer.bounds.height)
+            outer.setContentOffset(CGPoint(x: outer.contentOffset.x, y: min(max(inContent + minY, minY), maxY)), animated: true)
+        }
 
         func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
             if let h = message.body as? Double, h > 0, abs(CGFloat(h) - height.wrappedValue) > 1 { height.wrappedValue = CGFloat(h) }

@@ -74,9 +74,14 @@ struct PaperPDFFile: Transferable {
     var fileName: String { PaperFiles.fileName(title: name) }
 }
 
-/// 论文 PDF 页签：PDFKit 的 PDFView 显示原件（手机上确实有的那份），连续往下翻、按宽度缩放
+/// 论文 PDF 页签：PDFKit 的 PDFView 显示原件（手机上确实有的那份），连续往下翻、按宽度缩放。
+/// startPage：上次读到的页（从 0 数），排好后翻过去；onPage：翻到哪页报出去（记阅读位置）
 struct PDFPage: UIViewRepresentable {
     let url: URL
+    var startPage: Int? = nil
+    var onPage: (Int) -> Void = { _ in }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> PDFView {
         let v = PDFView()
@@ -84,10 +89,29 @@ struct PDFPage: UIViewRepresentable {
         v.displayMode = .singlePageContinuous
         v.displayDirection = .vertical
         v.document = PDFDocument(url: url)
+        let c = context.coordinator
+        c.onPage = onPage
+        c.token = NotificationCenter.default.addObserver(forName: .PDFViewPageChanged, object: v, queue: .main) { [weak v, weak c] _ in
+            guard let v, let c, c.armed, let doc = v.document, let page = v.currentPage else { return }
+            c.onPage(doc.index(for: page))
+        }
+        // 排好版再翻页；翻完才开始报页码（一开始停在第 1 页的那一次不记，免得盖掉记着的页）
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak v, weak c] in
+            if let v, let n = startPage, n > 0, let doc = v.document, n < doc.pageCount, let page = doc.page(at: n) { v.go(to: page) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { c?.armed = true }
+        }
         return v
     }
 
     func updateUIView(_ v: PDFView, context: Context) {
+        context.coordinator.onPage = onPage
         if v.document?.documentURL != url { v.document = PDFDocument(url: url) }
+    }
+
+    final class Coordinator {
+        var onPage: (Int) -> Void = { _ in }
+        var armed = false
+        var token: NSObjectProtocol?
+        deinit { if let token { NotificationCenter.default.removeObserver(token) } }
     }
 }

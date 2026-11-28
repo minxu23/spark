@@ -11,6 +11,7 @@ struct ReaderShell: View {
     @Environment(LocalJobs.self) private var jobs
     @Environment(\.palette) private var p
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var tab: ReaderTab
     /// 各页签读到的正文（已经去掉读后感、整理过）；没读到是 nil
@@ -51,6 +52,15 @@ struct ReaderShell: View {
     /// 论文原文页签里参考文献一节的块范围（Markdown.referencesRange），和它是否展开（只在这一屏记着，不写文件）
     @State private var refsRange: [ReaderTab: Range<Int>] = [:]
     @State private var refsOpen = false
+    /// 长文导读（摘要一节）折起来了：记在这一屏上（目录、笔记跳到折起的导读里时先展开），不写文件
+    @State private var guideFolded = false
+    /// 论文的 PDF 页签打开过了：打开过就一直留着那块 PDFView（切走只是藏起来，页码不丢）；没打开过不建，大 PDF 不白读
+    @State private var pdfShown = false
+    /// 阅读位置：滚动时只写这个对象（不是 @State 的值，滚动不触发整页重画）
+    @State private var reading = ReadingTracker()
+    /// 带公式的文章（网页排）：判断一次记着，body 里要问好几次
+    @State private var mathProbe = MathProbe()
+    @State private var recordDownloading = false
     /// 信息文章：小结一节开头整行加粗的一句话总结（照处理记录那一版画成卡片，不当小标题）
     @State private var sectionLeads: [ReaderTab: String] = [:]
     /// 信息文章分不成两节的文件（路径 → 当时文件内容的哈希）：内容没变就不再重读重排小结页签
@@ -84,6 +94,29 @@ struct ReaderShell: View {
         }
     }
     @State private var recordParse = RecordParse()
+
+    /// 这一页的块里有没有公式：按块记着，没变不再扫
+    private final class MathProbe {
+        private var blocks: [MDBlock] = []
+        private var result = false
+        func has(_ b: [MDBlock]) -> Bool {
+            if b != blocks { blocks = b; result = MathHTML.hasMath(b) }
+            return result
+        }
+    }
+
+    /// 阅读位置的现场：顶上那一行的块号（MarkdownView 的行 id）。suspended：刚换页签、还没按记着的位置滚好，这时报上来的不算
+    private final class ReadingTracker {
+        var top: Int?
+        var suspended = true
+        /// 用户自己点了目录、笔记跳转：不再按记着的位置滚
+        var jumped = false
+    }
+
+    /// 这一页是不是带公式、整篇交给网页排的（划线、批注都用不了）
+    private var isMath: Bool { (loaded[tab] != nil || features.fromRecord) && mathProbe.has(blocks) }
+    /// 阅读位置记在哪篇上：文件路径，没有路径的用阅读页的 id
+    private func positionKey(_ t: ReaderTab) -> String { input.path(t) ?? input.id }
     /// 开关里有语言切换、内容又确实是中英对照稿，才显示语言切换
     private var bilingual: Bool { features.languageSwitch && Markdown.isBilingual(rawBlocks) }
     /// 按语言过滤后显示的块；translated：只看中文时当正文显示的译文（划线时要知道它们在文件里带「> 」）
@@ -135,6 +168,8 @@ struct ReaderShell: View {
                         pendingBox(notice, path: path).id(path)
                     }
                     if features.clipTidy, stub { stubBox }
+                    if isMath { infoStrip("这篇有公式，用网页排版显示：暂时不能划线、批注。") }
+                    if features.fromRecord, path != nil { recordNotice }
                     if features.fromRecord && !input.tldr.isEmpty || sectionLeads[tab] != nil {
                         // 处理记录里的一句话是纯文字；信息文章小结一节开头那行是文件里的 Markdown（电脑上可能划过线、批注过）：照 inline 排
                         Group {
@@ -162,7 +197,9 @@ struct ReaderShell: View {
                     if loaded[tab] != nil || features.fromRecord {
                         let s = shown
                         MarkdownView(blocks: s.blocks, translated: s.translated, listed: s.listed,
-                                     refs: bilingual ? nil : refsRange[tab], refsOpen: refsOpen, toggleRefs: { refsOpen.toggle() })
+                                     refs: bilingual ? nil : refsRange[tab], refsOpen: refsOpen, toggleRefs: { refsOpen.toggle() },
+                                     guideFoldedBinding: $guideFolded,
+                                     noteList: { current.flatMap { vault.localText($0.path) }.map(DocEdit.notes) ?? [] })
                             .environment(\.mdBaseDir, path.map { ($0 as NSString).deletingLastPathComponent })
                             .environment(\.mdEdit, edit)
                         if let current { DocNotesFooter(notes: current) }
@@ -177,9 +214,31 @@ struct ReaderShell: View {
                 .padding(.horizontal, prefs.margin.points).padding(.top, spacing.top).padding(.bottom, 40)
             }
             .readableColumn()
+            // 顶上是哪一行：读 scrollPosition(id:)（行 id 是块号，MarkdownView 的 LazyVStack 标了 scrollTargetLayout）。
+            // 绑定只往 reading 里写，不触发重画；也从不由我们改它，滚动仍走下面的 proxy.scrollTo
+            .scrollPosition(id: Binding<Int?>(get: { reading.top }, set: { v in
+                if !reading.suspended, let v { reading.top = v }
+            }))
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
+            .task(id: RestoreKey(tab: tab, ready: (loaded[tab] != nil || features.fromRecord) && !blocks.isEmpty)) {
+                await restorePosition(proxy)
+            }
             .onChange(of: jump) { _, i in
                 guard let i else { return }
+                reading.jumped = true
+                // 带公式的文章是一整块网页：让网页量出那一块在哪，再滚外面这层
+                if isMath {
+                    NotificationCenter.default.post(name: MathArticle.scrollToBlock, object: i)
+                    jump = nil
+                    return
+                }
+                // 跳到折起的导读（摘要一节）里：先展开，等它排好再滚
+                if !bilingual, let g = Markdown.guideRange(blocks), g.contains(i), i != g.lowerBound, guideFolded {
+                    guideFolded = false
+                    jump = nil
+                    Task { try? await Task.sleep(for: .milliseconds(250)); jump = i }
+                    return
+                }
                 // 跳到折起的参考文献里（目录、笔记列表）：先展开，等它排好再滚
                 if !bilingual, let r = refsRange[tab], r.contains(i), !refsOpen {
                     refsOpen = true
@@ -197,11 +256,32 @@ struct ReaderShell: View {
             }
         }
         // 论文的 PDF 页签：原件盖在正文上面（正文那一页还在下面，切回文字页签滚动位置不丢）
+        // 打开过一次就一直留着，切到别的页签只是藏起来：切回来还在原来那一页
         .overlay {
-            if tab == .pdf, let url = input.pdfURL {
-                PDFPage(url: url).background(p.paper).ignoresSafeArea(edges: .bottom)
+            if pdfShown, let url = input.pdfURL {
+                let key = positionKey(.pdf)
+                PDFPage(url: url, startPage: ReadingPositionStore.shared.position(path: key, tab: .pdf)) { page in
+                    ReadingPositionStore.shared.set(path: key, tab: .pdf, value: page)
+                }
+                .background(p.paper).ignoresSafeArea(edges: .bottom)
+                .opacity(tab == .pdf ? 1 : 0)
+                .allowsHitTesting(tab == .pdf)
+                .accessibilityHidden(tab != .pdf)
             }
         }
+        .onChange(of: tab, initial: true) { old, new in
+            if new == .pdf { pdfShown = true }
+            if old != new {
+                commitPosition(old)
+                reading.top = nil
+                reading.suspended = true
+                reading.jumped = false
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { commitPosition(tab); ReadingPositionStore.shared.flush() }
+        }
+        .onDisappear { commitPosition(tab); ReadingPositionStore.shared.flush() }
         .background(p.paper.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -352,6 +432,59 @@ struct ReaderShell: View {
             .background(p.chip, in: RoundedRectangle(cornerRadius: 10)).padding(.bottom, spacing.box)
     }
 
+    /// 处理记录里的小结（还没下载完整文件）：说清楚为什么不能划线，有文件可下就给「下载」
+    private var recordNotice: some View {
+        HStack(spacing: 12) {
+            Text("这是处理记录里的小结，还没下载完整文件：暂时不能划线、批注。")
+                .font(.system(size: 13)).foregroundStyle(p.ink2).lineSpacing(3)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button { Task { await downloadRecordFile() } } label: {
+                if recordDownloading { ProgressView() } else { Text("下载").font(.system(size: 14, weight: .semibold)) }
+            }
+            .buttonStyle(.bordered).tint(p.accent).disabled(recordDownloading)
+        }
+        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+        .background(p.chip, in: RoundedRectangle(cornerRadius: 10)).padding(.bottom, spacing.box)
+    }
+
+    /// 点「下载」：走阅读页本来的读文件（load），是用户点的，所以允许用流量（同「这次用流量下载」）；没下成把原因写在标题下面
+    private func downloadRecordFile() async {
+        let t = tab
+        recordDownloading = true
+        defer { recordDownloading = false }
+        await load(t, allowCellular: true, again: true, reportErrors: true)
+        if loaded[t] == nil, let e = error { note = "没下载下来：\(e)"; error = nil }
+    }
+
+    // MARK: 阅读位置
+
+    private struct RestoreKey: Hashable { let tab: ReaderTab; let ready: Bool }
+
+    /// 正文排好后滚到上次读到的那一行。不滚的情况：这一页是 PDF 或带公式的网页；从笔记、搜索点进来带着明确的落点（input.focus）；
+    /// 记着的号超出了现在的块数；等待期间用户自己点了目录跳转。滚完才开始记新的位置（suspended）
+    private func restorePosition(_ proxy: ScrollViewProxy) async {
+        guard (loaded[tab] != nil || features.fromRecord) && !blocks.isEmpty else { return }
+        let t = tab
+        if t != .pdf, !isMath, input.focus == nil,
+           let idx = ReadingPositions.clamp(ReadingPositionStore.shared.position(path: positionKey(t), tab: t), count: blocks.count) {
+            // 等 LazyVStack 排好第一屏再滚
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled, tab == t else { return }
+            if !reading.jumped {
+                proxy.scrollTo(MarkdownView.rowStart(idx, blocks, grouped: edit?.mark != nil), anchor: .top)
+                try? await Task.sleep(for: .milliseconds(300))
+            }
+        }
+        guard !Task.isCancelled, tab == t else { return }
+        reading.suspended = false
+    }
+
+    /// 把这个页签现在读到的位置记进手机上的阅读位置（内存里；写盘在 flush）
+    private func commitPosition(_ t: ReaderTab) {
+        guard t != .pdf, !reading.suspended, let top = reading.top else { return }
+        ReadingPositionStore.shared.set(path: positionKey(t), tab: t, value: top)
+    }
+
     /// 手机上这一版没进电脑（电脑上也改过、或者已经没有这篇了）：说清楚，能放弃手机这一版
     private func pendingBox(_ notice: String, path: String) -> some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -442,7 +575,7 @@ struct ReaderShell: View {
 
     /// 「更多」里除了删除还有没有别的
     private var hasMoreItems: Bool {
-        showLater || features.rename || current != nil || features.resummarize || (features.translate && canTranslate) || features.followUp
+        showLater || features.rename || (current != nil && !isMath) || features.resummarize || (features.translate && canTranslate) || features.followUp
             || features.paperAsk || input.pdfURL != nil
     }
 
@@ -454,7 +587,7 @@ struct ReaderShell: View {
             if features.rename {
                 Button("改名称", systemImage: "pencil") { renaming = true }
             }
-            if current != nil {
+            if current != nil && !isMath {
                 Button("怎么划重点、批注", systemImage: "highlighter") { markTip = true }
             }
             if features.resummarize {
@@ -528,12 +661,12 @@ struct ReaderShell: View {
     }
 
     /// 读一个页签的文件。again：读过也重读
-    private func load(_ t: ReaderTab, allowCellular: Bool = false, again: Bool = false) async {
+    private func load(_ t: ReaderTab, allowCellular: Bool = false, again: Bool = false, reportErrors: Bool = false) async {
         guard again || loaded[t] == nil, let path = input.path(t) else { return }
         // 信息文章分不成两节、文件也没变：小结页签照旧显示处理记录里的，不再重读重排
         if !again, input.section(t) == .summary, let h = noSplit[path], vault.localText(path)?.hashValue == h { return }
         // 小结先显示处理记录里的那份，文件拿不到（没网、用流量）就一直用它，不报错
-        let quiet = input.place(t, fileLoaded: loaded[t] != nil).features.fromRecord
+        let quiet = input.place(t, fileLoaded: loaded[t] != nil).features.fromRecord && !reportErrors
         if !quiet { error = nil; onCellular = false; loading = true }
         defer { if !quiet { loading = false } }
         do {

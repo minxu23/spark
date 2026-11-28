@@ -384,12 +384,19 @@ struct MarkdownView: View {
     var refs: Range<Int>? = nil
     var refsOpen = false
     var toggleRefs: () -> Void = {}
+    /// 长文导读折起来了：由外面管（目录跳转要能先展开）时传进来；不传就只在这一块里记着。都不写文件
+    var guideFoldedBinding: Binding<Bool>? = nil
+    /// 带公式的文章（网页排）：这篇的批注，在文末「批注」里列出。只在要排网页时才调
+    var noteList: () -> [DocEdit.Note] = { [] }
     @Environment(ReadPrefs.self) private var prefs
     @Environment(\.palette) private var p
     @Environment(\.mdEdit) private var edit
     @Environment(\.openURL) private var openURL
-    /// 长文导读折起来了（只在这一屏记着，不写文件）
-    @State private var guideFolded = false
+    @State private var localGuideFolded = false
+    private var guideFolded: Bool {
+        get { guideFoldedBinding?.wrappedValue ?? localGuideFolded }
+        nonmutating set { if let b = guideFoldedBinding { b.wrappedValue = newValue } else { localGuideFolded = newValue } }
+    }
 
     /// 这一屏显示的正文主要是不是英文（论文的导读页签是中文、原文页签是英文，各算各的）：是就收紧行距
     private var latin: Bool { TextLanguage.isLatinBody(Self.shownText(blocks)) }
@@ -410,7 +417,7 @@ struct MarkdownView: View {
     var body: some View {
         // 带公式的文章整篇交给网页排（MathArticle）
         if MathHTML.hasMath(blocks) {
-            MathArticle(blocks: blocks)
+            MathArticle(blocks: blocks, refs: refs, notes: noteList())
         } else {
             LazyVStack(alignment: .leading, spacing: prefs.paraSpacing) {
                 let grouped = edit?.mark != nil
@@ -430,6 +437,7 @@ struct MarkdownView: View {
                     .id(r.lowerBound)
                 }
             }
+            .scrollTargetLayout()   // 外面的 ScrollView 用 scrollPosition(id:) 读顶上是哪一行（记阅读位置）
             .foregroundStyle(p.ink)
         }
     }
@@ -442,6 +450,7 @@ struct MarkdownView: View {
                 foldArrow(open: !guideFolded)
                 Spacer(minLength: 0)
             }
+            .contentShape(Rectangle())   // 整行都能点：字、箭头、右边的空白
         }
         .buttonStyle(.plain)
         .accessibilityHint(guideFolded ? "展开导读" : "折叠导读")
@@ -463,6 +472,7 @@ struct MarkdownView: View {
                 foldArrow(open: refsOpen)
                 Spacer(minLength: 0)
             }
+            .contentShape(Rectangle())   // 整行都能点：字、箭头、右边的空白
         }
         .buttonStyle(.plain)
         .accessibilityHint(refsOpen ? "折叠参考文献" : "展开参考文献")
@@ -481,6 +491,8 @@ struct MarkdownView: View {
                 if String(inline.characters) == text {
                     TitleText(text: text, font: prefs.headingUIFont(level), color: UIColor(prefs.levelColor(level, p)),
                               lineHeight: prefs.headingPoints(level) * ReaderSpacing.headingLineRatio, hugsWidth: true)
+                        // UIKit 的标签会把点按截住：折叠标题（摘要、参考文献）点字就没反应了。标题本身不用接点按，放给外面的按钮
+                        .allowsHitTesting(false)
                 } else {
                     Text(inline).font(prefs.heading(level)).foregroundStyle(prefs.levelColor(level, p)).lineSpacing(0)
                         .accessibilityAddTraits(.isHeader)
