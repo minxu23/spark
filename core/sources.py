@@ -435,6 +435,14 @@ def _select_article_container(soup: BeautifulSoup):
     article = soup.select_one("article") or soup.body
     if article is not None:
         _strip_related_content_sections(article)
+    # 有的站正文放在 <main> 里，页面上的 <article> 只是"相关文章"小卡片（DeepMind Blog：两张卡片各一百来字）。
+    # 第一个 <article> 不够一篇正文、<main> 够：用 <main>。都不够就照旧返回，由调用方报没抓到。
+    if article is not None and article.name == "article" and not _substantial_paragraphs(str(article)):
+        main = soup.select_one("main")
+        if main is not None:
+            _strip_related_content_sections(main)
+            if _substantial_paragraphs(str(main)):
+                return main
     return article
 
 

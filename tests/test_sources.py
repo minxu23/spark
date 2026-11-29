@@ -783,3 +783,38 @@ def test_gbk_网页按_meta_charset_解码_不会整篇乱码():
         entry = sources.fetch_generic_article_entry("https://example.com/news/1")
     assert "�" not in entry["article_content_html"]
     assert "国产大模型推理成本" in entry["article_content_html"]
+
+
+def _cards_page(main_text: str, card: str = "<article><h3>另一篇文章的标题</h3><p>一句简介。</p></article>") -> bytes:
+    return (f"<html><body><nav>导航</nav><main><h1>正题</h1>{main_text}"
+            f"<section>{card}{card}</section></main><footer>页脚里的一大段不相干文字。" + "凑字数" * 80 + "</footer></body></html>").encode("utf-8")
+
+
+def test_body_in_main_when_articles_are_only_short_cards():
+    """DeepMind Blog：正文在 <main> 里，页面上的 <article> 只是两张"相关文章"小卡片。"""
+    body = "".join(f"<p>第 {i} 段正文，讲这篇文章自己的内容，够长才算数。</p>" for i in range(12))
+    with mock.patch.object(sources, "_http_get", return_value=_cards_page(body)):
+        entry = sources.fetch_generic_article_entry("https://example.com/blog/in-main")
+        paragraphs = sources._fetch_generic_article_paragraphs("https://example.com/blog/in-main")
+    assert "第 11 段正文" in entry["article_content_html"]
+    assert "页脚里的一大段" not in entry["article_content_html"], "用的是 <main>，不是整个 <body>"
+    assert paragraphs and any("第 0 段正文" in t for _, t in paragraphs)
+
+
+def test_short_article_and_short_main_still_reports_no_body():
+    """<article>、<main> 都不够一篇正文：照旧报没抓到，不拿整个 <body>（页脚、导航）顶上。"""
+    with mock.patch.object(sources, "_http_get", return_value=_cards_page("<p>只有一句。</p>")):
+        assert sources._fetch_generic_article_paragraphs("https://example.com/blog/thin") is None
+        try:
+            sources.fetch_generic_article_entry("https://example.com/blog/thin")
+            raise AssertionError("应该报没抓到正文")
+        except RuntimeError as e:
+            assert "正文" in str(e)
+
+
+def test_substantial_article_still_wins_over_main():
+    body = "".join(f"<p>第 {i} 段正文，讲这篇文章自己的内容，够长才算数。</p>" for i in range(12))
+    html = f"<html><body><main><p>栏目说明。</p><article>{body}</article><p>站点声明。{'凑字数' * 80}</p></main></body></html>".encode("utf-8")
+    with mock.patch.object(sources, "_http_get", return_value=html):
+        entry = sources.fetch_generic_article_entry("https://example.com/blog/in-article")
+    assert "第 11 段正文" in entry["article_content_html"] and "站点声明" not in entry["article_content_html"]
