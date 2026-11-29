@@ -803,7 +803,7 @@ def run(kind: str, params: dict, progress: Progress = lambda s: None) -> str:
         dates = sorted(it["date"] for it in items if it["date"])
         span = f"{_fmt_date(dates[0])} 到 {_fmt_date(dates[-1])}" if dates else "日期不详"
         return _write(kind, f"来龙去脉：{title}" if title else f"主题来龙去脉：{topic}",
-                      [f"生成时间：{stamp}"] + ([f"检索的主题：{topic}"] if title else []) + [f"材料 {len(items)} 篇，时间跨度 {span}"],
+                      [f"生成时间：{stamp}"] + ([f"检索的主题：{topic}"] if title else []) + [f"材料 {len(items)} 篇，时间跨度 {_zh_span(span)}"],
                       body, f"复盘_主题_{_safe(topic)}_{today}.md", lead_topic(topic, len(items), span, written))
 
     # claims

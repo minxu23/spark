@@ -492,7 +492,7 @@ enum ReviewRunner {
             let dates = items.map(\.date).filter { !$0.isEmpty }.sorted()
             let span = dates.isEmpty ? "日期不详" : "\(fmtDate(dates.first!)) 到 \(fmtDate(dates.last!))"
             return write(title.isEmpty ? "主题来龙去脉：\(topic)" : "来龙去脉：\(title)",
-                         ["生成时间：\(stamp)（在手机上生成，\(c.label)）"] + (title.isEmpty ? [] : ["检索的主题：\(topic)"]) + ["材料 \(items.count) 篇，时间跨度 \(span)"],
+                         ["生成时间：\(stamp)（在手机上生成，\(c.label)）"] + (title.isEmpty ? [] : ["检索的主题：\(topic)"]) + ["材料 \(items.count) 篇，时间跨度 \(ReviewLead.zhSpan(span))"],
                          body, "复盘_主题_\(safe(topic))_\(today).md",
                          lead: ReviewLead.topic(topic, count: items.count, span: span, written: written))
 

@@ -401,6 +401,6 @@ def test_其他复盘的导语(lib, monkeypatch):
     ])
     text = open(review.run("topic", {"topic": "机器人"}), encoding="utf-8").read()
     m = re.search(r"- 材料 3 篇，时间跨度 (.+)\n\n(.+)\n\n##", text)
-    assert m and re.match(r"2025-01-01 到 \d{4}-", m.group(1))   # 跨度的两头本来就带年
+    assert m and re.match(r"2025年1月1日 至 \d{4}年\d{1,2}月\d{1,2}日$", m.group(1))   # 跨度的两头本来就带年
     assert m.group(2) == f"本复盘的主题是「机器人」，依据 3 篇材料（时间跨度 {review._zh_span(m.group(1))}），写于 {written}。"
-    assert "（时间跨度 2025年1月1日 至 " in m.group(2)   # 导语里的日期写成「2025年1月1日」，信息行照旧
+    assert "（时间跨度 2025年1月1日 至 " in m.group(2)   # 信息行和导语里的日期都写成「2025年1月1日」
