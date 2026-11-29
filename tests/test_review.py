@@ -8,6 +8,7 @@ import os
 import re
 import sys
 import time
+from datetime import datetime
 
 import pytest
 
@@ -107,6 +108,9 @@ def test_claims_review(lib):
     v, calls = lib
     path = review.run("claims", {"months": 6})
     assert "观点检验" in os.path.basename(path)
+    head = open(path, encoding="utf-8").read().split("\n\n")
+    # 导语在信息行之后、正文之前，写明拿哪天以前的判断、对照多少篇、哪天写的
+    assert re.fullmatch(r"本检验取 \d{4}年\d{1,2}月\d{1,2}日以前的 \d+ 篇内容，摘出 \d+ 条判断，对照此后的 \d+ 篇逐条核对，写于 \d{4}年\d{1,2}月\d{1,2}日。", head[2]), head[2]
     judge = calls[-1]
     assert "[C1] 两年内通用机器人量产" in judge and "机器人什么时候进家庭" in judge
 
@@ -173,7 +177,11 @@ def test_clips_review_uses_period_earlier_tags_and_related(lib):
     assert "AI芯片（1 篇）" in prompt                                      # 以前的标签
     assert "机器人什么时候进家庭" in prompt and "两年内会有通用机器人" not in prompt   # 相关的新内容按标签匹配、只要这段时间的
     with open(path, encoding="utf-8") as f:
-        assert "这段时间存了 2 篇，更早的 1 篇" in f.read()
+        text = f.read()
+    assert "这段时间存了 2 篇，更早的 1 篇" in text
+    period = re.search(r"时间范围是(.+?)。", prompt).group(1)
+    assert re.match(r"\d{4}年\d+月\d+日到", period) and "（近 30 天）" in period
+    assert f"\n\n本复盘回顾 {period}收录的剪藏：共 2 篇。\n\n" in text
 
 
 def test_clips_review_without_clips_fails(lib):
@@ -351,3 +359,48 @@ def test_综合小结文件名用模型起的标题(lib, monkeypatch):
     monkeypatch.setattr(review, "_llm", lambda p, max_tokens=8000: "TITLE: 芯片的下一步\n## 这几篇在讲什么\n芯片。")
     path = review.run("picked", {"paths": ["Spark/剪藏/20260201_a.md", "Spark/剪藏/20260202_b.md"]})
     assert re.fullmatch(r"复盘_综合_芯片的下一步_\d{12}\.md", os.path.basename(path))
+
+
+def test_阅读复盘开头写明哪段时间_导语在元信息列表之后(lib, monkeypatch):
+    """文件头：标题、元信息列表、一段导语、正文。时间范围带年，导语不在被折叠的列表里（阅读页折的是列表）。"""
+    v, _calls = lib
+    seen = []
+    monkeypatch.setattr(review, "_llm", lambda p, max_tokens=8000: seen.append(p) or "TITLE: 机器人进家庭\n## 这段时间读了什么\n- 机器人")
+    monkeypatch.setattr(review, "reading_material", lambda index, since, until: {
+        "reads": [], "read_total": 63, "desktop": 2, "phone": 61, "unread_total": 7})
+    path = review.run("reading", {"days": 7})
+    text = open(path, encoding="utf-8").read()
+    period = review.period_text(datetime.fromtimestamp(time.time() - 7 * 86400), datetime.now(), 7)
+    assert f"时间范围是{period}。" in seen[-1] and re.match(r"\d{4}年", period)
+    head = text.split("## 这段时间读了什么")[0]
+    assert re.fullmatch(
+        r"# 阅读复盘：机器人进家庭\n\n"
+        r"- 生成时间：\d{4}-\d\d-\d\d \d\d:\d\d\n"
+        rf"- 时间范围：{re.escape(period)}\n"
+        r"- 读了 63 篇（电脑上 2，手机上 61）；这段时间新进来但没读的 7 篇\n\n"
+        rf"本复盘回顾 {re.escape(period)}的阅读：共读 63 篇，另有 7 篇新收录的内容未读。\n\n", head)
+    # 模型没给标题：标题用带年的时间范围
+    monkeypatch.setattr(review, "_llm", lambda p, max_tokens=8000: "## 这段时间读了什么\n- 机器人")
+    text = open(review.run("reading", {"days": 7}), encoding="utf-8").read()
+    assert text.startswith(f"# 阅读复盘：{period}\n")
+
+
+def test_其他复盘的导语(lib, monkeypatch):
+    v, _calls = lib
+    written = review.zh_date(datetime.now())
+    _clip(v, "20260201_a.md", "一篇剪藏", "2026-02-01", ["芯片"])
+    _clip(v, "20260202_b.md", "又一篇", "2026-02-02", ["芯片"])
+    monkeypatch.setattr(review, "_llm", lambda p, max_tokens=8000: "TITLE: 芯片的下一步\n## 这几篇在讲什么\n芯片。")
+    text = open(review.run("picked", {"paths": ["Spark/剪藏/20260201_a.md", "Spark/剪藏/20260202_b.md"]}), encoding="utf-8").read()
+    assert f"\n\n本复盘针对选定的 2 篇内容，写于 {written}。\n\n## 这几篇在讲什么" in text
+
+    monkeypatch.setattr(review, "_search", lambda topic, progress: [
+        {"path": f"Spark/Dwarkesh/speech/{time.strftime('%Y%m%d')}_a.md", "relevance": 3},
+        {"path": f"Spark/Dwarkesh/speech/{time.strftime('%Y%m%d')}_b.md", "relevance": 3},
+        {"path": "Spark/Dwarkesh/speech/20250101_c.md", "relevance": 2},
+    ])
+    text = open(review.run("topic", {"topic": "机器人"}), encoding="utf-8").read()
+    m = re.search(r"- 材料 3 篇，时间跨度 (.+)\n\n(.+)\n\n##", text)
+    assert m and re.match(r"2025-01-01 到 \d{4}-", m.group(1))   # 跨度的两头本来就带年
+    assert m.group(2) == f"本复盘的主题是「机器人」，依据 3 篇材料（时间跨度 {review._zh_span(m.group(1))}），写于 {written}。"
+    assert "（时间跨度 2025年1月1日 至 " in m.group(2)   # 导语里的日期写成「2025年1月1日」，信息行照旧

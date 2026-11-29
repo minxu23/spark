@@ -4,6 +4,7 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -73,7 +74,10 @@ def test_不超过40篇时没有截断说明(lib):
     path = review.run("tag", {"tag": "线"})
     assert "只读了最近" not in calls[-1] and "材料（共 4 篇）" in calls[-1]
     assert "从第二行开始写这几节：" in calls[-1]
-    assert "- 读了 4 篇\n" in open(path, encoding="utf-8").read()
+    text = open(path, encoding="utf-8").read()
+    assert "- 读了 4 篇\n" in text
+    # 导语：材料自带的日期（带年）和写的日子，在元信息列表之后、正文之前
+    assert re.search(r"- 读了 4 篇\n\n本综述的主题是「线」，依据 4 篇材料（发表于 2026年3月1日 至 2026年3月4日），写于 \d{4}年\d+月\d+日。\n\n## ", text)
 
 
 def test_别名指向的标签能找到(lib):

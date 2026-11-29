@@ -23,6 +23,12 @@ enum ReviewRunner {
     - 用 Markdown：二级标题分节，下面用短段落或列表。不要表格以外的花样格式，不要 emoji。
     """
 
+    /// 拆成年月日，给 ReviewLead 用（它只依赖 Foundation）
+    static func ymd(_ d: Date) -> ReviewLead.YMD {
+        let c = Calendar.current.dateComponents([.year, .month, .day], from: d)
+        return (c.year ?? 0, c.month ?? 0, c.day ?? 0)
+    }
+
     static func fmtDate(_ d: String) -> String {
         d.range(of: #"^\d{8}$"#, options: .regularExpression) != nil
             ? "\(d.prefix(4))-\(d.dropFirst(4).prefix(2))-\(d.suffix(2))" : "日期不详"
@@ -54,9 +60,9 @@ enum ReviewRunner {
         try await LLM.complete(prompt, config: c, maxTokens: maxTokens, timeout: 1200)
     }
 
-    private static func write(_ title: String, _ meta: [String], _ body: String, _ name: String) -> Output {
+    private static func write(_ title: String, _ meta: [String], _ body: String, _ name: String, lead: String = "") -> Output {
         let text = "# \(title)\n\n" + meta.map { "- \($0)" }.joined(separator: "\n") + "\n\n"
-            + body.trimmingCharacters(in: .whitespacesAndNewlines) + "\n"
+            + (lead.isEmpty ? "" : lead + "\n\n") + body.trimmingCharacters(in: .whitespacesAndNewlines) + "\n"
         return Output(path: "output/复盘/\(name)", title: title, content: text)
     }
 
@@ -459,6 +465,7 @@ enum ReviewRunner {
         let stampF = DateFormatter(); stampF.dateFormat = "yyyy-MM-dd HH:mm"
         let stamp = stampF.string(from: now)
         let topic = rawTopic.trimmingCharacters(in: .whitespacesAndNewlines)
+        let written = ReviewLead.zhDate(ymd(now))
 
         switch kind {
         case "reading":
@@ -467,14 +474,14 @@ enum ReviewRunner {
             let mat = readingMaterial(lib, idx, since: since.timeIntervalSince1970, until: now.timeIntervalSince1970)
             // 阅读复盘只写读过的：没读过就不写
             if mat.readTotal == 0 { throw SparkError("近 \(days) 天没有阅读记录（打开一篇停留 20 秒才算读过）") }
-            let cal = Calendar.current
-            let period = "\(cal.component(.month, from: since))月\(cal.component(.day, from: since))日到\(cal.component(.month, from: now))月\(cal.component(.day, from: now))日（近 \(days) 天）"
+            let period = ReviewLead.period(lo: ymd(since), hi: ymd(now), days: days)
             progress("写阅读复盘")
             let (title, body) = splitTitle(try await llm(readingPrompt(lib, mat, period: period), c))
             var meta = ["生成时间：\(stamp)（在手机上生成，\(c.label)）"] + (title.isEmpty ? [] : ["时间范围：\(period)"]) + [
                         "读了 \(mat.readTotal) 篇（电脑上 \(mat.desktop)，手机上 \(mat.phone)）；这段时间新进来但没读的 \(mat.unreadTotal) 篇"]
             if lib.read(".spark-readlog.jsonl") == nil { meta.append("电脑上的阅读记录还没通过数据线同步过来，这次只算了手机上读的") }
-            return write("阅读复盘：\(title.isEmpty ? period : title)", meta, body, "复盘_阅读_\(titled(title))\(dayF.string(from: since))-\(today).md")
+            return write("阅读复盘：\(title.isEmpty ? period : title)", meta, body, "复盘_阅读_\(titled(title))\(dayF.string(from: since))-\(today).md",
+                         lead: ReviewLead.reading(period: period, readTotal: mat.readTotal, unreadTotal: mat.unreadTotal))
 
         case "topic":
             guard !topic.isEmpty else { throw SparkError("主题来龙去脉要填一个主题") }
@@ -486,7 +493,8 @@ enum ReviewRunner {
             let span = dates.isEmpty ? "日期不详" : "\(fmtDate(dates.first!)) 到 \(fmtDate(dates.last!))"
             return write(title.isEmpty ? "主题来龙去脉：\(topic)" : "来龙去脉：\(title)",
                          ["生成时间：\(stamp)（在手机上生成，\(c.label)）"] + (title.isEmpty ? [] : ["检索的主题：\(topic)"]) + ["材料 \(items.count) 篇，时间跨度 \(span)"],
-                         body, "复盘_主题_\(safe(topic))_\(today).md")
+                         body, "复盘_主题_\(safe(topic))_\(today).md",
+                         lead: ReviewLead.topic(topic, count: items.count, span: span, written: written))
 
         case "tag":
             let tag = rawTag.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -494,12 +502,15 @@ enum ReviewRunner {
             let rows = tagRows(Array(tagPicks.prefix(TagReviewPrompt.maxItems)), idx, lib)
             if rows.isEmpty { throw SparkError("标签「\(tag)」下没有内容，不能写综述") }
             let total = max(tagTotal, rows.count)
+            // 材料自带的日期（yyyy-MM-dd 去掉横线），不另外去扫
+            let tagDates = tagPicks.prefix(TagReviewPrompt.maxItems).map { $0.date.replacingOccurrences(of: "-", with: "") }.filter { $0.count == 8 }
             progress("用 \(rows.count) 篇写主题综述")
             let (title, body) = splitTitle(try await llm(TagReviewPrompt.prompt(tag: tag, rows: rows, total: total, style: style), c))
             return write("主题综述：\(title.isEmpty ? tag : title)",
                          ["生成时间：\(stamp)（在手机上生成，\(c.label)）", "主题：\(tag)",
                           "读了 \(rows.count) 篇" + (total > rows.count ? "（\(TagReviewPrompt.limitNote(total))）" : "")],
-                         body, "复盘_主题综述_\(safe(tag))_\(today).md")
+                         body, "复盘_主题综述_\(safe(tag))_\(today).md",
+                         lead: ReviewLead.tag(tag, count: rows.count, written: written, first: ReviewLead.zhCompact(tagDates.min() ?? ""), last: ReviewLead.zhCompact(tagDates.max() ?? "")))
 
         case "picked":
             let items = pickedItems(lib, paths)
@@ -511,7 +522,8 @@ enum ReviewRunner {
             let sources = String(decoding: (try? JSONSerialization.data(withJSONObject: items.map(\.meta.path), options: .withoutEscapingSlashes)) ?? Data("[]".utf8), as: UTF8.self)
             return write(title.isEmpty ? pickedTitle(items[0].meta.title, count: items.count) : "综合小结：\(title)",
                          ["生成时间：\(stamp)（在手机上生成，\(c.label)）", "选了 \(items.count) 篇：\(names)"],
-                         body + "\n\n<!-- sources: \(sources) -->", "复盘_综合_\(title.isEmpty ? safe(items[0].meta.title) + "等\(items.count)篇" : safe(title))_\(stampF.string(from: now).filter(\.isNumber)).md")
+                         body + "\n\n<!-- sources: \(sources) -->", "复盘_综合_\(title.isEmpty ? safe(items[0].meta.title) + "等\(items.count)篇" : safe(title))_\(stampF.string(from: now).filter(\.isNumber)).md",
+                         lead: ReviewLead.picked(count: items.count, written: written))
 
         case "clips":
             guard (1...366).contains(days) else { throw SparkError("天数应该在 1 到 366 之间") }
@@ -529,15 +541,15 @@ enum ReviewRunner {
                 (it.date.isEmpty ? String(it.updatedAt.prefix(10)).replacingOccurrences(of: "-", with: "") : it.date) >= loCompact
                     && tags.contains { t in it.title.localizedCaseInsensitiveContains(t) || it.tldr.localizedCaseInsensitiveContains(t) }
             }.sorted { $0.date > $1.date }.prefix(maxRelatedItems)
-            let cal = Calendar.current
-            let period = "\(cal.component(.month, from: since))月\(cal.component(.day, from: since))日到\(cal.component(.month, from: now))月\(cal.component(.day, from: now))日（近 \(days) 天）"
+            let period = ReviewLead.period(lo: ymd(since), hi: ymd(now), days: days)
             progress("用 \(inPeriod.count) 篇剪藏写复盘")
             let (title, body) = splitTitle(try await llm(clipsPrompt(period: period, clips: Array(inPeriod.suffix(maxClipItems)),
                                                  earlierTags: earlier.sorted { ($0.value, $1.key) > ($1.value, $0.key) }.map { ($0.key, $0.value) },
                                                  related: Array(related)), c))
             return write("剪藏复盘：\(title.isEmpty ? period : title)", ["生成时间：\(stamp)（在手机上生成，\(c.label)）"] + (title.isEmpty ? [] : ["时间范围：\(period)"]) + [
                                               "这段时间存了 \(inPeriod.count) 篇，更早的 \(all.count - inPeriod.count) 篇；笔记库里相关的新内容 \(related.count) 篇"],
-                         body, "复盘_剪藏_\(titled(title))\(loCompact)-\(today).md")
+                         body, "复盘_剪藏_\(titled(title))\(loCompact)-\(today).md",
+                         lead: ReviewLead.clips(period: period, count: inPeriod.count))
 
         default:   // claims
             guard (1...60).contains(months) else { throw SparkError("月数应该在 1 到 60 之间") }
@@ -555,7 +567,8 @@ enum ReviewRunner {
             let title = topic.isEmpty ? "观点检验：\(months) 个月前的判断" : "观点检验：\(topic)"
             return write(title, ["生成时间：\(stamp)（在手机上生成，\(c.label)）",
                                  "判断取自 \(fmtDate(cutoff)) 以前的 \(old.count) 篇，对照之后的 \(new.count) 篇，共 \(claims.count) 条"],
-                         body, "复盘_观点检验_\(topic.isEmpty ? "\(months)个月" : safe(topic))_\(today).md")
+                         body, "复盘_观点检验_\(topic.isEmpty ? "\(months)个月" : safe(topic))_\(today).md",
+                         lead: ReviewLead.claims(topic, cutoff: ReviewLead.zhCompact(cutoff), old: old.count, new: new.count, claims: claims.count, written: written))
         }
     }
 }

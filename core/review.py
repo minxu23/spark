@@ -136,6 +136,63 @@ def _fmt_date(d: str) -> str:
     return f"{d[:4]}-{d[4:6]}-{d[6:]}" if re.fullmatch(r"\d{8}", d or "") else "日期不详"
 
 
+def zh_date(d) -> str:
+    """「2026年11月29日」。复盘里的日期都带年：过一阵子再看，光写「11月29日」分不出是哪一年。
+    手机上同一套：ReviewLead.zhDate（apps/mobile-ios/Spark/ReviewLead.swift）。"""
+    return f"{d.year}年{d.month}月{d.day}日"
+
+
+def _zh_compact(d: str) -> str:
+    """yyyymmdd → 「2026年3月1日」；不是 8 位数字就返回空串。"""
+    if not re.fullmatch(r"\d{8}", d or "") or not (1 <= int(d[4:6]) <= 12 and 1 <= int(d[6:]) <= 31):
+        return ""
+    return f"{int(d[:4])}年{int(d[4:6])}月{int(d[6:])}日"
+
+
+def period_text(lo: datetime, hi: datetime, days: int) -> str:
+    """复盘的时间范围：「2026年11月22日到11月29日（近 7 天）」；跨年两头都写年。"""
+    end = f"{hi.month}月{hi.day}日" if lo.year == hi.year else zh_date(hi)
+    return f"{zh_date(lo)}到{end}（近 {days} 天）"
+
+
+# 导语：标题和元信息之后、正文之前的一段话，说清这份复盘回顾的是什么。不经过模型，由这里直接拼；
+# 元信息列表在阅读页里默认折叠，这一段不在列表里，打开就看得到。手机上同一套：ReviewLead.swift
+def lead_reading(period: str, read_total: int, unread_total: int) -> str:
+    more = f"，另有 {unread_total} 篇新收录的内容未读" if unread_total else ""
+    return f"本复盘回顾 {period}的阅读：共读 {read_total} 篇{more}。"
+
+
+def lead_clips(period: str, count: int) -> str:
+    return f"本复盘回顾 {period}收录的剪藏：共 {count} 篇。"
+
+
+def lead_tag(tag: str, count: int, written: str, first: str = "", last: str = "") -> str:
+    span = f"（发表于 {first} 至 {last}）" if first and last else ""
+    return f"本综述的主题是「{tag}」，依据 {count} 篇材料{span}，写于 {written}。"
+
+
+def _zh_span(span: str) -> str:
+    """「2026-06-05 到 2026-10-27」→「2026年6月5日 至 2026年10月27日」：导语里的日期都用这一种写法。
+    不是这个样子的部分原样留着。"""
+    return " 至 ".join(_zh_compact(p.replace("-", "")) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", p) else p
+                      for p in span.split(" 到 "))
+
+
+def lead_topic(topic: str, count: int, span: str, written: str) -> str:
+    return f"本复盘的主题是「{topic}」，依据 {count} 篇材料（时间跨度 {_zh_span(span)}），写于 {written}。"
+
+
+def lead_picked(count: int, written: str) -> str:
+    return f"本复盘针对选定的 {count} 篇内容，写于 {written}。"
+
+
+def lead_claims(topic: str, cutoff: str, old: int, new: int, claims: int, written: str) -> str:
+    """观点检验。cutoff：「2026年5月30日」这样的写法（_zh_compact）。"""
+    about = f"关于「{topic}」的" if topic else "的"
+    return (f"本检验取 {cutoff}以前{about} {old} 篇内容，摘出 {claims} 条判断，"
+            f"对照此后的 {new} 篇逐条核对，写于 {written}。")
+
+
 def _cut(text: str, n: int) -> str:
     text = re.sub(r"\n{3,}", "\n\n", text or "").strip()
     return text if len(text) <= n else text[:n].rstrip() + "……"
@@ -622,10 +679,10 @@ def split_title(raw: str) -> tuple[str, str]:
 
 # ---------------------------------------------------------------- 生成
 
-def _write(kind: str, title: str, meta: list[str], body: str, name: str) -> str:
+def _write(kind: str, title: str, meta: list[str], body: str, name: str, lead: str = "") -> str:
     os.makedirs(out_dir(), exist_ok=True)
     path = os.path.join(out_dir(), name)
-    text = f"# {title}\n\n" + "\n".join(f"- {m}" for m in meta) + "\n\n" + body.strip() + "\n"
+    text = f"# {title}\n\n" + "\n".join(f"- {m}" for m in meta) + "\n\n" + (lead + "\n\n" if lead else "") + body.strip() + "\n"
     atomic.write_text(path, text)
     return path
 
@@ -650,6 +707,7 @@ def run(kind: str, params: dict, progress: Progress = lambda s: None) -> str:
     now = time.time()
     today = time.strftime("%Y%m%d")
     stamp = time.strftime("%Y-%m-%d %H:%M")
+    written = zh_date(datetime.now())
 
     if kind == "reading":
         days = int(params.get("days") or 7)
@@ -661,8 +719,7 @@ def run(kind: str, params: dict, progress: Progress = lambda s: None) -> str:
         if not mat["read_total"]:
             # 阅读复盘只写读过的：没读过就不写，别拿新进来的内容凑一篇
             raise ReviewError(f"近 {days} 天没有阅读记录（打开一篇停留 20 秒才算读过）")
-        lo = datetime.fromtimestamp(since)
-        period = f"{lo.month}月{lo.day}日到{datetime.now().month}月{datetime.now().day}日（近 {days} 天）"
+        period = period_text(datetime.fromtimestamp(since), datetime.now(), days)
         progress("写阅读复盘")
         title, body = split_title(_llm(reading_prompt(mat, root, period)))
         meta = [f"生成时间：{stamp}"] + ([f"时间范围：{period}"] if title else []) + [f"读了 {mat['read_total']} 篇（电脑上 {mat['desktop']}，手机上 {mat['phone']}）；"
@@ -670,7 +727,8 @@ def run(kind: str, params: dict, progress: Progress = lambda s: None) -> str:
         if note:
             meta.append(note)
         return _write(kind, f"阅读复盘：{title or period}", meta, body,
-                      f"复盘_阅读_{_titled(title)}{time.strftime('%Y%m%d', time.localtime(since))}-{today}.md")
+                      f"复盘_阅读_{_titled(title)}{time.strftime('%Y%m%d', time.localtime(since))}-{today}.md",
+                      lead_reading(period, mat["read_total"], mat["unread_total"]))
 
     if kind == "picked":
         items = picked_items(root, [p for p in params.get("paths") or [] if isinstance(p, str)])
@@ -684,7 +742,8 @@ def run(kind: str, params: dict, progress: Progress = lambda s: None) -> str:
         sources = json.dumps([c["path"] for c in items], ensure_ascii=False)
         return _write(kind, f"综合小结：{title}" if title else picked_title(items[0]["title"], len(items)),
                       [f"生成时间：{stamp}", f"选了 {len(items)} 篇：{names}"], body + f"\n\n<!-- sources: {sources} -->",
-                      f"复盘_综合_{_safe(title) if title else _safe(items[0]['title']) + f'等{len(items)}篇'}_{time.strftime('%Y%m%d%H%M')}.md")
+                      f"复盘_综合_{_safe(title) if title else _safe(items[0]['title']) + f'等{len(items)}篇'}_{time.strftime('%Y%m%d%H%M')}.md",
+                      lead_picked(len(items), written))
 
     if kind == "clips":
         days = int(params.get("days") or 30)
@@ -707,15 +766,14 @@ def run(kind: str, params: dict, progress: Progress = lambda s: None) -> str:
                           if (it["date"] or it["updated_at"][:10].replace("-", "")) >= lo_compact
                           and any(t.lower() in (it["title"] + it["tldr"]).lower() for t in tags)),
                          key=lambda it: it["date"], reverse=True)[:MAX_RELATED_ITEMS]
-        lo_dt = datetime.fromtimestamp(since)
-        period = f"{lo_dt.month}月{lo_dt.day}日到{datetime.now().month}月{datetime.now().day}日（近 {days} 天）"
+        period = period_text(datetime.fromtimestamp(since), datetime.now(), days)
         progress(f"用 {len(items)} 篇剪藏写复盘")
         title, body = split_title(_llm(clips_prompt(period, items[-MAX_CLIP_ITEMS:],
                                                    sorted(earlier.items(), key=lambda kv: (-kv[1], kv[0])), related)))
         return _write(kind, f"剪藏复盘：{title or period}",
                       [f"生成时间：{stamp}"] + ([f"时间范围：{period}"] if title else []) + [f"这段时间存了 {len(items)} 篇，更早的 {len(every) - len(items)} 篇；"
                                             f"笔记库里相关的新内容 {len(related)} 篇"],
-                      body, f"复盘_剪藏_{_titled(title)}{lo_compact}-{today}.md")
+                      body, f"复盘_剪藏_{_titled(title)}{lo_compact}-{today}.md", lead_clips(period, len(items)))
 
     if kind == "tag":
         tag = str(params.get("tag") or "").strip()
@@ -727,8 +785,10 @@ def run(kind: str, params: dict, progress: Progress = lambda s: None) -> str:
         progress(f"用 {len(items)} 篇写主题综述")
         title, body = split_title(_llm(tag_prompt(tag, items, total)))
         read = f"读了 {len(items)} 篇" + (f"（{tag_limit_note(total)}）" if total > len(items) else "")
+        dates = [it["date"] for it in items if it["date"]]   # 材料自带的日期，不另外去扫
         return _write(kind, f"主题综述：{title or tag}", [f"生成时间：{stamp}", f"主题：{tag}", read],
-                      body, f"复盘_主题综述_{_safe(tag)}_{today}.md")
+                      body, f"复盘_主题综述_{_safe(tag)}_{today}.md",
+                      lead_tag(tag, len(items), written, _zh_compact(min(dates, default="")), _zh_compact(max(dates, default=""))))
 
     topic = str(params.get("topic") or "").strip()
     if kind == "topic":
@@ -744,7 +804,7 @@ def run(kind: str, params: dict, progress: Progress = lambda s: None) -> str:
         span = f"{_fmt_date(dates[0])} 到 {_fmt_date(dates[-1])}" if dates else "日期不详"
         return _write(kind, f"来龙去脉：{title}" if title else f"主题来龙去脉：{topic}",
                       [f"生成时间：{stamp}"] + ([f"检索的主题：{topic}"] if title else []) + [f"材料 {len(items)} 篇，时间跨度 {span}"],
-                      body, f"复盘_主题_{_safe(topic)}_{today}.md")
+                      body, f"复盘_主题_{_safe(topic)}_{today}.md", lead_topic(topic, len(items), span, written))
 
     # claims
     months = int(params.get("months") or 6)
@@ -769,7 +829,8 @@ def run(kind: str, params: dict, progress: Progress = lambda s: None) -> str:
     title = f"观点检验：{topic}" if topic else f"观点检验：{months} 个月前的判断"
     return _write(kind, title, [f"生成时间：{stamp}",
                                 f"判断取自 {_fmt_date(cutoff)} 以前的 {len(old)} 篇，对照之后的 {len(new)} 篇，共 {len(claims)} 条"],
-                  body, f"复盘_观点检验_{_safe(topic) if topic else f'{months}个月'}_{today}.md")
+                  body, f"复盘_观点检验_{_safe(topic) if topic else f'{months}个月'}_{today}.md",
+                  lead_claims(topic, _zh_compact(cutoff), len(old), len(new), len(claims), written))
 
 
 # ---------------------------------------------------------------- 继续追问（同手机 ReviewRunner.followUp）
