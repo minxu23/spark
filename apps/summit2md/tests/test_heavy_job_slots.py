@@ -140,13 +140,37 @@ class PerJobCapTests(unittest.TestCase):
         self.assertEqual(r.status_code, 400)
         self.assertEqual(r.get_json()["error"], "一次最多处理 3 条，当前 4 条，分几批来")
 
-    def test_信息跟进勾太多直接拒绝(self):
+    def test_信息跟进勾得再多也照跑_只是不出简报(self):
         store_path = os.path.join(self.root, "subs.json")
+        seen = []
+
+        def fake_run_batch(selections, **kw):
+            seen.append((sum(len(ids) for _, ids in selections), kw["make_brief"]))
+            return {"processed": 0, "failed": [], "stopped": False, "warnings": [],
+                    "brief_path": None, "brief_markdown": None, "brief_error": None}
+
         with mock.patch.object(subscriptions_store, "STORE_PATH", store_path), \
-                mock.patch.object(server, "MAX_TRACK_ITEMS_PER_JOB", 2):
+                mock.patch.object(server, "MAX_TRACK_ITEMS_PER_JOB", 2), \
+                mock.patch.object(server.tracking, "run_batch", fake_run_batch), \
+                mock.patch.object(server.github_sync, "after_task", lambda: None):
             sub = subscriptions_store.add(url="https://x/feed", name="某博客", category="测试",
                                           output_dir=self.root, source_type="rss")
-            r = self.client.post("/api/track/run", json={
-                "selections": [{"sub_id": sub["id"], "entry_ids": ["a", "b", "c"]}], "api_key": "k"})
-        self.assertEqual(r.status_code, 400)
-        self.assertEqual(r.get_json()["error"], "一次最多处理 2 条，当前勾了 3 条，分几批来")
+            for ids in (["a", "b", "c"], ["a", "b"]):
+                r = self.client.post("/api/track/run", json={
+                    "selections": [{"sub_id": sub["id"], "entry_ids": ids}], "api_key": "k"})
+                self.assertEqual(r.status_code, 200, r.get_json())
+                job_id = r.get_json()["job_id"]
+                for _ in range(200):
+                    st = self.client.get(f"/api/track/status/{job_id}").get_json()
+                    if st["done"]:
+                        break
+                    time.sleep(0.02)
+                self.assertTrue(st["done"])
+                if len(ids) == 3:
+                    self.assertFalse(st["brief"], "超过上限：不出简报")
+                    self.assertIn("这次勾了 3 条", st["log"][0])
+                    self.assertIn("不出本批简报", st["log"][0])
+                else:
+                    self.assertTrue(st["brief"])
+                    self.assertEqual(st["log"], [])
+        self.assertEqual(seen, [(3, False), (2, True)])

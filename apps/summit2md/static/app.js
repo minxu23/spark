@@ -1726,6 +1726,7 @@
   }
 
   const INBOX_CONFIRM_OVER = 30;
+  const INBOX_NO_BRIEF_OVER = 500;   // 同后端 MAX_TRACK_ITEMS_PER_JOB：超过这么多条不出本批简报
 
   // Podcast 跟进：每个选中的节目各启动一个跟「临时链接」一样的处理任务（后端按订阅
   // 的节目文件夹和来源拼好参数，只处理选中的那几期），卡片出现在页面下方的任务列表，
@@ -1837,10 +1838,15 @@
     // brief：新内容页的「抓取」传 false，只逐条存笔记；「抓取并生成简报」传 true
     const selections = fromFilter ? subsFilterSelections() : inboxSelections();
     if (!selections.length) return;
-    const words = trackBatchWords(brief);
     const count = selections.reduce((n, s) => n + s.entry_ids.length, 0);
+    // 条数很多：照样一次跑完（逐条处理、逐条保存，随时能停），只是不出简报——后端也是这么定的（MAX_TRACK_ITEMS_PER_JOB）
+    const many = count > INBOX_NO_BRIEF_OVER;
+    const skipBrief = many && brief;
+    if (many) brief = false;
+    const words = trackBatchWords(brief);
+    const note = many ? `\n\n条数很多，要跑很久；中途可以点「停止」，已处理的都会保存，没处理的下次还能勾。${skipBrief ? `超过 ${INBOX_NO_BRIEF_OVER} 条，这次不出简报。` : ""}` : "";
     if (count > INBOX_CONFIRM_OVER
-        && !confirm(`这次要处理 ${count} 条，会调用 ${words.calls(count)} 次模型。确定继续？（可以先点「全不选」，只勾想看的）`)) {
+        && !confirm(`这次要处理 ${count} 条，会调用 ${words.calls(count)} 次模型。确定继续？（可以先点「全不选」，只勾想看的）${note}`)) {
       return;
     }
     // 同一时间只跑一批。新内容页有任务卡片时它自己的按钮根本不在；从找内容来的，

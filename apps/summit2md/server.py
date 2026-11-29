@@ -91,6 +91,8 @@ HEAVY_JOBS = jobs_util.JobSlots(MAX_RUNNING_JOBS)
 # 单个任务最多处理多少条：一场大会一两百个议题、一个节目几百期都够用，只挡住
 # 误把几千条一次塞进来、一跑就是几天还停不下来的情况。
 MAX_ENTRIES_PER_JOB = 1000
+# 信息跟进一次勾的条数没有上限（逐条处理、逐条保存，随时能停）；超过这么多条时不出本批简报：
+# 几千条塞不进一次模型调用，合出来的简报也没法看
 MAX_TRACK_ITEMS_PER_JOB = 500
 
 
@@ -1137,8 +1139,7 @@ def api_track_run():
     if not selections:
         return jsonify({"error": "没有勾选任何内容"}), 400
     total = sum(len(ids) for _, ids in selections)
-    if total > MAX_TRACK_ITEMS_PER_JOB:
-        return jsonify({"error": f"一次最多处理 {MAX_TRACK_ITEMS_PER_JOB} 条，当前勾了 {total} 条，分几批来"}), 400
+    big = total > MAX_TRACK_ITEMS_PER_JOB
 
     output_dir = _user_dir(data.get("output_dir") or _default_output_dir("track"))
     summary_length = core_settings.pick(data.get("summary_length"), "ai.summary_length", "medium")
@@ -1147,7 +1148,8 @@ def api_track_run():
         max_chars = core_settings.pick(None, "ai.max_transcript_chars", pipeline.DEFAULT_MAX_TRANSCRIPT_CHARS)
 
     # 要不要出本批简报：新内容页的「抓取」传 false；不传（「抓取并生成简报」、找内容页、手机交来的检查订阅）照旧出
-    brief = data.get("brief", True) is not False
+    wanted_brief = data.get("brief", True) is not False
+    brief = wanted_brief and not big
 
     keys = [os.path.normcase(os.path.realpath(sub["folder"])) for sub, _ in selections]
     job_id = uuid.uuid4().hex
@@ -1161,6 +1163,9 @@ def api_track_run():
         # 不让再勾选启动；刷新页面后从 /api/track/jobs 拿回来
         "selections": [{"sub_id": sub["id"], "entry_ids": ids} for sub, ids in selections],
     }
+    if big:
+        job["log"].append(f"这次勾了 {total} 条，会一条条接着处理，要跑很久；可以随时点「停止」，已处理的都已保存，没处理的下次还能勾。"
+                          + (f"超过 {MAX_TRACK_ITEMS_PER_JOB} 条，不出本批简报。" if wanted_brief else ""))
     with JOBS_LOCK:
         busy = next((_conflicting_output_locked(k) for k in keys if _conflicting_output_locked(k)), None)
         if busy:
