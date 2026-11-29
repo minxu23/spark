@@ -443,3 +443,30 @@ def test_别的HTTP错误还是没有抓到正文_一直可以重试():
             got = _process_gone(sub, dict(entry), 500)
             assert got["error"] == "没有抓到正文（可能是付费墙、需要登录，或者只有简介）"
         assert _new(sub, [entry]) == [{"id": "e1"}]
+
+
+# ---- 订阅源给的链接每次都变（带排位参数）：同一篇接上旧记录
+
+def test_链接每次都变的文章_被拦截两次后不再列出_记录不越攒越多():
+    def entry(pos):
+        url = f"https://www.fastcompany.com/91649144/chips?position={pos}"
+        return {"id": f"id-{pos}", "title": "Why are chips special", "url": url, "source_type": "rss",
+                "publish_date": "20261128", "rss_content_html": "<p>短</p>"}
+
+    def run(pos):
+        e = entry(pos)
+        with mock.patch.object(tracking, "list_entries", return_value={"entries": [e]}), \
+             mock.patch.object(sources, "_http_get",
+                               side_effect=_fake_get({e["url"]: [_blocked(e["url"]), _blocked(e["url"])]}, [])):
+            return tracking.run_batch([(sub, [e["id"]])], output_dir=root, llm={}, summary_length="medium",
+                                      max_chars=1000, make_brief=False)
+
+    with tempfile.TemporaryDirectory() as root:
+        sub = dict(_track_sub(root), kind="track", url="https://www.fastcompany.com/rss")
+        assert "网站拦截了自动抓取" in run(1)["failed"][0]["error"]
+        assert [e["id"] for e in tracking.find_new(sub, [entry(2)])] == ["id-2"]
+        assert tracking.find_new(sub, [entry(2)])[0]["last_error"].startswith("网站拦截了自动抓取")
+        assert run(2)["failed"][0]["error"] == "网站连续 2 次拦截了自动抓取，不再列进新内容"
+        rows = pipeline._load_manifest(sub["folder"])["entries"]
+        assert list(rows) == ["id-2"] and rows["id-2"]["entry"]["url"].endswith("position=2")
+        assert tracking.find_new(sub, [entry(3)]) == []

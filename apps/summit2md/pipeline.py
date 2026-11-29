@@ -3843,7 +3843,7 @@ def match_moved_entries(manifest_entries: dict, entries: list[dict]) -> dict[str
 
     只拿"这次条目里已经没有它的 id"的旧记录来对（id 还在的是另一条内容）；
     先按链接，链接也变了再按标题：两边都有日期就要同一天，有一边没日期就要求标题
-    够长且只对上一条。对上多条的不认，宁可当成新的。"""
+    够长且只对上一条。对上多条时：只有一条存成过笔记就认它，全是没做成的认最近那条，别的不认，宁可当成新的。"""
     incoming = {e.get("id") for e in entries if e.get("id")}
     stale = {k: r for k, r in manifest_entries.items() if k not in incoming and isinstance(r, dict)}
     if not stale:
@@ -3881,6 +3881,14 @@ def match_moved_entries(manifest_entries: dict, entries: list[dict]) -> dict[str
                     cand = same_title
             elif len(same_title) == 1 and len(tk) >= 12:
                 cand = same_title
+        if len(cand) > 1:
+            # 同一篇留下了好几条旧记录（源给的链接每次都变的那种，变一次多一条）：
+            # 存成过笔记的只有一条就认它；全是没做成的，认最近动过的那条。有两条都存成过笔记的不猜
+            saved = [k for k in cand if stale[k].get("ok")]
+            if len(saved) == 1:
+                cand = saved
+            elif not saved:
+                cand = [max(cand, key=lambda k: str(stale[k].get("updated_at") or ""))]
         if len(cand) == 1:
             out[eid] = cand[0]
             used.add(cand[0])

@@ -17,6 +17,24 @@ def _e(eid, title, url, date="", source_type="rss"):
 
 
 class MatchMovedTests(unittest.TestCase):
+    def test_同一篇留了几条失败记录_认最近那条(self):
+        rows = {"a": dict(_row("a", "Why are chips special", "https://f.com/1?position=1", "20261128", ok=False),
+                          updated_at="2026-11-29T11:34:13"),
+                "b": dict(_row("b", "Why are chips special", "https://f.com/1?position=2", "20261128", ok=False),
+                          updated_at="2026-11-29T12:05:24")}
+        new = _e("n", "Why are chips special", "https://f.com/1?position=3", "20261128")
+        self.assertEqual(pipeline.match_moved_entries(rows, [new]), {"n": "b"})
+
+    def test_几条旧记录里只有一条存成过笔记_认它_两条都存成过不猜(self):
+        rows = {"a": dict(_row("a", "Why are chips special", "https://f.com/1?position=1", "20261128", ok=False),
+                          updated_at="2026-11-29T12:05:24"),
+                "b": dict(_row("b", "Why are chips special", "https://f.com/1?position=2", "20261128"),
+                          updated_at="2026-11-29T11:34:13")}
+        new = _e("n", "Why are chips special", "https://f.com/1?position=3", "20261128")
+        self.assertEqual(pipeline.match_moved_entries(rows, [new]), {"n": "b"})
+        rows["a"]["ok"] = True
+        self.assertEqual(pipeline.match_moved_entries(rows, [new]), {})
+
     def test_guid变了链接没变_按链接对上(self):
         rows = {"old": _row("old", "第一篇文章", "https://a.com/p/1", "20260101")}
         self.assertEqual(pipeline.match_moved_entries(rows, [_e("new", "改了标题", "https://a.com/p/1")]),

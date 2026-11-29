@@ -254,7 +254,7 @@ def find_new(sub: dict, entries: list[dict], *, only_newer: bool = False) -> lis
     # 上次任务选中了、半路断掉没做完的（见 pipeline.process_job）：不管排在哪都算新单集
     queued = {q for q in _queued_ids(sub["folder"]) if not (done.get(q) or {}).get("ok")}
     # 源里换了 id/链接的老内容（站点迁移、guid 改格式）：按链接/标题对上原来的记录，
-    # 别当成新内容列出来。这里只是检查，不改 manifest，真正处理时 process_job 会把记录挪过去
+    # 别当成新内容列出来。这里只是检查，不改 manifest，真正处理时把记录挪过去（process_job；信息跟进是 run_batch）
     for new_id, old_id in pipeline.match_moved_entries(done, entries).items():
         done[new_id] = done[old_id]
     ignored = set(sub.get("ignored_ids") or [])
@@ -776,6 +776,21 @@ def newest_items(items: list[dict], limit: int) -> list[dict]:
     return [it for i, it in enumerate(items) if i in keep]
 
 
+def _adopt_moved(folder: str, entries: list[dict]) -> None:
+    """源里文章的 id 变了（有的订阅源给的链接带排位参数，文章在列表里挪个位置链接就变）：处理之前把
+    旧记录挪到新 id 下。不挪的话 process_item 会按新 id 另记一条，同一篇越攒越多，
+    「上次为什么失败」「被拦截了几次」也都接不上。"""
+    try:
+        if not pipeline.match_moved_entries(_manifest_entries(folder), entries):
+            return
+        with summit_dates.manifest_lock(folder):
+            manifest = pipeline._load_manifest(folder)
+            if pipeline.adopt_moved_entries(manifest, entries):
+                pipeline._save_manifest(folder, manifest)
+    except pipeline.ManifestCorrupt:
+        pass   # 处理记录读不出来：这里不管，下面逐条处理时各自报这个错
+
+
 def run_batch(
     selections: list[tuple[dict, list[str]]],
     *,
@@ -823,6 +838,7 @@ def run_batch(
                 i += len(ids)
                 report(log=f"  ⚠️ 获取列表失败：{e}", current=i, total=total)
                 continue
+            _adopt_moved(sub["folder"], list(by_id.values()))
             for eid in ids:
                 if stopped():
                     raise _Stop
