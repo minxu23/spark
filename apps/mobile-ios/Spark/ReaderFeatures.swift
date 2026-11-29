@@ -118,6 +118,8 @@ struct ReaderFeatures: Equatable {
             f.link = .web
         case .article:
             f.notes = true; f.star = true; f.pendingNotice = true; f.cellularConfirm = true; f.related = true
+            // 外文文章电脑上逐段配了译文（原文段后面跟「> 译文」）：和整理稿一样能选中文、英文、对照
+            f.languageSwitch = true; f.untranslatedNotice = true
             f.link = .web
         case .articleSummary:
             // 文件拿不到时显示处理记录里的小结（.recordSummary），不报错：没有流量下载确认

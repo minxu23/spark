@@ -366,8 +366,12 @@ def _render(text: str, here_dir: str, *, bilingual: bool | None = False,
     if bilingual is None:
         bilingual = _looks_bilingual(out)
     if bilingual:
-        out = _PAIR_RE.sub(r'<div class="pair"><div class="orig">\1</div><div class="tr">\3</div></div>', out)
-        out = _QUOTE_PAIR_RE.sub(_quote_pair, out)
+        def pair_up(part: str) -> str:
+            part = _PAIR_RE.sub(r'<div class="pair"><div class="orig">\1</div><div class="tr">\3</div></div>', part)
+            return _QUOTE_PAIR_RE.sub(_quote_pair, part)
+        # 信息文章只有「## 原文」一节是原文加译文；小结里一句话后面跟的引用不是译文，不排成对照
+        m = _ORIGINAL_SECTION_RE.search(out)
+        out = out[:m.start(1)] + pair_up(m.group(1)) + out[m.end(1):] if m else pair_up(out)
     out = _TABLE_RE.sub(_tidy_table, out)
     out, heads = _anchor_headings(out)
     out = _fold_meta(out, meta, here_dir, date_hint)
@@ -388,11 +392,30 @@ def _quote_pair(m: re.Match) -> str:
 
 def _looks_bilingual(html_out: str) -> bool:
     """剪藏译好的英文文章（每段原文后面跟一段「> 译文」）才按中英对照排；
-    同手机 Markdown.isBilingual：至少 3 段配成对，并且占了正文段落的三成以上。"""
+    同手机 Markdown.isBilingual：至少 3 段配成对，并且占了正文段落的三成以上；
+    或者是只有一两段的短文章（短新闻），但每一段外文后面都跟着中文译文（_all_paired）。"""
     pairs = len(_PAIR_RE.findall(html_out)) + len(re.findall(r"</(?:ul|ol)>\n<blockquote>", html_out)) \
         + sum(1 for m in _QUOTE_PAIR_RE.finditer(html_out) if _quote_pair(m) != m.group(0))
     paras = _BLOCKQUOTE_RE.sub("", html_out).count("<p>")
-    return pairs >= 3 and pairs >= paras * 0.3
+    return (pairs >= 3 and pairs >= paras * 0.3) or _all_paired(html_out)
+
+
+_ORIGINAL_SECTION_RE = re.compile(r"<h2>原文</h2>(.*?)(?=<h2>|\Z)", re.S)   # 信息文章的「## 原文」一节
+
+
+def _mostly_han(s: str) -> bool:
+    return len(_HAN_RE.findall(s)) * 5 > len(s)
+
+
+def _all_paired(html_out: str) -> bool:
+    """短文章：每一段外文后面都跟着中文译文。信息文章只看「## 原文」一节（同手机的「原文」页签），
+    别的文档看整篇——有摘要、有不带译文的段落就不算。"""
+    m = _ORIGINAL_SECTION_RE.search(html_out)
+    part = m.group(1) if m else html_out
+    paras = _BLOCKQUOTE_RE.sub("", part).count("<p>")
+    found = [x for x in _PAIR_RE.finditer(part) if x.group(2) == "p"]
+    return paras >= 1 and len(found) == paras and all(
+        _HAN_RE.search(x.group(3)) and not _mostly_han(_TAG_RE.sub("", x.group(1))) for x in found)
 
 
 # ---- 表格：整列都是「尚无定论」这种几个字的短词时不折行，免得被长列挤成一字一行。

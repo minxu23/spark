@@ -707,6 +707,24 @@ def test_math_page_loads_katex_only_when_needed(vault):
     assert _get(c, "/read/static/katex/katex.min.js").status_code == 200
 
 
+def test_短文章每段都有译文也按对照排_中文文章里的引用不算(vault):
+    sub = vault / "Spark" / "信息跟进" / "短新闻"
+    sub.mkdir(parents=True)
+    head = "# News\n\n- 来源：X\n\n## 小结\n\n**一句话。**\n\n- 要点\n\n## 原文\n\n"
+    (sub / "20261129_two.md").write_text(head + "First paragraph.\n\n> 第一段译文。\n\nSecond one.\n\n> 第二段译文。\n", encoding="utf-8")
+    (sub / "20261129_half.md").write_text(head + "First paragraph.\n\n> 第一段译文。\n\nSecond one, not translated.\n", encoding="utf-8")
+    folder = vault / "Spark" / "剪藏"
+    folder.mkdir(parents=True)
+    (folder / "20261129_zh.md").write_text("# 中文\n\n这是一段中文正文。\n\n> 一句中文引用。\n", encoding="utf-8")
+    c = _client()
+    assert _get(c, "/read/f/信息跟进/短新闻/20261129_two.md").get_data(as_text=True).count('class="pair"') == 2
+    # 小结里「一句话后面跟引用」不排成对照，只有原文一节排
+    (sub / "20261129_q.md").write_text(head.replace("- 要点", "一句小结里的话。\n\n> 小结里的引用。") + "First paragraph.\n\n> 第一段译文。\n", encoding="utf-8")
+    assert _get(c, "/read/f/信息跟进/短新闻/20261129_q.md").get_data(as_text=True).count('class="pair"') == 1
+    assert 'class="pair"' not in _get(c, "/read/f/信息跟进/短新闻/20261129_half.md").get_data(as_text=True), "有一段没译文：不算"
+    assert 'class="pair"' not in _get(c, "/read/f/剪藏/20261129_zh.md").get_data(as_text=True), "中文段落后面的引用不是译文"
+
+
 def test_translated_clip_renders_as_pairs_but_quotes_in_chinese_clip_do_not(vault):
     folder = vault / "Spark" / "剪藏"
     folder.mkdir(parents=True)

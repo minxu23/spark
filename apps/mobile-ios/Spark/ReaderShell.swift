@@ -192,7 +192,8 @@ struct ReaderShell: View {
                         .pickerStyle(.segmented).padding(.bottom, spacing.box)
                     }
                     if features.untranslatedNotice && bilingual && prefs.speechLang == .zh, case let n = Markdown.untranslated(rawBlocks), n > 0 {
-                        infoStrip("这一期有 \(n) 段整理稿没有译文，这些段落显示英文原文。")
+                        infoStrip(input.isEpisode && tab != .article ? "这一期有 \(n) 段整理稿没有译文，这些段落显示英文原文。"
+                                                                       : "这篇有 \(n) 段没有译文，这些段落显示英文原文。")
                     }
                     if loaded[tab] != nil || features.fromRecord {
                         let s = shown
@@ -635,8 +636,17 @@ struct ReaderShell: View {
             return
         }
         for t in input.tabs(sharing: tab) where t != tab {
-            // 信息文章不切语言，loaded 就是显示的块
-            guard let b = loaded[t], let i = DocNotes.blockIndex(of: mark, in: b) else { continue }
+            guard let raw = loaded[t], let rawIndex = DocNotes.blockIndex(of: mark, in: raw) else { continue }
+            // 那一页有语言切换（信息文章的原文页）时，显示的是按语言筛过的块，段落的下标要在筛过的块里算；
+            // 这条划线在当前语言下不显示（比如划在译文上、现在只看英文），就换成对照再跳
+            var i = rawIndex
+            if input.place(t, fileLoaded: true).features.languageSwitch && Markdown.isBilingual(raw) {
+                if let shown = DocNotes.blockIndex(of: mark, in: Markdown.filtered(raw, prefs.speechLang).blocks) {
+                    i = shown
+                } else {
+                    prefs.speechLang = .both
+                }
+            }
             tab = t
             Task { try? await Task.sleep(for: .milliseconds(500)); jump = i }
             return

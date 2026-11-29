@@ -138,12 +138,18 @@ def has_han(s):
 
 
 def is_bilingual(text):
-    """同 Markdown.isBilingual：段落（或列表项）后面紧跟一段引用（译文）算一对，至少 3 对并且占段落的三成以上"""
+    """同 Markdown.isBilingual：段落（或列表项）后面紧跟一段引用（译文）算一对，至少 3 对并且占段落的三成以上；
+    或者每一段外文后面都跟着中文译文（短文章）"""
     b = blocks(text)
     pairs = sum(1 for i in range(len(b) - 1) if b[i + 1][0] == "q" and b[i][0] in ("p", "li")
                 or (b[i + 1][0] == "q" and b[i][0] == "q" and has_han(b[i + 1][1]) and not has_han(b[i][1])))
     paras = sum(1 for k, _ in b if k == "p")
-    return pairs >= 3 and pairs >= paras * 0.3
+    if pairs >= 3 and pairs >= paras * 0.3:
+        return True
+    mostly_han = lambda s: len(re.findall(r"[一-鿿]", s)) * 5 > len(s)   # noqa: E731
+    idx = [i for i, (k, _) in enumerate(b) if k == "p"]
+    return bool(idx) and all(i + 1 < len(b) and b[i + 1][0] == "q" and has_han(b[i + 1][1]) and not mostly_han(b[i][1])
+                             for i in idx)
 
 
 # ---------------------------------------------------------------- 每个页签都有内容

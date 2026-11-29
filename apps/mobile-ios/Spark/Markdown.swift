@@ -280,11 +280,19 @@ enum Markdown {
 
     private static func hasHan(_ s: String) -> Bool { s.range(of: #"\p{Han}"#, options: .regularExpression) != nil }
 
-    /// 是不是中英对照的整理稿：至少 3 段配成对，并且占了正文段落的三成以上
+    /// 是不是中英对照的稿子：至少 3 段配成对，并且占了正文段落的三成以上；
+    /// 或者是只有一两段的短文章（短新闻），但每一段外文后面都跟着中文译文。电脑上同一条：apps/reader/server.py 的 _looks_bilingual
     static func isBilingual(_ blocks: [MDBlock]) -> Bool {
-        let n = pairs(blocks).count
-        let paras = blocks.filter { if case .paragraph = $0 { return true }; return false }.count
-        return n >= 3 && Double(n) >= Double(paras) * 0.3
+        let paired = pairs(blocks)
+        let paras = blocks.indices.filter { if case .paragraph = blocks[$0] { return true }; return false }
+        if paired.count >= 3 && Double(paired.count) >= Double(paras.count) * 0.3 { return true }
+        return !paras.isEmpty && paras.allSatisfy { i in
+            guard paired.contains(i), case .paragraph(let orig) = blocks[i], case .quote(let tr) = blocks[i + 1] else { return false }
+            // 汉字占了五分之一以上的是中文段落：中文文章里一段话后面跟一段引用，不是原文和译文
+            // （写在这个函数里面：tests/test_mark_run.py 按函数名摘代码去编，另起一个函数它摘不到）
+            let han = orig.unicodeScalars.filter { (0x4E00...0x9FFF).contains($0.value) }.count
+            return hasHan(tr) && han * 5 <= orig.count
+        }
     }
 
     /// 没有译文的原文段落有几段（电脑上生成整理稿时个别段落会漏翻）：主要是英文字母、后面没跟译文的
