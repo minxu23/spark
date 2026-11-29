@@ -358,7 +358,7 @@ def save(tag: str, turns: list[dict]) -> str:
     tag = _flat(tag) if isinstance(tag, str) else ""
     if len(tag) > 100:
         raise review.ReviewError("标签太长")
-    title, body, meta = document(turns, tag, time.strftime("%Y-%m-%d %H:%M"))
+    title, body, meta = document(turns, tag, review.zh_stamp())
     name = file_name(turns[0]["q"], time.strftime("%Y%m%d%H%M"))
     base, n = name[:-3], 1
     with _SAVE_LOCK:   # 查重名和写文件要连在一起：同一分钟两个请求存同一个问题，后到的另起一个名字

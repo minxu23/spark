@@ -142,6 +142,12 @@ def zh_date(d) -> str:
     return f"{d.year}年{d.month}月{d.day}日"
 
 
+def zh_stamp(now: Optional[datetime] = None) -> str:
+    """「2026年11月29日 08:30」：复盘和保存的讨论里「生成时间」的写法。手机上同一套：ReviewLead.zhStamp。"""
+    now = now or datetime.now()
+    return f"{zh_date(now)} {now.hour:02d}:{now.minute:02d}"
+
+
 def _zh_compact(d: str) -> str:
     """yyyymmdd → 「2026年3月1日」；不是 8 位数字就返回空串。"""
     if not re.fullmatch(r"\d{8}", d or "") or not (1 <= int(d[4:6]) <= 12 and 1 <= int(d[6:]) <= 31):
@@ -706,7 +712,7 @@ def run(kind: str, params: dict, progress: Progress = lambda s: None) -> str:
     index = build_index(root)
     now = time.time()
     today = time.strftime("%Y%m%d")
-    stamp = time.strftime("%Y-%m-%d %H:%M")
+    stamp = zh_stamp()
     written = zh_date(datetime.now())
 
     if kind == "reading":
@@ -828,7 +834,7 @@ def run(kind: str, params: dict, progress: Progress = lambda s: None) -> str:
     body = _llm(claims_prompt(claims, new, topic))
     title = f"观点检验：{topic}" if topic else f"观点检验：{months} 个月前的判断"
     return _write(kind, title, [f"生成时间：{stamp}",
-                                f"判断取自 {_fmt_date(cutoff)} 以前的 {len(old)} 篇，对照之后的 {len(new)} 篇，共 {len(claims)} 条"],
+                                f"判断取自 {_zh_compact(cutoff)} 以前的 {len(old)} 篇，对照之后的 {len(new)} 篇，共 {len(claims)} 条"],
                   body, f"复盘_观点检验_{_safe(topic) if topic else f'{months}个月'}_{today}.md",
                   lead_claims(topic, _zh_compact(cutoff), len(old), len(new), len(claims), written))
 

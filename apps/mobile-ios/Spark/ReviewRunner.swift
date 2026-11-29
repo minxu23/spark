@@ -462,8 +462,8 @@ enum ReviewRunner {
         let now = Date()
         let dayF = DateFormatter(); dayF.dateFormat = "yyyyMMdd"
         let today = dayF.string(from: now)
-        let stampF = DateFormatter(); stampF.dateFormat = "yyyy-MM-dd HH:mm"
-        let stamp = stampF.string(from: now)
+        let stampF = DateFormatter(); stampF.dateFormat = "yyyy-MM-dd HH:mm"   // 只给文件名用（取里面的数字）
+        let stamp = ReviewLead.zhStamp(now)
         let topic = rawTopic.trimmingCharacters(in: .whitespacesAndNewlines)
         let written = ReviewLead.zhDate(ymd(now))
 
@@ -566,7 +566,7 @@ enum ReviewRunner {
             let body = try await llm(claimsPrompt(claims, new, topic), c)
             let title = topic.isEmpty ? "观点检验：\(months) 个月前的判断" : "观点检验：\(topic)"
             return write(title, ["生成时间：\(stamp)（在手机上生成，\(c.label)）",
-                                 "判断取自 \(fmtDate(cutoff)) 以前的 \(old.count) 篇，对照之后的 \(new.count) 篇，共 \(claims.count) 条"],
+                                 "判断取自 \(ReviewLead.zhCompact(cutoff)) 以前的 \(old.count) 篇，对照之后的 \(new.count) 篇，共 \(claims.count) 条"],
                          body, "复盘_观点检验_\(topic.isEmpty ? "\(months)个月" : safe(topic))_\(today).md",
                          lead: ReviewLead.claims(topic, cutoff: ReviewLead.zhCompact(cutoff), old: old.count, new: new.count, claims: claims.count, written: written))
         }

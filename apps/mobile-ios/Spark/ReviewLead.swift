@@ -8,6 +8,17 @@ enum ReviewLead {
 
     static func zhDate(_ t: YMD) -> String { "\(t.y)年\(t.m)月\(t.d)日" }
 
+    /// 「2026年11月29日 08:30」：复盘和保存的讨论里「生成时间」的写法
+    static func zhStamp(_ t: YMD, hour: Int, minute: Int) -> String {
+        "\(zhDate(t)) \(hour < 10 ? "0" : "")\(hour):\(minute < 10 ? "0" : "")\(minute)"
+    }
+
+    /// 当前时刻的「生成时间」
+    static func zhStamp(_ now: Date) -> String {
+        let c = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: now)
+        return zhStamp((c.year ?? 0, c.month ?? 0, c.day ?? 0), hour: c.hour ?? 0, minute: c.minute ?? 0)
+    }
+
     /// yyyymmdd → 「2026年3月1日」；不是 8 位数字就返回空串
     static func zhCompact(_ s: String) -> String {
         guard s.range(of: #"^\d{8}$"#, options: .regularExpression) != nil,

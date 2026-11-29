@@ -135,7 +135,7 @@ enum DiscussRunner {
         let now = Date()
         let stampF = DateFormatter(); stampF.dateFormat = "yyyy-MM-dd HH:mm"
         let nameF = DateFormatter(); nameF.dateFormat = "yyyyMMddHHmm"
-        let d = DiscussPrompt.document(turns: turns, tag: tag, generated: "\(stampF.string(from: now))（在手机上生成，\(c.label)）")
+        let d = DiscussPrompt.document(turns: turns, tag: tag, generated: "\(ReviewLead.zhStamp(now))（在手机上生成，\(c.label)）")
         var path = "output/复盘/" + DiscussPrompt.fileName(firstQuestion: first.q, stamp: nameF.string(from: now))
         let base = String(path.dropLast(3))
         var n = 1

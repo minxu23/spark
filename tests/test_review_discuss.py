@@ -403,8 +403,8 @@ def test_两端提示词和存盘格式逐字一致(tmp_path, monkeypatch):
                   ["", "具身智能的数据飞轮是什么"], ["x " + "长" * 21 + " 有效词", "问"], ["空\t格\r\n行", "问"], ["", "ab"], ["", ""]],
         "cited": [{"text": "a [2][2] b [1] c [9] d [0] [x] [1]", "count": 3}, {"text": "没有", "count": 3}],
         "cut": [{"text": "短", "n": 5}, {"text": "甲\n\n\n\n乙" + "长" * 20, "n": 6}, {"text": "  前后空白  ", "n": 20}, {"text": "长" * 9 + " \n ", "n": 5}],
-        "docs": [{"tag": "线", "generated": "2026-11-25 10:30", "turns": TURNS},
-                 {"tag": "", "generated": "2026-11-25 10:30（在手机上生成，Claude）", "turns": TURNS[1:]},
+        "docs": [{"tag": "线", "generated": "2026年11月25日 10:30", "turns": TURNS},
+                 {"tag": "", "generated": "2026年11月25日 10:30（在手机上生成，Claude）", "turns": TURNS[1:]},
                  {"tag": "", "generated": "g", "turns": [{"q": "长" * 40 + "/问:题", "a": "答", "sources": TURNS[0]["sources"]}]}],
     }
     want = {
@@ -416,6 +416,7 @@ def test_两端提示词和存盘格式逐字一致(tmp_path, monkeypatch):
         "docs": [],
     }
     monkeypatch.setattr(time, "strftime", lambda fmt, *a: "202611251030" if fmt == "%Y%m%d%H%M" else "2026-11-25 10:30")
+    monkeypatch.setattr(review, "zh_stamp", lambda now=None: "2026年11月25日 10:30")   # 存盘时的「生成时间」
     for c in cases["docs"]:
         title, body, meta = discuss.document(c["turns"], c["tag"], c["generated"])
         text = f"# {title}\n\n" + "\n".join(f"- {m}" for m in meta) + "\n\n" + body.strip() + "\n"

@@ -67,6 +67,7 @@ let input = try! JSONSerialization.jsonObject(with: FileHandle.standardInput.rea
 var out: [String: Any] = [:]
 out["periods"] = (input["periods"] as! [[Int]]).map { ReviewLead.period(lo: ($0[0], $0[1], $0[2]), hi: ($0[3], $0[4], $0[5]), days: $0[6]) }
 out["compact"] = (input["compact"] as! [String]).map { ReviewLead.zhCompact($0) }
+out["stamps"] = (input["stamps"] as! [[Int]]).map { ReviewLead.zhStamp(($0[0], $0[1], $0[2]), hour: $0[3], minute: $0[4]) }
 let L = input["leads"] as! [String: [Any]]
 out["reading"] = ReviewLead.reading(period: L["reading"]![0] as! String, readTotal: L["reading"]![1] as! Int, unreadTotal: L["reading"]![2] as! Int)
 out["reading0"] = ReviewLead.reading(period: L["reading0"]![0] as! String, readTotal: L["reading0"]![1] as! Int, unreadTotal: L["reading0"]![2] as! Int)
@@ -95,13 +96,15 @@ def test_leads_swift_match_python(tmp_path):
     r = subprocess.run(["swiftc", "-o", str(exe), SWIFT_SRC, str(tmp_path / "main.swift")], capture_output=True, text=True, timeout=300)
     assert r.returncode == 0, r.stderr
     compact = ["20260301", "", "2026-03-01", "20261340"]
-    payload = {"periods": [[*lo, *hi, d] for lo, hi, d, _ in PERIODS], "compact": compact,
+    stamps = [[2026, 11, 29, 8, 5], [2026, 1, 3, 0, 0], [2027, 12, 31, 23, 59]]
+    payload = {"periods": [[*lo, *hi, d] for lo, hi, d, _ in PERIODS], "compact": compact, "stamps": stamps,
                "leads": {k: v[0] for k, v in LEADS.items()}}
     run = subprocess.run([str(exe)], input=json.dumps(payload), capture_output=True, text=True, timeout=30)
     assert run.returncode == 0, run.stderr
     got = json.loads(run.stdout)
     assert got["periods"] == [want for *_, want in PERIODS]
     assert got["compact"] == [review._zh_compact(c) for c in compact]
+    assert got["stamps"] == [review.zh_stamp(datetime(*s)) for s in stamps] == ["2026年11月29日 08:05", "2026年1月3日 00:00", "2027年12月31日 23:59"]
     for k, (_args, want) in LEADS.items():
         assert got[k] == want, k
 

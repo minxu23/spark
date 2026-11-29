@@ -375,7 +375,7 @@ def test_阅读复盘开头写明哪段时间_导语在元信息列表之后(lib
     head = text.split("## 这段时间读了什么")[0]
     assert re.fullmatch(
         r"# 阅读复盘：机器人进家庭\n\n"
-        r"- 生成时间：\d{4}-\d\d-\d\d \d\d:\d\d\n"
+        r"- 生成时间：\d{4}年\d{1,2}月\d{1,2}日 \d\d:\d\d\n"
         rf"- 时间范围：{re.escape(period)}\n"
         r"- 读了 63 篇（电脑上 2，手机上 61）；这段时间新进来但没读的 7 篇\n\n"
         rf"本复盘回顾 {re.escape(period)}的阅读：共读 63 篇，另有 7 篇新收录的内容未读。\n\n", head)
