@@ -242,6 +242,14 @@ def item_tags(index: dict, paths: list[str]) -> tuple[list[str], bool]:
     return _clean_tags(raw, index["aliases"]), hit is not None
 
 
+def with_categories(tags: list[str], entry: dict, aliases: dict) -> list[str]:
+    """处理记录 entry 里的 categories（网站列表页给的分类，如 Anthropic 研究的团队，core/sources.list_page_label）
+    过一遍别名，接在已有标签后面，不重复。不是字符串列表的当没有。同手机 TagIndex.tags(of:)。"""
+    raw = entry.get("categories") if isinstance(entry, dict) else None
+    extra = _clean_tags([c for c in raw if isinstance(c, str)] if isinstance(raw, list) else [], aliases)
+    return tags + [t for t in extra if t not in tags]
+
+
 def set_source(folder: str, tag: str, root: str = "") -> dict:
     """来自这个文件夹的内容都算在 tag 下（tag 为空表示去掉这条规则）。folder 相对 Spark/，如「信息跟进/a16z」。"""
     folder = "/".join(x for x in _norm(folder).split("/") if x)
@@ -349,6 +357,7 @@ def _group_item(root: str, g: dict, index: dict) -> dict:
         title, date, tldr = title or doc.get("title", ""), date or doc.get("date", ""), tldr or doc.get("summary", "")
     topics = [t for t in summary.get("topics") or [] if isinstance(t, str)] if isinstance(summary.get("topics"), list) else []
     got, tagged = item_tags(index, [f[len(spark):] for f in g["files"]])
+    got = with_categories(got, entry, index["aliases"])   # 不算模型补过：_tagged 照旧，没补过的照样去补
     return {"path": main[len(spark):], "title": title, "date": date, "type": g["type"], "summary": tldr,
             "source": g["folder"].rsplit("/", 1)[-1],      # 节目、会议、信息来源的文件夹名
             "tags": got, "_tagged": tagged, "_topics": topics}

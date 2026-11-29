@@ -23,6 +23,7 @@ from core import atomic
 from core import clip_compose
 from core import doctime
 from core import sources
+from core import summit_dates
 from core import track_translate
 
 from . import pipeline
@@ -296,9 +297,39 @@ LIST_CACHE_SECONDS = 600
 _list_cache: dict[tuple, tuple[float, dict, list]] = {}
 
 
-def check(sub: dict, fresh: bool = False) -> dict:
+def _backfill_categories(sub: dict, entries: list[dict],
+                         folder_busy: Optional[Callable[[str], object]] = None) -> None:
+    """以前处理过、记录里还没有 categories 的条目：列表里这一条带着分类（列表页链到的）就补进处理记录。
+    只补列表里有的，不为补分类去抓文章页。folder_busy(文件夹) 为真（这个文件夹正有任务在跑）时不写：
+    任务手里那份处理记录是开始时读的，存的时候会整份盖掉这里补的，等下次检查再补。
+    写的时候拿着处理记录的锁重新读一遍再改（core/summit_dates.manifest_lock），不会盖掉别人刚存的。"""
+    cats = {e["id"]: e["categories"] for e in entries if e.get("id") and e.get("categories")}
+    if not cats:
+        return
+    folder = sub["folder"]
+
+    def missing(rows: dict) -> list[str]:
+        return [eid for eid in cats if isinstance(rows.get(eid), dict) and rows[eid].get("ok")
+                and isinstance(rows[eid].get("entry"), dict) and "categories" not in rows[eid]["entry"]]
+
+    if not missing(_manifest_entries(folder)) or (folder_busy and folder_busy(folder)):
+        return
+    try:
+        with summit_dates.manifest_lock(folder):
+            manifest = pipeline._load_manifest(folder)
+            todo = missing(manifest["entries"])
+            for eid in todo:
+                manifest["entries"][eid]["entry"]["categories"] = list(cats[eid])
+            if todo:
+                pipeline._save_manifest(folder, manifest)
+    except OSError:
+        pass   # 写不进去：不影响这次检查，下次再补
+
+
+def check(sub: dict, fresh: bool = False, folder_busy: Optional[Callable[[str], object]] = None) -> dict:
     """探测一条订阅有没有新内容——只调免费的列表请求，不碰模型。失败不抛出去。
-    源指向内网地址时照常检查，提醒放在 warnings 里（订阅管理展开那一栏显示）。"""
+    源指向内网地址时照常检查，提醒放在 warnings 里（订阅管理展开那一栏显示）。
+    列表里带分类的条目顺手补进以前的处理记录（_backfill_categories；folder_busy 见那里）。"""
     only_newer = sub.get("kind") == "podcast"
     key = (sub.get("id"), sub.get("url"), sub.get("source_type"), only_newer)
     try:
@@ -311,6 +342,7 @@ def check(sub: dict, fresh: bool = False) -> dict:
             warn_messages = list(warns.messages)
             _list_cache[key] = (time.time(), got, warn_messages)
         entries = got.get("entries") or []
+        _backfill_categories(sub, entries, folder_busy)
         new = find_new(sub, entries, only_newer=only_newer)
         # 比已处理的更早、也没处理过的往期：不列出来，但告诉页面有多少
         older = len(find_new(sub, entries)) - len(new) if only_newer else 0
@@ -363,6 +395,13 @@ def _fetch_paragraphs(entry: dict, cache_dir: str) -> Optional[list[str]]:
         return None
     pipeline.stamp_video_publish(entry, got)   # 有发布时刻记时刻，没有记 upload_date 那天
     return [t for _, t in pipeline.vtt_to_paragraphs(got["path"])]
+
+
+def categories_field(entry: dict, previous: Optional[dict] = None) -> dict:
+    """处理记录里跟着记的分类（列表页、文章页上取到的，core/sources.list_page_label）：有才写。
+    previous：这条原来的记录，里面已有的分类不丢。"""
+    cats = sources.merge_categories(entry.get("categories"), ((previous or {}).get("entry") or {}).get("categories"))
+    return {"categories": cats} if cats else {}
 
 
 def time_fields(entry: dict) -> dict:
@@ -420,7 +459,7 @@ def save_item(folder: str, entry: dict, summary: dict, rel: str, content: str) -
         "rank": (done or {}).get("rank") or max([r.get("rank", 0) for r in records.values()], default=0) + 1,
         "entry": {"id": entry["id"], "title": entry.get("title"), "url": entry.get("url"), "duration": 0,
                   "is_raw_session": False, "source_type": entry.get("source_type"),
-                  "publish_date": entry.get("publish_date"), **time_fields(entry)},
+                  "publish_date": entry.get("publish_date"), **time_fields(entry), **categories_field(entry, done)},
         "ok": True, "error": None, "relative_path": rel, "speech_relative_path": None,
         "summary": summary, "truncated": False, "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
     }
@@ -541,7 +580,7 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
                 "id": eid, "title": entry.get("title"), "url": entry.get("url"),
                 "duration": 0, "is_raw_session": False,
                 "source_type": entry.get("source_type"), "publish_date": entry.get("publish_date"),
-                **time_fields(entry),
+                **time_fields(entry), **categories_field(entry, previous),
             },
             "ok": ok, "error": error, "relative_path": rel, "speech_relative_path": None,
             "summary": summary, "truncated": False,

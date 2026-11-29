@@ -691,7 +691,8 @@ def api_subscription_check(sub_id):
         return jsonify({"error": "没有这条订阅"}), 404
     data = request.get_json(silent=True)
     fresh = data.get("fresh") is True if isinstance(data, dict) else False
-    return jsonify(tracking.check(item, fresh=fresh))
+    # 订阅文件夹正有任务在跑时，检查不往处理记录里补分类（tracking._backfill_categories）
+    return jsonify(tracking.check(item, fresh=fresh, folder_busy=_active_job_for_dir))
 
 
 @app.route("/api/subscriptions/check_all", methods=["POST"])
@@ -711,7 +712,7 @@ def api_subscriptions_check_all():
     if not items:
         return jsonify({"results": [], "skipped": skipped})
     with ThreadPoolExecutor(max_workers=min(8, len(items))) as pool:
-        results = list(pool.map(tracking.check, items))
+        results = list(pool.map(lambda it: tracking.check(it, folder_busy=_active_job_for_dir), items))
     return jsonify({"results": results, "skipped": skipped})
 
 

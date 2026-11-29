@@ -206,6 +206,8 @@ struct Episode: Identifiable, Hashable {
     let articlePath: String?  // 信息跟进：文章本身
     /// 简讯：频道里的短视频（检查订阅时标了 short 的只有整理稿；以前处理过的按时长认，同电脑 pipeline.is_short_row）
     let short: Bool
+    /// 网站列表页给的分类（处理记录 entry.categories，如 Anthropic 研究的团队），标签页接在标签后面
+    let categories: [String]
 
     init(row: [String: Any], key: String, folder: String, showName: String, kind: Category) {
         let entry = row["entry"] as? [String: Any] ?? [:]
@@ -249,6 +251,7 @@ struct Episode: Identifiable, Hashable {
         } else {
             instant = 0
         }
+        categories = (entry["categories"] as? [Any])?.compactMap { $0 as? String } ?? []
         short = entry["short"] as? Bool == true
             || (kind == .series && entry["source_type"] == nil && duration > 0 && duration <= EpisodeRunner.shortSeconds)
     }

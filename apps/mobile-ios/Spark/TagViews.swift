@@ -41,7 +41,7 @@ final class TagModel {
                 let paths = [e.notePath, e.speechPath, e.transcriptPath, e.articlePath].compactMap { $0 }.map(rel)
                 guard !paths.isEmpty else { continue }
                 items.append(TagItem(ref: e.id, type: e.kind == .track ? "track" : e.kind == .series ? "episode" : "talk", paths: paths,
-                                     title: e.title, source: e.showName, date: day(e.date)))
+                                     title: e.title, source: e.showName, date: day(e.date), categories: e.categories))
                 targets[e.id] = .episode(e)
             }
             if s.kind == .track && s.name != "简报" {   // 没有处理记录的文章

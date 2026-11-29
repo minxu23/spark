@@ -24,7 +24,8 @@ for c in cases {
     let idx = TagIndex(json: (c["index"] as? String).map { String(decoding: Data(base64Encoded: $0)!, as: UTF8.self) })   // base64：JSON 里的 BOM 会被 Foundation 吃掉
     let items = (c["items"] as! [[String: Any]]).map {
         TagItem(ref: $0["ref"] as! String, type: $0["type"] as! String, paths: $0["paths"] as! [String],
-                headerTags: $0["header"] as? [String] ?? [], date: $0["date"] as! String)
+                headerTags: $0["header"] as? [String] ?? [], date: $0["date"] as! String,
+                categories: $0["categories"] as? [String] ?? [])
     }
     let cloud = idx.cloud(items, minCount: c["min"] as! Int).map { ["tag": $0.tag, "count": $0.count, "kind": $0.kind] as [String: Any] }
     var per: [String: Any] = [:]
@@ -73,7 +74,7 @@ def _py_items(items, idx):
             got, path = tags._clean_tags(it.get("header"), idx["aliases"]), it["paths"][0]
         else:
             main = tags.main_file(it["paths"])
-            got, path = tags.item_tags(idx, it["paths"])[0], main
+            got, path = tags.with_categories(tags.item_tags(idx, it["paths"])[0], it, idx["aliases"]), main
         out.append({"ref": it["ref"], "path": path, "date": it["date"], "type": it["type"], "tags": got})
     return out
 
@@ -271,3 +272,17 @@ def test_source_folder_rules_same_as_phone(swift, tmp_path):
     got = _compare(swift, cases, str(tmp_path))
     assert got[0]["items"]["a16z"] == ["c1", "e1", "t1", "t2"] and got[0]["items"]["OCP"] == ["k3", "k1"]
     assert got[0]["items"]["不该中"] == []
+
+
+def test_categories_appended_same_as_phone(swift, tmp_path):
+    """处理记录里的分类（entry.categories）：过别名、接在标签后面、不重复，手机和电脑一样。"""
+    index = json.dumps({"version": 1, "aliases": {"Alignment": "对齐", "环A": "环B", "环B": "环A"},
+                        "docs": {"信息跟进/A/x.md": ["对齐", "评测"]}, "sources": {"信息跟进/A": "Anthropic"}},
+                       ensure_ascii=False)
+    items = [dict(_it("t1", "track", ["信息跟进/A/x.md"], "2026-01-03"), categories=["Alignment", "Economics", "评测", " "]),
+             dict(_it("t2", "track", ["信息跟进/A/y.md"], "2026-01-02"), categories=["Economics", "Economics", "环A"]),
+             dict(_it("c1", "clip", ["剪藏/c.md"], "2026-01-06", header=["x"]), categories=["Economics"])]
+    cases = [{"index": index, "items": items, "min": 1, "queries": ["Economics", "对齐", "Alignment"]}]
+    got = _compare(swift, cases, str(tmp_path))
+    assert got[0]["tags"][0] == ["对齐", "评测", "Anthropic", "Economics"]
+    assert got[0]["tags"][2] == ["x"]                        # 剪藏、论文不看分类

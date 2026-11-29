@@ -57,7 +57,7 @@ class PodcastSubscriptionTests(unittest.TestCase):
     def test_检查全部和类别改名只动这一种(self):
         self._add(kind="track", category="AI")
         self._add(url="https://pod.example/2", kind="podcast", category="AI")
-        with mock.patch.object(tracking, "check", side_effect=lambda s: {"id": s["id"], "kind": s["kind"]}):
+        with mock.patch.object(tracking, "check", side_effect=lambda s, **kw: {"id": s["id"], "kind": s["kind"]}):
             res = self.client.post("/api/subscriptions/check_all", json={"kind": "podcast"}).get_json()
         self.assertEqual([r["kind"] for r in res["results"]], ["podcast"])
         self.client.post("/api/subscriptions/rename_category", json={"old": "AI", "new": "播客", "kind": "podcast"})

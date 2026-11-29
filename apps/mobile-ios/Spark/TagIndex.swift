@@ -5,7 +5,8 @@ import Foundation
 /// 只依赖 Foundation，能用 swiftc 单独编。
 ///
 /// 路径都是相对 Spark/ 的。剪藏、论文的标签在文件头里（headerTags），播客、演讲、信息文章的标签在 docs 里，
-/// 键是这一期的主文件；主文件没有键就看同一期别的文件的键。来源文件夹自带的标签（sources）再加在后面。
+/// 键是这一期的主文件；主文件没有键就看同一期别的文件的键。来源文件夹自带的标签（sources）再加在后面，
+/// 处理记录里的分类（categories，网站列表页给的）最后（同电脑 with_categories）。
 
 struct TagItem: Hashable {
     var ref: String                 // 手机上找回这一条用的键（界面用）
@@ -14,6 +15,7 @@ struct TagItem: Hashable {
     var headerTags: [String] = []   // 剪藏、论文文件头里的 tags（还没过别名）
     var title = "", source = ""
     var date = ""                   // yyyy-MM-dd，排先后用
+    var categories: [String] = []   // 处理记录 entry.categories（还没过别名）
 }
 
 struct CloudTag: Hashable {
@@ -112,7 +114,8 @@ struct TagIndex {
         let main = Self.mainFile(it.paths)
         let keys = [main] + it.paths.filter { $0 != main }.sorted(by: Self.less)
         let noted = keys.first(where: { docs[$0] != nil }).flatMap { docs[$0] } ?? []
-        return cleaned(noted + sourceTags(Self.folder(of: it.paths)))
+        let base = cleaned(noted + sourceTags(Self.folder(of: it.paths)))
+        return base + cleaned(it.categories).filter { !base.contains($0) }
     }
 
     /// 有这个标签的条目数（一篇里两个写法指向同一个只算一次），≥ minCount 的；按篇数降序，同数按标签升序

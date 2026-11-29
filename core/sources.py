@@ -668,7 +668,7 @@ def fetch_source_text(entry: dict, cache_dir: str) -> Optional[dict]:
             # 当初处理时从页面里取到的真实标题/日期：轻量检查给的只是从链接推出来的临时值
             for key, value in (cached.pop("entry_meta", None) or {}).items():
                 if value:
-                    entry[key] = value
+                    entry[key] = merge_categories(entry.get(key), value) if key == "categories" else value
             return cached
     except (OSError, ValueError):
         pass  # 没有缓存，或者缓存写到一半坏了——当没缓存，重新抓
@@ -694,7 +694,10 @@ def fetch_source_text(entry: dict, cache_dir: str) -> Optional[dict]:
             for key in ("article_text", "article_content_html", "title", "publish_date", "publish_at"):
                 if fetched.get(key):
                     entry[key] = fetched[key]
-            entry_meta = {k: fetched.get(k) for k in ("title", "publish_date", "publish_at") if fetched.get(k)}
+            if fetched.get("categories"):
+                # 列表页带来的分类在前，文章页上的接在后面，不重复
+                entry["categories"] = merge_categories(entry.get("categories"), fetched["categories"])
+            entry_meta = {k: entry.get(k) for k in ("title", "publish_date", "publish_at", "categories") if fetched.get(k)}
         if entry.get("article_text"):
             # PDF 抽出来的是纯文本，不是 HTML，没有标签可供 _substantial_paragraphs
             # 那套按 <p>/<hN> 抠段落的逻辑用——按空行分段，跟 render_transcript_md
@@ -888,6 +891,8 @@ def article_entry_from_raw(url: str, raw: bytes) -> dict:
     if re.match(rb"\s*(?:\xef\xbb\xbf)?\s*(<\?xml|<rss\b|<feed\b)", raw[:512], re.IGNORECASE):
         raise RuntimeError("这个链接返回的是 RSS/Atom 订阅源内容，不是单篇文章")
     soup = _html_soup(raw)
+    # 链到列表页的分类：整页找（团队链接常常不在正文容器里），要在挑正文容器之前——那一步会摘掉推荐区块
+    categories = page_categories(url, soup)
 
     article = _select_article_container(soup)
     if article is None or not _substantial_paragraphs(str(article)):
@@ -907,6 +912,8 @@ def article_entry_from_raw(url: str, raw: bytes) -> dict:
         "article_content_html": str(article),
     }
     doctime.stamp_entry(entry, _guess_article_published(soup))
+    if categories:
+        entry["categories"] = categories
     return entry
 
 
@@ -922,6 +929,45 @@ def article_entry_from_raw(url: str, raw: bytes) -> dict:
 # 取最近这些 + 每条都要请求正文，两头都要控制成本——sitemap 常常有几百上千个
 # 页面，不加这个上限，添加一个订阅就要发几百个请求。
 SITEMAP_MAX_ENTRIES = 20
+
+# 列表页：有的网站把「某个团队/栏目的文章列表」也放进 sitemap，路径跟文章在同一个前缀下，
+# 又常常更新，会挤占最新 20 条的名额，处理时还抠不出正文。这里按网站登记哪些路径是列表页：
+# 列表页不当文章；它链接的文章归到它名下，分类名取正则第一组（连字符换空格、每个词首字母大写）。
+# 别的网站有同样情况，加一行。网站按去掉 www. 的主机名记。
+LIST_PAGE_RULES: dict[str, list[re.Pattern]] = {
+    "anthropic.com": [re.compile(r"^/research/team/([^/]+)/?$")],
+}
+
+
+def list_page_label(url: str) -> str:
+    """url 是登记过的列表页时返回分类名（如 Frontier Red Team），不是返回空串。"""
+    parsed = urllib.parse.urlparse(url)
+    for rule in LIST_PAGE_RULES.get((parsed.hostname or "").removeprefix("www."), []):
+        m = rule.match(parsed.path)
+        if m:
+            return m.group(1).replace("-", " ").title()
+    return ""
+
+
+def merge_categories(first, second) -> list[str]:
+    """两份分类合在一起：先 first 后 second，保持先后、不重复。不是列表的当没有，不是字符串的项丢掉。"""
+    out: list[str] = []
+    for c in (first if isinstance(first, list) else []) + (second if isinstance(second, list) else []):
+        if isinstance(c, str) and c and c not in out:
+            out.append(c)
+    return out
+
+
+def page_categories(page_url: str, soup: BeautifulSoup) -> list[str]:
+    """文章页里链到列表页的那几个分类名，按页面里出现的先后、不重复。网站没登记列表页时返回空列表。"""
+    if (urllib.parse.urlparse(page_url).hostname or "").removeprefix("www.") not in LIST_PAGE_RULES:
+        return []
+    out: list[str] = []
+    for a in soup.find_all("a", href=True):
+        label = list_page_label(urllib.parse.urljoin(page_url, a["href"]))
+        if label and label not in out:
+            out.append(label)
+    return out
 
 
 def _discover_sitemap_url(seed_url: str, prefetched: Optional[dict] = None) -> Optional[str]:
@@ -1037,6 +1083,39 @@ def _title_from_url(page_url: str) -> str:
     return (words[:1].upper() + words[1:]) if words else page_url
 
 
+def _list_page_articles(list_pages: list[str], candidates: list[tuple[str, Optional[str]]],
+                        path_prefix: str) -> dict[str, list[str]]:
+    """逐个抓列表页（每页一个请求，打不开的跳过），收集上面链到的、同一路径前缀下的文章：
+    {文章链接: [分类名…]}，按列表页、页内先后排。文章链接尽量用 sitemap 里的原样写法（先比路径原样，
+    再不分大小写），这样 id 跟以前处理记录里的一致；sitemap 里没有的用页面链接拼出来的绝对地址。"""
+    exact = {urllib.parse.urlparse(u).path: u for u, _ in candidates}
+    folded = {}
+    for u, _ in candidates:
+        folded.setdefault(urllib.parse.urlparse(u).path.rstrip("/").casefold(), u)
+    out: dict[str, list[str]] = {}
+    for page in list_pages:
+        label = list_page_label(page)
+        try:
+            soup = _html_soup(_http_get(page))
+        except Exception:  # noqa: BLE001  一个列表页打不开不影响检查
+            continue
+        host = (urllib.parse.urlparse(page).hostname or "").removeprefix("www.")
+        for a in soup.find_all("a", href=True):
+            link = urllib.parse.urlparse(urllib.parse.urljoin(page, a["href"]))
+            if link.scheme not in ("http", "https") or (link.hostname or "").removeprefix("www.") != host:
+                continue
+            if not link.path.startswith(path_prefix) or link.path == path_prefix:
+                continue
+            article = (exact.get(link.path) or folded.get(link.path.rstrip("/").casefold())
+                       or f"{link.scheme}://{link.netloc}{link.path}")
+            if list_page_label(article):
+                continue
+            labels = out.setdefault(article, [])
+            if label not in labels:
+                labels.append(label)
+    return out
+
+
 def fetch_sitemap_playlist(url: str, fetch_bodies: bool = True) -> dict:
     """把一个没有 RSS 的网页链接（比如资讯列表页）通过它的 sitemap.xml 模拟成
     一份"订阅源"。只保留 URL 路径以种子链接路径为前缀的页面——不然会把"关于
@@ -1047,6 +1126,9 @@ def fetch_sitemap_playlist(url: str, fetch_bodies: bool = True) -> dict:
       单条打不开就跳过——临时链接这种"马上就要处理"的场景用；
     - fetch_bodies=False：只列链接，标题从链接推断，正文等真正处理时再抓
       （见 fetch_source_text）——订阅的"检查新内容"用，一次检查只需要一两个请求。
+
+    登记过的列表页（LIST_PAGE_RULES）两种情况都不当文章。fetch_bodies=False 时还逐个抓列表页
+    （每页多一个请求），把上面链到的文章也列出来（不受 20 条上限限制），带上 categories（分类名列表）。
     """
     url = url if "://" in url else f"https://{url}"   # 下面找 robots.txt 也要用补全后的
     parsed = urllib.parse.urlparse(url)
@@ -1060,11 +1142,15 @@ def fetch_sitemap_playlist(url: str, fetch_bodies: bool = True) -> dict:
 
     seen: set[str] = set()
     candidates: list[tuple[str, Optional[str]]] = []
+    list_pages: list[str] = []   # 登记过的列表页（LIST_PAGE_RULES）：不当文章
     for page_url, lastmod in _collect_sitemap_urls(sitemap_url, path_prefix, prefetched=prefetched):
         if page_url in seen:
             continue
         seen.add(page_url)
-        candidates.append((page_url, lastmod))
+        if list_page_label(page_url):
+            list_pages.append(page_url)
+        else:
+            candidates.append((page_url, lastmod))
     if not candidates:
         raise RuntimeError(f"在这个网站的 sitemap 里没有找到 {path_prefix} 开头的页面")
 
@@ -1074,11 +1160,18 @@ def fetch_sitemap_playlist(url: str, fetch_bodies: bool = True) -> dict:
         return (0, -ts) if ts is not None else (1, 0.0)
 
     candidates.sort(key=_sort_key)
-    candidates = candidates[:SITEMAP_MAX_ENTRIES]
+    linked: dict[str, list[str]] = {}   # 列表页链到的文章 → 分类名
+    if not fetch_bodies:
+        linked = _list_page_articles(sorted(list_pages), candidates, path_prefix)
+    top = candidates[:SITEMAP_MAX_ENTRIES]
+    # 列表页链到、但不在最新 20 条里的文章也列出来（只列链接，不多发请求）
+    in_top = {u for u, _ in top}
+    lastmods = dict(candidates)
+    top += sorted(((u, lastmods.get(u)) for u in linked if u not in in_top), key=_sort_key)
 
     entries = []
     skipped = []
-    for idx, (page_url, lastmod) in enumerate(candidates, start=1):
+    for idx, (page_url, lastmod) in enumerate(top, start=1):
         if not fetch_bodies:
             entry = {
                 "index": idx, "id": _stable_id(page_url), "title": _title_from_url(page_url),
@@ -1087,6 +1180,8 @@ def fetch_sitemap_playlist(url: str, fetch_bodies: bool = True) -> dict:
             date_str = _sitemap_lastmod_to_date(lastmod) if lastmod else None
             if date_str:
                 entry["publish_date"] = date_str
+            if linked.get(page_url):
+                entry["categories"] = linked[page_url]
             entries.append(entry)
             continue
         try:
