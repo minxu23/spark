@@ -1269,6 +1269,29 @@ def test_tags_index_goes_to_phone_and_bad_copies_do_not(env, tmp_path):
     assert not any(".tags.bad-" in p or p.endswith(".tmp") for p in files)
 
 
+def test_related_index_goes_to_phone_and_tmp_copies_do_not(env, tmp_path):
+    """相关推荐 Spark/.related.json（core/related_store.py）跟 .tags.json 一样带到手机；写到一半的临时文件不带。"""
+    v, *_ = env
+    _write(str(v / "Spark" / ".related.json"), '{"docs":{},"version":1}\n')
+    _write(str(v / "Spark" / ".related.json.abc.tmp"), "{")
+    files = cs.stage(str(v), str(tmp_path / "staging"), {})
+    assert "Spark/.related.json" in files
+    assert not any(p.startswith("Spark/.related.json.") for p in files)
+    assert (tmp_path / "staging" / "Spark" / ".related.json").read_text(encoding="utf-8") == '{"docs":{},"version":1}\n'
+
+
+@pytest.mark.parametrize("name", [".related.json", ".tags.json"])
+def test_phone_cannot_write_computer_only_indexes(name):
+    """手机发回来的存、删任务碰不到电脑写的索引（.related.json、.tags.json）：任务校验就拒收，回不到电脑那份上。"""
+    from core import remote_tasks as rt
+    for raw in ({"type": "save", "path": f"Spark/{name}", "content": "{}"},
+                {"type": "save", "path": f"Spark/{name}", "content": "{}", "replace": True, "base": "0" * 64},
+                {"type": "delete", "path": f"Spark/{name}"},
+                {"type": "purge_images", "path": f"Spark/{name}", "images": []}):
+        with pytest.raises(rt.TaskError):
+            rt.parse_task(raw)
+
+
 # ---------------------------------------------------------------- 手机本地收录的论文 PDF（App Group 的 pdfs/）
 
 import hashlib as _hashlib

@@ -272,6 +272,24 @@ mark:hover { box-shadow: 0 0 0 2px var(--hl); }
 .reflection .refl-draft::before { content: "✦ "; }
 .reflection .refl-draft[aria-busy] { cursor: progress; opacity: .75; }
 
+/* 文末的相关推荐：和读后感卡同一套卡片样子 */
+.related {
+  margin: 2em 0 2em; padding: 1.1em 1.3em 1.2em; background: var(--paper-2);
+  border: 1px solid var(--rule); border-radius: 10px;
+}
+.related[hidden] { display: none; }
+.related h2 { margin: 0 0 .5em; padding: 0; border: 0; font-size: 1.15em; }
+.related-list { list-style: none; margin: 0; padding: 0; }
+.related-list li { padding: .55em 0; border-top: 1px solid var(--rule); }
+.related-list li:first-child { border-top: 0; padding-top: 0; }
+.related .rel-title { display: block; color: var(--accent); text-decoration: none; border-bottom: 0; background: none; }
+.related .rel-title:hover { text-decoration: underline; }
+.related .rel-meta {
+  display: flex; flex-wrap: wrap; gap: 2px 14px; margin: .25em 0 0;
+  color: var(--ink-2); font: 13px/1.5 var(--sans);
+}
+.related .rel-reason { margin: .1em 0 0; color: var(--ink-2); font: 13px/1.5 var(--sans); }
+
 /* 读书笔记页 */
 .rnotes h1 { margin-bottom: .2em; }
 .rn-intro, .rn-empty { color: var(--ink-2); font: 14px/1.6 var(--sans); }

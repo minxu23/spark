@@ -1,0 +1,53 @@
+{
+ "version": 1,
+ "docs": {
+  "剪藏/20261120_阳台堆肥两年笔记.md": [
+   {
+    "p": "论文/20261009_Home Compost Temperature Profiles Across Seasons.md",
+    "r": "共同：堆肥、温度"
+   },
+   {
+    "p": "剪藏/20261110_用直觉理解指数衰减和半衰期.md",
+    "r": ""
+   },
+   {
+    "p": "信息跟进/Example Lab Blog/20261117_Measuring Bread Rise with a Cheap Camera.md",
+    "r": "共同：发酵"
+   }
+  ],
+  "论文/20261009_Home Compost Temperature Profiles Across Seasons.md": [
+   {
+    "p": "剪藏/20261120_阳台堆肥两年笔记.md",
+    "r": "共同：堆肥"
+   },
+   {
+    "p": "论文/20261028_低成本温湿度传感器的长期漂移：一年户外对照实验.md",
+    "r": "共同：温度、传感器"
+   }
+  ],
+  "Quiet Workshop/notes/20261119 Episode 12 Keeping a Lab Notebook.md": [
+   {
+    "p": "Example Systems Summit 2026/speech/20261022_Small Data Pipelines That Last.md",
+    "r": "共同：记录、数据"
+   },
+   {
+    "p": "剪藏/20261120_阳台堆肥两年笔记.md",
+    "r": ""
+   },
+   {
+    "p": "论文/20261028_低成本温湿度传感器的长期漂移：一年户外对照实验.md",
+    "r": "共同：传感器"
+   }
+  ],
+  "信息跟进/Example Lab Blog/20261117_Measuring Bread Rise with a Cheap Camera.md": [
+   {
+    "p": "Quiet Workshop/notes/20261119 Episode 12 Keeping a Lab Notebook.md",
+    "r": "共同：记录"
+   },
+   {
+    "p": "剪藏/20261110_用直觉理解指数衰减和半衰期.md",
+    "r": ""
+   }
+  ]
+ }
+}

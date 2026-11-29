@@ -126,7 +126,17 @@ def update(root: str, change: Callable[[dict], None]) -> dict:
             _set_aside(p)
         os.makedirs(os.path.dirname(p), exist_ok=True)
         atomic.write_json(p, data, indent=1)
-        return data
+    _kick_related(root)
+    return data
+
+
+def _kick_related(root: str) -> None:
+    """标签变了：排一次相关推荐的后台重算（core/related_store），调用方不等，出错也不影响写标签。"""
+    try:
+        from core import related_store
+        related_store.refresh_async(root)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 # ---------------------------------------------------------------- 别名和类别

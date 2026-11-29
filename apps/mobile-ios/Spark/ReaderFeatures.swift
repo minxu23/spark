@@ -98,6 +98,7 @@ struct ReaderFeatures: Equatable {
     var fromRecord = false         // 显示处理记录里的小结（一句话总结卡片 + 正文，只读）
     var summaryFilter = false      // 小结文件里去掉文末指向别的稿子的链接、旧的「我的高亮」
     var clipTidy = false           // 剪藏正文显示前整理（ClipTidy.clean，只影响显示）
+    var related = false            // 文末的「相关推荐」（RelatedSection）
     var link: ReaderLink = .none   // 原文链接（工具栏）
 
     /// 一种文档的开关。inFeed：单集在「信息」的订阅里（原文链接叫「原网页」，不叫「原视频」）
@@ -108,7 +109,7 @@ struct ReaderFeatures: Equatable {
         case .clip, .paper:
             f.notes = true; f.star = true; f.rename = true; f.delete = true
             f.languageSwitch = true; f.translate = true; f.resummarize = true
-            f.pendingNotice = true; f.images = true; f.clipTidy = true
+            f.pendingNotice = true; f.images = true; f.clipTidy = true; f.related = true
             f.paperAsk = kind == .paper
             f.link = .web
         case .paperPDF:
@@ -116,14 +117,14 @@ struct ReaderFeatures: Equatable {
             f.star = true; f.rename = true; f.delete = true; f.paperAsk = true
             f.link = .web
         case .article:
-            f.notes = true; f.star = true; f.pendingNotice = true; f.cellularConfirm = true
+            f.notes = true; f.star = true; f.pendingNotice = true; f.cellularConfirm = true; f.related = true
             f.link = .web
         case .articleSummary:
             // 文件拿不到时显示处理记录里的小结（.recordSummary），不报错：没有流量下载确认
-            f.notes = true; f.star = true; f.pendingNotice = true
+            f.notes = true; f.star = true; f.pendingNotice = true; f.related = true
             f.link = .web
         case .summary:
-            f.notes = true; f.star = true; f.pendingNotice = true; f.summaryFilter = true
+            f.notes = true; f.star = true; f.pendingNotice = true; f.summaryFilter = true; f.related = true
             f.link = episodeLink
         case .recordSummary:
             f.star = true; f.fromRecord = true
@@ -169,6 +170,7 @@ struct ReaderFeatures: Equatable {
         ("处理记录小结", { yn($0.fromRecord) }),
         ("小结过滤", { yn($0.summaryFilter) }),
         ("剪藏整理", { yn($0.clipTidy) }),
+        ("相关推荐", { yn($0.related) }),
         ("原文链接", { yn($0.link != .none) }),
     ]
 

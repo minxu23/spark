@@ -256,6 +256,17 @@ def test_tags_index_is_synced_but_bad_copies_are_not(env):
     assert "Spark/.tags.json" in files and "Spark/.tags.bad-20261124-101010.json" not in files
 
 
+def test_related_index_is_synced_but_tmp_copies_are_not(env):
+    """相关推荐 Spark/.related.json（core/related_store.py）跟 .tags.json 一样推上去，手机拉得到；写到一半的临时文件不推。
+    同步只往 GitHub 推，GitHub 上有这台电脑没有的提交就不推（见 sync_now），手机那边的改动盖不到电脑这份。"""
+    v, remote = env
+    _write(os.path.join(v, "Spark", ".related.json"), '{"docs":{},"version":1}\n')
+    _write(os.path.join(v, "Spark", ".related.json.abc.tmp"), "{")
+    github_sync.sync_now()
+    files = _remote_files(remote)
+    assert "Spark/.related.json" in files and not any(p.startswith("Spark/.related.json.") for p in files)
+
+
 def test_paper_pdfs_stay_off_github(env):
     """论文的 PDF 原件只走数据线：不进 GitHub；论文 Markdown、论文图片、别的文件夹的 PDF 照常。"""
     from core import clips

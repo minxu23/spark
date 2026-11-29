@@ -156,3 +156,13 @@ struct ReaderMeta: Equatable {
     /// 整行连起来的字（辅助功能读这个）
     var text: String { ([[name, factsText].filter { !$0.isEmpty }.joined(separator: "　")] + [guests ?? ""]).filter { !$0.isEmpty }.joined(separator: "\n") }
 }
+
+extension ReaderInput {
+    /// 相关推荐索引里这一篇的键：文档是自己的路径，单集是它的主文件（同 TagModel.collect 给 TagItem.paths 的那几份、TagIndex.mainFile）
+    var relatedKey: String? {
+        if let doc { return RelatedIndex.relative(doc.path) }
+        guard let e = episode else { return nil }
+        let paths = [e.notePath, e.speechPath, e.transcriptPath, e.articlePath].compactMap { $0 }.map(RelatedIndex.relative)
+        return paths.isEmpty ? nil : TagIndex.mainFile(paths)
+    }
+}

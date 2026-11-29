@@ -52,6 +52,8 @@ from core import atomic
 from core import clip_capture
 from core import clip_compose
 from core import papers as core_papers
+from core import related as core_related
+from core import related_store as core_related_store
 from core import paper_read as core_paper_read
 from core import remote_tasks
 from core import search_index as core_search
@@ -1398,11 +1400,110 @@ def _file_page(path: str, rel: str):
         bar, pdf, start = _paper_tabs(path)
         article = _article(path, body).replace("<article ", f'<article data-pane="{start}" ', 1)
         return _page(title or os.path.basename(path)[:-3], _crumbs(rel),
-                     _stub_note(path) + bar + article + pdf + _paper_ask(path), wide=wide, actions=actions,
-                     toc=_toc_entries(heads), scripts=("later.js", "paper-read.js"))
+                     _stub_note(path) + bar + article + pdf + _paper_ask(path) + _related_section(path, rel),
+                     wide=wide, actions=actions, toc=_toc_entries(heads), scripts=("later.js", "paper-read.js", "related.js"))
     return _page(title or os.path.basename(path)[:-3], _crumbs(rel),
-                 _stub_note(path) + _article(path, body), wide=wide, actions=actions, toc=_toc_entries(heads),
-                 scripts=("later.js",))
+                 _stub_note(path) + _article(path, body) + _related_section(path, rel), wide=wide, actions=actions,
+                 toc=_toc_entries(heads), scripts=("later.js", "related.js"))
+
+
+# ---------------------------------------------------------------- 相关推荐（core/related.py）
+
+RELATED_KINDS = ("剪藏", "论文", "信息文章", "单集小结", "整理稿", "文字记录")   # 能成为条目的文件种类
+RELATED_TTL = 60.0   # 秒。条目元信息（标题、日期）最多缓存这么久
+_RELATED: dict = {}
+_RELATED_LOCK = threading.Lock()
+
+
+def _related_section(path: str, rel: str) -> str:
+    """文末的「相关推荐」占位：放在 <article> 外面（编辑后 reader.js 会整段换掉 article.doc 的内容），
+    内容由 related.js 取接口后填，没有结果就一直藏着。总览页、简报、报告、随手记、复盘不是条目，不放。"""
+    if core_search.kind_of(_vault_rel(path)) not in RELATED_KINDS:
+        return ""
+    api = f"{request.script_root}/api/related?" + urllib.parse.urlencode({"path": rel})
+    return f'<section class="related" hidden data-related="{html.escape(api)}"><h2>相关推荐</h2><ul class="related-list"></ul></section>'
+
+
+def _related_meta() -> tuple:
+    """(条目元信息 {相对 Spark/ 的主文件: 条目}, 节目文件 → 主文件)。all_items 要走一遍整个笔记库，所以缓存在进程里：
+    .tags.json 或 .related.json 改了、笔记库登记了「说不清范围的改动」（mark_dirty）或超过 RELATED_TTL 就重读。
+    整个检查加重读在一把锁里，同时来几个请求也只读一次。"""
+    root = core_vault.vault_root()
+    mtimes = []
+    for p in (core_tags.path(root), core_related_store.path(root)):
+        try:
+            mtimes.append(os.stat(p).st_mtime_ns)
+        except OSError:
+            mtimes.append(0)
+    stamp = (root, *mtimes, core_search._DIRTY[0])
+    with _RELATED_LOCK:
+        hit = _RELATED.get("meta")
+        if hit and hit["stamp"] == stamp and time.monotonic() - hit["at"] < RELATED_TTL:
+            return hit["items"], hit["siblings"]
+        try:
+            items = core_tags.all_items(root, core_tags.load(root))
+        except (OSError, ValueError):
+            items = []
+        # 同一期的整理稿、文字记录归到这一期的主文件（小结）上：同一个来源文件夹、同一个序号加标题
+        siblings = {}
+        for it in items:
+            parts = it["path"].split("/")
+            if it["type"] in ("episode", "talk") and len(parts) >= 3 and parts[-2] in ("notes", "speech", "transcripts"):
+                for sub in ("notes", "speech", "transcripts"):
+                    siblings[("/".join(parts[:-2] + [sub]), _ep_key(parts[-1]))] = it["path"]
+        by_path = {}
+        for it in items:
+            by_path.setdefault(it["path"], it)
+        _RELATED["meta"] = {"stamp": stamp, "at": time.monotonic(), "items": by_path, "siblings": siblings}
+        return by_path, siblings
+
+
+def _related_docs() -> dict | None:
+    """Spark/.related.json 的 docs（按修改时间和大小缓存解析结果）。文件还没有：None。"""
+    p = core_related_store.path()
+    try:
+        st = os.stat(p)
+    except OSError:
+        return None
+    key = (p, st.st_mtime_ns, st.st_size)
+    with _RELATED_LOCK:
+        hit = _RELATED.get("file")
+        if hit and hit["key"] == key:
+            return hit["docs"]
+    docs = core_related_store.load()["docs"]
+    with _RELATED_LOCK:
+        _RELATED["file"] = {"key": key, "docs": docs}
+    return docs
+
+
+@app.route("/api/related")
+def api_related():
+    """文末的相关推荐：{items: [{title, url, group, source, date, reason}]}，读电脑算好的 Spark/.related.json
+    （core/related_store），请求里不现算。路径不对返回 400；不是条目、文件坏了都返回空列表，不报错；
+    文件还没有就返回空列表，并在后台排一次重算。推荐的那篇已经不在了就跳过。"""
+    rel = request.args.get("path") or ""
+    path = _resolve(rel)
+    if not path:
+        return jsonify(error="路径不对"), 400
+    rel = _rel(path)
+    docs = _related_docs()
+    if docs is None:
+        core_related_store.refresh_async()
+        return jsonify(items=[])
+    meta, siblings = _related_meta()
+    if rel not in docs and rel not in meta:
+        parts = rel.split("/")
+        rel = siblings.get(("/".join(parts[:-1]), _ep_key(parts[-1])), rel) if len(parts) >= 3 else rel
+    out = []
+    for r in docs.get(rel, []):
+        it = meta.get(r["p"])
+        full = os.path.join(_root(), *r["p"].split("/"))
+        if it is None or not os.path.isfile(full):
+            continue
+        out.append({"title": it.get("title") or "", "url": _link(full),
+                    "group": core_related.GROUPS.get(it.get("type"), ""), "source": it.get("source") or "",
+                    "date": it.get("date") or "", "reason": r["r"]})
+    return jsonify(items=out)
 
 
 @app.route("/later")

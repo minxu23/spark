@@ -414,10 +414,20 @@ def _kick_tags() -> None:
         pass
 
 
+def _kick_related() -> None:
+    """新内容存进笔记库了：排一次相关推荐的后台重算（core/related_store），调用方不等，出错也不影响任务收尾。"""
+    try:
+        from core import related_store
+        related_store.refresh_async()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def after_task() -> None:
-    """所有任务结束的统一收尾：排一次自动同步，并看有没有新内容要补标签。"""
+    """所有任务结束的统一收尾：排一次自动同步，看有没有新内容要补标签，排一次相关推荐重算。"""
     schedule_sync()
     _kick_tags()
+    _kick_related()
 
 
 def schedule_sync() -> None:

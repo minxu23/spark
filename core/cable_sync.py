@@ -908,6 +908,11 @@ def _save_now(book: TaskBook) -> int:
             book.update(tid, "failed", f"没成功：{e}", kind="rejected")
     if n:
         search_index.mark_dirty()   # 同步收进 / 删掉了文件：下一次搜索时全文索引在后台刷新
+        try:
+            from core import related_store
+            related_store.refresh_async()   # 相关推荐在后台重算（Spark/.related.json），不等它
+        except Exception:  # noqa: BLE001
+            pass
     return n
 
 

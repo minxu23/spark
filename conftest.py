@@ -87,6 +87,15 @@ def _no_auto_tag_fill(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_related_refresh(monkeypatch):
+    """任务收尾、写标签、数据线收进文件都会排一次相关推荐的后台重算（core/related_store），过 30 秒开子进程
+    读笔记库、写 Spark/.related.json：测试里不该开这种子进程。默认关掉；排程逻辑用假时钟、假子进程单独测
+    （related_store.Scheduler），要真的 refresh_async 的用例从 related_store.REAL_REFRESH_ASYNC 拿。"""
+    from core import related_store
+    monkeypatch.setattr(related_store, "refresh_async", lambda *a, **k: None)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_vault(tmp_path, monkeypatch):
     """保险：没有自己指定笔记库的测试，默认笔记库指到临时目录里一个不存在的位置，而不是这台机器上真实的
     Obsidian 库。漏了隔离的测试最多写进临时目录，写不到真实笔记库里（出过一次：一条测试往真实库的

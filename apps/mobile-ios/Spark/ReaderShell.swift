@@ -203,6 +203,7 @@ struct ReaderShell: View {
                             .environment(\.mdBaseDir, path.map { ($0 as NSString).deletingLastPathComponent })
                             .environment(\.mdEdit, edit)
                         if let current { DocNotesFooter(notes: current) }
+                        if features.related, let key = input.relatedKey { RelatedSection(key: key) }
                     } else if features.cellularConfirm {
                         downloadView
                     } else if let error {

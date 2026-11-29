@@ -39,6 +39,7 @@ from core import github_sync  # noqa: E402
 from core import model_catalog  # noqa: E402
 from core import remote_tasks  # noqa: E402
 from core import review  # noqa: E402
+from core import related_store  # noqa: E402
 from core import search_index  # noqa: E402
 from core import settings as core_settings  # noqa: E402
 from core import web_guard  # noqa: E402
@@ -390,6 +391,8 @@ def main() -> None:
         search_index.start_background_refresh()
     except Exception as e:   # noqa: BLE001  索引起不来不能让服务起不来；搜索照旧逐个文件扫
         print(f"全文索引没启动：{e}", file=sys.stderr)
+    # 相关推荐（Spark/.related.json）：后台看一眼笔记库，有变化就重算；出错只记一行，不影响服务
+    related_store.refresh_async()
     # 服务被停掉（Mac App 退出、按端口 kill）时：正在推 GitHub 的 git、ssh 自成进程组，不跟着走，要顺手停掉
     import atexit
     import signal
