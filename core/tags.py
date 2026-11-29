@@ -357,10 +357,11 @@ def _group_item(root: str, g: dict, index: dict) -> dict:
         title, date, tldr = title or doc.get("title", ""), date or doc.get("date", ""), tldr or doc.get("summary", "")
     topics = [t for t in summary.get("topics") or [] if isinstance(t, str)] if isinstance(summary.get("topics"), list) else []
     got, tagged = item_tags(index, [f[len(spark):] for f in g["files"]])
+    own = got
     got = with_categories(got, entry, index["aliases"])   # 不算模型补过：_tagged 照旧，没补过的照样去补
     return {"path": main[len(spark):], "title": title, "date": date, "type": g["type"], "summary": tldr,
             "source": g["folder"].rsplit("/", 1)[-1],      # 节目、会议、信息来源的文件夹名
-            "tags": got, "_tagged": tagged, "_topics": topics}
+            "tags": got, "_tagged": tagged, "_topics": topics, "_cats": [t for t in got if t not in own]}
 
 
 def _collect(root: str, index: dict) -> list[dict]:
@@ -534,7 +535,10 @@ def parse_reply(text: str, n: int) -> tuple[dict[int, list[str]], dict[str, str]
 
 
 def _vocab(items: list[dict], index: dict) -> list[str]:
-    return [c["tag"] for c in cloud(1, items=items, index=index)[:VOCAB_MAX]]
+    """附给模型的已有标签。网站给的分类（_cats）不算进去：它们各挂几十篇，会排在最前面，
+    模型给播客、演讲补标签时就老往上套。"""
+    plain = [dict(it, tags=[t for t in it["tags"] if t not in it.get("_cats", ())]) for it in items]
+    return [c["tag"] for c in cloud(1, items=plain, index=index)[:VOCAB_MAX]]
 
 
 def _untagged(items: list[dict]) -> list[dict]:

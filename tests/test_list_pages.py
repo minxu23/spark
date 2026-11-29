@@ -193,3 +193,23 @@ def test_check_backfills_categories_into_processed_rows(tmp_path):
 @pytest.mark.parametrize("raw", [None, "Alignment", [1, None], ["", " "]])
 def test_bad_categories_are_ignored(raw):
     assert tags.with_categories(["x"], {"categories": raw}, {}) == ["x"]
+
+
+def test_broken_link_on_a_page_is_skipped():
+    """页面上一个写坏的链接（urlparse 会抛 ValueError）：跳过它，别的链接照认，不让检查或处理失败。"""
+    from bs4 import BeautifulSoup
+    html = ('<a href="http://[bad/x">坏</a><a href="/research/team/alignment">A</a>'
+            '<a href="/research/one">一</a>')
+    soup = BeautifulSoup(html, "lxml")
+    assert sources.page_categories(f"{BASE}/research/one", soup) == ["Alignment"]
+    with mock.patch.object(sources, "_http_get", return_value=html.encode()):
+        got = sources._list_page_articles([f"{BASE}/research/team/alignment"], [(f"{BASE}/research/one", None)], "/research/")
+    assert got == {f"{BASE}/research/one": ["Alignment"]}
+
+
+def test_site_categories_stay_out_of_the_model_vocabulary():
+    items = [{"tags": ["Agent", "Alignment"], "_cats": ["Alignment"]}, {"tags": ["Alignment"], "_cats": ["Alignment"]},
+             {"tags": ["Alignment", "芯片"]}]
+    index = {"kinds": {}}
+    assert tags._vocab(items, index) == ["Agent", "Alignment", "芯片"]   # 只有第三条的 Alignment 是自己的标签
+    assert [c["count"] for c in tags.cloud(1, items=[items[0], items[1]], index=index) if c["tag"] == "Alignment"] == [2]

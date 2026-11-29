@@ -964,7 +964,10 @@ def page_categories(page_url: str, soup: BeautifulSoup) -> list[str]:
         return []
     out: list[str] = []
     for a in soup.find_all("a", href=True):
-        label = list_page_label(urllib.parse.urljoin(page_url, a["href"]))
+        try:
+            label = list_page_label(urllib.parse.urljoin(page_url, a["href"]))
+        except ValueError:   # 写坏的链接（如 http://[bad/x）：跳过这一个，不能让整篇处理失败
+            continue
         if label and label not in out:
             out.append(label)
     return out
@@ -1101,7 +1104,11 @@ def _list_page_articles(list_pages: list[str], candidates: list[tuple[str, Optio
             continue
         host = (urllib.parse.urlparse(page).hostname or "").removeprefix("www.")
         for a in soup.find_all("a", href=True):
-            link = urllib.parse.urlparse(urllib.parse.urljoin(page, a["href"]))
+            try:
+                link = urllib.parse.urlparse(urllib.parse.urljoin(page, a["href"]))
+                link.hostname   # 写坏的链接有的到这里才报错
+            except ValueError:   # 一个写坏的链接不能让整条订阅的检查失败
+                continue
             if link.scheme not in ("http", "https") or (link.hostname or "").removeprefix("www.") != host:
                 continue
             if not link.path.startswith(path_prefix) or link.path == path_prefix:
