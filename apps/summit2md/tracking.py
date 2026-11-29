@@ -776,19 +776,23 @@ def newest_items(items: list[dict], limit: int) -> list[dict]:
     return [it for i, it in enumerate(items) if i in keep]
 
 
-def _adopt_moved(folder: str, entries: list[dict]) -> None:
+def _adopt_moved(folder: str, entries: list[dict]) -> dict[str, str]:
     """源里文章的 id 变了（有的订阅源给的链接带排位参数，文章在列表里挪个位置链接就变）：处理之前把
     旧记录挪到新 id 下。不挪的话 process_item 会按新 id 另记一条，同一篇越攒越多，
-    「上次为什么失败」「被拦截了几次」也都接不上。"""
+    「上次为什么失败」「被拦截了几次」也都接不上。
+    返回 {旧 id: 新 id}：勾选时拿到的是旧 id 的，调用方换成新的再处理。"""
     try:
         if not pipeline.match_moved_entries(_manifest_entries(folder), entries):
-            return
+            return {}
         with summit_dates.manifest_lock(folder):
             manifest = pipeline._load_manifest(folder)
+            moves = pipeline.match_moved_entries(manifest["entries"], entries)
             if pipeline.adopt_moved_entries(manifest, entries):
                 pipeline._save_manifest(folder, manifest)
-    except pipeline.ManifestCorrupt:
-        pass   # 处理记录读不出来：这里不管，下面逐条处理时各自报这个错
+            return {old: new for new, old in moves.items()}
+    except (pipeline.ManifestCorrupt, OSError):
+        # 处理记录读不出来、锁或者写文件出错：这里不管，不让整批停下；下面逐条处理时各自报错
+        return {}
 
 
 def run_batch(
@@ -838,11 +842,12 @@ def run_batch(
                 i += len(ids)
                 report(log=f"  ⚠️ 获取列表失败：{e}", current=i, total=total)
                 continue
-            _adopt_moved(sub["folder"], list(by_id.values()))
+            renamed = _adopt_moved(sub["folder"], list(by_id.values()))
             for eid in ids:
                 if stopped():
                     raise _Stop
                 i += 1
+                eid = renamed.get(eid, eid)   # 勾选之后源里这一篇换了 id：按新的处理
                 entry = by_id.get(eid)
                 if not entry:
                     # 重试以前失败的条目时，源的列表可能已经翻页把它挤掉了；manifest 里记着它的链接，照样能抓

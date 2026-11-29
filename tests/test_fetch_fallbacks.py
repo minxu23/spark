@@ -470,3 +470,44 @@ def test_链接每次都变的文章_被拦截两次后不再列出_记录不越
         rows = pipeline._load_manifest(sub["folder"])["entries"]
         assert list(rows) == ["id-2"] and rows["id-2"]["entry"]["url"].endswith("position=2")
         assert tracking.find_new(sub, [entry(3)]) == []
+
+
+def test_勾选之后这一篇换了id_按新id处理_不报已不在列表里():
+    def entry(pos):
+        url = f"https://www.fastcompany.com/91649144/chips?position={pos}"
+        return {"id": f"id-{pos}", "title": "Why are chips special", "url": url, "source_type": "rss",
+                "publish_date": "20261128", "rss_content_html": "<p>短</p>"}
+
+    def run(listed, picked):
+        e = entry(listed)
+        with mock.patch.object(tracking, "list_entries", return_value={"entries": [e]}), \
+             mock.patch.object(sources, "_http_get",
+                               side_effect=_fake_get({e["url"]: [_blocked(e["url"]), _blocked(e["url"])]}, [])):
+            return tracking.run_batch([(sub, [picked])], output_dir=root, llm={}, summary_length="medium",
+                                      max_chars=1000, make_brief=False)
+
+    with tempfile.TemporaryDirectory() as root:
+        sub = dict(_track_sub(root), kind="track", url="https://www.fastcompany.com/rss")
+        run(2, "id-2")
+        got = run(3, "id-2")   # 勾的是 id-2，源里已经变成 id-3
+        assert got["failed"][0]["error"] == "网站连续 2 次拦截了自动抓取，不再列进新内容"
+        assert list(pipeline._load_manifest(sub["folder"])["entries"]) == ["id-3"]
+
+
+def test_挪旧记录时写文件出错_不让整批停下():
+    e = {"id": "id-2", "title": "Why are chips special", "url": "https://www.fastcompany.com/a?position=2",
+         "source_type": "rss", "publish_date": "20261128", "rss_content_html": "<p>短</p>"}
+    with tempfile.TemporaryDirectory() as root:
+        sub = dict(_track_sub(root), kind="track", url="https://www.fastcompany.com/rss")
+        with mock.patch.object(pipeline, "match_moved_entries", side_effect=OSError("磁盘满了")):
+            assert tracking._adopt_moved(sub["folder"], [e]) == {}
+
+
+def test_Medium文章的页面404_按打不开算_不记成会员文章():
+    with tempfile.TemporaryDirectory() as root:
+        sub = _track_sub(root)
+        entry = {"id": "e1", "title": "一篇", "source_type": "rss", "rss_content_html": "<p>一句简介。</p>",
+                 "url": "https://pub.towardsai.net/a-ede1b29e7f3d?source=rss----98111c9905da---4"}
+        got = _process_gone(sub, dict(entry))
+        assert got["error"] == "原文链接打不开（HTTP 404），网站上没有这一页"
+        assert _new(sub, [entry]) == [{"id": "e1"}]
