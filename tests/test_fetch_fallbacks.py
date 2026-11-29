@@ -67,6 +67,34 @@ def test_200的人机验证页也算被拦截():
     assert len(seen) == 2
 
 
+def test_带跳转的中转页不算验证页_跟着跳转取正文():
+    hop = '<html><head><meta http-equiv="refresh" content="0;url=/real"></head><body>Just a moment, redirecting…</body></html>'
+    seen = []
+    with mock.patch.object(sources, "_http_get", _fake_get({"https://e.com/a": hop, "https://e.com/real": BODY}, seen)):
+        entry = sources.fetch_generic_article_entry("https://e.com/a")
+    assert seen == ["https://e.com/a", "https://e.com/real"], "不重试、不报被拦截，直接跟跳转"
+    assert entry["body_url"] == "https://e.com/real" and "讲模型怎样工作" in entry["article_content_html"]
+
+
+@pytest.mark.parametrize("refresh", ['<meta http-equiv="refresh" content="390">',
+                                     '<meta http-equiv="refresh" content="5;url=/a">'])
+def test_验证页的刷新没有地址或只刷新自己_仍算被拦截(refresh):
+    page = f"<html><head>{refresh}</head><body>Just a moment...</body></html>"
+    seen = []
+    with mock.patch.object(sources, "_http_get", _fake_get({"https://e.com/a": [page, page]}, seen)):
+        with pytest.raises(sources.FetchBlocked):
+            sources.fetch_generic_article_entry("https://e.com/a")
+    assert len(seen) == 2
+
+
+def test_信息文章被拦截时原因带到上层_不当成没有正文(tmp_path):
+    """source_type 是 article 的条目：fetch_source_text 把 FetchBlocked 往上抛，不吞成 None。"""
+    entry = {"id": "x1", "url": "https://e.com/a", "source_type": "article", "title": "t"}
+    with mock.patch.object(sources, "_http_get", side_effect=lambda url, **kw: (_ for _ in ()).throw(_blocked(url))):
+        with pytest.raises(sources.FetchBlocked):
+            sources.fetch_source_text(entry, str(tmp_path))
+
+
 def test_有正文的长页面提到captcha不算验证页():
     url = "https://example.com/a"
     page = BODY.replace("</article>", "<p>我们讨论 captcha 的历史。</p></article>")

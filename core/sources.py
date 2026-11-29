@@ -755,6 +755,11 @@ def _looks_like_challenge(url: str, raw: bytes) -> bool:
     text = re.sub(r"\s+", " ", soup.get_text(" ", strip=True))
     if len(text) > _CHALLENGE_MAX_TEXT or not any(m in text.lower() for m in _CHALLENGE_MARKERS):
         return False
+    # 带着跳转去别的地址的是中转页（「Just a moment, redirecting…」），不是验证页：让调用方跟着跳转走。
+    # 验证页的 meta refresh 没有地址、或者只是刷新自己
+    target = _meta_refresh_target(soup, url)
+    if target and target.split("#", 1)[0] != url.split("#", 1)[0]:
+        return False
     article = _select_article_container(soup)   # 抠得出正文的不算，哪怕提到了 captcha
     return article is None or not _substantial_paragraphs(str(article))
 
