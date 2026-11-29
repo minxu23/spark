@@ -668,7 +668,9 @@ def fetch_source_text(entry: dict, cache_dir: str) -> Optional[dict]:
     try:
         with open(cache_path, encoding="utf-8") as f:
             cached = json.load(f)
-        if isinstance(cached, dict) and cached.get("paragraphs"):
+        if (isinstance(cached, dict) and cached.get("paragraphs")
+                and not (source_type == "rss" and _is_feed_excerpt(cached["paragraphs"]))):
+            # 以前存下的只是订阅源给的节选（_is_feed_excerpt）：不用，下面重新去取全文
             cached["paragraphs"] = [tuple(p) for p in cached["paragraphs"]]
             # 当初处理时从页面里取到的真实标题/日期：轻量检查给的只是从链接推出来的临时值
             for key, value in (cached.pop("entry_meta", None) or {}).items():
@@ -684,6 +686,8 @@ def fetch_source_text(entry: dict, cache_dir: str) -> Optional[dict]:
             # feed 里往往只有摘要（尤其是播客类 feed），全文/详细说明在文章自己的
             # 页面——退一步直接抓文章页正文兜底。
             paragraphs = _fetch_generic_article_paragraphs(entry["url"])
+        elif paragraphs and _is_feed_excerpt(paragraphs):
+            paragraphs = _full_text_for_excerpt(entry.get("url") or "", paragraphs)
         lang = entry.get("rss_lang") or _guess_lang(" ".join(t for _, t in (paragraphs or [])))
     elif source_type == "wechat":
         paragraphs = _substantial_paragraphs(entry.get("wechat_content_html") or "")
@@ -728,6 +732,40 @@ def fetch_source_text(entry: dict, cache_dir: str) -> Optional[dict]:
     result = {"paragraphs": paragraphs, "speakers": None, "speaker_mode": None, "lang": lang}
     atomic.write_json(cache_path, {**result, "entry_meta": entry_meta} if entry_meta else result)
     return result
+
+
+# 有的订阅源每篇只给一段节选，长度够得上「有正文」，其实全文在文章页上。WordPress 的节选源最常见：
+# 末尾固定跟一句「The post/article 〈标题〉 appeared first on 〈站名〉.」（THE DECODER），或者以「[…]」「Read more」收尾。
+_FEED_EXCERPT_TAIL_RE = re.compile(
+    r"^the (post|article|story|entry) .+ (appeared first on|first appeared on) .+$"
+    r"|(\[(…|\.\.\.)\]|…|\.\.\.)\s*$"
+    r"|^(read more|continue reading|read the full (article|story|post))\b.{0,60}$",
+    re.IGNORECASE | re.DOTALL)
+_FEED_EXCERPT_MAX = 3000    # 比这长的不当节选：全文源里结尾带省略号的文章不少
+_FULL_TEXT_MIN_RATIO = 1.5  # 文章页抠出来的正文至少比节选长这么多倍才换
+
+
+def _is_feed_excerpt(paragraphs) -> bool:
+    texts = [str(p[1]).strip() for p in paragraphs if len(p) > 1 and str(p[1]).strip()]
+    if not texts or sum(len(t) for t in texts) > _FEED_EXCERPT_MAX:
+        return False
+    return bool(_FEED_EXCERPT_TAIL_RE.search(texts[-1]))
+
+
+def _full_text_for_excerpt(url: str, excerpt: list) -> list:
+    """订阅源只给了节选：去文章页取全文。取不到（被拦截、页面不在、抠不出更长的正文）就用节选，
+    去掉末尾那句「appeared first on」。"""
+    full = None
+    if url:
+        try:
+            full = _fetch_generic_article_paragraphs(url)
+        except (FetchBlocked, PageGone):
+            full = None
+    size = sum(len(t) for _, t in excerpt)
+    if full and sum(len(t) for _, t in full) >= size * _FULL_TEXT_MIN_RATIO:
+        return full
+    kept = [p for p in excerpt if not re.search(r"(appeared first on|first appeared on)", p[1], re.IGNORECASE)]
+    return kept or excerpt
 
 
 # --------------------------------------------------------------------------

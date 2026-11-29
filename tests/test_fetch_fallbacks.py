@@ -511,3 +511,68 @@ def test_Medium文章的页面404_按打不开算_不记成会员文章():
         got = _process_gone(sub, dict(entry))
         assert got["error"] == "原文链接打不开（HTTP 404），网站上没有这一页"
         assert _new(sub, [entry]) == [{"id": "e1"}]
+
+
+# ---- 订阅源只给节选（WordPress 的「appeared first on」）：去文章页取全文
+
+EXCERPT = ("<p>GPT took 22 minutes to solve a historical puzzle that had stumped a historian for years. "
+           "Historians are now debating whether AI could reshape their field the way it has math.</p>"
+           "<p>The article AI's 22-minute archive find appeared first on The Decoder.</p>")
+
+
+LONG_PAGE = BODY.replace("<p>这是一段足够长的正文内容，讲模型怎样工作。</p>", "<p>这是一段足够长的正文内容，讲模型怎样工作。" + "再多写几句。" * 12 + "</p>")
+
+
+def _rss_entry(url, html=EXCERPT):
+    return {"id": "e1", "title": "一篇", "url": url, "source_type": "rss", "rss_content_html": html}
+
+
+def test_节选源_去文章页取全文(tmp_path):
+    url = "https://the-decoder.com/a/"
+    seen = []
+    with mock.patch.object(sources, "_http_get", side_effect=_fake_get({url: LONG_PAGE}, seen)):
+        got = sources.fetch_source_text(_rss_entry(url), str(tmp_path))
+    assert seen == [url] and len(got["paragraphs"]) == 8 and "讲模型怎样工作" in got["paragraphs"][0][1]
+
+
+@pytest.mark.parametrize("page", [_blocked("u"), _blocked("u", 404), "<html><body><article><p>短。</p></article></body></html>"])
+def test_节选源_文章页取不到就用节选_去掉末尾那句(tmp_path, page):
+    url = "https://the-decoder.com/a/"
+    pages = {url: [page, page] if isinstance(page, Exception) else page}
+    with mock.patch.object(sources, "_http_get", side_effect=_fake_get(pages, [])):
+        got = sources.fetch_source_text(_rss_entry(url), str(tmp_path))
+    assert [t for _, t in got["paragraphs"]] == [
+        "GPT took 22 minutes to solve a historical puzzle that had stumped a historian for years. "
+        "Historians are now debating whether AI could reshape their field the way it has math."]
+
+
+def test_全文源不去抓文章页_长文结尾有省略号也不算节选(tmp_path):
+    url = "https://example.com/a/"
+    full = "<p>这是一段足够长的正文内容，讲模型怎样工作。</p>" * 8
+    long_tail = "<p>" + "很长的一段。" * 600 + "</p><p>未完待续……</p>"
+    for i, html in enumerate((full, long_tail)):
+        with mock.patch.object(sources, "_http_get", side_effect=AssertionError("不该抓网页")):
+            assert sources.fetch_source_text(dict(_rss_entry(url, html), id=f"f{i}"), str(tmp_path))
+
+
+@pytest.mark.parametrize("tail", ["Some teaser text that is long enough to count as a body paragraph for the feed reader here, and more […]",
+                                  "Read more", "Continue reading →"])
+def test_别的节选结尾也认(tail):
+    lead = "x" * 200
+    assert sources._is_feed_excerpt([(0.0, lead), (0.0, tail)])
+    assert not sources._is_feed_excerpt([(0.0, lead), (0.0, "An ordinary last paragraph that ends normally.")])
+
+
+def test_以前缓存的节选不再用_重新取全文(tmp_path):
+    url = "https://the-decoder.com/a/"
+    with mock.patch.object(sources, "_http_get", side_effect=_fake_get({url: [_blocked(url), _blocked(url)]}, [])):
+        first = sources.fetch_source_text(_rss_entry(url), str(tmp_path))
+    assert len(first["paragraphs"]) == 1
+    # 模拟旧版留下的缓存：带着末尾那句
+    import json as _json
+    cache = tmp_path / "e1.rss.json"
+    _json.dump({"paragraphs": [[0.0, "GPT took 22 minutes."], [0.0, "The article X appeared first on The Decoder."]],
+                "speakers": None, "speaker_mode": None, "lang": "en"}, open(cache, "w", encoding="utf-8"))
+    with mock.patch.object(sources, "_http_get", side_effect=_fake_get({url: LONG_PAGE}, [])):
+        again = sources.fetch_source_text(_rss_entry(url), str(tmp_path))
+    assert len(again["paragraphs"]) == 8
