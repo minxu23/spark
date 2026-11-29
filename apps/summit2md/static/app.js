@@ -1676,7 +1676,7 @@
     let summary;
     if (j.error) summary = `<p class="subs-err">${escHtml(j.error)}</p>`;
     else if (r.stopped) summary = `<p class="hint">${trackBatchWords(j.brief).stopped(r.processed || 0)}</p>`;
-    else summary = `<p class="hint">处理了 ${r.processed || 0} 条${failed.length ? `，${failed.length} 条失败（下次检查还会出现，可以重试或忽略）` : ""}。</p>`;
+    else summary = `<p class="hint">处理了 ${r.processed || 0} 条${failed.length ? `，${failed.length} 条失败（原因见下面；还能重试的下次检查会再出现）` : ""}。</p>`;
     const path = r.brief_path ? `
       <p class="hint" style="margin:0 0 var(--space-3)">简报已保存：<code>${escHtml(r.brief_path)}</code>
         <a href="obsidian://open?path=${encodeURIComponent(r.brief_path)}">在 Obsidian 中打开</a></p>` : "";

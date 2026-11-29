@@ -279,7 +279,9 @@ def find_new(sub: dict, entries: list[dict], *, only_newer: bool = False) -> lis
             continue
         rec = done.get(eid)
         if rec and (rec.get("ok") or rec.get("no_content")):
-            continue   # no_content：没有字幕也没有人声的短视频（pipeline.process_job 记的），再试也一样
+            # no_content：再试也一样的，不再列出。没有字幕也没有人声的短视频（pipeline.process_job 记的）；
+            # Medium 的会员文章、一直拦截自动抓取的网站上的文章（process_item 记的）
+            continue
         item = dict(e)
         if rec and rec.get("error"):
             item["last_error"] = rec["error"]
@@ -553,6 +555,24 @@ def _original_body(entry: dict, paragraphs: list[str], old_text: str, *, llm: di
     return body, f"有 {missed} 段没译成" + ("（中途停止）" if stop_flag and stop_flag() else "")
 
 
+# 被网站拦截到第几次就不再列进新内容。每一次里面 sources 已经隔几秒重试过一遍
+BLOCKED_GIVE_UP = 2
+BLOCKED_ERROR_PREFIX = "网站拦截了自动抓取"   # sources.FetchBlocked 的说法；加这个功能之前记下的失败靠它认
+MEMBER_ONLY_NOTE = "Medium 会员文章：订阅源里只有一句简介，全文要会员登录才能看，取不到。不再列进新内容"
+
+
+def _medium_teaser_only(entry: dict) -> bool:
+    """Medium 的订阅源：免费文章带全文，会员文章只带一句简介。链接带 Medium 订阅源的标记、
+    源里的内容又不够当正文的，就是会员文章。"""
+    if entry.get("source_type") != "rss":
+        return False
+    url = entry.get("url") or ""
+    host = (sources.urllib.parse.urlparse(url).hostname or "").lower()
+    if not (host == "medium.com" or host.endswith(".medium.com") or "source=rss-" in url):
+        return False
+    return sources._substantial_paragraphs(entry.get("rss_content_html") or "") is None
+
+
 def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_chars: int,
                  stop_flag: Optional[Callable[[], bool]] = None,
                  translate_progress: Optional[Callable[[int, int], None]] = None) -> dict:
@@ -565,7 +585,8 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
     records = manifest["entries"]
     eid = entry["id"]
 
-    def record(ok: bool, error: Optional[str], rel: Optional[str], summary: Optional[dict]) -> dict:
+    def record(ok: bool, error: Optional[str], rel: Optional[str], summary: Optional[dict],
+               **extra) -> dict:
         previous = records.get(eid) or {}
         if not ok and previous.get("ok"):
             # 这条以前成功过（手动再勾一次时这次抓取/小结失败）：原笔记还在，不能把记录
@@ -588,6 +609,7 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
             "ok": ok, "error": error, "relative_path": rel, "speech_relative_path": None,
             "summary": summary, "truncated": False,
             "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            **extra,   # blocked_count、no_content：只在被拦截时带；成功或别的失败重写这一行，自然清掉
         }
         pipeline._save_manifest(folder, manifest)
         return {"ok": ok, "error": error, "relative_path": rel, "summary": summary,
@@ -596,7 +618,16 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
     try:
         paragraphs = _fetch_paragraphs(entry, cache_dir)
     except sources.FetchBlocked as e:
-        return record(False, str(e), None, None)   # 失败的照旧会在下次检查时再列出来，可以重试
+        if _medium_teaser_only(entry):
+            return record(False, MEMBER_ONLY_NOTE, None, None, no_content=True)
+        before = records.get(eid) or {}
+        blocked = int(before.get("blocked_count") or 0) or (
+            1 if str(before.get("error") or "").startswith(BLOCKED_ERROR_PREFIX) else 0)
+        blocked += 1
+        if blocked >= BLOCKED_GIVE_UP:
+            return record(False, f"网站连续 {blocked} 次拦截了自动抓取，不再列进新内容", None, None,
+                          blocked_count=blocked, no_content=True)
+        return record(False, str(e), None, None, blocked_count=blocked)   # 下次检查时再列出来，可以重试
     except Exception as e:  # noqa: BLE001
         return record(False, f"抓取正文失败：{e}", None, None)
     if not paragraphs:

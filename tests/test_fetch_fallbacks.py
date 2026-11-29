@@ -128,6 +128,90 @@ def test_被拦截的原因写进处理记录_记录仍是失败可以重试():
         assert got["error"] == "网站拦截了自动抓取（HTTP 403），过一会儿可以再试"
         row = pipeline._load_manifest(sub["folder"])["entries"]["e1"]
         assert row["ok"] is False and "网站拦截" in row["error"]
+        assert row["blocked_count"] == 1 and not row.get("no_content")
+        assert _new(sub, [entry]) == [{"id": "e1"}]
+
+
+def _new(sub, entries):
+    """这几条里还会列进新内容的。"""
+    return [{"id": e["id"]} for e in tracking.find_new(dict(sub, kind="track"), entries)]
+
+
+def _process_blocked(sub, entry):
+    url = entry["url"]
+    with mock.patch.object(sources, "_http_get", side_effect=_fake_get({url: [_blocked(url), _blocked(url)]}, [])), \
+         mock.patch.object(pipeline, "_cached_summarize", side_effect=AssertionError("不该调模型")):
+        return tracking.process_item(sub, entry, llm={}, summary_length="medium", max_chars=1000)
+
+
+def test_第二次还被拦截_不再列进新内容():
+    with tempfile.TemporaryDirectory() as root:
+        sub = _track_sub(root)
+        entry = {"id": "e1", "title": "一篇", "url": "https://www.fastcompany.com/a", "source_type": "rss",
+                 "rss_content_html": "<p>短</p>"}
+        _process_blocked(sub, dict(entry))
+        got = _process_blocked(sub, dict(entry))
+        assert got["error"] == "网站连续 2 次拦截了自动抓取，不再列进新内容"
+        row = pipeline._load_manifest(sub["folder"])["entries"]["e1"]
+        assert row["ok"] is False and row["no_content"] is True and row["blocked_count"] == 2
+        assert _new(sub, [entry]) == []
+
+
+def test_以前记下的拦截失败算一次():
+    """加「不再列出」之前记的失败没有次数，按报错的说法认。"""
+    with tempfile.TemporaryDirectory() as root:
+        sub = _track_sub(root)
+        entry = {"id": "e1", "title": "一篇", "url": "https://www.fastcompany.com/a", "source_type": "rss",
+                 "rss_content_html": "<p>短</p>"}
+        _process_blocked(sub, dict(entry))
+        manifest = pipeline._load_manifest(sub["folder"])
+        del manifest["entries"]["e1"]["blocked_count"]
+        pipeline._save_manifest(sub["folder"], manifest)
+        assert _process_blocked(sub, dict(entry))["error"].startswith("网站连续 2 次")
+
+
+def test_被拦截后抓成了_次数清掉():
+    url = "https://www.fastcompany.com/a"
+    with tempfile.TemporaryDirectory() as root:
+        sub = _track_sub(root)
+        entry = {"id": "e1", "title": "一篇", "url": url, "source_type": "rss", "rss_content_html": "<p>短</p>"}
+        _process_blocked(sub, dict(entry))
+        with mock.patch.object(sources, "_http_get", side_effect=_fake_get({url: BODY}, [])), \
+             mock.patch.object(pipeline, "_cached_summarize", return_value="小结"):
+            got = tracking.process_item(sub, dict(entry), llm={"backend": "x", "api_key": "", "model": "m", "api_base": ""},
+                                        summary_length="medium", max_chars=1000)
+        assert got["ok"] is True
+        row = pipeline._load_manifest(sub["folder"])["entries"]["e1"]
+        assert "blocked_count" not in row and "no_content" not in row
+
+
+@pytest.mark.parametrize("url", [
+    "https://pub.towardsai.net/some-post-ede1b29e7f3d?source=rss----98111c9905da---4",
+    "https://medium.com/@someone/some-post-ede1b29e7f3d",
+    "https://someone.medium.com/some-post-ede1b29e7f3d",
+])
+def test_Medium会员文章_第一次被拦截就不再列出(url):
+    with tempfile.TemporaryDirectory() as root:
+        sub = _track_sub(root)
+        entry = {"id": "e1", "title": "一篇", "url": url, "source_type": "rss",
+                 "rss_content_html": "<p>一句简介。</p>"}
+        got = _process_blocked(sub, dict(entry))
+        assert got["error"] == tracking.MEMBER_ONLY_NOTE
+        row = pipeline._load_manifest(sub["folder"])["entries"]["e1"]
+        assert row["no_content"] is True and _new(sub, [entry]) == []
+
+
+def test_Medium免费文章_源里带全文_不去抓网页():
+    url = "https://pub.towardsai.net/free-post-e4b8cfc6cea8?source=rss----98111c9905da---4"
+    with tempfile.TemporaryDirectory() as root:
+        sub = _track_sub(root)
+        entry = {"id": "e1", "title": "一篇", "url": url, "source_type": "rss",
+                 "rss_content_html": "<p>这是一段足够长的正文内容，讲模型怎样工作。</p>" * 8}
+        with mock.patch.object(sources, "_http_get", side_effect=AssertionError("不该抓网页")), \
+             mock.patch.object(pipeline, "_cached_summarize", return_value="小结"):
+            got = tracking.process_item(sub, entry, llm={"backend": "x", "api_key": "", "model": "m", "api_base": ""},
+                                        summary_length="medium", max_chars=1000)
+        assert got["ok"] is True
 
 
 def test_普通的没有正文还是原来的说法():
