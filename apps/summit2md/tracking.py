@@ -277,8 +277,8 @@ def find_new(sub: dict, entries: list[dict], *, only_newer: bool = False) -> lis
         if not eid or eid in ignored:
             continue
         rec = done.get(eid)
-        if rec and rec.get("ok"):
-            continue
+        if rec and (rec.get("ok") or rec.get("no_content")):
+            continue   # no_content：没有字幕也没有人声的短视频（pipeline.process_job 记的），再试也一样
         item = dict(e)
         if rec and rec.get("error"):
             item["last_error"] = rec["error"]

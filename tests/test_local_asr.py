@@ -277,3 +277,50 @@ def test_标题末尾的话题标签去掉():
     assert s("Lex Fridman Podcast #452") == "Lex Fridman Podcast #452"       # 期数不是标签
     assert s("学C#语言") == "学C#语言" and s("Why I use C#") == "Why I use C#"
     assert s("#ai #podcast") == "#ai #podcast"                               # 整个标题都是标签：不动
+
+
+class _ListingDL:
+    """模拟 pipeline._youtube_dl：只回视频信息，字幕列表是空的。"""
+    def __init__(self, info):
+        self.info = info
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def extract_info(self, url, download=False):
+        return dict(self.info)
+
+
+@pytest.mark.parametrize("duration,days_ago,expected", [
+    (26, 1, "no_subtitles"),        # 刚上传的短视频：不等字幕
+    (180, 1, "no_subtitles"),
+    (181, 1, "captions_pending"),   # 长视频照旧等
+    (0, 1, "captions_pending"),     # 时长不知道：照旧等
+    (3600, 30, "no_subtitles"),     # 过了等的天数：照旧算没有字幕
+])
+def test_recent_short_video_without_captions_is_not_pending(tmp_path, monkeypatch, duration, days_ago, expected):
+    from datetime import datetime, timedelta
+    day = (datetime.now().date() - timedelta(days=days_ago)).strftime("%Y%m%d")
+    info = {"id": "abcdefghijk", "title": "T", "upload_date": day, "duration": duration, "subtitles": {}, "automatic_captions": {}}
+    monkeypatch.setattr(pipeline, "_youtube_dl", lambda opts: _ListingDL(info))
+    monkeypatch.setattr(pipeline, "SUBTITLE_RELIST_WAIT", 0)
+    monkeypatch.setattr(pipeline, "youtube_cookies_active", lambda: False)
+    status = {}
+    assert pipeline.download_subtitle("abcdefghijk", str(tmp_path), ["en"], status=status) is None
+    assert status["reason"] == expected
+
+
+def test_silent_short_video_is_not_listed_again(monkeypatch):
+    """短视频没有字幕也没有人声：处理记录里记了 no_content，检查新单集时不再列出；普通的失败照旧列出、能重试。"""
+    from apps.summit2md import tracking
+    rows = {"silent": {"ok": False, "no_content": True, "error": "这个短视频没有字幕，也没有识别出人声；不会再列出来"},
+            "failed": {"ok": False, "error": "网络出错"},
+            "done": {"ok": True, "error": None}}
+    monkeypatch.setattr(tracking, "_manifest_entries", lambda folder: rows)
+    monkeypatch.setattr(tracking, "_queued_ids", lambda folder: [])
+    entries = [{"id": i, "title": i, "url": f"https://www.youtube.com/watch?v={i}", "duration": 20} for i in ("silent", "failed", "done", "fresh")]
+    new = tracking.find_new({"folder": "/x", "kind": "podcast", "url": "https://www.youtube.com/@x"}, entries)
+    assert [e["id"] for e in new if e["id"] != "fresh"] == ["failed"] and "fresh" in [e["id"] for e in new]

@@ -1311,9 +1311,12 @@ def download_subtitle(video_id: str, out_dir: str, lang_prefs: list[str],
         langs, write_manual, write_auto = [track], kind == "manual", kind == "auto"
     elif listing.get("id"):
         # 视频信息正常拿到了，字幕列表却是空的：这个视频就是没有字幕，不用再下四遍。
-        # 刚上传几天的视频例外——YouTube 的自动字幕要过几小时到一两天才生成，是"还没有"不是"没有"
+        # 刚上传几天的视频例外——YouTube 的自动字幕要过几小时到一两天才生成，是"还没有"不是"没有"。
+        # 短视频（Shorts、十几秒的宣传片）不等：多半没有人声，YouTube 可能一直不生成字幕，
+        # 等着只会每次检查都列出来再失败一遍；直接按没有字幕走（本地语音识别）
         status["upload_date"] = upload_date
-        status["reason"] = "captions_pending" if _uploaded_recently(upload_date) else "no_subtitles"
+        pending = _uploaded_recently(upload_date) and not _is_short_duration(listing.get("duration"))
+        status["reason"] = "captions_pending" if pending else "no_subtitles"
         return None
 
     ydl_opts = {
@@ -1395,6 +1398,14 @@ def stamp_video_publish(entry: dict, info: dict) -> bool:
 SUBTITLE_RELIST_WAIT = 10
 # 上传多少天以内的视频，没字幕算"自动字幕还没生成"
 CAPTIONS_PENDING_DAYS = 7
+
+
+def _is_short_duration(duration) -> bool:
+    """不超过 SHORT_VIDEO_SECONDS 的短视频（同 tracking.is_short_video 按时长的那一半）。时长不知道的不算。"""
+    try:
+        return 0 < float(duration or 0) <= SHORT_VIDEO_SECONDS
+    except (TypeError, ValueError):
+        return False
 
 
 def _uploaded_recently(upload_date: str, today=None) -> bool:
@@ -5316,6 +5327,7 @@ def _process_entry(job: "_Job", i: int, total: int, entry: dict, existing: Optio
     row = dict(existing) if existing else {}
     note_path = os.path.join(out_dir, row["note_relative_path"]) if row.get("note_relative_path") else ""
     row.update(entry=entry, ok=False, error=None)
+    row.pop("no_content", None)   # 这次重新处理：上次记的「没有内容」不算数，下面再判
     row.setdefault("relative_path", None)
     row.setdefault("speech_relative_path", None)
     row.setdefault("summary", None)
@@ -5355,6 +5367,10 @@ def _process_entry(job: "_Job", i: int, total: int, entry: dict, existing: Optio
                 row["error"] = subtitle_error_message(sub_status.get("reason", ""), sub_status.get("upload_date", ""))
                 if sub_status.get("asr_problem"):
                     row["error"] += f"；本地语音识别也没成功：{sub_status['asr_problem']}"
+                if sub_status.get("asr_problem") == local_asr.NO_SPEECH and _is_short_duration(entry.get("duration")):
+                    # 短视频没有字幕、也没有人声（十几秒的宣传片）：再试多少遍都一样，记下来，检查新单集时不再列出（tracking.find_new）
+                    row["no_content"] = True
+                    row["error"] = "这个短视频没有字幕，也没有识别出人声；不会再列出来"
                 report(log=f"  ⚠️ 没拿到字幕，跳过：{title}（{row['error']}）")
                 return row
             lang, vtt_path, description = sub["lang"], sub["path"], sub["description"]

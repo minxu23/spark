@@ -59,6 +59,9 @@ _NOT_TERMS = {
 _TERM_RE = re.compile(r"[A-Za-zÀ-ÿ0-9][\w'’.+\-]*")
 
 
+NO_SPEECH = "语音识别没有识别出内容"   # 整段没有人声（纯音乐、无声的宣传片）；pipeline 拿它认「短视频不用再试」
+
+
 def is_mostly_chinese(text: str) -> bool:
     """汉字比英文字母多一半以上就算中文：中文节目里夹的英文术语、人名再多也到不了这个比例。"""
     cjk = len(re.findall(r"[\u4e00-\u9fff]", text))
@@ -365,7 +368,7 @@ def transcribe(video_id: str, url: str, cache_dir: str, *, youtube_dl, title: st
             cues = punctuate_cues(parse_vtt(f.read()), full_text)
         cues, dropped = drop_context_echo(cues, terms)
         if not any(text.strip() for _, text in cues):
-            raise RuntimeError("语音识别没有识别出内容")
+            raise RuntimeError(NO_SPEECH)
 
     lang = LANG_CODES.get(language.lower(), language.lower() or "en")
     if lang in ("en", "") and is_mostly_chinese(" ".join(text for _, text in cues)):
