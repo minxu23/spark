@@ -567,8 +567,11 @@ def _medium_teaser_only(entry: dict) -> bool:
     if entry.get("source_type") != "rss":
         return False
     url = entry.get("url") or ""
-    host = (sources.urllib.parse.urlparse(url).hostname or "").lower()
-    if not (host == "medium.com" or host.endswith(".medium.com") or "source=rss-" in url):
+    parts = sources.urllib.parse.urlparse(url)
+    host = (parts.hostname or "").lower()
+    # Medium 自有域名的刊物（pub.towardsai.net 这类）：链接带 ?source=rss-…。只认 source 这个参数，utm_source 不算
+    from_feed = any(v.startswith("rss-") for v in sources.urllib.parse.parse_qs(parts.query).get("source", []))
+    if not (host == "medium.com" or host.endswith(".medium.com") or from_feed):
         return False
     return sources._substantial_paragraphs(entry.get("rss_content_html") or "") is None
 
@@ -618,9 +621,11 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
     try:
         paragraphs = _fetch_paragraphs(entry, cache_dir)
     except sources.FetchBlocked as e:
+        before = records.get(eid) or {}
+        if before.get("ok"):
+            return record(False, str(e), None, None)   # 以前存成过笔记：原记录不动，也就谈不上「不再列出」
         if _medium_teaser_only(entry):
             return record(False, MEMBER_ONLY_NOTE, None, None, no_content=True)
-        before = records.get(eid) or {}
         blocked = int(before.get("blocked_count") or 0) or (
             1 if str(before.get("error") or "").startswith(BLOCKED_ERROR_PREFIX) else 0)
         blocked += 1

@@ -371,3 +371,29 @@ def test_meta_refresh_不是http就不跟():
         with pytest.raises(RuntimeError, match="没能在页面里抠出足够的正文内容"):
             sources.fetch_generic_article_entry(a)
     assert seen == [a]
+
+
+def test_utm_source带rss不算Medium_不是订阅源的条目也不算():
+    teaser = "<p>一句简介。</p>"
+    assert not tracking._medium_teaser_only({"source_type": "rss", "rss_content_html": teaser,
+                                             "url": "https://example.com/a?utm_source=rss-feed"})
+    assert not tracking._medium_teaser_only({"source_type": "article", "rss_content_html": teaser,
+                                             "url": "https://medium.com/@someone/a"})
+
+
+def test_以前存成过笔记的再被拦截_报原样的拦截原因_记录不动():
+    url = "https://www.fastcompany.com/a"
+    with tempfile.TemporaryDirectory() as root:
+        sub = _track_sub(root)
+        entry = {"id": "e1", "title": "一篇", "url": url, "source_type": "rss", "rss_content_html": "<p>短</p>"}
+        with mock.patch.object(sources, "_http_get", side_effect=_fake_get({url: BODY}, [])), \
+             mock.patch.object(pipeline, "_cached_summarize", return_value="小结"):
+            tracking.process_item(sub, dict(entry), llm={"backend": "x", "api_key": "", "model": "m", "api_base": ""},
+                                  summary_length="medium", max_chars=1000)
+        why = "网站拦截了自动抓取（HTTP 403），过一会儿可以再试"
+        for _ in range(3):   # 正文有缓存时不会再去抓；这里直接让抓取报被拦截
+            with mock.patch.object(tracking, "_fetch_paragraphs", side_effect=sources.FetchBlocked(why)):
+                got = tracking.process_item(sub, dict(entry), llm={}, summary_length="medium", max_chars=1000)
+            assert got["error"] == "网站拦截了自动抓取（HTTP 403），过一会儿可以再试"
+        row = pipeline._load_manifest(sub["folder"])["entries"]["e1"]
+        assert row["ok"] is True and "no_content" not in row and "blocked_count" not in row
