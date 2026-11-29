@@ -15,6 +15,34 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from core import related, related_store  # noqa: E402
 
 
+TEST_TIMEOUT = 30   # 秒。这个文件里最慢的用例不到 2 秒
+
+
+class _Hang(BaseException):
+    """限时到了。不继承 Exception：排程里「开不起来就记一行再试」的 except Exception 会把它吞掉，接着转。"""
+
+
+@pytest.fixture(autouse=True)
+def _no_hang():
+    """每个用例限时：排程逻辑改坏了（比如少了「已经有子进程在跑」的判断）会原地转圈，
+    没有限时整套测试就卡在这里不结束，而不是报失败。用 SIGALRM，在主线程里打断纯 Python 的死循环和等锁。"""
+    import signal
+    if not hasattr(signal, "SIGALRM") or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def boom(signum, frame):
+        raise _Hang(f"这个用例跑了 {TEST_TIMEOUT} 秒还没结束：多半是排程转圈了")
+
+    old = signal.signal(signal.SIGALRM, boom)
+    signal.alarm(TEST_TIMEOUT)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)
+
+
 def _it(path, title="", summary="", tags=(), typ="clip", source="", date=""):
     return {"path": path, "title": title, "summary": summary, "tags": list(tags), "type": typ,
             "source": source, "date": date}
@@ -396,6 +424,18 @@ def test_存储_一条都没算出来时不拿空的盖掉有内容的文件(lib
     assert related_store.refresh(str(lib)) is False and p.read_text(encoding="utf-8") == good
     p.write_text('{"docs":{},"version":1}\n', encoding="utf-8")       # 本来就是空的：照常
     assert related_store.refresh(str(lib)) is False
+
+
+def test_排程_子进程在跑时迟到的定时器不再开一个(lib):
+    r, root = Rig(), str(lib)
+    r.s.trigger(root)
+    old = r.live()[0]
+    r.advance_and_fire()
+    assert r.spawned == [root]
+    r.s.trigger(root)        # 算的途中又叫：等着
+    r.now += 10_000          # 时间早就过了间隔
+    old.fn()                 # 早先那个定时器晚到（取消得晚）：子进程还在跑，不能再开
+    assert r.spawned == [root]
 
 
 def test_排程_定时器早到_等的途中又叫过_重新定时(lib):
