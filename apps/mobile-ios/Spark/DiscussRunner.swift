@@ -133,7 +133,6 @@ enum DiscussRunner {
     static func save(turns: [DiscussPrompt.SavedTurn], tag: String, config c: LLM.Config, vault: Vault, jobs: LocalJobs) async throws -> String {
         guard let first = turns.first else { throw SparkError("还没有可以存的问答") }
         let now = Date()
-        let stampF = DateFormatter(); stampF.dateFormat = "yyyy-MM-dd HH:mm"
         let nameF = DateFormatter(); nameF.dateFormat = "yyyyMMddHHmm"
         let d = DiscussPrompt.document(turns: turns, tag: tag, generated: "\(ReviewLead.zhStamp(now))（在手机上生成，\(c.label)）")
         var path = "output/复盘/" + DiscussPrompt.fileName(firstQuestion: first.q, stamp: nameF.string(from: now))
