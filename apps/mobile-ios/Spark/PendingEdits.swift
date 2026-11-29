@@ -231,6 +231,21 @@ enum PendingEdits {
         return out
     }
 
+    /// 电脑带回的任务结果里，这台手机已经用不着的那些（写进 task-release.json，电脑据此删掉自己那边的记录，
+    /// 见 core/cable_sync.TaskBook.tidy）。states：{任务 id: 状态}；needed：手机上还有东西指着的任务 id
+    /// （待确认修改的任务、删除任务、废纸篓里记着的删除任务、还在发件箱里的）。
+    /// 只放有了结局的（done / failed）：在等、在跑的电脑还要用。其中：
+    /// - 同步内容（syncTypes：存、删这类，手机上本来就有）做完了就放；
+    /// - 别的（要电脑跑的任务、没成功的）任务页上还列着，等用户在任务页清掉（hidden）才放，不然「完成」那一行转眼就没了。
+    /// 只看内容，不看时间
+    static func released(states: [String: String], types: [String: String], syncTypes: Set<String>,
+                         hidden: Set<String>, needed: Set<String>) -> [String] {
+        states.filter { id, state in
+            guard state == "done" || state == "failed", !needed.contains(id) else { return false }
+            return hidden.contains(id) || (state == "done" && syncTypes.contains(types[id] ?? ""))
+        }.map(\.key).sorted()
+    }
+
     /// 交出去之后记下任务
     static func submitted(_ r: Record, taskID: String) -> Record {
         var r = r

@@ -208,6 +208,109 @@ class GroupTransport(FakeTransport):
             shutil.copytree(src, local_dir, dirs_exist_ok=True)
 
 
+def _save_item(tid, path="output/复盘/a.md", content="# 甲\n"):
+    return json.dumps({"id": tid, "title": f"存：{tid}", "task": {"type": "save", "path": path, "content": content, "key": "k-" + tid}},
+                      ensure_ascii=False)
+
+
+def _book_file():
+    return json.load(open(os.path.join(cs._spark_home(), "cable-tasks.json"), encoding="utf-8"))
+
+
+def _release(group, ids, **extra):
+    _write(str(group / cs.READLOG / cs.TASK_RELEASE), json.dumps({"version": 1, "released": ids} | extra))
+
+
+def test_done_task_keeps_no_content_and_is_not_received_twice(env, tmp_path):
+    v, tr, phone, outbox = env
+    _write(str(outbox / "s1.sync.json"), _save_item("s1", content="# 甲\n" + "正文" * 5000))
+    _write(str(outbox / "bad1.json"), json.dumps({"id": "bad1", "task": {"type": "rm", "path": "/"}}))
+    assert cs.sync_device(_device(), transport=tr)["saved"] == 1
+    book = _book_file()
+    assert book["s1"]["task"] == {"type": "save", "path": "output/复盘/a.md"}, "做完的不留正文"
+    assert book["s1"]["device"] == "dev-1" and book["s1"]["state"] == "done"
+    assert book["bad1"]["state"] == "failed"
+    assert os.path.getsize(os.path.join(cs._spark_home(), "cable-tasks.json")) < 2000
+    r = json.loads((phone / cs.DEST / cs.RESULTS).read_text())["tasks"]["s1"]
+    assert r["state"] == "done" and r["type"] == "save" and r["applied_sha"], "带回手机的结果照旧"
+    # 发件箱里还是那个文件：记录在，不重收、不重存
+    (v / "output" / "复盘" / "a.md").write_text("电脑上后来改了\n", encoding="utf-8")
+    r2 = cs.sync_device(_device(), transport=tr)
+    assert r2["tasks_received"] == 0 and r2["saved"] == 0
+    assert (v / "output" / "复盘" / "a.md").read_text(encoding="utf-8") == "电脑上后来改了\n"
+
+
+def test_old_records_lose_content_only_when_done(env, tmp_path):
+    _v, tr, _phone, _outbox = env
+    big = {"type": "save", "path": "output/a.md", "content": "正文" * 1000, "key": "k"}
+    path = os.path.join(cs._spark_home(), "cable-tasks.json")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    json.dump({"old-done": {"title": "t", "state": "done", "text": "完成", "task": dict(big)},
+               "old-failed": {"title": "t", "state": "failed", "text": "没成功", "kind": "conflict", "task": dict(big)},
+               "no-task": {"title": "t", "state": "done", "text": "完成"}},
+              open(path, "w", encoding="utf-8"))
+    group = tmp_path / "group"
+    _release(group, ["old-done", "old-failed", "no-task"])
+    cs.sync_device(_device(), transport=GroupTransport(tr.phone, tr.outbox, str(group)))
+    book = _book_file()
+    assert set(book) == {"old-done", "old-failed", "no-task"}, "没记是哪台手机交的：手机说放手也留着"
+    assert book["old-done"]["task"] == {"type": "save", "path": "output/a.md", "key": "k"}
+    assert book["old-failed"]["task"] == big, "没成功的整份留着"
+
+
+def test_record_dropped_only_when_its_phone_releases_it(env, tmp_path):
+    v, tr, phone, outbox = env
+    group = tmp_path / "group"
+    tr = GroupTransport(tr.phone, tr.outbox, str(group))
+    for tid in ("s1", "s2", "s3"):
+        _write(str(outbox / f"{tid}.sync.json"), _save_item(tid, path=f"output/复盘/{tid}.md"))
+    _write(str(outbox / "bad1.json"), json.dumps({"id": "bad1", "task": {"type": "rm", "path": "/"}}))
+    _write(str(outbox / "c1.json"), json.dumps({"id": "c1", "task": {"type": "check", "subscriptions": ["量子位"]}}))
+    assert cs.sync_device(_device(), transport=tr)["saved"] == 3
+    other = {"id": "dev-2", "udid": "dev-2", "name": "另一台", "transport": "wired"}
+
+    # 手机没说放手：发件箱清了也留着
+    os.remove(outbox / "s1.sync.json")
+    cs.sync_device(_device(), transport=tr)
+    assert set(_book_file()) == {"s1", "s2", "s3", "bad1", "c1"}
+
+    # 格式不对的放手清单不算
+    _release(group, ["s1"], version=2)
+    cs.sync_device(_device(), transport=tr)
+    _write(str(group / cs.READLOG / cs.TASK_RELEASE), json.dumps(["s1"]))
+    cs.sync_device(_device(), transport=tr)
+    assert "s1" in _book_file()
+
+    # 另一台手机说放手：不是它交的，不删
+    _release(group, ["s1", "s2", "s3", "bad1", "c1", "没有这个", 7])
+    cs.sync_device(other, transport=tr)
+    assert set(_book_file()) == {"s1", "s2", "s3", "bad1", "c1"}
+
+    # 交它的那台说放手：s1 删；s2 还在发件箱里（文件读不出来也按文件名认）、s3 也在：留着；
+    # bad1 没成功、也在发件箱里：留着；c1 还在等：留着
+    (outbox / "s2.sync.json").write_text("读不出来", encoding="utf-8")
+    cs.sync_device(_device(), transport=tr)
+    book = _book_file()
+    assert set(book) == {"s1", "s2", "s3", "bad1", "c1"}
+    assert book["s1"]["state"] == "released" and "task" not in book["s1"] and "title" not in book["s1"], "只留一个记号"
+    assert {t for t, e in book.items() if e["state"] != "released"} == {"s2", "s3", "bad1", "c1"}
+    assert set(json.loads((phone / cs.DEST / cs.RESULTS).read_text())["tasks"]) == {"s2", "s3", "bad1", "c1"}, "收掉的不再带回手机"
+    # 手机从旧备份恢复：发件箱里又有 s1（内容还是当时那份）。记号在，不当新任务再存一遍
+    (v / "output" / "复盘" / "s1.md").write_text("电脑上后来改了\n", encoding="utf-8")
+    _write(str(outbox / "s1.sync.json"), _save_item("s1", path="output/复盘/s1.md"))
+    r = cs.sync_device(_device(), transport=tr)
+    assert r["tasks_received"] == 0 and r["saved"] == 0 and r["tasks_waiting"] == 1
+    assert (v / "output" / "复盘" / "s1.md").read_text(encoding="utf-8") == "电脑上后来改了\n"
+    os.remove(outbox / "s1.sync.json")
+
+    # 手机把没成功的那件从发件箱里拿掉了：放手就删；c1 发件箱里没有了也不删（还没做完）
+    os.remove(outbox / "bad1.json")
+    os.remove(outbox / "c1.json")
+    os.remove(outbox / "s2.sync.json")
+    cs.check_device(_device(), transport=tr)      # 只看一眼的那种同步也收拾
+    assert {t for t, e in _book_file().items() if e["state"] != "released"} == {"s3", "c1"}
+
+
 def test_reading_prefs_relayed_newest_wins(env, tmp_path):
     v, tr, phone, outbox = env
     group = tmp_path / "group"

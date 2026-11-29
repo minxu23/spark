@@ -57,6 +57,7 @@ READLOG = "Library/Spark/readlog"              # App Group 容器里手机的阅
 # 真机上 devicectl 只让读 App Group 的 Library/。旧版 App 放在容器根目录（outbox、readlog），模拟器上还能拉到
 LEGACY_DIRS = {OUTBOX: "outbox", READLOG: "readlog"}
 PREFS = "prefs.json"                           # 同在 readlog/ 下：手机的阅读设置（几台设备之间同步）
+TASK_RELEASE = "task-release.json"             # 同在 readlog/ 下：手机说哪些任务的结果它用不着了（TaskBook.tidy）
 PREFS_COPY = ".spark-prefs.json"               # 带给手机的：各设备里最后改的那份阅读设置
 SUBS_COPY = ".spark-subscriptions.json"        # 带给手机的：订阅列表，手机自己检查信息跟进（FeedRunner.swift）
 MANIFEST = ".spark-cable.json"
@@ -68,6 +69,8 @@ CMD_TIMEOUT = 60 * 60
 BUSY_RETRY_SECONDS = 120
 PROGRESS_PUSH_SECONDS = 30      # 任务跑着时多久把进度推给手机一次
 PUSH_WAIT_SECONDS = 30          # 任务结束时最多等进度推送这么久
+# 做完的任务，任务内容只留这几项：正文（存笔记的全文）已经在笔记库里，记录里不再留一份
+DONE_TASK_KEEP = ("type", "path", "key")
 # 带回手机、显示在进度卡片上的字段
 PROGRESS_KEYS = ("title", "state", "text", "updated_at", "started_at", "current", "total", "step", "item", "subject")
 AUTO_POLL_SECONDS = 20          # 多久看一次有没有插着数据线的手机
@@ -385,7 +388,16 @@ def stage(root: str, staging: str, sha_cache: dict) -> dict[str, list]:
 # ---------------------------------------------------------------- 手机发来的任务
 
 class TaskBook:
-    """手机发件箱里的任务：收到过哪些、各自什么状态。存在 ~/.spark/cable-tasks.json。"""
+    """手机发件箱里的任务：收到过哪些、各自什么状态。存在 ~/.spark/cable-tasks.json。
+
+    记录怎么变小（tidy）：
+    - 做完（done）的任务，任务内容只留 DONE_TASK_KEEP 那几项。没成功的整份留着：那是没进笔记库的内容。
+    - 整条记录只在三件事都成立时收掉：交这个任务的那台手机在 task-release.json 里说它用不着了；
+      记录是 done 或 failed；这次拉回来的发件箱里没有它。只看这三样，不看时间、不看条数。
+      手机还要拿结果确认自己的修改到了电脑（PendingEdits.reconcile），所以得手机自己说放手。
+      收掉的只留一个记号（state: released，几十个字节）：不再带回手机，但这个 id 以后再出现在发件箱里
+      （比如手机从旧备份恢复）不会被当成新任务再跑一遍。
+      旧版 App 不写 task-release.json、旧记录没记是哪台手机交的：这些记录一直留着（已经去掉正文）。"""
 
     def __init__(self):
         self.path = os.path.join(_spark_home(), "cable-tasks.json")
@@ -408,13 +420,21 @@ class TaskBook:
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         atomic.write_json(self.path, self.tasks, indent=2)
 
-    def receive(self, folder: str) -> int:
+    def receive(self, folder: str, device: str = "") -> int:
         """读拉回来的发件箱，新任务记成「等电脑接手」，不合规的直接记失败。返回新收到几个。"""
+        return self.receive_seen(folder, device)[0]
+
+    def receive_seen(self, folder: str, device: str = "") -> tuple[int, set[str]]:
+        """同 receive，再返回这次发件箱里有哪些任务 id（按文件名和文件内容两样认：读不出来的文件也算在）。
+        device：交任务的那台手机（_device_key），记在新收的记录上。"""
         new = 0
         items = []
+        seen: set[str] = set()
         for name in os.listdir(folder) if os.path.isdir(folder) else []:
             if not name.endswith(".json"):
                 continue
+            stem = name[:-len(".json")]
+            seen.add(stem[:-len(".sync")] if stem.endswith(".sync") else stem)
             try:
                 with open(os.path.join(folder, name), encoding="utf-8") as f:
                     item = json.load(f)
@@ -422,6 +442,7 @@ class TaskBook:
                 continue
             if isinstance(item, dict):
                 items.append(item)
+                seen.add(str(item.get("id") or "")[:64])
         # 按手机上改的先后收（edited_at，没有再按放进发件箱的时间），不按文件名（文件名是随机的 UUID）
         for item in sorted(items, key=_item_order):
             tid = str(item.get("id") or "")[:64]
@@ -432,6 +453,8 @@ class TaskBook:
                     continue
                 entry = {"title": str(item.get("title") or "")[:200], "received_at": time.time(),
                          "updated_at": time.time(), "created_at": str(item.get("created_at") or "")[:40]}
+                if device:
+                    entry["device"] = device
                 try:
                     entry["task"] = remote_tasks.parse_task(item.get("task"))
                     entry.update(state="waiting", text="等电脑接手")
@@ -442,12 +465,32 @@ class TaskBook:
         if new:
             with self.lock:
                 self.save()
-        return new
+        return new, seen
 
     def update(self, tid: str, state: str, text: str, **extra) -> None:
         with self.lock:
             self.tasks[tid].update(state=state, text=text, updated_at=time.time(), **extra)
+            if state == "done":
+                _slim(self.tasks[tid])
             self.save()
+
+    def tidy(self, released: list[str], device: str, in_outbox: set[str]) -> int:
+        """做完的任务去掉正文；手机说用不着了的记录收成一个记号（条件见类说明）。返回收了几条。
+        released：这台手机 task-release.json 里列的任务 id；device：这台手机；in_outbox：这次拉回来的发件箱里有的 id。"""
+        with self.lock:
+            changed = False
+            for t in self.tasks.values():
+                if t.get("state") == "done" and _slim(t):
+                    changed = True
+            drop = [tid for tid in released
+                    if device and tid not in in_outbox and tid in self.tasks
+                    and self.tasks[tid].get("device") == device
+                    and self.tasks[tid].get("state") in ("done", "failed")]
+            for tid in drop:
+                self.tasks[tid] = {"state": "released", "device": device, "updated_at": time.time()}
+            if changed or drop:
+                self.save()
+            return len(drop)
 
     def results(self) -> dict:
         """带回手机的：每个任务的状态和说明（不带任务参数）。"""
@@ -459,7 +502,8 @@ class TaskBook:
                 | ({"applied_sha": t["applied_sha"]} if t.get("applied_sha") else {})
                 # kind：失败的是哪种（conflict 两边都改过 / gone 电脑上没有了 / rejected 电脑收不了），手机按它说清楚
                 | ({"kind": t.get("kind") or "rejected"} if t.get("state") == "failed" else {})
-                for tid, t in self.tasks.items()}} | ({"pdfs": dict(self.pdfs)} if self.pdfs else {}) \
+                for tid, t in self.tasks.items() if t.get("state") != "released"}} \
+                | ({"pdfs": dict(self.pdfs)} if self.pdfs else {}) \
                 | ({"pdf_error": self.pdf_error} if self.pdf_error else {})
 
     def waiting(self) -> list[str]:
@@ -467,6 +511,31 @@ class TaskBook:
         with self.lock:
             rows = [(tid, t) for tid, t in self.tasks.items() if t.get("state") == "waiting"]
         return [tid for tid, _t in sorted(rows, key=lambda r: _entry_order(r[0], r[1]))]
+
+
+def _slim(entry: dict) -> bool:
+    """任务内容只留 DONE_TASK_KEEP 那几项。返回改了没有。"""
+    task = entry.get("task")
+    if not isinstance(task, dict) or all(k in DONE_TASK_KEEP for k in task):
+        return False
+    entry["task"] = {k: task[k] for k in DONE_TASK_KEEP if k in task}
+    return True
+
+
+def _device_key(device: Optional[dict]) -> str:
+    """记在任务记录上的「哪台手机」：udid（重新配对也不变），没有再用 id。"""
+    return str((device or {}).get("udid") or (device or {}).get("id") or "")
+
+
+def _read_release(folder: str) -> list[str]:
+    """拉回来的 readlog/ 里手机写的 task-release.json：{"version": 1, "released": [任务 id]}。没有、格式不对给空列表。"""
+    try:
+        with open(os.path.join(folder, TASK_RELEASE), encoding="utf-8") as f:
+            obj = json.load(f)
+    except (OSError, ValueError):
+        return []
+    ids = obj.get("released") if isinstance(obj, dict) and obj.get("version") == 1 else None
+    return [x for x in ids if isinstance(x, str)] if isinstance(ids, list) else []
 
 
 def _created_ms(created: str) -> int:
@@ -717,20 +786,25 @@ def _book() -> TaskBook:
         return b
 
 
-def _pull(tr, book: TaskBook) -> tuple[int, int, int]:
-    """读手机发件箱和阅读记录；手机上生成好的复盘、剪藏（type: save）马上存进笔记库。
+def _pull(tr, book: TaskBook, device: Optional[dict] = None) -> tuple[int, int, int]:
+    """读手机发件箱和阅读记录；手机上生成好的复盘、剪藏（type: save）马上存进笔记库；最后收拾任务记录（TaskBook.tidy）。
     返回 (收到几个任务, 几条阅读记录, 存下几篇)。"""
     _STATE["phase"] = "读手机上添加的任务和阅读记录"
+    key = _device_key(device)
     with tempfile.TemporaryDirectory() as tmp:
         tr.pull_outbox(tmp)
-        received = book.receive(tmp)
+        received, in_outbox = book.receive_seen(tmp, key)
     reads = 0
+    released: list[str] = []
     if hasattr(tr, "pull_group_dir"):
         with tempfile.TemporaryDirectory() as tmp:
             tr.pull_group_dir(READLOG, tmp)
             reads = _merge_readlog(tmp)
             _keep_prefs(tmp)
-    return received, reads, _save_now(book)
+            released = _read_release(tmp)
+    saved = _save_now(book)
+    book.tidy(released, key, in_outbox)
+    return received, reads, saved
 
 
 def check_device(device: dict, *, transport: Optional[Transport] = None) -> dict:
@@ -741,7 +815,7 @@ def check_device(device: dict, *, transport: Optional[Transport] = None) -> dict
         return sync_device(device, transport=transport)
     tr = transport or Transport(device)
     book = _book()
-    received, reads, saved = _pull(tr, book)
+    received, reads, saved = _pull(tr, book, device)
     if saved:
         # 就地存下了手机的修改：马上把结果推回去，手机发件箱里那件能清掉（不用等下一次整个同步）
         _push_results(device, book, tr)
@@ -767,7 +841,7 @@ def sync_device(device: dict, *, transport: Optional[Transport] = None) -> dict:
         raise CableError(f"笔记库里没有 {' / '.join(SYNC_DIRS)}：{root}")
     home = _spark_home()
     book = _book()
-    received, reads, saved = _pull(tr, book)
+    received, reads, saved = _pull(tr, book, device)
     # 放在打包之前：这次收下的 PDF 进这次的清单，手机同一趟就能放手
     pdfs_ok, pdfs_bad = receive_pdfs(tr, book, root)
 

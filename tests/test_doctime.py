@@ -511,6 +511,12 @@ out["issueFail"] = PendingEdits.issueStatus(["<!-- spark-status {\"state\": \"fa
 // 旧版存的记录（少字段）照样读
 let oldJSON = #"{"content":"x","bases":[],"editedAt":3,"taskIDs":["a"],"state":"pending"}"#
 out["decodeOld"] = (try? JSONDecoder().decode(R.self, from: Data(oldJSON.utf8))).map { "\($0.content)|\($0.olderBlobs.count)|\($0.failKind ?? "nil")" } ?? "fail"
+// 放手的任务：done / failed 而且没被指着
+out["released"] = PendingEdits.released(
+    states: ["d1": "done", "d2": "done", "d3": "done", "d4": "done", "f1": "failed", "h1": "done", "h2": "failed", "h3": "done",
+             "w": "waiting", "r": "running", "hw": "waiting"],
+    types: ["d1": "save", "d2": "delete", "d3": "review", "f1": "save", "h1": "review", "h2": "save", "h3": "save", "w": "save"],
+    syncTypes: ["save", "delete"], hidden: ["h1", "h2", "h3", "hw"], needed: ["d2", "h3", "x"])   // d4 没有 type：不放
 out["sha"] = [PendingEdits.sha256(h0), PendingEdits.blobSHA(h0)]
 print(String(data: try! JSONSerialization.data(withJSONObject: out, options: [.sortedKeys]), encoding: .utf8)!)
 """
@@ -558,6 +564,8 @@ def test_swift_pending_edits_rules(tmp_path):
     assert got["retargetClash2"] == {"n.md": e1, "b.md": e2}
     assert got["retargetSame"] == {"new.md": e1 + "|t1,tx"}, "内容一样才合成一条"
     assert got["mayDrop"] == [True, False]
+    assert got["released"] == ["d1", "h1", "h2"], \
+        "同步内容做完就放；要电脑跑的、没成功的等任务页清掉才放；还指着的、在等在跑的不放"
     assert got["issue"] == ["done", "abc"]
 
 

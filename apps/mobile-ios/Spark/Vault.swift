@@ -1194,6 +1194,22 @@ final class Vault {
         rebuildLibrary()
     }
 
+    /// 告诉电脑哪些任务的结果这台手机用不着了：写进 App Group 的 readlog/task-release.json，电脑下次同步时拉走，
+    /// 把它那边的记录删掉（不然电脑的任务记录只增不减，每次同步都把全部任务的状态推过来）。
+    /// 还指着的不放：待确认的修改要拿结果认出「电脑收下了 / 没收」，删除任务要等电脑删完，发件箱里的电脑还没收或没成功
+    private func writeTaskRelease(_ results: [String: [String: Any]], inOutbox: Set<String>) {
+        guard let dir = ReadLog.fileURL?.deletingLastPathComponent() else { return }
+        let needed = inOutbox.union(pending.values.flatMap(\.taskIDs)).union(deletedTasks.values).union(trash.map(\.deleteTaskID))
+        let ids = PendingEdits.released(states: results.compactMapValues { $0["state"] as? String },
+                                        types: results.compactMapValues { $0["type"] as? String }, syncTypes: Outbox.syncTypes,
+                                        hidden: Set(UserDefaults.standard.stringArray(forKey: "tasks.hidden") ?? []),   // 任务页清掉的（TasksView）
+                                        needed: needed)
+        let obj: [String: Any] = ["version": 1, "released": ids]
+        if let data = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]) {
+            try? data.write(to: dir.appending(path: "task-release.json"), options: .atomic)
+        }
+    }
+
     /// 改电脑上已有的一篇：写本地文件，书架马上看到；不算「手机上新建的」（保护靠待确认记录，见 unsentPaths）
     func writeEdited(path: String, text: String) throws {
         try write(Data(text.utf8), to: path)
@@ -1261,6 +1277,8 @@ final class Vault {
         for item in outbox where results[item.id]?["state"] as? String == "done" { Outbox.remove(item.id) }
         let inOutbox = Set(outbox.filter { results[$0.id]?["state"] as? String != "done" }.map(\.id))
         refreshLegacyGone(results: results)
+        // 放在对账之前算：这时手机上指着的任务只会比对完以后多，多留一轮不要紧，不能少留
+        writeTaskRelease(results, inOutbox: inOutbox)
         guard !pending.isEmpty else { return false }
         func status(_ id: String) -> PendingEdits.Last {
             if let r = results[id], let state = r["state"] as? String {
