@@ -377,12 +377,15 @@ def test_utm_source带rss不算Medium_不是订阅源的条目也不算():
     teaser = "<p>一句简介。</p>"
     assert not tracking._medium_teaser_only({"source_type": "rss", "rss_content_html": teaser,
                                              "url": "https://example.com/a?utm_source=rss-feed"})
+    assert not tracking._medium_teaser_only({"source_type": "rss", "rss_content_html": teaser,
+                                             "url": "https://example.com/a?source=newsletter"})
     assert not tracking._medium_teaser_only({"source_type": "article", "rss_content_html": teaser,
                                              "url": "https://medium.com/@someone/a"})
 
 
 def test_以前存成过笔记的再被拦截_报原样的拦截原因_记录不动():
-    url = "https://www.fastcompany.com/a"
+    # 用 Medium 的链接加只有简介的订阅源：不先看「以前成功过」的话，这里会报成会员文章
+    url = "https://pub.towardsai.net/a-ede1b29e7f3d?source=rss----98111c9905da---4"
     with tempfile.TemporaryDirectory() as root:
         sub = _track_sub(root)
         entry = {"id": "e1", "title": "一篇", "url": url, "source_type": "rss", "rss_content_html": "<p>短</p>"}
