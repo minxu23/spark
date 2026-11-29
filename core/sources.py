@@ -676,6 +676,8 @@ def fetch_source_text(entry: dict, cache_dir: str) -> Optional[dict]:
             for key, value in (cached.pop("entry_meta", None) or {}).items():
                 if value:
                     entry[key] = merge_categories(entry.get(key), value) if key == "categories" else value
+            if source_type in ("rss", "article"):   # 以前存下的缓存里也带着这些：读出来时一样去掉
+                cached["paragraphs"] = _trim_page_chrome(cached["paragraphs"], entry.get("title") or "")
             return cached
     except (OSError, ValueError):
         pass  # 没有缓存，或者缓存写到一半坏了——当没缓存，重新抓
@@ -729,9 +731,58 @@ def fetch_source_text(entry: dict, cache_dir: str) -> Optional[dict]:
     if not paragraphs:
         return None
 
+    if source_type in ("rss", "article"):
+        paragraphs = _trim_page_chrome(paragraphs, entry.get("title") or "") or paragraphs
     result = {"paragraphs": paragraphs, "speakers": None, "speaker_mode": None, "lang": lang}
     atomic.write_json(cache_path, {**result, "entry_meta": entry_meta} if entry_meta else result)
     return result
+
+
+# 文章页抠出来的正文常带两样不是正文的东西：开头把标题又写一遍；末尾一块「订阅我们的通讯」
+# （THE DECODER：「Already a subscriber? Sign in」「The Decoder newsletter」……「Free and weekly. Unsubscribe any time.」）。
+_NEWSLETTER_RE = re.compile(
+    r"\bunsubscribe\b|already a subscriber|(sign up for|subscribe to|join) (our|the) (\w+ )?newsletter|no spam\b",
+    re.IGNORECASE)
+_CHROME_TAIL_SCAN = 8      # 只在末尾这么多段里找订阅框
+_CHROME_LINE_MAX = 160     # 订阅框里的话都短；比这长的一段当正文，不切
+
+
+
+def _same_title(text: str, title: str) -> bool:
+    norm = lambda x: re.sub(r"[\W_]+", "", x).casefold()   # noqa: E731
+    return bool(norm(title)) and norm(text) == norm(title)   # 标题全是标点、表情时不比
+
+
+_BOX_HEADING_MAX = 2   # 订阅框前面最多往前收这么多行小标题：收多了会吃掉正文末尾的章节列表、要点列表
+
+
+def _is_box_heading(text: str) -> bool:
+    """像订阅框自己的小标题：整行加粗（**…**），或者全是大写的站名（「THE DECODER+」）。普通的短句不算。"""
+    raw = text.strip()
+    t = raw.strip("*").strip()
+    if not 0 < len(t) <= 80 or t[-1] in ".!?。！？:：":
+        return False
+    bold = raw.startswith("**") and raw.endswith("**")
+    shout = any(ch.isalpha() for ch in t) and not any(ch.islower() for ch in t) and t.isascii()
+    return bold or shout
+
+
+def _trim_page_chrome(paragraphs: list, title: str) -> list:
+    """去掉开头重复的标题、末尾的订阅框。订阅框：末尾几段里第一句带「订阅/退订」字样的那段起，
+    到结尾全是短句，才整块去掉；中间夹着长段落就不动。"""
+    out = list(paragraphs)
+    if len(out) > 1 and _same_title(str(out[0][1]), title):
+        out = out[1:]
+    start = max(0, len(out) - _CHROME_TAIL_SCAN)
+    first = next((i for i in range(start, len(out)) if _NEWSLETTER_RE.search(str(out[i][1]).strip())), None)
+    if first is None or not all(len(str(p[1]).strip()) <= _CHROME_LINE_MAX for p in out[first:]):
+        return out
+    # 订阅框自己的小标题在那一句前面（「THE DECODER+」「**AI News Without the Hype – Curated by Humans**」）：
+    # 紧挨着的最多两行、而且确实像小标题的，一起去掉
+    floor = max(start, first - _BOX_HEADING_MAX)
+    while first > floor and _is_box_heading(str(out[first - 1][1])):
+        first -= 1
+    return out[:first] if first > 0 else out
 
 
 # 有的订阅源每篇只给一段节选，长度够得上「有正文」，其实全文在文章页上。WordPress 的节选源最常见：

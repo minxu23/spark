@@ -576,3 +576,71 @@ def test_以前缓存的节选不再用_重新取全文(tmp_path):
     with mock.patch.object(sources, "_http_get", side_effect=_fake_get({url: LONG_PAGE}, [])):
         again = sources.fetch_source_text(_rss_entry(url), str(tmp_path))
     assert len(again["paragraphs"]) == 8
+
+
+# ---- 文章页带来的杂项：开头重复的标题、末尾的订阅框
+
+BOX = ["Already a subscriber? Sign in", "The Decoder newsletter", "The AI week in five minutes",
+       "Every week, our editors pick the AI news that matters. No hype, no spam.", "Free and weekly. Unsubscribe any time."]
+
+
+def _paras(*texts):
+    return [(0.0, t) for t in texts]
+
+
+def test_去掉开头重复的标题和末尾的订阅框():
+    body = ["First paragraph of the article, long enough to be real.", "Second paragraph."]
+    got = sources._trim_page_chrome(_paras("**AI's 22-minute find: a title!**", *body, *BOX), "AI’s 22-minute find — a title")
+    assert [t for _, t in got] == body
+
+
+def test_订阅框前面的小标题一起去掉_正文最后一句留着():
+    body = ["First paragraph of the article.", "He argues that it will take time."]
+    heads = ["THE DECODER+", "**AI News Without the Hype – Curated by Humans**"]
+    assert sources._trim_page_chrome(_paras(*body, *heads, *BOX), "") == _paras(*body)
+    paywall = ["THE DECODER+", "**Continue reading with THE DECODER+**", "Already a subscriber? Sign in Back to the homepage"]
+    assert sources._trim_page_chrome(_paras(*body, *paywall), "") == _paras(*body)
+    # 正文末尾是没有句号的小标题时也只往前收到订阅框的标题为止：有句号的正文不碰
+    assert sources._trim_page_chrome(_paras("A sentence that ends properly.", *BOX), "") == _paras("A sentence that ends properly.")
+
+
+def test_正文里提到newsletter的长段落不切_没有订阅字样的结尾不动():
+    long_tail = "In this newsletter we look at why you should never unsubscribe from reality. " * 3
+    body = ["First paragraph.", long_tail]
+    assert sources._trim_page_chrome(_paras(*body), "别的标题") == _paras(*body)
+    plain = ["First paragraph.", "A short closing line.", "Another short line."]
+    assert sources._trim_page_chrome(_paras(*plain), "") == _paras(*plain)
+    # 订阅字样后面跟着长段落：不是订阅框
+    mixed = ["First.", "Subscribe to our newsletter", "x" * 300]
+    assert sources._trim_page_chrome(_paras(*mixed), "") == _paras(*mixed)
+    # 全篇只有订阅框那几句：不切成空的
+    assert sources._trim_page_chrome(_paras(*BOX), "") == _paras(*BOX)
+    # 只有一段、正好和标题一样：留着
+    assert sources._trim_page_chrome(_paras("标题"), "标题") == _paras("标题")
+
+
+def test_旧缓存读出来时也去掉(tmp_path):
+    import json as _json
+    paras = [[0.0, "**一篇**"], [0.0, "正文第一段，够长的一句话。" * 10]] + [[0.0, b] for b in BOX]
+    _json.dump({"paragraphs": paras, "speakers": None, "speaker_mode": None, "lang": "en"},
+               open(tmp_path / "e1.rss.json", "w", encoding="utf-8"))
+    with mock.patch.object(sources, "_http_get", side_effect=AssertionError("不该抓网页")):
+        got = sources.fetch_source_text(_rss_entry("https://the-decoder.com/a/"), str(tmp_path))
+    assert len(got["paragraphs"]) == 1 and got["paragraphs"][0][1].startswith("正文第一段")
+
+
+def test_订阅框前面的章节列表和要点列表不吃():
+    chapters = ["(00:00) Intro", "(05:12) Why agents fail", "(18:40) What comes next", "(31:02) Closing"]
+    sign = "Sign up for our newsletter: example.com/news"
+    assert sources._trim_page_chrome(_paras("Show notes paragraph.", *chapters, sign), "") == _paras("Show notes paragraph.", *chapters)
+    takeaways = ["Key takeaways", "Agents fail on long tasks", "Costs keep falling", "Evaluation lags behind"]
+    assert sources._trim_page_chrome(_paras("Body.", *takeaways, *BOX), "") == _paras("Body.", *takeaways)
+    # 加粗的小标题最多往前收两行
+    bolds = ["**One**", "**Two**", "**Three**"]
+    assert sources._trim_page_chrome(_paras("Body.", *bolds, *BOX), "") == _paras("Body.", "**One**")
+
+
+def test_正文短句以newsletter结尾不当订阅框_标题全是标点不比():
+    tail = ["A short line.", "This piece first ran in the Batch newsletter", "Thanks for reading"]
+    assert sources._trim_page_chrome(_paras("Body paragraph.", *tail), "") == _paras("Body paragraph.", *tail)
+    assert sources._trim_page_chrome(_paras("* * *", "Body."), "!!!") == _paras("* * *", "Body.")
