@@ -85,6 +85,29 @@ class RunBatchTests(unittest.TestCase):
         self.assertIn("brief", [kw.get("stage") for kw in logs])
         self.assertEqual(self._run(make_brief=True)[1][-1], calls[-1])
 
+    def test_处理的比上限多_简报只用发表时间最近的几篇_笔记照样都存(self):
+        result, calls, logs = self._run(brief_limit=1)
+        self.assertEqual(result["processed"], 2)
+        self.assertEqual(len(calls), 3)
+        self.assertIn("第二条", calls[-1])                 # 09-24 发表的那篇
+        self.assertNotIn("Robotiq 开源工具", calls[-1])     # 09-23 的不进简报
+        self.assertTrue(os.path.exists(result["brief_path"]))
+        for name in ("20260923_Robotiq 开源工具.md", "20260924_第二条.md"):
+            self.assertTrue(os.path.exists(os.path.join(self.sub["folder"], name)))
+        self.assertIn("简报只用发表时间最近的 1 篇", json.dumps(logs, ensure_ascii=False))
+        # 没超过上限：跟不设上限一样
+        self.assertEqual(self._run(brief_limit=2)[1][-1], self._run()[1][-1])
+
+    def test_挑最近的几条_没有日期的排最后_留下的保持原来先后(self):
+        items = [{"t": "a", "publish_date": "20260101"}, {"t": "b"}, {"t": "c", "publish_date": "20260301"},
+                 {"t": "d", "publish_date": "20260301"}, {"t": "e", "publish_date": None}]
+        pick = lambda n: [it["t"] for it in tracking.newest_items(items, n)]   # noqa: E731
+        self.assertEqual(pick(1), ["c"])
+        self.assertEqual(pick(2), ["c", "d"])
+        self.assertEqual(pick(3), ["a", "c", "d"])
+        self.assertEqual(pick(4), ["a", "b", "c", "d"])
+        self.assertEqual(pick(9), ["a", "b", "c", "d", "e"])
+
     def test_抓取中途停止_不提简报(self):
         calls, logs = [], []
         with mock.patch.object(tracking, "list_entries", return_value={"entries": ENTRIES}), \

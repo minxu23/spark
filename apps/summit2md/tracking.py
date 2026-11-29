@@ -724,6 +724,14 @@ def _write_brief(brief_dir: str, stamp: str, content: str, topic: str = "") -> s
             n += 1
 
 
+def newest_items(items: list[dict], limit: int) -> list[dict]:
+    """发表时间最近的 limit 条，留下的保持原来的先后。按处理后的 publish_date（YYYYMMDD，文章页上取到的）比，
+    没有发表日期的排最后；日期一样的，原来排在前面的先留。"""
+    order = sorted(range(len(items)), key=lambda i: (str(items[i].get("publish_date") or ""), -i), reverse=True)
+    keep = set(order[:limit])
+    return [it for i, it in enumerate(items) if i in keep]
+
+
 def run_batch(
     selections: list[tuple[dict, list[str]]],
     *,
@@ -733,13 +741,16 @@ def run_batch(
     max_chars: int = pipeline.DEFAULT_MAX_TRANSCRIPT_CHARS,
     brief_model: str = "",
     make_brief: bool = True,
+    brief_limit: int = 0,
     stop_flag: Optional[Callable[[], bool]] = None,
     progress_cb: Optional[ProgressCB] = None,
 ) -> dict:
     """selections: [(订阅, [要处理的条目 id])]。逐条处理，最后出一份本批简报
     （brief_model 非空时简报单独用这个模型）。
     make_brief=False（新内容页的「抓取」）：只逐条存笔记，不出简报——不调模型合成、不写简报文件，
-    日志里也不提简报。默认出简报，老的调用方（「抓取并生成简报」、找内容页、手机交来的检查订阅）照旧。"""
+    日志里也不提简报。默认出简报，老的调用方（「抓取并生成简报」、找内容页、手机交来的检查订阅）照旧。
+    brief_limit>0：处理成功的条目比它多时，简报只用发表时间最近的这么多篇（几千条放不进一次模型调用）；
+    笔记照样每条都存。"""
     def report(**kw):
         if progress_cb:
             progress_cb(kw)
@@ -823,6 +834,9 @@ def run_batch(
         report(log="本次没有生成简报（中途停止）；已处理的条目已经保存")
         return result
 
+    if brief_limit and len(done_items) > brief_limit:
+        report(log=f"处理成功 {len(done_items)} 条，简报只用发表时间最近的 {brief_limit} 篇")
+        done_items = newest_items(done_items, brief_limit)
     for n, it in enumerate(done_items, start=1):
         it["n"] = n
     brief_dir = os.path.join(output_dir, store.TRACK_DIRNAME, store.BRIEF_DIRNAME)

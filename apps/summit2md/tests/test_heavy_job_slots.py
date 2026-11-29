@@ -140,12 +140,12 @@ class PerJobCapTests(unittest.TestCase):
         self.assertEqual(r.status_code, 400)
         self.assertEqual(r.get_json()["error"], "一次最多处理 3 条，当前 4 条，分几批来")
 
-    def test_信息跟进勾得再多也照跑_只是不出简报(self):
+    def test_信息跟进勾得再多也照跑_简报只用最近的几篇(self):
         store_path = os.path.join(self.root, "subs.json")
         seen = []
 
         def fake_run_batch(selections, **kw):
-            seen.append((sum(len(ids) for _, ids in selections), kw["make_brief"]))
+            seen.append((sum(len(ids) for _, ids in selections), kw["make_brief"], kw["brief_limit"]))
             return {"processed": 0, "failed": [], "stopped": False, "warnings": [],
                     "brief_path": None, "brief_markdown": None, "brief_error": None}
 
@@ -167,10 +167,10 @@ class PerJobCapTests(unittest.TestCase):
                     time.sleep(0.02)
                 self.assertTrue(st["done"])
                 if len(ids) == 3:
-                    self.assertFalse(st["brief"], "超过上限：不出简报")
+                    self.assertTrue(st["brief"], "超过上限也出简报")
                     self.assertIn("这次勾了 3 条", st["log"][0])
-                    self.assertIn("不出本批简报", st["log"][0])
+                    self.assertIn("简报只用发表时间最近的 2 篇", st["log"][0])
                 else:
                     self.assertTrue(st["brief"])
                     self.assertEqual(st["log"], [])
-        self.assertEqual(seen, [(3, False), (2, True)])
+        self.assertEqual(seen, [(3, True, 2), (2, True, 2)])
