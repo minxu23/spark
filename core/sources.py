@@ -304,6 +304,10 @@ class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
 # 钉不住 IP——本地那次检查只能算尽力而为，内网提醒也按本地解析的结果给。
 _opener = urllib.request.build_opener(_SafeRedirectHandler, _PinnedHTTPHandler, _PinnedHTTPSHandler)
 
+# 最近一次 _http_get 经 HTTP 跳转后最终落到的链接：文章页里 meta refresh 的相对链接要按它补全。
+# 不改 _http_get 的返回值，免得动到所有调用方；测试里换掉 _http_get 时这里是 None，按请求的链接算。
+_last_final_url: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("last_final_url", default=None)
+
 
 def _http_get(url: str, timeout: int = 20, max_bytes: int = MAX_DOWNLOAD_BYTES, user_agent: str = "") -> bytes:
     """GET 一个公网 http/https 链接。网络层面的各种失败（超时、连接被重置、读到一半
@@ -315,6 +319,7 @@ def _http_get(url: str, timeout: int = 20, max_bytes: int = MAX_DOWNLOAD_BYTES, 
     try:
         with _opener.open(req, timeout=timeout) as resp:
             data = resp.read(max_bytes + 1)
+            _last_final_url.set(resp.geturl())
     except urllib.error.URLError:
         raise
     except (OSError, http.client.HTTPException, ValueError) as e:
@@ -689,15 +694,18 @@ def fetch_source_text(entry: dict, cache_dir: str) -> Optional[dict]:
             # 顺带用页面里的真实标题/日期替换掉从链接推出来的临时值。
             try:
                 fetched = fetch_generic_article_entry(entry["url"])
+            except FetchBlocked:
+                raise   # 被网站拦截：原因要带给调用方，不能当成"没有正文"
             except RuntimeError:
                 return None
-            for key in ("article_text", "article_content_html", "title", "publish_date", "publish_at"):
+            for key in ("article_text", "article_content_html", "title", "publish_date", "publish_at", "body_url"):
                 if fetched.get(key):
                     entry[key] = fetched[key]
             if fetched.get("categories"):
                 # 列表页带来的分类在前，文章页上的接在后面，不重复
                 entry["categories"] = merge_categories(entry.get("categories"), fetched["categories"])
-            entry_meta = {k: entry.get(k) for k in ("title", "publish_date", "publish_at", "categories") if fetched.get(k)}
+            entry_meta = {k: entry.get(k) for k in ("title", "publish_date", "publish_at", "categories", "body_url")
+                          if fetched.get(k)}
         if entry.get("article_text"):
             # PDF 抽出来的是纯文本，不是 HTML，没有标签可供 _substantial_paragraphs
             # 那套按 <p>/<hN> 抠段落的逻辑用——按空行分段，跟 render_transcript_md
@@ -722,11 +730,124 @@ def fetch_source_text(entry: dict, cache_dir: str) -> Optional[dict]:
     return result
 
 
-def _fetch_generic_article_paragraphs(url: str) -> Optional[list[tuple[float, str]]]:
+# --------------------------------------------------------------------------
+# 文章页下载：被网站拦截时重试一次；页面上没有正文时，跟 meta refresh 跳转或「Read the paper」链接去拿正文。
+# fetch_generic_article_entry 和 _fetch_generic_article_paragraphs 共用。
+# --------------------------------------------------------------------------
+
+class FetchBlocked(RuntimeError):
+    """网站拦截了自动抓取（403/429/503，或者回了一张人机验证页）。过一会儿再试常常就好。"""
+
+
+BLOCKED_STATUS = (403, 429, 503)
+BLOCKED_RETRY_DELAY = 5   # 秒：第一次被拦截后等这么久再试一次
+META_REFRESH_MAX_HOPS = 2
+# 人机验证页的认法：看得见的字很少，又带下面这些字样。宁可漏认，不要把真文章认成验证页。
+_CHALLENGE_MAX_TEXT = 1000
+_CHALLENGE_MARKERS = ("just a moment", "enable js", "enable javascript and cookies", "attention required", "captcha")
+_PAPER_LINK_TEXTS = {"read the paper", "read the full paper", "read paper", "阅读论文", "查看论文"}
+
+
+def _looks_like_challenge(url: str, raw: bytes) -> bool:
+    if len(raw) > 200_000 or _looks_like_pdf(url, raw):
+        return False
+    soup = _html_soup(raw)
+    text = re.sub(r"\s+", " ", soup.get_text(" ", strip=True))
+    if len(text) > _CHALLENGE_MAX_TEXT or not any(m in text.lower() for m in _CHALLENGE_MARKERS):
+        return False
+    article = _select_article_container(soup)   # 抠得出正文的不算，哪怕提到了 captcha
+    return article is None or not _substantial_paragraphs(str(article))
+
+
+def _get_page(url: str) -> tuple[bytes, str]:
+    """下载一个文章页，返回 (字节, 经 HTTP 跳转后的链接)。被拦截就等 BLOCKED_RETRY_DELAY 秒再试一次，
+    还被拦截抛 FetchBlocked；别的网络失败照旧抛 URLError。"""
+    for attempt in range(2):
+        _last_final_url.set(None)
+        try:
+            raw = _http_get(url)
+        except urllib.error.HTTPError as e:
+            if e.code not in BLOCKED_STATUS:
+                raise
+            why = f"HTTP {e.code}"
+        else:
+            final = _last_final_url.get() or url
+            if not _looks_like_challenge(final, raw):
+                return raw, final
+            why = "回了人机验证页"
+        if attempt == 0:
+            time.sleep(BLOCKED_RETRY_DELAY)
+    raise FetchBlocked(f"网站拦截了自动抓取（{why}），过一会儿可以再试")
+
+
+def _web_link(base: str, href: str) -> Optional[str]:
     try:
-        raw = _http_get(url)
+        link = urllib.parse.urljoin(base, href.strip())
+    except ValueError:
+        return None
+    return link if urllib.parse.urlparse(link).scheme in ("http", "https") else None
+
+
+def _meta_refresh_target(soup: BeautifulSoup, base: str) -> Optional[str]:
+    for tag in soup.find_all("meta", attrs={"http-equiv": True, "content": True}):
+        if tag["http-equiv"].strip().lower() != "refresh":
+            continue
+        m = re.search(r"url\s*=\s*['\"]?([^'\"\s]+)", tag["content"], re.IGNORECASE)
+        if m:
+            return _web_link(base, m.group(1))
+    return None
+
+
+def _paper_link_target(soup: BeautifulSoup, base: str) -> Optional[str]:
+    """页面上文字是「Read the paper」一类的链接。不止一个不同的链接时不猜，返回 None。"""
+    links = set()
+    for a in soup.find_all("a", href=True):
+        text = re.sub(r"\s+", " ", a.get_text(" ", strip=True)).strip(" →›»>↗.:：").lower()
+        if text in _PAPER_LINK_TEXTS:
+            link = _web_link(base, a["href"])
+            if link:
+                links.add(link.split("#", 1)[0])
+    return links.pop() if len(links) == 1 else None
+
+
+def _fetch_article_pages(url: str) -> tuple[bytes, Optional[str], bytes]:
+    """下载文章页，返回 (标题、日期、分类取自的页面, 正文所在页的链接, 正文所在页)。
+    页面上没有正文时：先跟 meta refresh（一共最多 META_REFRESH_MAX_HOPS 次），再跟唯一的「Read the paper」链接（一次）。
+    正文就在原页面、或者哪里都没找到正文时，链接是 None，正文所在页就是最后下载的那页，由调用方照旧判断。
+    跟过 meta refresh 的页面就是文章本身，标题等也从它取；跟论文链接的，标题等还从封面页取。"""
+    raw, cur_url = _get_page(url)
+    meta_raw, body_url = raw, None
+    visited = {url, cur_url}
+    hops, paper_followed = 0, False
+    while not _looks_like_pdf(cur_url, raw):
+        soup = _html_soup(raw)
+        article = _select_article_container(soup)
+        if article is not None and _substantial_paragraphs(str(article)):
+            break
+        target = _meta_refresh_target(soup, cur_url) if hops < META_REFRESH_MAX_HOPS else None
+        if target and target not in visited:
+            hops += 1
+        else:
+            target = None if paper_followed else _paper_link_target(soup, cur_url)
+            if not target or target in visited:
+                return meta_raw, None, raw
+            paper_followed = True
+        visited.add(target)
+        raw, cur_url = _get_page(target)
+        visited.add(cur_url)
+        body_url = cur_url
+        if not paper_followed:
+            meta_raw = raw
+    return meta_raw, body_url, raw
+
+
+def _fetch_generic_article_paragraphs(url: str) -> Optional[list[tuple[float, str]]]:
+    """RSS 里只有摘要时抓文章页正文。被网站拦截抛 FetchBlocked，别的抓不到返回 None。"""
+    try:
+        _meta_raw, body_url, raw = _fetch_article_pages(url)
     except (urllib.error.HTTPError, urllib.error.URLError):
         return None
+    url = body_url or url
     if _looks_like_pdf(url, raw):
         try:
             text = _extract_pdf_text(raw)
@@ -860,16 +981,21 @@ def _guess_article_publish_date(soup: BeautifulSoup) -> Optional[str]:
 
 def fetch_generic_article_entry(url: str) -> dict:
     """把任意一个网页文章链接解析成一条议题（不是一份列表）。抠不出正文/链接
-    打不开就抛 RuntimeError，调用方据此把这条链接标记为"跳过"。"""
+    打不开就抛 RuntimeError，调用方据此把这条链接标记为"跳过"；被网站拦截抛它的子类 FetchBlocked。"""
     try:
-        raw = _http_get(url)
+        raw, body_url, body_raw = _fetch_article_pages(url)
     except (urllib.error.HTTPError, urllib.error.URLError) as e:
         raise RuntimeError(f"打不开这个链接（{e}）") from e
+    if body_url:
+        return article_entry_from_raw(url, raw, body_url, body_raw)
     return article_entry_from_raw(url, raw)
 
 
-def article_entry_from_raw(url: str, raw: bytes) -> dict:
-    """fetch_generic_article_entry 下载以后的那一半：已经拿到的页面字节解析成一条议题（论文抓 arXiv 网页版时直接用）。"""
+def article_entry_from_raw(url: str, raw: bytes, body_url: Optional[str] = None,
+                           body_raw: Optional[bytes] = None) -> dict:
+    """fetch_generic_article_entry 下载以后的那一半：已经拿到的页面字节解析成一条议题（论文抓 arXiv 网页版时直接用）。
+    body_url、body_raw：正文在另一页（跟了 meta refresh 或「Read the paper」链接）时那一页的链接和字节；
+    标题、日期、分类照旧从 raw 取，条目里记下 body_url。这里不再联网。"""
     if _looks_like_pdf(url, raw):
         text = _extract_pdf_text(raw)
         entry = {
@@ -894,9 +1020,15 @@ def article_entry_from_raw(url: str, raw: bytes) -> dict:
     # 链到列表页的分类：整页找（团队链接常常不在正文容器里），要在挑正文容器之前——那一步会摘掉推荐区块
     categories = page_categories(url, soup)
 
-    article = _select_article_container(soup)
-    if article is None or not _substantial_paragraphs(str(article)):
-        raise RuntimeError("没能在页面里抠出足够的正文内容")
+    body: dict
+    if body_url and body_raw is not None and _looks_like_pdf(body_url, body_raw):
+        body = {"article_text": _extract_pdf_text(body_raw)}
+    else:
+        separate = body_url and body_raw is not None and body_raw is not raw   # 跟 meta refresh 到的页：就是 raw 本身
+        article = _select_article_container(_html_soup(body_raw) if separate else soup)
+        if article is None or not _substantial_paragraphs(str(article)):
+            raise RuntimeError("没能在页面里抠出足够的正文内容")
+        body = {"article_content_html": str(article)}
 
     title_node = soup.select_one("h1") or soup.title
     title = title_node.get_text(strip=True) if title_node else url
@@ -909,8 +1041,10 @@ def article_entry_from_raw(url: str, raw: bytes) -> dict:
         "url": url,
         "source_type": "article",
         "is_raw_session": False,
-        "article_content_html": str(article),
+        **body,
     }
+    if body_url:
+        entry["body_url"] = body_url
     doctime.stamp_entry(entry, _guess_article_published(soup))
     if categories:
         entry["categories"] = categories

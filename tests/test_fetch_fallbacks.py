@@ -1,0 +1,261 @@
+"""文章页抓不到正文时的几种补救：被网站拦截重试一次、封面页跟「Read the paper」、跟 meta refresh 跳转。"""
+
+import os
+import tempfile
+import urllib.error
+from unittest import mock
+
+import pytest
+
+from apps.summit2md import pipeline, tracking
+from core import sources
+
+BODY = "<html><head><title>正文页</title></head><body><article>" + "<p>这是一段足够长的正文内容，讲模型怎样工作。</p>" * 8 + "</article></body></html>"
+
+
+def _blocked(url, code=403):
+    return urllib.error.HTTPError(url, code, "Forbidden", {}, None)
+
+
+def _fake_get(pages: dict, seen: list):
+    """pages：链接 → 字节，或者一串依次给出的结果（异常就抛）。"""
+    def get(url, timeout=20, **kw):
+        seen.append(url)
+        got = pages[url]
+        if isinstance(got, list):
+            got = got.pop(0)
+        if isinstance(got, Exception):
+            raise got
+        return got.encode() if isinstance(got, str) else got
+    return get
+
+
+@pytest.fixture(autouse=True)
+def _no_wait():
+    with mock.patch.object(sources, "BLOCKED_RETRY_DELAY", 0):
+        yield
+
+
+# ---- 被拦截
+
+def test_403_重试一次_第二次拿到正文():
+    url = "https://www.fastcompany.com/a"
+    seen = []
+    with mock.patch.object(sources, "_http_get", side_effect=_fake_get({url: [_blocked(url), BODY]}, seen)):
+        paragraphs = sources._fetch_generic_article_paragraphs(url)
+    assert paragraphs and "正文内容" in paragraphs[0][1]
+    assert seen == [url, url]
+
+
+def test_两次都被拦截_抛FetchBlocked_只重试一次():
+    url = "https://www.fastcompany.com/a"
+    seen = []
+    with mock.patch.object(sources, "_http_get",
+                           side_effect=_fake_get({url: [_blocked(url), _blocked(url, 429), BODY]}, seen)):
+        with pytest.raises(sources.FetchBlocked, match=r"网站拦截了自动抓取（HTTP 429）"):
+            sources.fetch_generic_article_entry(url)
+    assert seen == [url, url]
+
+
+def test_200的人机验证页也算被拦截():
+    url = "https://pub.towardsai.net/a"
+    challenge = "<html><head><title>Just a moment...</title></head><body><p>Enable JavaScript and cookies to continue</p></body></html>"
+    seen = []
+    with mock.patch.object(sources, "_http_get", side_effect=_fake_get({url: [challenge, BODY]}, seen)):
+        entry = sources.fetch_generic_article_entry(url)
+    assert "正文内容" in entry["article_content_html"]
+    assert len(seen) == 2
+
+
+def test_有正文的长页面提到captcha不算验证页():
+    url = "https://example.com/a"
+    page = BODY.replace("</article>", "<p>我们讨论 captcha 的历史。</p></article>")
+    seen = []
+    with mock.patch.object(sources, "_http_get", side_effect=_fake_get({url: page}, seen)):
+        entry = sources.fetch_generic_article_entry(url)
+    assert "captcha" in entry["article_content_html"] and seen == [url]
+
+
+def test_别的HTTP错误不重试():
+    url = "https://example.com/a"
+    seen = []
+    with mock.patch.object(sources, "_http_get", side_effect=_fake_get({url: [_blocked(url, 404)]}, seen)):
+        assert sources._fetch_generic_article_paragraphs(url) is None
+    assert seen == [url]
+
+
+def _track_sub(root):
+    return {"name": "Fast Company", "folder": os.path.join(root, "信息跟进", "FC")}
+
+
+def test_被拦截的原因写进处理记录_记录仍是失败可以重试():
+    url = "https://www.fastcompany.com/a"
+    with tempfile.TemporaryDirectory() as root:
+        sub = _track_sub(root)
+        entry = {"id": "e1", "title": "一篇", "url": url, "source_type": "rss", "rss_content_html": "<p>短</p>"}
+        with mock.patch.object(sources, "_http_get", side_effect=_fake_get({url: [_blocked(url), _blocked(url)]}, [])), \
+             mock.patch.object(pipeline, "_cached_summarize", side_effect=AssertionError("不该调模型")):
+            got = tracking.process_item(sub, entry, llm={}, summary_length="medium", max_chars=1000)
+        assert got["ok"] is False
+        assert got["error"] == "网站拦截了自动抓取（HTTP 403），过一会儿可以再试"
+        row = pipeline._load_manifest(sub["folder"])["entries"]["e1"]
+        assert row["ok"] is False and "网站拦截" in row["error"]
+
+
+def test_普通的没有正文还是原来的说法():
+    url = "https://example.com/a"
+    with tempfile.TemporaryDirectory() as root:
+        sub = _track_sub(root)
+        entry = {"id": "e1", "title": "一篇", "url": url, "source_type": "article"}
+        thin = "<html><body><article><p>只有一句。</p></article></body></html>"
+        with mock.patch.object(sources, "_http_get", side_effect=_fake_get({url: thin}, [])):
+            got = tracking.process_item(sub, entry, llm={}, summary_length="medium", max_chars=1000)
+        assert got["ok"] is False
+        assert got["error"] == "没有抓到正文（可能是付费墙、需要登录，或者只有简介）"
+
+
+# ---- 封面页跟「Read the paper」
+
+COVER = ("<html><head><title>封面</title><meta property='article:published_time' content='2021-12-22'></head>"
+         "<body><h1>A Mathematical Framework</h1><p>Interpretability</p><p>Dec 22, 2021</p>"
+         "<a href='{href}'>Read the paper</a>{extra}</body></html>")
+
+
+def test_封面页跟唯一的论文链接取正文_标题链接不变():
+    url = "https://www.anthropic.com/research/framework"
+    paper = "https://transformer-circuits.pub/2021/framework/index.html"
+    seen = []
+    pages = {url: COVER.format(href=paper, extra=""), paper: BODY}
+    with mock.patch.object(sources, "_http_get", side_effect=_fake_get(pages, seen)):
+        entry = sources.fetch_generic_article_entry(url)
+    assert entry["url"] == url and entry["title"] == "A Mathematical Framework"
+    assert entry["publish_date"] == "20211222"
+    assert entry["body_url"] == paper and "正文内容" in entry["article_content_html"]
+    assert seen == [url, paper]
+
+
+def test_论文链接按钮文字大小写和箭头不影响_相对链接补全():
+    url = "https://www.anthropic.com/research/framework"
+    pages = {url: COVER.format(href="/papers/x.html", extra="").replace("Read the paper", "READ THE FULL PAPER →"),
+             "https://www.anthropic.com/papers/x.html": BODY}
+    with mock.patch.object(sources, "_http_get", side_effect=_fake_get(pages, [])):
+        paragraphs = sources._fetch_generic_article_paragraphs(url)
+    assert paragraphs and "正文内容" in paragraphs[0][1]
+
+
+def test_论文链接是PDF走PDF那条路():
+    url = "https://www.anthropic.com/research/framework"
+    pdf = "https://example.com/paper.pdf"
+    pages = {url: COVER.format(href=pdf, extra=""), pdf: b"%PDF-1.4 fake"}
+    with mock.patch.object(sources, "_http_get", side_effect=_fake_get(pages, [])), \
+         mock.patch.object(sources, "_extract_pdf_text", return_value="PDF 里的正文。" * 30):
+        entry = sources.fetch_generic_article_entry(url)
+    assert entry["article_text"].startswith("PDF 里的正文") and entry["body_url"] == pdf
+    assert entry["title"] == "A Mathematical Framework"
+
+
+def test_两个不同的论文链接不猜():
+    url = "https://www.anthropic.com/research/framework"
+    pages = {url: COVER.format(href="https://a.example/p", extra="<a href='https://b.example/p'>Read paper</a>")}
+    seen = []
+    with mock.patch.object(sources, "_http_get", side_effect=_fake_get(pages, seen)):
+        with pytest.raises(RuntimeError, match="没能在页面里抠出足够的正文内容"):
+            sources.fetch_generic_article_entry(url)
+    assert seen == [url]
+
+
+def test_论文链接不是http就不跟():
+    url = "https://www.anthropic.com/research/framework"
+    pages = {url: COVER.format(href="javascript:void(0)", extra="")}
+    seen = []
+    with mock.patch.object(sources, "_http_get", side_effect=_fake_get(pages, seen)):
+        assert sources._fetch_generic_article_paragraphs(url) is None
+    assert seen == [url]
+
+
+def test_有正文的页面不跟论文链接():
+    url = "https://example.com/a"
+    page = BODY.replace("</article>", "<a href='https://x.example/p'>Read the paper</a></article>")
+    seen = []
+    with mock.patch.object(sources, "_http_get", side_effect=_fake_get({url: page}, seen)):
+        entry = sources.fetch_generic_article_entry(url)
+    assert "body_url" not in entry and seen == [url]
+
+
+def test_信息跟进的笔记写明正文取自哪一页():
+    url = "https://www.anthropic.com/research/framework"
+    paper = "https://transformer-circuits.pub/2021/framework/index.html"
+    pages = {url: COVER.format(href=paper, extra=""), paper: BODY}
+    with tempfile.TemporaryDirectory() as root:
+        sub = _track_sub(root)
+        entry = {"id": "e1", "title": "framework", "url": url, "source_type": "article"}
+        with mock.patch.object(sources, "_http_get", side_effect=_fake_get(pages, [])), \
+             mock.patch.object(pipeline, "_cached_summarize", return_value="TLDR: 讲电路\n- 要点"):
+            got = tracking.process_item(sub, entry, llm={"backend": "api", "api_key": "k", "model": "m", "api_base": ""},
+                                        summary_length="medium", max_chars=100000)
+        assert got["ok"] is True
+        with open(os.path.join(sub["folder"], got["relative_path"]), encoding="utf-8") as f:
+            text = f.read()
+        assert f"- 原文链接：{url}\n- 正文取自：{paper}\n" in text
+        row = pipeline._load_manifest(sub["folder"])["entries"]["e1"]
+        assert row["entry"]["body_url"] == paper and row["entry"]["url"] == url
+
+
+# ---- meta refresh
+
+def _refresh(target):
+    return f"<html><head><meta http-equiv='Refresh' content='0;url={target}'></head><body></body></html>"
+
+
+def test_跟meta_refresh_相对链接按跳转后的链接补全():
+    start = "https://deepmind.google/blog/x-2-0/"
+    final = "https://antigravity.google/blog/x-2-0"
+    target = "https://antigravity.google/blog/x-2"
+    seen = []
+
+    def get(url, timeout=20, **kw):
+        seen.append(url)
+        if url == start:
+            sources._last_final_url.set(final)   # 模拟 HTTP 跳转到别的站
+            return _refresh("/blog/x-2").encode()
+        return {target: BODY}[url].encode()
+
+    with mock.patch.object(sources, "_http_get", side_effect=get):
+        paragraphs = sources._fetch_generic_article_paragraphs(start)
+    assert paragraphs and "正文内容" in paragraphs[0][1]
+    assert seen == [start, target]
+
+
+def test_meta_refresh_条目保留原链接_记下正文页():
+    start = "https://example.com/old"
+    target = "https://example.com/new"
+    with mock.patch.object(sources, "_http_get", side_effect=_fake_get({start: _refresh(target), target: BODY}, [])):
+        entry = sources.fetch_generic_article_entry(start)
+    assert entry["url"] == start and entry["id"] == sources._stable_id(start)
+    assert entry["body_url"] == target and entry["title"] == "正文页"
+
+
+def test_meta_refresh_最多跳两次():
+    a, b, c, d = (f"https://example.com/{x}" for x in "abcd")
+    pages = {a: _refresh(b), b: _refresh(c), c: _refresh(d), d: BODY}
+    seen = []
+    with mock.patch.object(sources, "_http_get", side_effect=_fake_get(pages, seen)):
+        assert sources._fetch_generic_article_paragraphs(a) is None
+    assert seen == [a, b, c]
+
+
+def test_meta_refresh_转圈不重复请求():
+    a, b = "https://example.com/a", "https://example.com/b"
+    seen = []
+    with mock.patch.object(sources, "_http_get", side_effect=_fake_get({a: _refresh(b), b: _refresh(a)}, seen)):
+        assert sources._fetch_generic_article_paragraphs(a) is None
+    assert seen == [a, b]
+
+
+def test_meta_refresh_不是http就不跟():
+    a = "https://example.com/a"
+    seen = []
+    with mock.patch.object(sources, "_http_get", side_effect=_fake_get({a: _refresh("file:///etc/passwd")}, seen)):
+        with pytest.raises(RuntimeError, match="没能在页面里抠出足够的正文内容"):
+            sources.fetch_generic_article_entry(a)
+    assert seen == [a]

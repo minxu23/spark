@@ -433,6 +433,8 @@ def render_note(entry: dict, source_name: str, summary: dict, paragraphs: list[s
     lines += pipeline.entry_time_lines(entry)   # 发表时间、收录时间（core/doctime.py）
     if entry.get("url"):
         lines.append(f"- 原文链接：{entry['url']}")
+    if entry.get("body_url"):   # 原文页只是封面或跳转页，正文是从这一页取的（core/sources._fetch_article_pages）
+        lines.append(f"- 正文取自：{entry['body_url']}")
     lines += ["", "## 小结", ""]
     if summary.get("tldr"):
         lines += [f"**{summary['tldr']}**", ""]
@@ -581,6 +583,7 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
                 "duration": 0, "is_raw_session": False,
                 "source_type": entry.get("source_type"), "publish_date": entry.get("publish_date"),
                 **time_fields(entry), **categories_field(entry, previous),
+                **({"body_url": entry["body_url"]} if entry.get("body_url") else {}),
             },
             "ok": ok, "error": error, "relative_path": rel, "speech_relative_path": None,
             "summary": summary, "truncated": False,
@@ -592,6 +595,8 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
 
     try:
         paragraphs = _fetch_paragraphs(entry, cache_dir)
+    except sources.FetchBlocked as e:
+        return record(False, str(e), None, None)   # 失败的照旧会在下次检查时再列出来，可以重试
     except Exception as e:  # noqa: BLE001
         return record(False, f"抓取正文失败：{e}", None, None)
     if not paragraphs:
