@@ -5346,7 +5346,13 @@ def _process_entry(job: "_Job", i: int, total: int, entry: dict, existing: Optio
             if sub.get("youtube_id"):
                 entry["youtube_url"] = f"https://www.youtube.com/watch?v={sub['youtube_id']}"
         elif is_text_source_entry:
-            sub = sources.fetch_source_text(entry, cache_dir)
+            try:
+                sub = sources.fetch_source_text(entry, cache_dir)
+            except (sources.FetchBlocked, sources.PageGone) as e:
+                # 这一条取不到：记下原因接着做下一条，不让整批停在这里
+                row["error"] = str(e)
+                report(log=f"  ⚠️ {e}，跳过：{title}")
+                return row
             if not sub:
                 row["error"] = "未能获取到正文内容（可能是付费墙、需要登录，或者只有节目简介没有文字稿）"
                 report(log=f"  ⚠️ 无正文内容，跳过：{title}")

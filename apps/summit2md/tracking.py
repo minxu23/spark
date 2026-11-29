@@ -280,7 +280,7 @@ def find_new(sub: dict, entries: list[dict], *, only_newer: bool = False) -> lis
         rec = done.get(eid)
         if rec and (rec.get("ok") or rec.get("no_content")):
             # no_content：再试也一样的，不再列出。没有字幕也没有人声的短视频（pipeline.process_job 记的）；
-            # Medium 的会员文章、一直拦截自动抓取的网站上的文章（process_item 记的）
+            # Medium 的会员文章、一直拦截自动抓取的网站上的文章、网站上已经没有的文章（process_item 记的）
             continue
         item = dict(e)
         if rec and rec.get("error"):
@@ -555,7 +555,7 @@ def _original_body(entry: dict, paragraphs: list[str], old_text: str, *, llm: di
     return body, f"有 {missed} 段没译成" + ("（中途停止）" if stop_flag and stop_flag() else "")
 
 
-# 被网站拦截到第几次就不再列进新内容。每一次里面 sources 已经隔几秒重试过一遍
+# 被网站拦截、或者文章页不存在（404），到第几次就不再列进新内容。被拦截的每一次里面 sources 已经隔几秒重试过一遍
 BLOCKED_GIVE_UP = 2
 BLOCKED_ERROR_PREFIX = "网站拦截了自动抓取"   # sources.FetchBlocked 的说法；加这个功能之前记下的失败靠它认
 MEMBER_ONLY_NOTE = "Medium 会员文章：订阅源里只有一句简介，全文要会员登录才能看，取不到。不再列进新内容"
@@ -620,18 +620,21 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
 
     try:
         paragraphs = _fetch_paragraphs(entry, cache_dir)
-    except sources.FetchBlocked as e:
+    except (sources.FetchBlocked, sources.PageGone) as e:
         before = records.get(eid) or {}
         if before.get("ok"):
             return record(False, str(e), None, None)   # 以前存成过笔记：原记录不动，也就谈不上「不再列出」
-        if _medium_teaser_only(entry):
+        gone = isinstance(e, sources.PageGone)
+        if not gone and _medium_teaser_only(entry):
             return record(False, MEMBER_ONLY_NOTE, None, None, no_content=True)
+        # 被拦截、文章页不存在合在一起数：都是「这一页现在取不到」
         blocked = int(before.get("blocked_count") or 0) or (
             1 if str(before.get("error") or "").startswith(BLOCKED_ERROR_PREFIX) else 0)
         blocked += 1
         if blocked >= BLOCKED_GIVE_UP:
-            return record(False, f"网站连续 {blocked} 次拦截了自动抓取，不再列进新内容", None, None,
-                          blocked_count=blocked, no_content=True)
+            why = (f"原文链接连续 {blocked} 次打不开（HTTP {e.code}）" if gone
+                   else f"网站连续 {blocked} 次拦截了自动抓取")
+            return record(False, f"{why}，不再列进新内容", None, None, blocked_count=blocked, no_content=True)
         return record(False, str(e), None, None, blocked_count=blocked)   # 下次检查时再列出来，可以重试
     except Exception as e:  # noqa: BLE001
         return record(False, f"抓取正文失败：{e}", None, None)

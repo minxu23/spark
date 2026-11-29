@@ -107,8 +107,17 @@ def test_有正文的长页面提到captcha不算验证页():
 def test_别的HTTP错误不重试():
     url = "https://example.com/a"
     seen = []
-    with mock.patch.object(sources, "_http_get", side_effect=_fake_get({url: [_blocked(url, 404)]}, seen)):
+    with mock.patch.object(sources, "_http_get", side_effect=_fake_get({url: [_blocked(url, 500)]}, seen)):
         assert sources._fetch_generic_article_paragraphs(url) is None
+    assert seen == [url]
+
+
+def test_文章页不存在_抛PageGone_不重试():
+    url = "https://example.com/a"
+    seen = []
+    with mock.patch.object(sources, "_http_get", side_effect=_fake_get({url: [_blocked(url, 404)]}, seen)):
+        with pytest.raises(sources.PageGone, match=r"原文链接打不开（HTTP 404）"):
+            sources._fetch_generic_article_paragraphs(url)
     assert seen == [url]
 
 
@@ -400,3 +409,37 @@ def test_以前存成过笔记的再被拦截_报原样的拦截原因_记录不
             assert got["error"] == "网站拦截了自动抓取（HTTP 403），过一会儿可以再试"
         row = pipeline._load_manifest(sub["folder"])["entries"]["e1"]
         assert row["ok"] is True and "no_content" not in row and "blocked_count" not in row
+
+
+# ---- 订阅源里列着、文章页不存在
+
+def _process_gone(sub, entry, code=404):
+    url = entry["url"]
+    with mock.patch.object(sources, "_http_get", side_effect=_fake_get({url: [_blocked(url, code)]}, [])), \
+         mock.patch.object(pipeline, "_cached_summarize", side_effect=AssertionError("不该调模型")):
+        return tracking.process_item(sub, entry, llm={}, summary_length="medium", max_chars=1000)
+
+
+@pytest.mark.parametrize("code", [404, 410])
+def test_文章页不存在_说清楚是打不开_第二次不再列出(code):
+    with tempfile.TemporaryDirectory() as root:
+        sub = _track_sub(root)
+        entry = {"id": "e1", "title": "一篇", "url": "https://ericmigi.com/blog/a", "source_type": "rss",
+                 "rss_content_html": "<p>一句简介。</p>"}
+        got = _process_gone(sub, dict(entry), code)
+        assert got["error"] == f"原文链接打不开（HTTP {code}），网站上没有这一页"
+        assert _new(sub, [entry]) == [{"id": "e1"}]
+        got = _process_gone(sub, dict(entry), code)
+        assert got["error"] == f"原文链接连续 2 次打不开（HTTP {code}），不再列进新内容"
+        assert _new(sub, [entry]) == []
+
+
+def test_别的HTTP错误还是没有抓到正文_一直可以重试():
+    with tempfile.TemporaryDirectory() as root:
+        sub = _track_sub(root)
+        entry = {"id": "e1", "title": "一篇", "url": "https://ericmigi.com/blog/a", "source_type": "rss",
+                 "rss_content_html": "<p>一句简介。</p>"}
+        for _ in range(3):
+            got = _process_gone(sub, dict(entry), 500)
+            assert got["error"] == "没有抓到正文（可能是付费墙、需要登录，或者只有简介）"
+        assert _new(sub, [entry]) == [{"id": "e1"}]

@@ -735,6 +735,14 @@ def fetch_source_text(entry: dict, cache_dir: str) -> Optional[dict]:
 # fetch_generic_article_entry 和 _fetch_generic_article_paragraphs 共用。
 # --------------------------------------------------------------------------
 
+class PageGone(RuntimeError):
+    """订阅源里列着、文章页却不存在（HTTP 404、410）。跟「页面在、但抠不出正文」分开报。"""
+
+    def __init__(self, code: int):
+        super().__init__(f"原文链接打不开（HTTP {code}），网站上没有这一页")
+        self.code = code
+
+
 class FetchBlocked(RuntimeError):
     """网站拦截了自动抓取（403/429/503，或者回了一张人机验证页）。过一会儿再试常常就好。"""
 
@@ -847,10 +855,14 @@ def _fetch_article_pages(url: str) -> tuple[bytes, Optional[str], bytes]:
 
 
 def _fetch_generic_article_paragraphs(url: str) -> Optional[list[tuple[float, str]]]:
-    """RSS 里只有摘要时抓文章页正文。被网站拦截抛 FetchBlocked，别的抓不到返回 None。"""
+    """RSS 里只有摘要时抓文章页正文。被网站拦截抛 FetchBlocked，文章页不存在抛 PageGone，别的抓不到返回 None。"""
     try:
         _meta_raw, body_url, raw = _fetch_article_pages(url)
-    except (urllib.error.HTTPError, urllib.error.URLError):
+    except urllib.error.HTTPError as e:
+        if e.code in (404, 410):
+            raise PageGone(e.code) from e
+        return None
+    except urllib.error.URLError:
         return None
     url = body_url or url
     if _looks_like_pdf(url, raw):
