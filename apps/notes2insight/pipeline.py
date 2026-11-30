@@ -434,9 +434,10 @@ def digest_all(cfg: RunConfig, refs: list[NoteRef], progress: ProgressFn) -> Non
             tail = "（失败）" if ref.error else ""
             progress("digest", done, total, f"摘取 {done}/{total}：{ref.title[:40]}{tail}")
 
+    from core import llm_gate
     workers = max(1, min(cfg.concurrency, 8))
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        list(pool.map(work, refs))
+        list(pool.map(llm_gate.carry(work), refs))
 
 
 # --------------------------------------------------------------------------

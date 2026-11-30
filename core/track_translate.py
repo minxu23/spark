@@ -184,26 +184,36 @@ def start_fill(raw, busy: Optional[Callable[[], int]] = None) -> dict:
         raise remote_tasks.TaskError("没配好模型，去设置里填好再翻译")
     if _backend() == "ollama" and busy and busy():
         raise remote_tasks.TaskError(BUSY_LOCAL)
-    job_id = clip_capture._new_job("准备中", kind="track", done_count=0, total=len(paths))
-    threading.Thread(target=_fill_run, args=(job_id, paths, root, ask), daemon=True).start()
+    from core import llm_gate
+    held = llm_gate.try_hold_for(*llm_gate.default_target())
+    if held is None:
+        raise remote_tasks.TaskError(llm_gate.BUSY_MESSAGE)
+    try:
+        job_id = clip_capture._new_job("准备中", kind="track", done_count=0, total=len(paths))
+        threading.Thread(target=_fill_run, args=(job_id, paths, root, ask, held), daemon=True).start()
+    except BaseException:
+        held.__exit__(None, None, None)
+        raise
     return clip_capture.status(job_id)
 
 
-def _fill_run(job_id: str, paths: list[str], root: str, ask) -> None:
+def _fill_run(job_id: str, paths: list[str], root: str, ask, held=None) -> None:
+    import contextlib
     from core import clip_capture, github_sync
     notes = []
-    for n, rel in enumerate(paths, 1):
-        label = f"第 {n}/{len(paths)} 篇：" if len(paths) > 1 else ""
-        clip_capture._update(job_id, path=rel, done_count=n - 1, phase=f"{label}准备翻译")
+    with (held if held is not None else contextlib.nullcontext()):
+        for n, rel in enumerate(paths, 1):
+            label = f"第 {n}/{len(paths)} 篇：" if len(paths) > 1 else ""
+            clip_capture._update(job_id, path=rel, done_count=n - 1, phase=f"{label}准备翻译")
 
-        def progress(i, total, label=label):
-            clip_capture._update(job_id, phase=f"{label}正在翻译（{i}/{total}）")
-        try:
-            note = fill_one(os.path.join(root, *rel.split("/")), ask, progress)
-        except Exception as e:  # noqa: BLE001  一篇不成不影响后面的
-            note = str(e)
-        if note:
-            notes.append(note if len(paths) == 1 else f"{os.path.basename(rel)[:-3]}：{note}")
+            def progress(i, total, label=label):
+                clip_capture._update(job_id, phase=f"{label}正在翻译（{i}/{total}）")
+            try:
+                note = fill_one(os.path.join(root, *rel.split("/")), ask, progress)
+            except Exception as e:  # noqa: BLE001  一篇不成不影响后面的
+                note = str(e)
+            if note:
+                notes.append(note if len(paths) == 1 else f"{os.path.basename(rel)[:-3]}：{note}")
     try:
         github_sync.after_task()
     except Exception as e:  # noqa: BLE001

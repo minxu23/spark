@@ -357,7 +357,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     failed = []
     limit_hit = threading.Event()
     lock = threading.Lock()
-    use = {"backend": args.backend, "model": args.model, "api_key": ""}
+    use = {"backend": args.backend, "model": args.model, "api_key": "", "api_base": ""}
     if args.backend != "cli":
         # 直接用 key 的后端：key 按 环境变量 → 本机 key 文件 找；模型没改过就换成该后端的默认名
         model = "" if args.model == "sonnet" else args.model
@@ -366,7 +366,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         except llm_config.ConfigError as e:
             print(f"⛔ {e}", file=sys.stderr)
             return 1
-        use.update(backend=cfg["backend"], api_key=cfg["api_key"],
+        use.update(backend=cfg["backend"], api_key=cfg["api_key"], api_base=cfg.get("api_base", ""),
                    model=cfg["model"] or (args.fallback_model if args.backend == "api" else model))
 
     def switch_to_fallback(from_backend: str) -> bool:
@@ -407,8 +407,13 @@ def main(argv: Optional[list[str]] = None) -> int:
         return None
 
     print(f"要重做 {len(items)} 篇（{use['backend']} / {use['model']}，同时 {args.jobs} 篇）", flush=True)
-    with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as ex:
-        done = [r for r in ex.map(run, items) if r]
+    from core import llm_gate
+    with llm_gate.hold_for(
+        use["backend"], use.get("api_base", ""),
+        on_wait=lambda: print(f"⏳ {llm_gate.WAIT_MESSAGE}", flush=True),
+    ):
+        with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as ex:
+            done = [r for r in ex.map(llm_gate.carry(run), items) if r]
     left = len(items) - len(done) - len(failed)
     print(f"完成 {len(done)} 篇，失败 {len(failed)} 篇" + (f"，没做 {left} 篇" if left else ""), flush=True)
     for path in failed:

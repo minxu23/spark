@@ -2599,8 +2599,9 @@ def _map_parallel(fn, items: list) -> list:
     if len(items) <= 1:
         return [fn(x) for x in items]
     from concurrent.futures import ThreadPoolExecutor
+    from core import llm_gate
     with ThreadPoolExecutor(max_workers=min(SPEECH_PARALLEL, len(items))) as ex:
-        return list(ex.map(fn, items))
+        return list(ex.map(llm_gate.carry(fn), items))
 
 
 # 模型在块边上自己加的「原文在此处截断」这类说明：拼起来以后前后文是接得上的，不该留在正文里
@@ -6021,15 +6022,19 @@ def process_job(
     report(log=f"本次共选中 {total} 个议题：" + "，".join(_overview), stage="overview")
 
     def wait_if_paused():
-        paused_logged = False
-        while pause_flag and pause_flag():
-            if not paused_logged:
-                report(log="⏸️ 已暂停，等待继续……", stage="paused")
-                paused_logged = True
-            time.sleep(0.5)
-            if stop_flag and stop_flag():
-                break
-        if paused_logged and not (stop_flag and stop_flag()):
+        if not (pause_flag and pause_flag()):
+            return
+        from core import llm_gate
+        report(log="⏸️ 已暂停，等待继续……", stage="paused")
+        with llm_gate.released(
+            stop_flag=stop_flag,
+            on_wait=lambda: report(log=f"⏳ {llm_gate.WAIT_MESSAGE}", stage="paused"),
+        ):
+            while pause_flag and pause_flag():
+                time.sleep(0.5)
+                if stop_flag and stop_flag():
+                    break
+        if not (stop_flag and stop_flag()):
             report(log="▶️ 已继续", stage="subtitle")
 
     for i, entry in enumerate(entries, start=1):

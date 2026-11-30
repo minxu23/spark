@@ -647,8 +647,9 @@ def build_deck(md: str, *, backend: str, api_key: str = "", model: str = "",
 
     report(1, len(groups) + 1, f"规划好 {len(plan)} 页，分 {len(groups)} 组写稿")
     results: dict[int, dict] = {}
+    from core import llm_gate
     with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
-        futs = {pool.submit(write, g): g for g in groups}
+        futs = {pool.submit(llm_gate.carry(write), g): g for g in groups}
         done = 0
         for fut in futs:
             g = futs[fut]

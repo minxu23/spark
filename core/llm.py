@@ -27,6 +27,7 @@ import urllib.error
 import urllib.request
 from typing import Callable, Optional
 
+from core import llm_gate
 from core.keys import read_key_file  # noqa: F401  （给调用方当统一入口用）
 
 OPENROUTER_API_BASE = "https://openrouter.ai/api/v1"
@@ -456,13 +457,17 @@ def complete(prompt: str, backend: str, *, api_key: str = "", model: str = "",
         text = _call_anthropic_api(prompt, api_key, model or DEFAULT_ANTHROPIC_MODEL, max_tokens=max_tokens,
                                    timeout=timeout, images=images)
     elif backend == "openrouter":
-        text = _call_openai_compatible_api(prompt, api_key, model, api_base or OPENROUTER_API_BASE,
-                                           max_tokens=max_tokens, timeout=timeout, openrouter=True, images=images)
+        # 地址等于设置里的 Ollama 地址时过闸门（见 core/llm_gate）；官方地址不碰
+        with llm_gate.request(backend, api_base, stop_flag):
+            text = _call_openai_compatible_api(prompt, api_key, model, api_base or OPENROUTER_API_BASE,
+                                               max_tokens=max_tokens, timeout=timeout, openrouter=True, images=images)
     elif backend == "openai_compatible":
-        text = _call_openai_compatible_api(prompt, api_key, model, api_base,
-                                           max_tokens=max_tokens, timeout=timeout, images=images)
+        with llm_gate.request(backend, api_base, stop_flag):
+            text = _call_openai_compatible_api(prompt, api_key, model, api_base,
+                                               max_tokens=max_tokens, timeout=timeout, images=images)
     elif backend == "ollama":
-        text = _call_ollama_api(prompt, model, api_base, timeout=timeout)
+        with llm_gate.request(backend, api_base, stop_flag):
+            text = _call_ollama_api(prompt, model, api_base, timeout=timeout)
     else:
         raise LLMError(f"未知的模型后端：{backend}")
     text = strip_think(text)

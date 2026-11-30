@@ -433,8 +433,16 @@ def start_fill(raw):
         raise remote_tasks.TaskError('没配好模型，去设置里填好再补')
     if ollama_backend() and review_jobs():
         raise remote_tasks.TaskError('复盘、讨论或追问还在跑，本地模型一次只跑一件事，等它结束再补')
-    job_id = _new_job('准备中', done_count=0, total=len(paths))
-    threading.Thread(target=_fill_run, args=(job_id, paths, mode, root), daemon=True).start()
+    from core import llm_gate
+    held = llm_gate.try_hold_for(*llm_gate.default_target())
+    if held is None:
+        raise remote_tasks.TaskError(llm_gate.BUSY_MESSAGE)
+    try:
+        job_id = _new_job('准备中', done_count=0, total=len(paths))
+        threading.Thread(target=_fill_run, args=(job_id, paths, mode, root, held), daemon=True).start()
+    except BaseException:
+        held.__exit__(None, None, None)
+        raise
     return status(job_id)
 
 
@@ -510,18 +518,20 @@ def _used_tags(root, folder):
     return sorted({t for c in clips.load_clips(root, rel_dir) for t in c['tags']})
 
 
-def _fill_run(job_id, paths, mode, root):
+def _fill_run(job_id, paths, mode, root, held=None):
+    import contextlib
     ask = _ask()
     notes = []
-    for n, rel in enumerate(paths, 1):
-        label = f'第 {n}/{len(paths)} 篇：' if len(paths) > 1 else ''
-        _update(job_id, path=rel, done_count=n - 1)
-        try:
-            note = _fill_one(job_id, rel, mode, root, ask, label)
-            if note:
-                notes.append(note if len(paths) == 1 else f'{os.path.basename(rel)[:-3]}：{note}')
-        except Exception as e:  # noqa: BLE001  一篇不成不影响后面的
-            notes.append(f'{os.path.basename(rel)[:-3]}：{e}')
+    with (held if held is not None else contextlib.nullcontext()):
+        for n, rel in enumerate(paths, 1):
+            label = f'第 {n}/{len(paths)} 篇：' if len(paths) > 1 else ''
+            _update(job_id, path=rel, done_count=n - 1)
+            try:
+                note = _fill_one(job_id, rel, mode, root, ask, label)
+                if note:
+                    notes.append(note if len(paths) == 1 else f'{os.path.basename(rel)[:-3]}：{note}')
+            except Exception as e:  # noqa: BLE001  一篇不成不影响后面的
+                notes.append(f'{os.path.basename(rel)[:-3]}：{e}')
     try:
         for folder in dict.fromkeys(clips.clip_folder(p) for p in paths):   # 补了哪几个文件夹的就重写哪几个的索引
             if folder in clips.CLIP_DIRS:   # 信息文章没有索引（clip_folder 是空串）
@@ -641,40 +651,46 @@ def _process(job_id, article, root, notes, folder=clips.CLIPS_DIR, summarize=Tru
     if ask is None:
         notes.append('没配好模型，没写摘要' if summarize else '没配好模型，新段落没翻译')
     else:
-        _update(job_id, phase='正在写摘要' if summarize else '正在准备翻译')
-        used = _used_tags(root, folder) if summarize else []
-        shots = _shots(article, root) if summarize and article['imagesOnly'] else []
-        why = ''
-        for _ in range(2 if summarize else 0):   # 模型偶尔不按格式写或者超时，再试一次
-            try:
-                summary = clip_compose.summarize(article, used, ask, images=shots, paper=folder == clips.PAPERS_DIR,
-                                                      ask_meta=folder == clips.PAPERS_DIR)
-                break
-            except Exception as e:  # noqa: BLE001
-                why = str(e)
-        if summary is None:
-            if summarize:
-                notes.append(f'摘要没写成（{why}），正文已经存了')
-        elif summary['title'] and article['titleGuessed']:
-            article['title'] = summary['title']
-            _update(job_id, title=article['title'])
-        if summary is not None and folder == clips.PAPERS_DIR:
-            # 论文缺发表时间、作者时模型顺带取到的（只补缺的，已有的不动）
-            if summary.get('published') and clip_compose.published_of(article) is None:
-                article['published'] = summary['published']
-            if summary.get('authors') and not article.get('authors'):
-                article['authors'] = summary['authors']
-        # 全英文的文章逐段译成中文，阅读时能切换中文、英文、对照
-        # 论文不自动译（一篇全文译下来调用太多）：要看中文在阅读页点「翻译成中文」
-        if folder != clips.PAPERS_DIR and clip_compose.needs_translation(article['markdown']):
-            def progress(n, total):
-                _update(job_id, phase=f'正在翻译（{n}/{total}）')
-            try:
-                article['markdown'], missed = clip_compose.translate(article['markdown'], ask, progress)
-                if missed:
-                    notes.append(f'有 {missed} 段没译成')
-            except Exception as e:  # noqa: BLE001
-                notes.append(f'没翻译：{e}')
+        from core import llm_gate
+        held = llm_gate.try_hold_for(*llm_gate.default_target())
+        if held is None:
+            notes.append(llm_gate.BUSY_MESSAGE)
+            return summary
+        with held:
+            _update(job_id, phase='正在写摘要' if summarize else '正在准备翻译')
+            used = _used_tags(root, folder) if summarize else []
+            shots = _shots(article, root) if summarize and article['imagesOnly'] else []
+            why = ''
+            for _ in range(2 if summarize else 0):   # 模型偶尔不按格式写或者超时，再试一次
+                try:
+                    summary = clip_compose.summarize(article, used, ask, images=shots, paper=folder == clips.PAPERS_DIR,
+                                                          ask_meta=folder == clips.PAPERS_DIR)
+                    break
+                except Exception as e:  # noqa: BLE001
+                    why = str(e)
+            if summary is None:
+                if summarize:
+                    notes.append(f'摘要没写成（{why}），正文已经存了')
+            elif summary['title'] and article['titleGuessed']:
+                article['title'] = summary['title']
+                _update(job_id, title=article['title'])
+            if summary is not None and folder == clips.PAPERS_DIR:
+                # 论文缺发表时间、作者时模型顺带取到的（只补缺的，已有的不动）
+                if summary.get('published') and clip_compose.published_of(article) is None:
+                    article['published'] = summary['published']
+                if summary.get('authors') and not article.get('authors'):
+                    article['authors'] = summary['authors']
+            # 全英文的文章逐段译成中文，阅读时能切换中文、英文、对照
+            # 论文不自动译（一篇全文译下来调用太多）：要看中文在阅读页点「翻译成中文」
+            if folder != clips.PAPERS_DIR and clip_compose.needs_translation(article['markdown']):
+                def progress(n, total):
+                    _update(job_id, phase=f'正在翻译（{n}/{total}）')
+                try:
+                    article['markdown'], missed = clip_compose.translate(article['markdown'], ask, progress)
+                    if missed:
+                        notes.append(f'有 {missed} 段没译成')
+                except Exception as e:  # noqa: BLE001
+                    notes.append(f'没翻译：{e}')
     return summary
 
 

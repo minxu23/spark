@@ -962,30 +962,38 @@ def _apply(root: str, choices: dict, source: str, progress: Callable[[str], None
     # 交给应用
     targets = [r for r in (unsure if delegate_all else delegate) if r in unsure and r not in cands and r not in keep]
     if targets:
+        import contextlib
+        from core import llm_gate
         backend, ask = _model()
-        for i, r in enumerate(sorted(targets), 1):
-            it = imgs.get(r)
-            if it is None:
-                continue
-            if it["verdict"] == "used":
-                rep["kept"].append({"path": r, "by": "规则", "reason": "有标准引用，在用"})
-                continue
-            if it["verdict"] == "unused":
-                cands[r] = {"by": "规则", "reason": "现在确定没人用"}
-                continue
-            why = _model_eligible(it)
-            if why:
-                rep["kept"].append({"path": r, "by": "规则", "reason": why})
-                continue
-            if not ask:
-                rep["kept"].append({"path": r, "by": "规则", "reason": "没配好模型，留着"})
-                continue
-            progress(f"问模型（{i}/{len(targets)}）")
-            verdict, note = _ask(it, backend, ask)
-            if verdict == "unused":
-                cands[r] = {"by": "模型", "reason": "由模型判断：没在用", "fp": it["fp"]}
-            else:
-                rep["kept"].append({"path": r, "by": "模型" if note.startswith("模型") else "规则", "reason": note})
+        _, default_base = llm_gate.default_target()
+        gate_held = llm_gate.try_hold_for(backend or "", default_base) if (ask and backend != "ollama") else contextlib.nullcontext()
+        with (gate_held if gate_held is not None else contextlib.nullcontext()):
+            for i, r in enumerate(sorted(targets), 1):
+                it = imgs.get(r)
+                if it is None:
+                    continue
+                if it["verdict"] == "used":
+                    rep["kept"].append({"path": r, "by": "规则", "reason": "有标准引用，在用"})
+                    continue
+                if it["verdict"] == "unused":
+                    cands[r] = {"by": "规则", "reason": "现在确定没人用"}
+                    continue
+                why = _model_eligible(it)
+                if why:
+                    rep["kept"].append({"path": r, "by": "规则", "reason": why})
+                    continue
+                if not ask:
+                    rep["kept"].append({"path": r, "by": "规则", "reason": "没配好模型，留着"})
+                    continue
+                if gate_held is None:
+                    rep["kept"].append({"path": r, "by": "规则", "reason": f"{llm_gate.BUSY_MESSAGE}，留着"})
+                    continue
+                progress(f"问模型（{i}/{len(targets)}）")
+                verdict, note = _ask(it, backend, ask)
+                if verdict == "unused":
+                    cands[r] = {"by": "模型", "reason": "由模型判断：没在用", "fp": it["fp"]}
+                else:
+                    rep["kept"].append({"path": r, "by": "模型" if note.startswith("模型") else "规则", "reason": note})
     progress("移进废纸篓")
     _trash_verified(root, cands, rep)
     return rep

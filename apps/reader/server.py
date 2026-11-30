@@ -2674,10 +2674,17 @@ def api_reflection_draft():
         return jsonify({"error": "没配好模型，在设置里填好模型再起草"}), 400
     if backend == "ollama" and busy_jobs and busy_jobs():
         return jsonify({"error": "本机模型正在跑别的任务，等它跑完再起草"}), 409
+    from core import llm_gate
+    _, default_base = llm_gate.default_target()
+    held = llm_gate.try_hold_for(backend or "", default_base)
+    if held is None:
+        return jsonify({"error": llm_gate.BUSY_MESSAGE}), 409
     if not _DRAFT_LOCK.acquire(blocking=False):
+        held.__exit__(None, None, None)
         return jsonify({"error": "正在起草另一篇，等一下再试"}), 409
     try:
-        out = ask(_draft_prompt(source))
+        with held:
+            out = ask(_draft_prompt(source))
     except core_llm.LLMError as e:
         return jsonify({"error": f"没起草成：{e}"}), 502
     finally:

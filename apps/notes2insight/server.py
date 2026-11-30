@@ -9,6 +9,7 @@ notes2insight 本地 GUI 服务。
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shutil
@@ -32,6 +33,7 @@ from . import uploads
 from . import vault
 from core import fs_browse
 from core import github_sync
+from core import llm_gate
 from core import web_guard
 from core import common_static
 from core import jobs as jobs_util
@@ -327,8 +329,13 @@ def _run_job(job_id: str, cfg: pipeline.RunConfig) -> None:
             return bool((JOBS.get(job_id) or {}).get("stop_requested"))
 
     cfg.stop_flag = stop_flag
+    progress = _progress_fn(job_id)
     try:
-        result = pipeline.run(cfg, _progress_fn(job_id))
+        with llm_gate.hold_for(
+            cfg.backend, cfg.api_base, stop_flag,
+            on_wait=lambda: progress("wait", 0, 1, f"⏳ {llm_gate.WAIT_MESSAGE}"),
+        ):
+            result = pipeline.run(cfg, progress)
         _finish(job_id, ok=True, result=result)
     except llm.Stopped:
         _finish(job_id, ok=False, stopped=True)
@@ -392,16 +399,20 @@ def api_focus_from_topic():
                         "\n主题是缩写或有多种含义时，按笔记库的语境理解（参考上面的原文片段），"
                         "不要套用别的领域的常见含义。\n")
 
+    held = llm_gate.try_hold_for(llm_params["backend"], llm_params["api_base"])
+    if held is None:
+        return jsonify({"error": llm_gate.BUSY_MESSAGE}), 409
     try:
-        text = llm.complete(
-            _FOCUS_FROM_TOPIC_PROMPT.format(topic=topic, contexts=contexts),
-            llm_params["backend"],
-            api_key=llm_params["api_key"],
-            model=llm_params["model"],
-            api_base=llm_params["api_base"],
-            max_tokens=400,
-            timeout=60,
-        )
+        with held:
+            text = llm.complete(
+                _FOCUS_FROM_TOPIC_PROMPT.format(topic=topic, contexts=contexts),
+                llm_params["backend"],
+                api_key=llm_params["api_key"],
+                model=llm_params["model"],
+                api_base=llm_params["api_base"],
+                max_tokens=400,
+                timeout=60,
+            )
     except llm.LLMError as e:
         return jsonify({"error": str(e)}), 502
 
@@ -704,15 +715,19 @@ def api_search():
                 out = os.path.abspath(os.path.expanduser(params["output_dir"]))
                 if _within(out, root):
                     exclude = os.path.relpath(os.path.realpath(out), os.path.realpath(root))
-            result = search.find(
-                root, params["topic"], backend=params["backend"], api_key=params["api_key"],
-                model=params["model"], api_base=params["api_base"], date_from=params["date_from"],
-                folder=params["folder"], candidates=params["candidates"],
-                do_screen=params["do_screen"], timeout=params["timeout"],
-                exclude_folder=exclude, progress=progress, stop_flag=stop_flag,
-                activity=activity.recent_activity(os.path.abspath(os.path.expanduser(params["output_dir"]))),
-                sense=params["sense"], senses=params["senses"],
-            )
+            with llm_gate.hold_for(
+                params["backend"], params["api_base"], stop_flag,
+                on_wait=lambda: progress("wait", 0, 1, f"⏳ {llm_gate.WAIT_MESSAGE}"),
+            ):
+                result = search.find(
+                    root, params["topic"], backend=params["backend"], api_key=params["api_key"],
+                    model=params["model"], api_base=params["api_base"], date_from=params["date_from"],
+                    folder=params["folder"], candidates=params["candidates"],
+                    do_screen=params["do_screen"], timeout=params["timeout"],
+                    exclude_folder=exclude, progress=progress, stop_flag=stop_flag,
+                    activity=activity.recent_activity(os.path.abspath(os.path.expanduser(params["output_dir"]))),
+                    sense=params["sense"], senses=params["senses"],
+                )
             if result.get("need_choice"):
                 progress("done", 1, 1, "主题有几种含义，请选一个")
             else:
@@ -850,30 +865,39 @@ def api_deck():
         try:
             html_path = md_path[:-3] + ".deck.html"
             theme = None
-            if style_desc:
-                progress("slides", 0, 3, "按描述定演示风格")
-                theme = deck_theme.theme_from_description(
-                    style_desc, backend=llm_params["backend"], api_key=llm_params["api_key"],
-                    model=model, api_base=llm_params["api_base"], stop_flag=stop_flag)
-            if reuse:
-                # 已经有演示了就把内嵌的幻灯片脚本读回来，补格式、换风格都不该再花一次写稿的调用
-                progress("slides", 1, 3, f"复用已有演示：{os.path.basename(html_path)}")
-                d = deck.load_deck_from_html(html_path)
-                if theme:
-                    d["theme"] = theme
-                html = deck.render_html(d, vault_name=vault_name,
-                                        report_filename=os.path.basename(md_path))
-            else:
-                with open(md_path, "r", encoding="utf-8") as f:
-                    md = f.read()
-                html, d = deck.generate(
-                    md, backend=llm_params["backend"], api_key=llm_params["api_key"], model=model,
-                    api_base=llm_params["api_base"], timeout=timeout,
-                    vault_name=vault_name, report_filename=os.path.basename(md_path),
-                    stop_flag=stop_flag, theme=theme,
-                    # 先规划、再分组写稿，组数要规划完才知道；最后留一步渲染
-                    progress=lambda done, total, msg: progress("slides", done, total + 1, msg),
+            need_llm = (not reuse) or bool(style_desc)
+            gate_ctx = (
+                llm_gate.hold_for(
+                    llm_params["backend"], llm_params["api_base"], stop_flag,
+                    on_wait=lambda: progress("slides", 0, 3, f"⏳ {llm_gate.WAIT_MESSAGE}"),
                 )
+                if need_llm else contextlib.nullcontext()
+            )
+            with gate_ctx:
+                if style_desc:
+                    progress("slides", 0, 3, "按描述定演示风格")
+                    theme = deck_theme.theme_from_description(
+                        style_desc, backend=llm_params["backend"], api_key=llm_params["api_key"],
+                        model=model, api_base=llm_params["api_base"], stop_flag=stop_flag)
+                if reuse:
+                    # 已经有演示了就把内嵌的幻灯片脚本读回来，补格式、换风格都不该再花一次写稿的调用
+                    progress("slides", 1, 3, f"复用已有演示：{os.path.basename(html_path)}")
+                    d = deck.load_deck_from_html(html_path)
+                    if theme:
+                        d["theme"] = theme
+                    html = deck.render_html(d, vault_name=vault_name,
+                                            report_filename=os.path.basename(md_path))
+                else:
+                    with open(md_path, "r", encoding="utf-8") as f:
+                        md = f.read()
+                    html, d = deck.generate(
+                        md, backend=llm_params["backend"], api_key=llm_params["api_key"], model=model,
+                        api_base=llm_params["api_base"], timeout=timeout,
+                        vault_name=vault_name, report_filename=os.path.basename(md_path),
+                        stop_flag=stop_flag, theme=theme,
+                        # 先规划、再分组写稿，组数要规划完才知道；最后留一步渲染
+                        progress=lambda done, total, msg: progress("slides", done, total + 1, msg),
+                    )
             progress("slides", 2, 3, f"{len(d['slides'])} 页，正在渲染")
             with open(html_path, "w", encoding="utf-8") as f:
                 f.write(html)

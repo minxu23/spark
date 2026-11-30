@@ -43,6 +43,7 @@ from core import common_static
 from core import jobs as jobs_util
 from core import llm as core_llm
 from core import llm_config
+from core import llm_gate
 from core import model_catalog
 from core import settings as core_settings
 
@@ -161,9 +162,14 @@ def _start_simple_job(target, /, *, reserve_dir: str | None = None, **kwargs) ->
         with SIMPLE_JOBS_LOCK:
             return job.get("stop_requested", False)
 
+    cfg_dict = kwargs.get("config") if isinstance(kwargs.get("config"), dict) else {}
+    gate_backend = kwargs.get("backend") or cfg_dict.get("backend") or ""
+    gate_api_base = kwargs.get("api_base") or cfg_dict.get("api_base") or ""
+
     def run():
         try:
-            result = target(stop_flag=stop_flag, **kwargs)
+            with llm_gate.hold_for(gate_backend, gate_api_base, stop_flag):
+                result = target(stop_flag=stop_flag, **kwargs)
             with SIMPLE_JOBS_LOCK:
                 job["result"] = result
                 job["done"] = True
@@ -763,8 +769,12 @@ def api_subscription_plan_discuss(sub_id):
         return err
     if (data.get("overall_model") or "").strip():
         llm = dict(llm, model=data["overall_model"].strip())
+    held = llm_gate.try_hold_for(llm["backend"], llm.get("api_base", ""))
+    if held is None:
+        return jsonify({"error": llm_gate.BUSY_MESSAGE}), 409
     try:
-        got = output_plan.discuss(sub, messages, data.get("plan") or sub.get("plan"), llm)
+        with held:
+            got = output_plan.discuss(sub, messages, data.get("plan") or sub.get("plan"), llm)
     except output_plan.PlanError as e:
         return jsonify({"error": str(e)}), 400
     except Exception as e:  # noqa: BLE001
@@ -982,11 +992,15 @@ def api_search_updates():
             f"{i}｜{it['show']}｜{pipeline.fmt_publish_date(it['date']) or '日期不详'}｜{it['title']}"
             f"｜{it['tldr'] or '（还没处理，只有标题）'}｜{'、'.join(it['topics'])}"
             for i, it in enumerate(items, 1))
+        held = llm_gate.try_hold_for(cfg["backend"], cfg.get("api_base", ""))
+        if held is None:
+            return jsonify({"error": llm_gate.BUSY_MESSAGE}), 409
         try:
-            raw = pipeline.summarize(
-                SEARCH_UPDATES_PROMPT.format(query=query, items=lines), cfg["backend"],
-                api_key=cfg["api_key"], model=cfg["model"], api_base=cfg["api_base"],
-                max_tokens=4000, timeout=300)
+            with held:
+                raw = pipeline.summarize(
+                    SEARCH_UPDATES_PROMPT.format(query=query, items=lines), cfg["backend"],
+                    api_key=cfg["api_key"], model=cfg["model"], api_base=cfg["api_base"],
+                    max_tokens=4000, timeout=300)
         except Exception as e:  # noqa: BLE001
             return jsonify({"error": f"模型筛选失败：{e}"}), 502
         picked, seen = [], set()
@@ -1184,7 +1198,18 @@ def api_track_run():
 
     def run() -> None:
         try:
-            with core_sources.collect_fetch_warnings(lambda m: progress({"log": f"  ⚠️ {m}"})):
+            # 用的是 Ollama 地址时整批占着它的闸门（简报换 brief_model 也是同一个地址、同一个闸门）
+            gate = contextlib.ExitStack()
+            try:
+                gate.enter_context(llm_gate.hold_for(
+                    llm["backend"], llm.get("api_base", ""), stop_flag,
+                    on_wait=lambda: progress({"log": f"⏳ {llm_gate.WAIT_MESSAGE}"})))
+            except pipeline.Stopped:
+                progress({"log": "收到停止指令，这批还没开始（一直在等 Ollama）"})
+                with JOBS_LOCK:
+                    job["result"] = {"stopped": True, "processed": 0, "failed": []}
+                return
+            with gate, core_sources.collect_fetch_warnings(lambda m: progress({"log": f"  ⚠️ {m}"})):
                 result = tracking.run_batch(
                     selections, output_dir=output_dir, llm=llm, summary_length=summary_length,
                     max_chars=max_chars, brief_model=(data.get("overall_model") or "").strip(),
@@ -1668,7 +1693,22 @@ def _run_job(job_id: str, params: dict):
                 job["paused"] = True
             return job.get("paused", False)
 
+    # 用的是 Ollama 地址时整个任务占着它的闸门（core/llm_gate）；等的时候能被停掉
+    gate = contextlib.ExitStack()
     try:
+        try:
+            gate.enter_context(llm_gate.hold_for(
+                params["backend"], params.get("api_base", ""), stop_flag,
+                on_wait=lambda: progress_cb({"log": f"⏳ {llm_gate.WAIT_MESSAGE}"})))
+        except pipeline.Stopped:
+            message = "收到停止指令，任务还没开始（一直在等 Ollama）"
+            progress_cb({"log": message, "stage": "stopped"})
+            with JOBS_LOCK:
+                job["result"] = {"output_dir": job.get("task_out_dir") or params["output_base_dir"],
+                                 "rows": [], "failed_entries": [], "stopped": True,
+                                 "unprocessed_entries": params["entries"], "log_file": job.get("log_file")}
+                _mark_done_locked(job_id, job)
+            return
         # 抓取遇到内网地址时的提醒（每个主机一次）写进任务日志，跟其它 ⚠️ 一样显示
         with core_sources.collect_fetch_warnings(lambda m: progress_cb({"log": f"⚠️ {m}"})):
             processor = pipeline.process_job
@@ -1719,6 +1759,7 @@ def _run_job(job_id: str, params: dict):
             _mark_done_locked(job_id, job)
         append_log_file(message)
     finally:
+        gate.close()
         try:
             for path in job.get('pending_paths') or [job['task_out_dir']]:
                 pending_tasks.finish(path, job, job.get("pending_state_path"))

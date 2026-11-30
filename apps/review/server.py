@@ -135,6 +135,10 @@ def api_run():
             return jsonify({"error": "讨论还在回答，本地模型一次只跑一件事，等它结束再开始"}), 429
         if _one_at_a_time() and _model_busy_elsewhere():
             return jsonify({"error": "阅读页有剪藏、论文在写摘要或翻译，本地模型一次只跑一件事，等它结束再开始"}), 429
+        from core import llm_gate
+        held = llm_gate.try_hold_for(*llm_gate.default_target())
+        if held is None:
+            return jsonify({"error": llm_gate.BUSY_MESSAGE}), 429
         job_id = uuid.uuid4().hex[:12]
         job = {"id": job_id, "kind": kind, "params": params, "done": False, "ok": False, "stage": "排队",
                "error": "", "result": None, "created_at": time.time(), "finished_at": 0}
@@ -146,7 +150,8 @@ def api_run():
 
     def work() -> None:
         try:
-            path = review.run(kind, params, progress)
+            with held:
+                path = review.run(kind, params, progress)
             result = {"path": path, "url": _reader_url(path),
                       "rel": os.path.relpath(path, core_vault.vault_root()).replace(os.sep, "/")}
             with LOCK:
@@ -161,7 +166,13 @@ def api_run():
             with LOCK:
                 job.update(done=True, finished_at=time.time(), stage="")
 
-    threading.Thread(target=work, daemon=True, name="spark-review").start()
+    try:
+        threading.Thread(target=work, daemon=True, name="spark-review").start()
+    except BaseException:
+        held.__exit__(None, None, None)
+        with LOCK:
+            job.update(done=True, finished_at=time.time(), stage="", error="启动后台线程失败")
+        raise
     return jsonify({"job_id": job_id})
 
 
@@ -203,6 +214,10 @@ def _start_chat(kind: str, ask) -> tuple:
             return jsonify({"error": "有一份复盘在生成，本地模型一次只跑一件事，等它结束再问"}), 429
         if _one_at_a_time() and _model_busy_elsewhere():
             return jsonify({"error": "阅读页有剪藏、论文在写摘要或翻译，本地模型一次只跑一件事，等它结束再问"}), 429
+        from core import llm_gate
+        held = llm_gate.try_hold_for(*llm_gate.default_target())
+        if held is None:
+            return jsonify({"error": llm_gate.BUSY_MESSAGE}), 429
         job_id = uuid.uuid4().hex[:12]
         job = {"id": job_id, "kind": kind, "params": {}, "done": False, "ok": False, "stage": "排队",
                "error": "", "result": None, "created_at": time.time(), "finished_at": 0}
@@ -214,7 +229,8 @@ def _start_chat(kind: str, ask) -> tuple:
 
     def work() -> None:
         try:
-            result = ask(progress)
+            with held:
+                result = ask(progress)
             with LOCK:
                 job.update(ok=True, result=result)
         except review.ReviewError as e:
@@ -227,7 +243,13 @@ def _start_chat(kind: str, ask) -> tuple:
             with LOCK:
                 job.update(done=True, finished_at=time.time(), stage="")
 
-    threading.Thread(target=work, daemon=True, name=f"spark-{kind}").start()
+    try:
+        threading.Thread(target=work, daemon=True, name=f"spark-{kind}").start()
+    except BaseException:
+        held.__exit__(None, None, None)
+        with LOCK:
+            job.update(done=True, finished_at=time.time(), stage="", error="启动后台线程失败")
+        raise
     return jsonify({"job_id": job_id}), 200
 
 

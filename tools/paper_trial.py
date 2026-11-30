@@ -24,7 +24,15 @@ def main() -> None:
     ap.add_argument("out_dir", help="输出目录")
     ap.add_argument("--summarize", action="store_true", help="用设置里的模型写摘要")
     args = ap.parse_args()
-    print(papers.capture_to_dir(args.source, args.out_dir, summarize=args.summarize))
+    if args.summarize:
+        from core import llm_gate
+        with llm_gate.hold_for(
+            *llm_gate.default_target(),
+            on_wait=lambda: print(f"⏳ {llm_gate.WAIT_MESSAGE}", flush=True),
+        ):
+            print(papers.capture_to_dir(args.source, args.out_dir, summarize=True))
+    else:
+        print(papers.capture_to_dir(args.source, args.out_dir, summarize=False))
 
 
 if __name__ == "__main__":

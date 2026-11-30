@@ -846,38 +846,48 @@ def main(argv: Optional[list[str]] = None) -> int:
         # 这里改了名字两边就对不上了
         files = [f for f in files if os.path.basename(f) in _labelled_names(
             os.path.dirname(os.path.dirname(os.path.abspath(f))))]
-        for path in files:
-            try:
-                r = fix_roles(path, llm, dry_run=args.dry_run)
-            except (LabelError, pipeline.SummarizeError, OSError) as e:
-                print(f"  ❌ {os.path.basename(path)}：{e}", flush=True)
-                continue
-            print(f"  {os.path.basename(path)[:60]}：{r.get('skipped') or ('处理前 ' + '、'.join(r['before']) + '；还剩 ' + ('、'.join(r['left']) or '无'))}", flush=True)
+        from core import llm_gate
+        with llm_gate.hold_for(
+            llm["backend"], llm.get("api_base", ""),
+            on_wait=lambda: print(f"⏳ {llm_gate.WAIT_MESSAGE}", flush=True),
+        ):
+            for path in files:
+                try:
+                    r = fix_roles(path, llm, dry_run=args.dry_run)
+                except (LabelError, pipeline.SummarizeError, OSError) as e:
+                    print(f"  ❌ {os.path.basename(path)}：{e}", flush=True)
+                    continue
+                print(f"  {os.path.basename(path)[:60]}：{r.get('skipped') or ('处理前 ' + '、'.join(r['before']) + '；还剩 ' + ('、'.join(r['left']) or '无'))}", flush=True)
         return 0
     if not files:
         print("没有要标的整理稿")
         return 0
     print(f"要标 {len(files)} 篇（{llm['backend']} / {llm['model']}）", flush=True)
     failed = 0
-    for n, path in enumerate(files, 1):
-        print(f"[{n}/{len(files)}] {os.path.basename(path)}", flush=True)
-        try:
-            r = label_file(path, llm, dry_run=args.dry_run, force=args.force)
-        except (LabelError, pipeline.SummarizeError, OSError) as e:
-            failed += 1
-            print(f"  ❌ {e}", flush=True)
-            continue
-        if r.get("skipped"):
-            print(f"  跳过：{r['skipped']}", flush=True)
-            continue
-        who = "、".join(f"{k}×{v}" for k, v in sorted(r["speakers"].items(), key=lambda kv: -kv[1]))
-        print(f"  ✅ {r['paragraphs']} 段，{r['turns']} 轮发言，拆开 {r['split']} 段"
-              f"（没找准没拆 {r['split_skipped']} 处）{f'，{r[chr(103)+"uessed"]} 段模型没答、沿用前一段' if r.get('guessed') else ''}；简介{'有' if r['has_description'] else '无'}，"
-              f"字幕换人标记 {r['caption_turns']} 处；{who}", flush=True)
-        if args.dry_run and args.preview_dir:
-            os.makedirs(args.preview_dir, exist_ok=True)
-            with open(os.path.join(args.preview_dir, os.path.basename(path)), "w", encoding="utf-8") as f:
-                f.write(r["preview"])
+    from core import llm_gate
+    with llm_gate.hold_for(
+        llm["backend"], llm.get("api_base", ""),
+        on_wait=lambda: print(f"⏳ {llm_gate.WAIT_MESSAGE}", flush=True),
+    ):
+        for n, path in enumerate(files, 1):
+            print(f"[{n}/{len(files)}] {os.path.basename(path)}", flush=True)
+            try:
+                r = label_file(path, llm, dry_run=args.dry_run, force=args.force)
+            except (LabelError, pipeline.SummarizeError, OSError) as e:
+                failed += 1
+                print(f"  ❌ {e}", flush=True)
+                continue
+            if r.get("skipped"):
+                print(f"  跳过：{r['skipped']}", flush=True)
+                continue
+            who = "、".join(f"{k}×{v}" for k, v in sorted(r["speakers"].items(), key=lambda kv: -kv[1]))
+            print(f"  ✅ {r['paragraphs']} 段，{r['turns']} 轮发言，拆开 {r['split']} 段"
+                  f"（没找准没拆 {r['split_skipped']} 处）{f'，{r[chr(103)+"uessed"]} 段模型没答、沿用前一段' if r.get('guessed') else ''}；简介{'有' if r['has_description'] else '无'}，"
+                  f"字幕换人标记 {r['caption_turns']} 处；{who}", flush=True)
+            if args.dry_run and args.preview_dir:
+                os.makedirs(args.preview_dir, exist_ok=True)
+                with open(os.path.join(args.preview_dir, os.path.basename(path)), "w", encoding="utf-8") as f:
+                    f.write(r["preview"])
     print(f"完成：{len(files) - failed} 篇，失败 {failed} 篇", flush=True)
     return 1 if failed else 0
 

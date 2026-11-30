@@ -139,12 +139,17 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 1
     print(f"要补翻 {len(items)} 篇、{sum(n for _, n in items)} 段（{cfg['backend']} / {cfg['model']}）", flush=True)
     failed = []
-    for path, _ in items:
-        try:
-            fill(path, cfg["backend"], cfg["model"], api_key=cfg["api_key"], api_base=cfg["api_base"])
-        except Exception as e:  # noqa: BLE001  一篇失败不影响别的
-            failed.append(path)
-            print(f"⚠️ {os.path.basename(path)}：{e}", flush=True)
+    from core import llm_gate
+    with llm_gate.hold_for(
+        cfg["backend"], cfg.get("api_base", ""),
+        on_wait=lambda: print(f"⏳ {llm_gate.WAIT_MESSAGE}", flush=True),
+    ):
+        for path, _ in items:
+            try:
+                fill(path, cfg["backend"], cfg["model"], api_key=cfg["api_key"], api_base=cfg["api_base"])
+            except Exception as e:  # noqa: BLE001  一篇失败不影响别的
+                failed.append(path)
+                print(f"⚠️ {os.path.basename(path)}：{e}", flush=True)
     print(f"完成，失败 {len(failed)} 篇", flush=True)
     return 0 if not failed else 2
 
