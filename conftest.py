@@ -95,6 +95,18 @@ def _no_related_refresh(monkeypatch):
     monkeypatch.setattr(related_store, "refresh_async", lambda *a, **k: None)
 
 
+def _related_refresh_off_between_tests() -> None:
+    """上面那个按用例换的假函数，用例一结束就换回真的。上一个用例留下的后台线程（任务收尾、数据线同步）
+    要是正好在两个用例之间跑到 refresh_async，叫到的就是真的：真的排程会被排上（test_导入时不算 偶发失败），
+    30 秒后还会开子进程读写当时 SPARK_VAULT 指的笔记库。所以整个测试进程里先把它换成空的，
+    用例之间的空档也是空的；真的仍然在 related_store.REAL_REFRESH_ASYNC。"""
+    from core import related_store
+    related_store.refresh_async = lambda *a, **k: None
+
+
+_related_refresh_off_between_tests()
+
+
 @pytest.fixture(autouse=True)
 def _no_real_vault(tmp_path, monkeypatch):
     """保险：没有自己指定笔记库的测试，默认笔记库指到临时目录里一个不存在的位置，而不是这台机器上真实的
