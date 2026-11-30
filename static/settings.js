@@ -164,14 +164,25 @@
         placeholder: "http://127.0.0.1:8765 或 https://api.groq.com/openai/v1",
         hint: "mlx-qwen3-asr serve 留空默认用 http://127.0.0.1:8765；通用音频转写 API 填服务商的基础地址（如 Groq / OpenAI）。" },
       { key: "asr.model", label: "识别模型名",
-        placeholder: "例如 whisper-large-v3-turbo（mlx-qwen3-asr serve 可留空）",
-        hint: "通用 /v1/audio/transcriptions 接口必填；mlx-qwen3-asr serve 由服务端启动参数决定，可留空。" },
+        placeholder: "例如 whisper-large-v3-turbo（只对通用音频转写 API 生效）",
+        hint: "只对通用 /v1/audio/transcriptions 接口生效，必填。选 mlx-qwen3-asr serve 时这一项不生效：模型由启动服务时的 --model 参数决定。" },
       { key: "asr.allow_cloud_upload", label: "音频外发确认", type: "checkbox",
         checkboxLabel: "允许把音频发送到非本机的识别服务（上方填写的地址）",
         hint: "默认关闭。目标地址不是 localhost / 127.0.0.1 时，必须勾选此项才会把音频文件发出去。" },
     ];
     asrSpecs.forEach((s) => fieldKeys.push(s));
-    if ($("asrFields")) $("asrFields").replaceChildren(...asrSpecs.map((s) => renderField(s, d)));
+    if ($("asrFields")) {
+      $("asrFields").replaceChildren(...asrSpecs.map((s) => renderField(s, d)));
+      // 选了 mlx-qwen3-asr serve 时提醒：模型不在这里选，启动服务时没加 --model 会用 0.6B 小模型
+      const mlxHint = node("div", { className: "hint warn hidden", id: "asr-mlx-hint" });
+      mlxHint.append("选 mlx-qwen3-asr serve 时：启动识别服务要加 ", node("code", {}, "--model Qwen/Qwen3-ASR-1.7B"),
+        "，否则默认用 0.6B 小模型，识别质量会下降。下面的「识别模型名」对它不生效。");
+      const backendSel = $(idOf("asr.backend"));
+      backendSel.closest(".field").append(mlxHint);
+      const syncMlxHint = () => mlxHint.classList.toggle("hidden", backendSel.value !== "mlx_server");
+      backendSel.addEventListener("change", syncMlxHint);
+      syncMlxHint();
+    }
     if ($("asrKeys")) {
       const ak = d.asr_keys || {};
       const rows = [

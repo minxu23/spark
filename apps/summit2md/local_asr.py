@@ -89,6 +89,30 @@ def active_label() -> str:
     return asr_backends.label(cfg)
 
 
+def source_phrase(backend: str = "", model: str = "") -> tuple[str, str]:
+    """(方式, 模型标签)：local_cli 沿用「本地语音识别」+ ASR_LABEL；API 后端不写「本地」，也不含主机地址。"""
+    from . import asr_backends
+    if not backend or backend == "local_cli":
+        return "本地语音识别", ASR_LABEL
+    return asr_backends.source_text(backend, model)
+
+
+def active_source() -> tuple[str, str]:
+    """当前设置对应的 (方式, 模型标签)，只给「开始识别」的日志用；转写稿的来源行不用它。"""
+    from . import asr_backends
+    cfg = asr_backends.current_config()
+    return source_phrase(cfg.backend, "" if cfg.backend == "mlx_server" else cfg.model)
+
+
+def meta_source(meta: dict) -> dict:
+    """从 .asr.json 取这份转写实际用的后端和模型。没有 backend 键就是 local_cli。"""
+    from . import asr_backends
+    backend = (meta.get("backend") or "").strip() or "local_cli"
+    if backend == "local_cli":
+        return {"asr_backend": "local_cli", "asr_model": ""}
+    return {"asr_backend": backend, "asr_model": asr_backends.model_from_tag(str(meta.get("model") or ""))}
+
+
 def unavailable_reason(cfg=None) -> str:
     """当前配置的语音识别能不能用；能返回空串，不能返回原因（给日志和报错用）。"""
     from . import asr_backends
@@ -290,7 +314,7 @@ def cached(video_id: str, cache_dir: str) -> Optional[dict]:
     except (OSError, ValueError):
         meta = {}
     return {"lang": meta.get("lang") or "en", "path": vtt, "description": meta.get("description") or "",
-            "upload_date": meta.get("upload_date") or "", "kind": "asr"}
+            "upload_date": meta.get("upload_date") or "", "kind": "asr", **meta_source(meta)}
 
 
 def _run(cmd: list[str], stop_flag: Optional[Callable[[], bool]], timeout: float) -> subprocess.CompletedProcess:
@@ -421,4 +445,5 @@ def transcribe(video_id: str, url: str, cache_dir: str, *, youtube_dl, title: st
         meta["backend"] = cfg.backend
     atomic.write_json(os.path.join(cache_dir, f"{video_id}.asr.json"), meta)
     return {"lang": lang, "path": vtt, "description": description,
-            "upload_date": info.get("upload_date") or "", "kind": "asr", "dropped_echo_cues": dropped}
+            "upload_date": info.get("upload_date") or "", "kind": "asr", "dropped_echo_cues": dropped,
+            **meta_source(meta)}

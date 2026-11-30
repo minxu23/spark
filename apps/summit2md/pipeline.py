@@ -1552,6 +1552,26 @@ def subtitle_error_message(reason: str, upload_date: str = "") -> str:
 
 
 
+def _carry_asr_source(entry: dict, sub: dict) -> None:
+    """把这份语音识别转写实际用的后端和模型挂到 entry，渲染「字幕来源」时用。"""
+    if sub.get("kind") == "asr":
+        entry["asr_backend"] = sub.get("asr_backend") or "local_cli"
+        entry["asr_model"] = sub.get("asr_model") or ""
+
+
+_ASR_NOTE_RE = re.compile(r"字幕来源：YouTube 上没有字幕，下载音频后(用语音识别服务识别|用云端语音识别)（([^，）]*)")
+
+
+def _asr_source_from_note(entry: dict, content: str) -> None:
+    """复用已有转写稿时，从原来的「字幕来源」行还原后端，避免用现在的设置改写它。"""
+    m = _ASR_NOTE_RE.search(content)
+    if not m:
+        entry["asr_backend"], entry["asr_model"] = "local_cli", ""
+        return
+    entry["asr_backend"] = "mlx_server" if m.group(1) == "用语音识别服务识别" else "openai_audio"
+    entry["asr_model"] = "" if m.group(2) == "未注明模型" else m.group(2)
+
+
 def transcribe_without_captions(entry: dict, cache_dir: str, report: Optional[Callable[..., None]] = None,
                                 stop_flag: Optional[Callable[[], bool]] = None,
                                 why: str = "YouTube 上没有字幕") -> tuple[Optional[dict], str]:
@@ -1568,7 +1588,8 @@ def transcribe_without_captions(entry: dict, cache_dir: str, report: Optional[Ca
     if problem:
         return None, problem
     if report:
-        report(log=f"  {why}，改用本地语音识别（{local_asr.active_label()}，几分钟）："
+        method, tag = local_asr.active_source()
+        report(log=f"  {why}，改用{method}（{tag}，几分钟）："
                    f"{entry.get('title') or video_id}")
     try:
         got = local_asr.transcribe(video_id, url, cache_dir, youtube_dl=_youtube_dl,
@@ -3294,7 +3315,9 @@ def render_transcript_md(entry: dict, summit_title: str, paragraphs: list[tuple[
         if entry.get("sub_kind") == "manual":
             lines.append(f"- 字幕来源：YouTube 上传者提供的字幕（{sub_lang}），已去重整理")
         elif entry.get("sub_kind") == "asr":
-            lines.append(f"- 字幕来源：YouTube 上没有字幕，下载音频后本地语音识别（{local_asr.active_label()}，"
+            # 写这份转写实际用的后端（entry 里带着，来自 .asr.json），不是当前设置
+            method, tag = local_asr.source_phrase(entry.get("asr_backend") or "", entry.get("asr_model") or "")
+            lines.append(f"- 字幕来源：YouTube 上没有字幕，下载音频后{method}（{tag}，"
                          f"{sub_lang}），可能存在识别误差")
         else:
             lines.append(f"- 字幕来源：YouTube 自动生成字幕（{sub_lang}），已去重整理，可能存在识别误差")
@@ -3377,7 +3400,8 @@ def render_speech_md(entry: dict, summit_title: str, speech_text: str,
         mode_label = "中文整理"   # 中文节目只是整理，没有翻译
     source_desc = {
         "substack": "官方转写", "rss": "RSS 文章正文", "wechat": "公众号文章正文", "article": "网页文章正文",
-    }.get(source_type) or {"manual": "上传者提供的字幕", "asr": "本地语音识别结果"}.get(
+    }.get(source_type) or {"manual": "上传者提供的字幕", "asr": ("本地语音识别结果" if (entry.get("asr_backend") or "local_cli") == "local_cli"
+                                                            else "语音识别结果")}.get(
         entry.get("sub_kind") or "", "自动字幕")
     if source_type in TEXT_SOURCE_TYPES:
         note = f"原文为{source_desc}，中文为 AI 逐段翻译（{mode_label}），可能存在翻译误差"
@@ -5213,8 +5237,9 @@ def _backfill_entry(job: "_Job", i: int, total: int, entry: dict, existing: dict
         lang = _transcript_lang_from_file(transcript_content, paragraphs, lang_prefs)
         if "上传者提供的字幕" in transcript_content:
             entry["sub_kind"] = "manual"
-        elif "本地语音识别" in transcript_content:
+        elif "下载音频后" in transcript_content and "语音识别" in transcript_content:
             entry["sub_kind"] = "asr"
+            _asr_source_from_note(entry, transcript_content)
         if not paragraphs:
             raise SummarizeError("无法从已有文字记录解析出段落（可能是旧格式文件），跳过此议题")
         if (do_speaker_label and needs_speech_backfill and not speaker_mode
@@ -5373,6 +5398,7 @@ def _process_entry(job: "_Job", i: int, total: int, entry: dict, existing: Optio
                 return row
             lang, vtt_path, description = sub["lang"], sub["path"], sub["description"]
             entry["sub_kind"] = sub.get("kind") or "auto"
+            _carry_asr_source(entry, sub)
             title = entry["title"] = original_title(entry.get("title") or "", sub.get("title") or sub_status.get("title") or "")
             stamp_video_publish(entry, sub)
             paragraphs = vtt_to_paragraphs(vtt_path)
@@ -5388,6 +5414,7 @@ def _process_entry(job: "_Job", i: int, total: int, entry: dict, existing: Optio
                         sub, paragraphs, gap = asr, asr_paragraphs, ""
                         lang, description = sub["lang"], sub.get("description") or description
                         entry["sub_kind"] = "asr"
+                        _carry_asr_source(entry, sub)
                     else:
                         gap += "；本地语音识别也不完整"
                 elif asr_problem:

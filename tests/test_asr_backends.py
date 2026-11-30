@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import subprocess
 import threading
+import urllib.error
 import wave
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest import mock
@@ -423,10 +425,220 @@ class TestOpenAIAudioBackend:
                 asr_backends.current_config(), wav, video_id="vstop", cache_dir=str(tmp_path),
                 tmp_dir=str(tmp_path), ffmpeg="ffmpeg", terms=[], duration=1.0, stop_flag=lambda: True,
             )
-        # 底层超时耗尽重试抛 RuntimeError
-        with mock.patch("urllib.request.urlopen", side_effect=TimeoutError("timed out")):
-            with pytest.raises(RuntimeError, match="连接失败"):
+        # 底层超时耗尽重试抛 RuntimeError：补丁打在真正发请求的 _NO_REDIRECT_OPENER.open 上，
+        # 不能打 urllib.request.urlopen（代码不走它，那样测的只是 127.0.0.1:9 拒绝连接）
+        opener = mock.Mock(side_effect=socket.timeout("timed out"))
+        with mock.patch.object(asr_backends._NO_REDIRECT_OPENER, "open", opener):
+            with pytest.raises(RuntimeError, match="连接失败.*timed out"):
                 asr_backends.transcribe_openai_audio(
                     asr_backends.current_config(), wav, video_id="vto", cache_dir=str(tmp_path),
                     tmp_dir=str(tmp_path), ffmpeg="ffmpeg", terms=[], duration=1.0,
                 )
+        assert opener.call_count == asr_backends.RETRY_ATTEMPTS   # 3 次都真的超时了
+        assert all(c.kwargs.get("timeout") for c in opener.call_args_list)
+
+
+def _submit_server(responses):
+    """假 mlx 服务：POST 按 responses 依次回 status 码（0 = 读完请求体后直接断开连接），记录 POST 次数。"""
+    state = {"post": 0}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            code = responses[min(state["post"], len(responses) - 1)]
+            state["post"] += 1
+            if code == 0:
+                self.connection.close()
+                self.close_connection = True
+                return
+            self.send_response(code)
+            self.end_headers()
+            body = {"job_id": "j1", "status": "queued"} if code == 202 else {"detail": "x"}
+            self.wfile.write(json.dumps(body).encode())
+
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps({"status": "completed", "result": {"language": "en", "text": "ok."}}).encode())
+
+    srv, base = _make_fake_server(Handler)
+    return srv, base, state
+
+
+class TestMLXSubmitRetryPolicy:
+    def _run(self, tmp_path, monkeypatch, responses):
+        monkeypatch.setenv("MLX_ASR_API_KEY", "k")
+        srv, base, state = _submit_server(responses)
+        wav = str(tmp_path / "a.wav")
+        _write_silence_wav(wav, 0.5)
+        try:
+            core_settings.save({"asr": {"backend": "mlx_server", "api_base": base}})
+            cfg = asr_backends.current_config()
+            try:
+                res = asr_backends._mlx_submit_and_poll(cfg, wav, terms=[], language=None, timeout=60.0, stop_flag=None)
+                return res, None, state
+            except RuntimeError as e:
+                return None, e, state
+        finally:
+            srv.shutdown()
+
+    def test_submit_500_is_not_retried(self, tmp_path, monkeypatch):
+        res, err, state = self._run(tmp_path, monkeypatch, [500])
+        assert err is not None and "HTTP 500" in str(err)
+        assert state["post"] == 1
+
+    def test_submit_503_is_retried(self, tmp_path, monkeypatch):
+        res, err, state = self._run(tmp_path, monkeypatch, [503, 429, 202])
+        assert err is None and res["text"] == "ok."
+        assert state["post"] == 3
+
+    def test_submit_connection_reset_is_not_retried(self, tmp_path, monkeypatch):
+        res, err, state = self._run(tmp_path, monkeypatch, [0, 202])
+        assert err is not None and "连接失败" in str(err)
+        assert state["post"] == 1
+
+    def test_submit_timeout_short_and_not_retried(self, tmp_path, monkeypatch):
+        wav = str(tmp_path / "a.wav")
+        _write_silence_wav(wav, 0.5)
+        monkeypatch.setenv("MLX_ASR_API_KEY", "k")
+        core_settings.save({"asr": {"backend": "mlx_server", "api_base": "http://127.0.0.1:9"}})
+        opener = mock.Mock(side_effect=socket.timeout("timed out"))
+        with mock.patch.object(asr_backends._NO_REDIRECT_OPENER, "open", opener):
+            with pytest.raises(RuntimeError, match="连接失败"):
+                asr_backends._mlx_submit_and_poll(asr_backends.current_config(), wav, terms=[], language=None,
+                                                  timeout=3600.0, stop_flag=None)
+        assert opener.call_count == 1
+        assert opener.call_args.kwargs["timeout"] == asr_backends.SUBMIT_TIMEOUT <= 30.0
+
+    def test_polling_keeps_retrying_5xx(self):
+        calls = {"n": 0}
+
+        class Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return b'{"status": "ok"}'
+
+        def opener(req, timeout=None):
+            calls["n"] += 1
+            if calls["n"] < 3:
+                raise urllib.error.HTTPError(req.full_url, 500, "boom", {}, None)
+            return Resp()
+
+        with mock.patch.object(asr_backends._NO_REDIRECT_OPENER, "open", side_effect=opener):
+            assert asr_backends._http_json("http://127.0.0.1:9/jobs/x")["status"] == "ok"
+        assert calls["n"] == 3
+
+
+# ---------------------------------------------------------------- 「字幕来源」按这份转写实际用的后端写
+
+_LOCAL_LINE = "- 字幕来源：YouTube 上没有字幕，下载音频后本地语音识别（Qwen3-ASR 1.7B，en），可能存在识别误差"
+
+
+def _render_source_line(entry_extra: dict) -> str:
+    entry = {"title": "T", "url": "https://youtu.be/x", "duration": 60, "id": "x", "sub_kind": "asr", **entry_extra}
+    md = pipeline.render_transcript_md(entry, "S", [(0.0, "hello")], None, "en")
+    return next(ln for ln in md.splitlines() if ln.startswith("- 字幕来源："))
+
+
+def _write_asr_cache(cache_dir, vid, meta):
+    local_asr.write_vtt(os.path.join(cache_dir, f"{vid}.asr.vtt"), [("00:00:00.000 --> 00:00:01.000", "hello")])
+    with open(os.path.join(cache_dir, f"{vid}.asr.json"), "w", encoding="utf-8") as f:
+        json.dump(meta, f)
+
+
+class TestTranscriptSourceLabel:
+    def test_local_cli_wording_is_byte_identical(self):
+        assert _render_source_line({}) == _LOCAL_LINE
+        assert _render_source_line({"asr_backend": "local_cli"}) == _LOCAL_LINE
+        assert local_asr.ASR_LABEL == "Qwen3-ASR 1.7B"
+        assert local_asr.active_label() == "Qwen3-ASR 1.7B"
+
+    def test_mlx_server_and_openai_wording_no_host_no_local(self):
+        mlx = _render_source_line({"asr_backend": "mlx_server", "asr_model": "Qwen/Qwen3-ASR-1.7B"})
+        assert mlx == "- 字幕来源：YouTube 上没有字幕，下载音频后用语音识别服务识别（Qwen/Qwen3-ASR-1.7B，en），可能存在识别误差"
+        mlx_unknown = _render_source_line({"asr_backend": "mlx_server"})
+        assert "（未注明模型，en）" in mlx_unknown
+        oa = _render_source_line({"asr_backend": "openai_audio", "asr_model": "whisper-large-v3-turbo"})
+        assert oa == "- 字幕来源：YouTube 上没有字幕，下载音频后用云端语音识别（whisper-large-v3-turbo，en），可能存在识别误差"
+        for line in (mlx, mlx_unknown, oa):
+            assert "本地" not in line and "http" not in line and "127.0.0.1" not in line and ":8" not in line
+
+    def test_labels_never_contain_host_even_when_configured(self, monkeypatch):
+        monkeypatch.setenv("MLX_ASR_API_KEY", "k")
+        monkeypatch.setenv("SPARK_ASR_API_KEY", "k")
+        texts = []
+        core_settings.save({"asr": {"backend": "mlx_server", "api_base": "http://192.168.1.50:8765",
+                                    "model": "ignored", "allow_cloud_upload": True}})
+        texts += [*local_asr.active_source(), asr_backends.label()]
+        core_settings.save({"asr": {"backend": "openai_audio", "api_base": "https://api.groq.com/openai/v1",
+                                    "model": "whisper-large-v3-turbo", "allow_cloud_upload": True}})
+        texts += [*local_asr.active_source(), asr_backends.label()]
+        joined = " ".join(texts).lower()
+        assert "192.168" not in joined and "8765" not in joined and "groq" not in joined and "http" not in joined
+        assert "ignored" not in joined   # mlx_server 不看 asr.model，标签不能冒充
+
+    def test_cache_backend_wins_over_current_settings(self, tmp_path, monkeypatch):
+        cache = str(tmp_path)
+        _write_asr_cache(cache, "a", {"lang": "en", "model": "mlx_server:Qwen/Qwen3-ASR-1.7B", "backend": "mlx_server"})
+        _write_asr_cache(cache, "b", {"lang": "en", "model": "Qwen/Qwen3-ASR-1.7B"})   # 旧缓存：没有 backend 键 = local_cli
+        # 设置切到别的后端之后再渲染
+        core_settings.save({"asr": {"backend": "openai_audio", "api_base": "http://127.0.0.1:9",
+                                    "model": "whisper-large-v3-turbo"}})
+        entry_a = {"sub_kind": "asr"}
+        pipeline._carry_asr_source(entry_a, local_asr.cached("a", cache))
+        assert "用语音识别服务识别（Qwen/Qwen3-ASR-1.7B，en）" in _render_source_line(entry_a)
+        entry_b = {"sub_kind": "asr"}
+        pipeline._carry_asr_source(entry_b, local_asr.cached("b", cache))
+        assert _render_source_line(entry_b) == _LOCAL_LINE
+        core_settings.save({"asr": {"backend": "mlx_server", "api_base": "http://127.0.0.1:8765"}})
+        assert _render_source_line(entry_b) == _LOCAL_LINE   # 切到 mlx_server 后 local_cli 的稿子仍写本地
+
+    def test_reused_transcript_keeps_its_original_backend(self):
+        for backend, model in (("mlx_server", "Qwen/Qwen3-ASR-1.7B"), ("openai_audio", "whisper-1"), ("mlx_server", "")):
+            line = _render_source_line({"asr_backend": backend, "asr_model": model})
+            entry = {}
+            pipeline._asr_source_from_note(entry, line)
+            assert (entry["asr_backend"], entry["asr_model"]) == (backend, model)
+            assert _render_source_line(entry) == line
+        entry = {}
+        pipeline._asr_source_from_note(entry, _LOCAL_LINE)
+        assert entry == {"asr_backend": "local_cli", "asr_model": ""}
+
+    def test_mlx_transcribe_records_server_model_from_health(self, tmp_path, monkeypatch):
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                self.send_response(202)
+                self.end_headers()
+                self.wfile.write(b'{"job_id": "j"}')
+
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                if self.path == "/health":
+                    self.wfile.write(b'{"status": "ok", "model": "Qwen/Qwen3-ASR-0.6B"}')
+                else:
+                    self.wfile.write(b'{"status": "completed", "result": {"language": "en", "text": "Hi."}}')
+
+        srv, base = _make_fake_server(Handler)
+        try:
+            monkeypatch.setenv("MLX_ASR_API_KEY", "k")
+            core_settings.save({"asr": {"backend": "mlx_server", "api_base": base, "model": "ignored-model"}})
+            ydl = _FakeYDL({"title": "Talk", "description": "", "duration": 10})
+            with mock.patch.object(local_asr, "ffmpeg_path", return_value="ffmpeg"), \
+                    mock.patch.object(local_asr, "_run", side_effect=_fake_ffmpeg_run()):
+                got = local_asr.transcribe("h1", "https://youtu.be/h1", str(tmp_path), youtube_dl=ydl)
+        finally:
+            srv.shutdown()
+        assert got["asr_backend"] == "mlx_server" and got["asr_model"] == "Qwen/Qwen3-ASR-0.6B"

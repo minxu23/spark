@@ -34,6 +34,8 @@ POLL_SECONDS = 1.0
 RETRY_ATTEMPTS = 3
 RETRY_BACKOFF = (2.0, 5.0, 10.0)
 HTTP_CHUNK_TIMEOUT = 300.0
+SUBMIT_TIMEOUT = 30.0                  # POST /transcribe 的单次读写超时：停止请求最迟约 30 秒内被发现
+SUBMIT_RETRY_STATUSES = (429, 503)     # 上传可能已被服务端接收时，只有这两种明确「没收」的状态才重试
 MAX_CHUNK_BYTES = 24 * 1024 * 1024     # 留 1 MB 余量给 multipart 表单头（适配 25 MB 限制）
 MAX_CHUNK_SECONDS = 600.0              # 16 kHz 单声道 16-bit WAV 约 1.92 MB/分钟，10 分钟约 19.2 MB
 CHUNK_OVERLAP_SECONDS = 1.0
@@ -118,13 +120,32 @@ def current_config() -> ASRConfig:
     )
 
 
+NO_MODEL_TEXT = "未注明模型"
+
+
+def model_from_tag(tag: str) -> str:
+    """缓存里的 model 字段形如 "mlx_server:Qwen/Qwen3-ASR-1.7B"；取冒号后的模型名，没有或是占位值返回空串。"""
+    name = (tag or "").split(":", 1)[1].strip() if ":" in (tag or "") else ""
+    return "" if name in ("", "server-default") else name
+
+
+def source_text(backend: str, model: str = "") -> tuple[str, str]:
+    """转写稿「字幕来源」用的 (方式, 模型标签)。只描述那份转写实际用的后端，不含主机、端口或地址。
+    local_cli 保持原有措辞；API 后端不写「本地」。"""
+    if backend == "mlx_server":
+        return "用语音识别服务识别", model or NO_MODEL_TEXT
+    if backend == "openai_audio":
+        return "用云端语音识别", model or NO_MODEL_TEXT
+    return "本地语音识别", "Qwen3-ASR 1.7B"
+
+
 def label(cfg: Optional[ASRConfig] = None) -> str:
+    """设置页和日志用的模型标签（不含主机、端口或地址）。"""
     cfg = cfg or current_config()
     if cfg.backend == "mlx_server":
-        return f"mlx-qwen3-asr serve（{host_of(cfg.api_base)}）"
+        return NO_MODEL_TEXT      # mlx_server 的模型由服务启动参数决定，设置里的模型名不生效
     if cfg.backend == "openai_audio":
-        target = cfg.model or host_of(cfg.api_base) or "未配置"
-        return f"音频转写 API（{target}）"
+        return cfg.model or NO_MODEL_TEXT
     return "Qwen3-ASR 1.7B"
 
 
@@ -295,8 +316,12 @@ def _http_json(
     body: Optional[bytes] = None,
     timeout: float = HTTP_CHUNK_TIMEOUT,
     stop_flag: StopFlag = None,
+    retry_statuses: Optional[tuple[int, ...]] = None,
+    retry_network: bool = True,
 ) -> dict:
-    """发 HTTP 请求并解析 JSON；禁止自动重定向，对 429/5xx/瞬断做退避重试，错误文本绝不带 Authorization。"""
+    """发 HTTP 请求并解析 JSON；禁止自动重定向，错误文本绝不带 Authorization。
+    默认对 429/5xx/瞬断做退避重试。retry_statuses 给定时只重试这些状态码；
+    retry_network=False 时连接错误、超时不重试（上传可能已被服务端接收，重试会产生重复任务）。"""
     last_err = ""
     for attempt in range(RETRY_ATTEMPTS):
         if stop_flag and stop_flag():
@@ -324,7 +349,10 @@ def _http_json(
             reason = str(getattr(e, "reason", "") or "").strip()
             msg_body = f"{reason}：{detail}".strip("：") if (300 <= e.code <= 399 or not detail) else detail
             last_err = f"HTTP {e.code}：{msg_body}" if msg_body else f"HTTP {e.code}"
-            retryable = e.code == 429 or 500 <= e.code <= 599
+            if retry_statuses is not None:
+                retryable = e.code in retry_statuses
+            else:
+                retryable = e.code == 429 or 500 <= e.code <= 599
             if not retryable or attempt == RETRY_ATTEMPTS - 1:
                 raise RuntimeError(f"语音识别接口请求失败（{last_err}）") from e
             wait = RETRY_BACKOFF[min(attempt, len(RETRY_BACKOFF) - 1)]
@@ -334,7 +362,7 @@ def _http_json(
             _sleep_check(wait, stop_flag)
         except (urllib.error.URLError, TimeoutError, ConnectionResetError, OSError) as e:
             last_err = str(getattr(e, "reason", None) or e)[:300]
-            if attempt == RETRY_ATTEMPTS - 1:
+            if not retry_network or attempt == RETRY_ATTEMPTS - 1:
                 raise RuntimeError(f"语音识别接口连接失败：{last_err}") from e
             wait = RETRY_BACKOFF[min(attempt, len(RETRY_BACKOFF) - 1)]
             _sleep_check(wait, stop_flag)
@@ -369,7 +397,8 @@ def _mlx_submit_and_poll(
     headers = {"Authorization": f"Bearer {cfg.api_key}", "Content-Type": content_type, "Accept": "application/json"}
     submitted = _http_json(
         f"{cfg.api_base}/transcribe", method="POST", headers=headers, body=body,
-        timeout=min(timeout, HTTP_CHUNK_TIMEOUT), stop_flag=stop_flag,
+        timeout=min(timeout, SUBMIT_TIMEOUT), stop_flag=stop_flag,
+        retry_statuses=SUBMIT_RETRY_STATUSES, retry_network=False,
     )
     job_id = str(submitted.get("job_id") or "").strip()
     if not job_id:
@@ -393,6 +422,18 @@ def _mlx_submit_and_poll(
         if st == "failed":
             raise _MLXJobFailed(f"语音识别失败：{status_resp.get('error') or '服务端返回失败'}")
         _sleep_check(POLL_SECONDS, stop_flag)
+
+
+def _mlx_server_model(cfg: ASRConfig) -> str:
+    """尽力读 GET /health 里的 model（服务启动参数决定）；任何失败返回空串，不重试、不影响识别。"""
+    req = urllib.request.Request(f"{cfg.api_base}/health", method="GET",
+                                 headers={"Authorization": f"Bearer {cfg.api_key}", "Accept": "application/json"})
+    try:
+        with _NO_REDIRECT_OPENER.open(req, timeout=3.0) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        return str(data.get("model") or "").strip()[:120] if isinstance(data, dict) else ""
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def transcribe_mlx_server(
@@ -435,7 +476,7 @@ def transcribe_mlx_server(
         cues = []
         needs_punct = False
 
-    model_tag = f"mlx_server:{cfg.model or 'server-default'}"
+    model_tag = f"mlx_server:{_mlx_server_model(cfg) or 'server-default'}"
     return cues, language, full_text, model_tag, needs_punct
 
 
