@@ -43,6 +43,7 @@ from core import clips
 from core import readlog
 from core import remote_tasks
 from core import search_index
+from core import sync_lock
 from core import settings as core_settings
 from core import sources
 from core import vault
@@ -815,7 +816,8 @@ def check_device(device: dict, *, transport: Optional[Transport] = None) -> dict
         return sync_device(device, transport=transport)
     tr = transport or Transport(device)
     book = _book()
-    received, reads, saved = _pull(tr, book, device)
+    with sync_lock.hold(vault.vault_root(), "cable"):
+        received, reads, saved = _pull(tr, book, device)
     if saved:
         # 就地存下了手机的修改：马上把结果推回去，手机发件箱里那件能清掉（不用等下一次整个同步）
         _push_results(device, book, tr)
@@ -841,35 +843,36 @@ def sync_device(device: dict, *, transport: Optional[Transport] = None) -> dict:
         raise CableError(f"笔记库里没有 {' / '.join(SYNC_DIRS)}：{root}")
     home = _spark_home()
     book = _book()
-    received, reads, saved = _pull(tr, book, device)
-    # 放在打包之前：这次收下的 PDF 进这次的清单，手机同一趟就能放手
-    pdfs_ok, pdfs_bad = receive_pdfs(tr, book, root)
+    with sync_lock.hold(root, "cable"):
+        received, reads, saved = _pull(tr, book, device)
+        # 放在打包之前：这次收下的 PDF 进这次的清单，手机同一趟就能放手
+        pdfs_ok, pdfs_bad = receive_pdfs(tr, book, root)
 
-    _STATE["phase"] = "整理要同步的文件"
-    staging = os.path.join(home, "cable-staging", "vault")
-    os.makedirs(staging, exist_ok=True)
-    cache_path = os.path.join(home, "cable-sha-cache.json")
-    try:
-        with open(cache_path, encoding="utf-8") as f:
-            sha_cache = json.load(f)
-    except (OSError, ValueError):
-        sha_cache = {}
-    files = stage(root, staging, sha_cache)
-    atomic.write_json(cache_path, sha_cache)
-    now = datetime.now().astimezone().isoformat(timespec="seconds")   # 2026-11-02T10:05:00+08:00，手机端按 ISO 8601 读
-    manifest = {"version": 1, "generated_at": now, "device": device.get("name"), "files": files,
-                "deleted": deleted_versions(root, files)}
-    atomic.write_json(os.path.join(staging, RESULTS), book.results())
-    atomic.write_json(os.path.join(staging, SUBS_COPY), {"subscriptions": export_subscriptions(root)})
-    # 电脑上的阅读记录（含之前收到的手机记录）带给手机：手机上自己做阅读复盘时用
-    try:
-        shutil.copyfile(readlog.log_path(), os.path.join(staging, READLOG_COPY))
-    except OSError:
-        pass
-    try:
-        shutil.copyfile(os.path.join(home, "device-prefs.json"), os.path.join(staging, PREFS_COPY))
-    except OSError:
-        pass
+        _STATE["phase"] = "整理要同步的文件"
+        staging = os.path.join(home, "cable-staging", "vault")
+        os.makedirs(staging, exist_ok=True)
+        cache_path = os.path.join(home, "cable-sha-cache.json")
+        try:
+            with open(cache_path, encoding="utf-8") as f:
+                sha_cache = json.load(f)
+        except (OSError, ValueError):
+            sha_cache = {}
+        files = stage(root, staging, sha_cache)
+        atomic.write_json(cache_path, sha_cache)
+        now = datetime.now().astimezone().isoformat(timespec="seconds")   # 2026-11-02T10:05:00+08:00，手机端按 ISO 8601 读
+        manifest = {"version": 1, "generated_at": now, "device": device.get("name"), "files": files,
+                    "deleted": deleted_versions(root, files)}
+        atomic.write_json(os.path.join(staging, RESULTS), book.results())
+        atomic.write_json(os.path.join(staging, SUBS_COPY), {"subscriptions": export_subscriptions(root)})
+        # 电脑上的阅读记录（含之前收到的手机记录）带给手机：手机上自己做阅读复盘时用
+        try:
+            shutil.copyfile(readlog.log_path(), os.path.join(staging, READLOG_COPY))
+        except OSError:
+            pass
+        try:
+            shutil.copyfile(os.path.join(home, "device-prefs.json"), os.path.join(staging, PREFS_COPY))
+        except OSError:
+            pass
 
     _STATE["phase"] = f"拷到「{device.get('name')}」"
     with _PUSH_LOCK:   # 跟只推任务结果的那次排队：旧的结果文件不会晚于新的落到手机上

@@ -24,6 +24,7 @@ from typing import Optional
 
 from core import atomic
 from core import settings as core_settings
+from core import sync_lock
 from core import vault
 
 # 同步哪些顶层目录（相对笔记库）
@@ -202,42 +203,62 @@ def sync_now() -> dict:
         raise SyncError("GitHub 上有这台电脑没有的提交（可能在别的电脑同步过，或在网页上改过），"
                         "这次没有推送，以免覆盖。")
     remote = _rev(f"refs/remotes/origin/{BRANCH}")
-    # 上次提交了没推上去（推到一半断了）：退回暂存，跟这次的改动一起按批重新提交
-    if remote and _rev("HEAD") not in ("", remote):
-        _git(["reset", "--soft", "--quiet", remote])
-    _git(["add", "--all", "--"] + [d for d in SYNC_DIRS if os.path.isdir(os.path.join(root, d))],
-         work_tree=root)
-    # 整个 Spark/ 或 output/ 没了的话上面的路径给不进去，删除靠这一步记下
-    _git(["add", "--update"], work_tree=root)
-    # 以前同步过、现在按规则不该同步的（比如后来才排除的隐藏文件夹）：从仓库里拿掉，本地文件不动
-    ignored = _git(["ls-files", "--cached", "--ignored", "--exclude-standard", "-z"], work_tree=root).stdout
-    stale = [p for p in ignored.split("\0") if p]
-    for i in range(0, len(stale), 500):
-        _git(["rm", "--cached", "--quiet", "--"] + stale[i:i + 500], work_tree=root)
-    skipped = _skip_oversized(root)
-    counts = _counts(root)
-    committed = any(counts.values())
+    with sync_lock.hold(root, "github"):
+        # 上次提交了没推上去（推到一半断了）：退回暂存，跟这次的改动一起按批重新提交
+        if remote and _rev("HEAD") not in ("", remote):
+            _git(["reset", "--soft", "--quiet", remote])
+        _git(["add", "--all", "--"] + [d for d in SYNC_DIRS if os.path.isdir(os.path.join(root, d))],
+             work_tree=root)
+        # 整个 Spark/ 或 output/ 没了的话上面的路径给不进去，删除靠这一步记下
+        _git(["add", "--update"], work_tree=root)
+        # 以前同步过、现在按规则不该同步的（比如后来才排除的隐藏文件夹）：从仓库里拿掉，本地文件不动
+        ignored = _git(["ls-files", "--cached", "--ignored", "--exclude-standard", "-z"], work_tree=root).stdout
+        stale = [p for p in ignored.split("\0") if p]
+        stale_set = set(stale)
+        for i in range(0, len(stale), 500):
+            _git(["rm", "--cached", "--quiet", "--"] + stale[i:i + 500], work_tree=root)
+        skipped = _skip_oversized(root)
+        counts = _counts(root)
+        committed = any(counts.values())
+        batches = _batches(root) if committed else []
+        if len(batches) == 1:
+            msg = _message(counts)
+            _git(["commit", "--quiet", "-m", msg], work_tree=root)
+        elif len(batches) > 1:
+            # 先把暂存清回上一次提交的样子，再一批批加回来
+            _git(["read-tree", _rev("HEAD") or "--empty"], work_tree=root)
+
     pushed = False
-    batches = _batches(root) if committed else []
-    if len(batches) > 1:
-        # 先把暂存清回上一次提交的样子，再一批批加回来
-        _git(["read-tree", _rev("HEAD") or "--empty"], work_tree=root)
-    for n, batch in enumerate(batches, 1):
-        if len(batches) > 1:
-            for i in range(0, len(batch), 500):
-                part = batch[i:i + 500]
-                gone = [p for st, p, _ in part if st == "D"]
-                here = [p for st, p, _ in part if st != "D"]
-                if gone:
-                    _git(["rm", "--cached", "--quiet", "--ignore-unmatch", "--"] + gone, work_tree=root)
-                if here:
-                    _git(["add", "--"] + here, work_tree=root)
-        msg = _message(counts) + (f"（第 {n}/{len(batches)} 批）" if len(batches) > 1 else "")
-        _git(["commit", "--quiet", "-m", msg], work_tree=root)
-        size = sum(b for _, _, b in batch)
-        label = f"第 {n}/{len(batches)} 批，" if len(batches) > 1 else ""
-        pushed = _push(root, f"推到 GitHub（{label}{_mb(size)}）" if size >= 1024 * 1024 or label else "推到 GitHub") or pushed
-    if not batches:
+    if len(batches) == 1:
+        size = sum(b for _, _, b in batches[0])
+        pushed = _push(root, f"推到 GitHub（{_mb(size)}）" if size >= 1024 * 1024 else "推到 GitHub") or pushed
+    elif len(batches) > 1:
+        for n, batch in enumerate(batches, 1):
+            with sync_lock.hold(root, "github"):
+                for i in range(0, len(batch), 500):
+                    part = batch[i:i + 500]
+                    gone = [p for st, p, _ in part if st == "D" and (p in stale_set or not os.path.exists(os.path.join(root, p)))]
+                    here = []
+                    for st, p, _ in part:
+                        if st == "D":
+                            continue
+                        full_p = os.path.join(root, p)
+                        try:
+                            if os.path.isfile(full_p) and os.path.getsize(full_p) <= MAX_FILE_BYTES:
+                                here.append(p)
+                        except OSError:
+                            pass
+                    if gone:
+                        _git(["rm", "--cached", "--quiet", "--ignore-unmatch", "--"] + gone, work_tree=root)
+                    if here:
+                        _git(["add", "--"] + here, work_tree=root)
+                if _git(["diff", "--cached", "--quiet"], work_tree=root, check=False).returncode != 0:
+                    msg = _message(counts) + f"（第 {n}/{len(batches)} 批）"
+                    _git(["commit", "--quiet", "-m", msg], work_tree=root)
+            size = sum(b for _, _, b in batch)
+            label = f"第 {n}/{len(batches)} 批，"
+            pushed = _push(root, f"推到 GitHub（{label}{_mb(size)}）") or pushed
+    else:
         # 没有新改动，但以前有没推上去的提交（上面退回暂存时不会走到这里）
         pushed = _push(root, "推到 GitHub")
     head = _rev("HEAD")
