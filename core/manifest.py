@@ -12,6 +12,7 @@
   不放系统临时目录，Mac App、终端、沙盒里的终端拿到的临时目录可能不一样，系统还会清掉旧文件。
 - problems：检查一份记录哪里不合定义。只报告，不修改。
 - new_row、next_rank：建一行、算下一条的编号。电脑上新建的行都走这两个。
+- wait_settings、awaiting_transcription：「等转写」的行（WAIT_KEY）怎么记、怎么认。
 """
 
 from __future__ import annotations
@@ -97,6 +98,7 @@ class Row(TypedDict, total=False):
     blocked_count: int                      # 信息：被网站拦了几次
     speech_checked_complete: float  # 播客：人工核对过整理稿完整时记下的覆盖率，以后不再算截断（apps/summit2md/redo_speech.py）
     no_content: bool                        # 没有可处理的内容，以后不再列出来
+    awaiting_transcription: dict            # 没有字幕、等转写批次：这一条的设置（WAIT_SETTING_KEYS），这时 ok 是假
     deleted: bool                           # 信息：文章被删掉了（移进了废纸篓）；这时 ok 是假、no_content 是真（core/feed_ledger.py）
     deleted_path: str                       # 信息：删掉的文章原来的 relative_path，放回原处时挪回去
 
@@ -122,6 +124,28 @@ TOP_KEYS = frozenset(Manifest.__annotations__)
 ROW_KEYS = frozenset(Row.__annotations__)
 ENTRY_KEYS = frozenset(Entry.__annotations__)
 PATH_KEYS = ("relative_path", "speech_relative_path", "speech_en_relative_path", "note_relative_path")
+
+
+# ---------------------------------------------------------------- 等转写（docs/电脑端演进方案.md 决定 12）
+
+WAIT_KEY = "awaiting_transcription"
+WAIT_ERROR = "没有字幕，等转写"
+# 等转写的行上记的这一条自己的设置；主持人、主题计划、分组、内容类型在顶层，模型和钥匙用转写批次开始时的设置
+WAIT_SETTING_KEYS = ("do_summary", "do_speech_script", "speech_lang_mode", "summary_length",
+                     "lang_prefs", "do_speaker_label")
+
+
+def wait_settings(*, do_summary: bool, do_speech_script: bool, speech_lang_mode: str,
+                  summary_length: str, lang_prefs: Iterable[str], do_speaker_label: bool) -> dict:
+    """等转写的行上 WAIT_KEY 的值。字段顺序固定。"""
+    return {"do_summary": bool(do_summary), "do_speech_script": bool(do_speech_script),
+            "speech_lang_mode": speech_lang_mode or "", "summary_length": summary_length or "",
+            "lang_prefs": [str(p) for p in lang_prefs], "do_speaker_label": bool(do_speaker_label)}
+
+
+def awaiting_transcription(row: object) -> bool:
+    """这一行在等转写：ok 不是真，且带着 WAIT_KEY（对象）。"""
+    return isinstance(row, dict) and row.get("ok") is not True and isinstance(row.get(WAIT_KEY), dict)
 
 
 # ---------------------------------------------------------------- 建行

@@ -34,6 +34,7 @@ from . import recording_summaries, recording_groups
 from . import recording_grouping, recording_organizer
 from . import recording_batch, session_types
 from . import output_plan
+from . import transcribe_batch
 from core import sources as core_sources
 from core import vault as core_vault
 from core import fs_browse
@@ -1236,6 +1237,7 @@ def api_track_run():
                     if ACTIVE_OUTPUT_DIRS.get(k) == job_id:
                         ACTIVE_OUTPUT_DIRS.pop(k, None)
             github_sync.after_task()
+            _maybe_auto_transcribe()   # 闸门已经放了；设置里没打开自动转写时什么都不做
 
     try:
         HEAVY_JOBS.start(run)   # 线程起不来时它会自己归还名额
@@ -1775,6 +1777,7 @@ def _run_job(job_id: str, params: dict):
         with JOBS_LOCK:
             if not job.get("done"):   # 上面两处都没走到（比如 BaseException），兜底收尾
                 _mark_done_locked(job_id, job)
+        _maybe_auto_transcribe()   # 闸门已经放了；设置里没打开自动转写时什么都不做
 
 
 def _mark_done_locked(job_id: str, job: dict) -> None:
@@ -2187,6 +2190,162 @@ def api_retry_pending_meeting(meeting_id):
     payload.pop("from_job", None)
     body, status = _launch_run(payload)
     return jsonify(body), status
+
+
+# ---------------------------------------------------------------------------
+# 转写批次（docs/电脑端演进方案.md 决定 12）：没有字幕的条目先记成「等转写」，在这里统一识别。
+# 队列就是处理记录里的等转写行，不另存；同一时间只跑一批。默认手动开始（设置 asr.auto_transcribe 打开才自动）。
+# ---------------------------------------------------------------------------
+TRANSCRIBE_JOBS: dict[str, dict] = {}
+
+
+def _transcribe_roots() -> list[str]:
+    """扫哪些目录找等转写的行：会议、节目、信息跟进三个输出目录（设置里可以各设一个），去重。"""
+    roots: list[str] = []
+    for module in ("summit", "podcast", "track"):
+        path = os.path.realpath(_default_output_dir(module))
+        if path not in roots:
+            roots.append(path)
+    return roots
+
+
+def _running_transcribe_job_locked() -> str | None:
+    return next((jid for jid, job in TRANSCRIBE_JOBS.items() if not job["done"]), None)
+
+
+def _transcribe_reserve(job_id: str):
+    """转写批次跑一个文件夹期间占着它（跟 /api/run 同一张表）；被别的任务占着就抛 FolderBusy。"""
+    @contextlib.contextmanager
+    def reserve(folder: str):
+        key = os.path.normcase(os.path.realpath(folder))
+        with JOBS_LOCK:
+            if _conflicting_output_locked(key):
+                raise transcribe_batch.FolderBusy(folder)
+            ACTIVE_OUTPUT_DIRS[key] = job_id
+        try:
+            yield
+        finally:
+            with JOBS_LOCK:
+                if ACTIVE_OUTPUT_DIRS.get(key) == job_id:
+                    ACTIVE_OUTPUT_DIRS.pop(key, None)
+    return reserve
+
+
+def _start_transcribe_batch() -> tuple[dict, int]:
+    """开始一批转写。模型和钥匙用现在的设置。返回 (响应内容, 状态码)。"""
+    items = transcribe_batch.scan(_transcribe_roots())
+    if not items:
+        return {"error": "没有等转写的条目"}, 400
+    try:
+        llm = llm_config.resolve({}, default_backend="api", needs_llm=True)
+    except llm_config.ConfigError as e:
+        return {"error": str(e)}, 400
+    max_chars = core_settings.pick(None, "ai.max_transcript_chars", pipeline.DEFAULT_MAX_TRANSCRIPT_CHARS)
+    overall_model = (core_settings.get(f"ai.overall_models.{llm['backend']}") or "").strip()
+    total = sum(len(item["rows"]) for item in items)
+    job_id = uuid.uuid4().hex[:12]
+    job = {"log": [], "stage": "queued", "current": 0, "total": total, "done": False, "error": None,
+           "result": None, "stop_requested": False, "created_at": time.time()}
+    with JOBS_LOCK:
+        running = _running_transcribe_job_locked()
+        if running:
+            return {"error": "转写批次已经在跑了", "job_id": running}, 409
+        if not HEAVY_JOBS.try_acquire():
+            return {"error": HEAVY_JOBS.busy_message()}, 429
+        jobs_util.prune_finished(TRANSCRIBE_JOBS, retention_seconds=JOB_RETENTION_SECONDS,
+                                 max_completed=MAX_COMPLETED_JOBS)
+        TRANSCRIBE_JOBS[job_id] = job
+
+    def progress(kw: dict) -> None:
+        with JOBS_LOCK:
+            if kw.get("log"):
+                job["log"].append(kw["log"])
+                del job["log"][:-TRACK_LOG_MAX_LINES]
+            for k in ("stage", "current", "total"):
+                if k in kw:
+                    job[k] = kw[k]
+
+    def stop_flag() -> bool:
+        with JOBS_LOCK:
+            return job["stop_requested"]
+
+    def run() -> None:
+        try:
+            result = transcribe_batch.run(items, llm=llm, max_chars=max_chars, overall_model=overall_model,
+                                          stop_flag=stop_flag, progress_cb=progress,
+                                          reserve=_transcribe_reserve(job_id))
+            with JOBS_LOCK:
+                job["result"] = result
+        except Exception as e:  # noqa: BLE001
+            with JOBS_LOCK:
+                job["error"] = f"意外错误：{e}"
+                job["log"].append(f"❌ 意外错误：{e}")
+        finally:
+            with JOBS_LOCK:
+                job["done"] = True
+                job["finished_at"] = time.time()
+            github_sync.after_task()
+
+    try:
+        HEAVY_JOBS.start(run)   # 线程起不来时它会自己归还名额
+    except RuntimeError as e:
+        with JOBS_LOCK:
+            TRANSCRIBE_JOBS.pop(job_id, None)
+        return {"error": f"无法启动后台任务：{e}"}, 500
+    return {"job_id": job_id}, 200
+
+
+def _maybe_auto_transcribe() -> None:
+    """一个会议、节目或信息跟进的任务跑完后调：设置里打开了自动转写、又有等转写的条目，就开始一批。
+    默认关（asr.auto_transcribe），什么都不做。出错不影响调用方。"""
+    try:
+        if not core_settings.get("asr.auto_transcribe"):
+            return
+        with JOBS_LOCK:
+            if _running_transcribe_job_locked():
+                return
+        _start_transcribe_batch()
+    except Exception:  # noqa: BLE001
+        app.logger.exception("自动开始转写批次失败")
+
+
+@app.route("/api/transcribe_queue")
+def api_transcribe_queue():
+    """等转写的条目数和总时长：{count, seconds, unknown, text, job_id, auto}。text 是「N 条等转写，共 X 小时」。"""
+    try:
+        info = transcribe_batch.describe(transcribe_batch.scan(_transcribe_roots()))
+    except OSError:
+        return jsonify({"error": "无法读取等转写的条目"}), 500
+    with JOBS_LOCK:
+        info["job_id"] = _running_transcribe_job_locked()
+    info["auto"] = bool(core_settings.get("asr.auto_transcribe"))
+    return jsonify(info)
+
+
+@app.route("/api/transcribe_queue/start", methods=["POST"])
+def api_transcribe_queue_start():
+    body, status = _start_transcribe_batch()
+    return jsonify(body), status
+
+
+@app.route("/api/transcribe_queue/status/<job_id>")
+def api_transcribe_queue_status(job_id):
+    with JOBS_LOCK:
+        job = TRANSCRIBE_JOBS.get(job_id)
+        if not job:
+            return jsonify({"error": "任务不存在（服务可能重启过）"}), 404
+        return jsonify({k: job[k] for k in ("log", "stage", "current", "total", "done", "error", "result",
+                                            "stop_requested")})
+
+
+@app.route("/api/transcribe_queue/stop/<job_id>", methods=["POST"])
+def api_transcribe_queue_stop(job_id):
+    with JOBS_LOCK:
+        job = TRANSCRIBE_JOBS.get(job_id)
+        if not job:
+            return jsonify({"error": "任务不存在"}), 404
+        job["stop_requested"] = True
+    return jsonify({"ok": True})
 
 
 @app.route("/api/jobs")

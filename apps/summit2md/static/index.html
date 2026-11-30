@@ -540,6 +540,16 @@
        不显示标签栏，直接就是临时链接那一页（initTrackSubscriptions() 才把 trackTabs 露出来）。
        每个标签页是一整块，切标签只切这一块，别的标签页的东西不会跟过来。 -->
   <section id="workArea" aria-label="处理">
+  <!-- 等转写：会议、播客、信息几个入口都显示（不放进某个标签页里） -->
+  <div class="panel" id="transcribeQueueBox">
+    <div class="recording-actions">
+      <strong>等转写</strong>
+      <span id="transcribeQueueText" class="hint">正在读取……</span>
+      <button class="secondary" id="transcribeStartBtn" type="button" hidden>开始转写</button>
+      <button class="secondary" id="transcribeStopBtn" type="button" hidden>停止转写</button>
+    </div>
+    <div class="hint" id="transcribeQueueLog"></div>
+  </div>
   <div class="tabs hidden" id="trackTabs" role="tablist" aria-label="信息">
     <button id="tabInbox" class="on" type="button" role="tab" aria-controls="inboxBox" aria-selected="true">新内容</button>
     <button id="tabFind" type="button" role="tab" aria-controls="findBox" aria-selected="false" tabindex="-1">找内容</button>

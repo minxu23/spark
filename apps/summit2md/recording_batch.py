@@ -84,6 +84,7 @@ def process_job(*, batches, batch_root, **params):
     stop = params.get('stop_flag') or (lambda:False)
     pause = params.get('pause_flag') or (lambda:False)
     rows,full_rows,failed,unprocessed,outcomes = [],[],[],[],[]
+    waiting = []   # 等转写的（不算失败）
     summarize_topics = params.pop('do_topic_summary', params.get('do_overall_summary', False))
     offset,stopped = 0,False
     # A topic is summarised once every selected entry of it has been processed, even when a
@@ -124,6 +125,7 @@ def process_job(*, batches, batch_root, **params):
             child_completed = True
             rows.extend(result.get('rows',[]));full_rows.extend(result.get('full_rows',[]))
             failed.extend(result.get('failed_entries',[]))
+            waiting.extend(result.get('waiting_entries',[]))
             outcomes.append({'title':name,'output_dir':result['output_dir'],'failed':len(result.get('failed_entries',[]))})
             offset += len(batch['entries']) - len(result.get('unprocessed_entries',[]))
             if result.get('stopped') or stop():
@@ -220,7 +222,7 @@ def process_job(*, batches, batch_root, **params):
     progress({'stage':'stopped' if stopped else 'done','current':offset,'total':total,
               'log':f'分组处理已{"停止" if stopped else "完成"}，失败 {len(failed)} 个，未处理 {len(unprocessed)} 个。'})
     return {'output_dir':str(directory),'index_path':str(index),'rows':rows,'full_rows':full_rows,
-            'failed_entries':failed,'unprocessed_entries':unprocessed,'stopped':stopped,'groups':outcomes}
+            'failed_entries':failed,'waiting_entries':waiting,'unprocessed_entries':unprocessed,'stopped':stopped,'groups':outcomes}
 
 
 def group_options(data):

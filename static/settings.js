@@ -169,6 +169,9 @@
       { key: "asr.allow_cloud_upload", label: "音频外发确认", type: "checkbox",
         checkboxLabel: "允许把音频发送到非本机的识别服务（上方填写的地址）",
         hint: "默认关闭。目标地址不是 localhost / 127.0.0.1 时，必须勾选此项才会把音频文件发出去。" },
+      { key: "asr.auto_transcribe", label: "转写批次", type: "checkbox",
+        checkboxLabel: "有等转写的条目时自动开始转写",
+        hint: "默认关闭：没有字幕的条目先记成「等转写」，在 Summit 页「等转写」一栏点「开始转写」才识别。打开后，每次会议、节目或信息跟进的任务跑完，有等转写的条目就自动开始。" },
     ];
     asrSpecs.forEach((s) => fieldKeys.push(s));
     if ($("asrFields")) {

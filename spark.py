@@ -152,7 +152,7 @@ def api_sync():
 
 def _other_jobs() -> int:
     """各模块在跑的任务，不算清理工具（清理工具问本机模型前看它，自己不能挡自己）。"""
-    tables = (summit_server.JOBS, summit_server.TRACK_JOBS, summit_server.SIMPLE_JOBS,
+    tables = (summit_server.JOBS, summit_server.TRACK_JOBS, summit_server.SIMPLE_JOBS, summit_server.TRANSCRIBE_JOBS,
               notes_server.JOBS, review_server.JOBS)
     jobs = sum(not job.get("done") for table in tables for job in list(table.values()))
     return jobs + clip_capture.active_count() + core_tags.active_count()

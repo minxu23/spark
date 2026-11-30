@@ -5077,6 +5077,17 @@ class _Job:
     rows: list
     summary_length: str = "medium"
     host_name: str = ""
+    allow_asr: bool = False   # 转写批次才允许当场识别；普通处理遇到没有字幕的记成「等转写」（决定 12）
+
+
+def _mark_waiting(job: "_Job", row: dict, entry_do_summary: bool, note: str = "") -> dict:
+    """没有字幕（或字幕不完整）、这次不识别：这一行记成「等转写」，带上这一条自己的设置，给转写批次用。"""
+    row["error"] = core_manifest.WAIT_ERROR + (f"（{note}）" if note else "")
+    row[core_manifest.WAIT_KEY] = core_manifest.wait_settings(
+        do_summary=entry_do_summary, do_speech_script=job.do_speech_script,
+        speech_lang_mode=job.speech_lang_mode, summary_length=job.summary_length,
+        lang_prefs=job.lang_prefs, do_speaker_label=job.do_speaker_label)
+    return row
 
 
 def _summarize_entry(job: "_Job", entry: dict, title: str, paragraphs: list[tuple[float, str]],
@@ -5345,6 +5356,7 @@ def _process_entry(job: "_Job", i: int, total: int, entry: dict, existing: Optio
     note_path = os.path.join(out_dir, row["note_relative_path"]) if row.get("note_relative_path") else ""
     row.update(entry=entry, ok=False, error=None)
     row.pop("no_content", None)   # 这次重新处理：上次记的「没有内容」不算数，下面再判
+    row.pop(core_manifest.WAIT_KEY, None)   # 上次记的「等转写」同理
     row.setdefault("relative_path", None)
     row.setdefault("speech_relative_path", None)
     row.setdefault("summary", None)
@@ -5383,9 +5395,17 @@ def _process_entry(job: "_Job", i: int, total: int, entry: dict, existing: Optio
             sub = (local_asr.cached(entry["id"], cache_dir)
                    or download_subtitle(entry["id"], cache_dir, lang_prefs, status=sub_status))
             if not sub and sub_status.get("reason") == "no_subtitles":
+                if not job.allow_asr:
+                    # 不当场识别：记成等转写，接着做下一条（短视频也一样；刚上传、字幕还没生成的是 captions_pending，不走这里）
+                    report(log=f"  ⏳ 没有字幕，记成等转写：{title}")
+                    return _mark_waiting(job, row, entry_do_summary)
                 sub, asr_problem = transcribe_without_captions(entry, cache_dir, report=report, stop_flag=stop_flag)
                 if not sub:
                     sub_status["asr_problem"] = asr_problem
+                    if asr_problem != local_asr.NO_SPEECH:
+                        # 识别没成（服务没开、下载音频失败……）：还在等转写，下次转写批次再试
+                        report(log=f"  ⚠️ 语音识别没成功（{asr_problem}），还在等转写：{title}")
+                        return _mark_waiting(job, row, entry_do_summary, f"上次识别没成功：{asr_problem}")
             if not sub:
                 row["error"] = subtitle_error_message(sub_status.get("reason", ""), sub_status.get("upload_date", ""))
                 if sub_status.get("asr_problem"):
@@ -5404,10 +5424,16 @@ def _process_entry(job: "_Job", i: int, total: int, entry: dict, existing: Optio
             paragraphs = vtt_to_paragraphs(vtt_path)
             gap = subtitle_coverage_problem(paragraphs, entry.get("duration"))
             if gap and sub.get("kind") != "asr":
-                # YouTube 的字幕不完整：换本地语音识别整段重听一遍
+                # YouTube 的字幕不完整：换语音识别整段重听一遍（只在转写批次里；普通处理记成等转写）
                 report(log=f"  ⚠️ {gap}，字幕不完整：{title}")
+                if not job.allow_asr:
+                    report(log=f"  ⏳ 字幕不完整，记成等转写：{title}")
+                    return _mark_waiting(job, row, entry_do_summary, f"字幕不完整：{gap}")
                 asr, asr_problem = transcribe_without_captions(entry, cache_dir, report=report, stop_flag=stop_flag,
                                                              why="YouTube 字幕不完整")
+                if not asr and asr_problem and asr_problem != local_asr.NO_SPEECH:
+                    report(log=f"  ⚠️ 语音识别没成功（{asr_problem}），还在等转写：{title}")
+                    return _mark_waiting(job, row, entry_do_summary, f"字幕不完整：{gap}；上次识别没成功：{asr_problem}")
                 if asr:
                     asr_paragraphs = vtt_to_paragraphs(asr["path"])
                     if not subtitle_coverage_problem(asr_paragraphs, entry.get("duration")):
@@ -5874,9 +5900,14 @@ def process_job(
     collection: Optional[dict] = None,
     host_name: str = "",
     topic_plan: Optional[list[dict]] = None,
+    allow_asr: bool = False,
+    out_dir: Optional[str] = None,
 ) -> dict:
     """index_title：总结文件一级标题用的名字，默认就是 summit_title。Podcast 订阅
-    更新时 summit_title 是文件夹名（清洗过的），标题要沿用原来的节目名。"""
+    更新时 summit_title 是文件夹名（清洗过的），标题要沿用原来的节目名。
+    allow_asr：没有字幕、字幕不完整时当场识别。只有转写批次（transcribe_batch.py）传真；
+    默认不识别，这一行记成「等转写」（core/manifest.WAIT_KEY）。
+    out_dir：直接给定文件夹（转写批次按处理记录所在的文件夹跑），不再从标题和分组推。"""
     def report(**kw):
         if progress_cb:
             progress_cb(kw)
@@ -5884,10 +5915,12 @@ def process_job(
     role_context = PER_TOPIC_ROLE_CONTEXT.get(content_type, PER_TOPIC_ROLE_CONTEXT["summit"])
     length_instruction = PER_TOPIC_LENGTH_INSTRUCTIONS.get(summary_length, PER_TOPIC_LENGTH_INSTRUCTIONS["medium"])
 
-    from .recording_groups import collection_for
-    collection = collection_for(output_base_dir, summit_title, entries, collection)
-    safe_summit_name = sanitize_filename(summit_title)
-    out_dir = summit_output_path(output_base_dir, summit_title, collection)
+    if out_dir:
+        out_dir = os.path.realpath(out_dir)
+    else:
+        from .recording_groups import collection_for
+        collection = collection_for(output_base_dir, summit_title, entries, collection)
+        out_dir = summit_output_path(output_base_dir, summit_title, collection)
     transcripts_dir = os.path.join(out_dir, "transcripts")
     speech_dir = os.path.join(out_dir, "speech")
     cache_dir = os.path.join(out_dir, ".cache", "subtitles")
@@ -6000,6 +6033,8 @@ def process_job(
             speech_lang_mode=row.get("speech_lang_mode"),
             summary=row.get("summary"),
             truncated=row.get("truncated", False),
+            # 没有内容（不再列出）、等转写：有才写。以前这里不带 no_content，没有人声的短视频每次检查都又列出来
+            **{k: row[k] for k in ("no_content", core_manifest.WAIT_KEY) if row.get(k)},
         )
         # 单集笔记的路径不是这一步产生的，重新处理时沿用原来的（改名撞车时它可能不是默认名）
         prev_note = (existing_rows_before.get(vid) or {}).get("note_relative_path")
@@ -6024,7 +6059,7 @@ def process_job(
         speech_lang_mode=speech_lang_mode, role_context=role_context,
         length_instruction=length_instruction, stop_flag=stop_flag, report=report,
         used_names=used_names, finalize_row=finalize_row, rows=rows, summary_length=summary_length,
-        host_name=host_name,
+        host_name=host_name, allow_asr=allow_asr,
     )
     was_stopped = False
     stopped_after = total
@@ -6177,7 +6212,9 @@ def process_job(
         )
         index_path = _write_summary(out_dir, index_content)
 
-    failed = [r for r in rows if not r.get("ok")]
+    # 等转写的不算失败（不进「重试失败项」），单列出来
+    waiting = [r for r in rows if core_manifest.awaiting_transcription(r)]
+    failed = [r for r in rows if not r.get("ok") and not core_manifest.awaiting_transcription(r)]
     unprocessed_entries = entries[stopped_after:] if was_stopped else []
     if was_stopped:
         report(log=f"任务已停止，输出目录：{out_dir}", stage="stopped")
@@ -6186,5 +6223,6 @@ def process_job(
     return {
         "output_dir": out_dir, "index_path": index_path, "rows": rows,
         "full_rows": full_rows, "failed_entries": [r["entry"] for r in failed],
+        "waiting_entries": [r["entry"] for r in waiting],
         "stopped": was_stopped, "unprocessed_entries": unprocessed_entries,
     }

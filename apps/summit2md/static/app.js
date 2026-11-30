@@ -917,7 +917,9 @@
       const u = SUBS_TEXT.unit;
       status = `<p class="hint" style="margin:0">${check.capped ? `只看了最新的 ${check.total ?? 0} ${u}` : `源里共 ${check.total ?? 0} ${u}`}，其中 ${n} ${u}还没处理${n ? `（在「${SUBS_TEXT.tabInbox}」里）` : ""}。</p>`
         + (check.older_count ? `<p class="hint" style="margin:4px 0 0">另有${check.capped ? "至少" : ""} ${check.older_count} ${u}比已处理的最新一${u}更早、从没处理过，不算新单集；要补的话在「临时链接」里粘这个节目的链接，勾选处理（已处理的会自动跳过）。</p>` : "")
-        + (check.skipped_untitled_note ? `<p class="hint" style="margin:4px 0 0">${escHtml(check.skipped_untitled_note)}。</p>` : "");
+        + (check.skipped_untitled_note ? `<p class="hint" style="margin:4px 0 0">${escHtml(check.skipped_untitled_note)}。</p>` : "")
+        // 没有字幕、在等转写的：不算新内容也不算失败，单列一句（在页面上方「等转写」一栏开始转写）
+        + (check.waiting_count ? `<p class="hint" style="margin:4px 0 0">另有 ${check.waiting_count} ${u}没有字幕，在等转写（页面上方「等转写」一栏）。</p>` : "");
     }
     const ignored = (item.ignored_ids || []).length;
     const warns = (check && check.warnings) || [];
@@ -1674,6 +1676,7 @@
     delete box.dataset.jobView;
     const r = j.result || {};
     const failed = r.failed || [];
+    const waiting = r.waiting || [];   // 没有字幕、记成等转写的：不算失败
     // 整个订阅源取不到列表的，按源记一条（count 是勾了几条）；其余是逐条失败
     const listFailed = failed.filter((f) => f.kind === "list");
     const itemFailed = failed.filter((f) => f.kind !== "list");
@@ -1682,7 +1685,7 @@
     if (j.error) summary = `<p class="subs-err">${escHtml(j.error)}</p>`;
     else if (r.network_down) summary = `<p class="hint">${trackBatchWords(j.brief).netDown(r.processed || 0)}</p>`;
     else if (r.stopped) summary = `<p class="hint">${trackBatchWords(j.brief).stopped(r.processed || 0)}</p>`;
-    else summary = `<p class="hint">处理了 ${r.processed || 0} 条${itemFailed.length ? `，${itemFailed.length} 条失败` : ""}${listFailed.length ? `，${listFailed.length} 个订阅源取不到列表（共 ${listCount} 条没处理）` : ""}${failed.length ? "（原因见下面；还能重试的下次检查会再出现）" : ""}。</p>`;
+    else summary = `<p class="hint">处理了 ${r.processed || 0} 条${waiting.length ? `，${waiting.length} 条没有字幕、记成等转写` : ""}${itemFailed.length ? `，${itemFailed.length} 条失败` : ""}${listFailed.length ? `，${listFailed.length} 个订阅源取不到列表（共 ${listCount} 条没处理）` : ""}${failed.length ? "（原因见下面；还能重试的下次检查会再出现）" : ""}。</p>`;
     const path = r.brief_path ? `
       <p class="hint" style="margin:0 0 var(--space-3)">简报已保存：<code>${escHtml(r.brief_path)}</code>
         <a href="obsidian://open?path=${encodeURIComponent(r.brief_path)}">在 Obsidian 中打开</a></p>` : "";
@@ -1698,12 +1701,16 @@
       </details>` : "") + (listFailed.length ? `
       <details class="more"><summary>${listFailed.length} 个订阅源取不到列表（共 ${listCount} 条）</summary>
         ${listFailed.map((f) => `<p class="hint" style="margin:4px 0 0">${escHtml(`${f.sub_name}（勾了 ${f.count || 0} 条）：${f.error}`)}</p>`).join("")}
+      </details>` : "") + (waiting.length ? `
+      <details class="more"><summary>等转写的 ${waiting.length} 条（在页面上方「等转写」一栏开始转写）</summary>
+        ${waiting.map((f) => `<p class="hint" style="margin:4px 0 0">${escHtml(f.sub_name)} · ${escHtml(f.title || f.id)}</p>`).join("")}
       </details>` : "");
     box.innerHTML = `
       <div class="inbox-head"><strong>${j.notice ? (r.brief_path ? "另一批的简报" : "另一批的处理结果") : (r.brief_path ? "本批简报" : "处理结果")}</strong><span class="spacer"></span>
         <button type="button" class="mini" id="inboxDone">完成</button></div>
       ${j.notice ? `<p class="hint">这是另一批的结果，不是你刚才选的那些；那一批没处理到的仍在新内容里，点「完成」后可以重新勾选，再点「${trackBatchWords(false).button}」或「${trackBatchWords(true).button}」。</p>` : ""}${summary}${path}${failedHtml}${warnHtml}
       <div class="summary-preview" id="inboxBrief"></div>`;
+    if (waiting.length) loadTranscribeQueue();   // 这一批记了等转写：上方「等转写」一栏的数跟着更新
     if (r.brief_markdown) {
       // 页面里只看内容：去掉指向笔记文件的相对链接（浏览器里点不开），保留文字
       const md = r.brief_markdown
@@ -2351,6 +2358,80 @@
     }
   });
   $("outputDir").addEventListener("change", loadPendingMeetings);
+
+  // 转写批次：没有字幕的条目记成「等转写」，在这里显示条数和总时长，点了才开始识别（决定 12）
+  let transcribeJobId = null;
+  let transcribeTimer = null;
+  function showTranscribeRunning(running) {
+    $("transcribeStartBtn").hidden = running;
+    $("transcribeStopBtn").hidden = !running;
+  }
+  async function loadTranscribeQueue() {
+    try {
+      const r = await fetch("api/transcribe_queue");
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || "读取失败");
+      $("transcribeQueueText").textContent = d.text;
+      if (d.job_id) {
+        attachTranscribeJob(d.job_id);
+      } else if (!transcribeJobId) {
+        showTranscribeRunning(false);
+        $("transcribeStartBtn").hidden = !d.count;
+      }
+    } catch (e) {
+      $("transcribeQueueText").textContent = "暂时无法读取等转写的条目";
+      $("transcribeStartBtn").hidden = true;
+    }
+  }
+  function attachTranscribeJob(jobId) {
+    if (transcribeJobId === jobId) return;
+    transcribeJobId = jobId;
+    showTranscribeRunning(true);
+    clearInterval(transcribeTimer);
+    transcribeTimer = setInterval(pollTranscribeJob, 2000);
+    pollTranscribeJob();
+  }
+  async function pollTranscribeJob() {
+    if (!transcribeJobId) return;
+    try {
+      const r = await fetch(`api/transcribe_queue/status/${transcribeJobId}`);
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || "读取失败");
+      const last = (d.log || [])[(d.log || []).length - 1] || "";
+      $("transcribeQueueLog").textContent = `${d.current}/${d.total}${last ? " · " + last : ""}`;
+      if (d.done) {
+        clearInterval(transcribeTimer);
+        transcribeJobId = null;
+        if (d.error) $("transcribeQueueLog").textContent = "出错：" + d.error;
+        showTranscribeRunning(false);
+        loadTranscribeQueue();
+        loadPendingMeetings();
+      }
+    } catch (e) {
+      clearInterval(transcribeTimer);
+      transcribeJobId = null;
+      showTranscribeRunning(false);
+      $("transcribeQueueLog").textContent = e.message;
+    }
+  }
+  $("transcribeStartBtn").addEventListener("click", async () => {
+    $("transcribeStartBtn").disabled = true;
+    try {
+      const r = await fetch("api/transcribe_queue/start", { method: "POST" });
+      const d = await r.json();
+      if (d.job_id) attachTranscribeJob(d.job_id);
+      else $("transcribeQueueLog").textContent = d.error || "没能开始";
+    } catch (e) {
+      $("transcribeQueueLog").textContent = e.message;
+    } finally {
+      $("transcribeStartBtn").disabled = false;
+    }
+  });
+  $("transcribeStopBtn").addEventListener("click", async () => {
+    if (!transcribeJobId) return;
+    await fetch(`api/transcribe_queue/stop/${transcribeJobId}`, { method: "POST" });
+    $("transcribeQueueLog").textContent = "正在停止……";
+  });
 
   // ---- 极简 Markdown 渲染（仅用 DOM API，不把 LLM 输出拼进 innerHTML）----
   function appendInline(parent, text) {
@@ -4253,6 +4334,7 @@
         task.done = true;
         if (task.onDone) { const f = task.onDone; task.onDone = null; f(); }
         if (task.payload.content_type !== "series") loadPendingMeetings();
+        loadTranscribeQueue();
         // 跑完了：暂停/继续/停止整排收起（以前「停止」一直留在完成的卡片上）
         qs(el, "controls").style.display = "none";
         qs(el, "dismissBtn").style.display = "";
@@ -4278,9 +4360,12 @@
           task.failedEntries = failedEntries;
           task.outputDir = d.result.output_dir;
           const unprocessedCount = (d.result.unprocessed_entries || []).length;
+          // 没有字幕的记成等转写：不算失败，也不进「重试失败项」，在上面「等转写」那一栏开始转写
+          const waitingCount = (d.result.waiting_entries || []).length;
+          const waitingText = waitingCount ? `，等转写 ${waitingCount} 个` : "";
           qs(el, "resultCounts").textContent = d.result.stopped
-            ? `本次已停止：已处理/跳过 ${(d.result.rows || []).length} 个，失败 ${failedEntries.length} 个，未处理 ${unprocessedCount} 个`
-            : `本次运行：成功/跳过 ${okCount} 个，失败 ${failedEntries.length} 个（共选择 ${(d.result.rows || []).length} 个）`;
+            ? `本次已停止：已处理/跳过 ${(d.result.rows || []).length} 个，失败 ${failedEntries.length} 个${waitingText}，未处理 ${unprocessedCount} 个`
+            : `本次运行：成功/跳过 ${okCount} 个，失败 ${failedEntries.length} 个${waitingText}（共选择 ${(d.result.rows || []).length} 个）`;
           // 分批处理时大专题总结失败不中断任务：在结果里写清哪个专题、为什么，去大会导航里单独重试
           const summaryErrors = (d.result.groups || []).flatMap((g) =>
             Object.entries(g.summary_errors || (g.summary_error ? { [g.title]: g.summary_error } : {})));
@@ -4533,7 +4618,7 @@
   restoreSubsDraft();
   if (HAS_SUBS) initTrackSubscriptions();
   initWorkspaceNav();
-  loadEnv().finally(() => { restoreFormDraft(); loadPendingMeetings(); });
+  loadEnv().finally(() => { restoreFormDraft(); loadPendingMeetings(); loadTranscribeQueue(); });
   renderRecentUrls();
   updateOverallModelOptions();
   restoreTasks();

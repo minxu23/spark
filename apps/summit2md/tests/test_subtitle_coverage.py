@@ -23,11 +23,12 @@ def _entry(duration):
             "duration": duration, "index": 1, "is_raw_session": False}
 
 
-def _run(root, entry):
+def _run(root, entry, allow_asr=False):
+    """allow_asr=True 是转写批次（T2 起只有它当场识别）；默认是普通处理。"""
     return pipeline.process_job(
         summit_title="Coverage", source_url="https://www.youtube.com/playlist?list=t",
         entries=[entry], output_base_dir=root, backend="cli", api_key="", model="",
-        lang_prefs=["en"], do_summary=True, progress_cb=lambda kw: None)
+        lang_prefs=["en"], do_summary=True, progress_cb=lambda kw: None, allow_asr=allow_asr)
 
 
 class CoverageProblemTests(unittest.TestCase):
@@ -58,14 +59,14 @@ class CoverageInJobTests(unittest.TestCase):
             with mock.patch.object(pipeline, "download_subtitle", return_value=short), \
                  mock.patch.object(pipeline, "transcribe_without_captions", return_value=(full, "")) as asr, \
                  mock.patch.object(pipeline, "summarize", return_value="TLDR: s\n- p"):
-                result = _run(root, _entry(3600))
+                result = _run(root, _entry(3600), allow_asr=True)
             asr.assert_called_once()
             self.assertEqual(asr.call_args.kwargs.get("why"), "YouTube 字幕不完整")
             row = result["rows"][0]
             self.assertTrue(row["ok"], row.get("error"))
             self.assertEqual(row["entry"]["sub_kind"], "asr")
 
-    def test_识别也不完整就记失败_不出小结(self):
+    def test_转写批次里识别没成功_还在等转写_不出小结(self):
         with tempfile.TemporaryDirectory() as root:
             short = {"lang": "en", "path": _vtt(os.path.join(root, "s.vtt"), 60), "description": "",
                      "upload_date": "", "kind": "auto"}
@@ -73,11 +74,46 @@ class CoverageInJobTests(unittest.TestCase):
                  mock.patch.object(pipeline, "transcribe_without_captions", return_value=(None, "下载音频失败")), \
                  mock.patch.object(pipeline, "summarize",
                                    side_effect=AssertionError("字幕不完整不该出小结")):
+                result = _run(root, _entry(3600), allow_asr=True)
+            row = result["rows"][0]
+            self.assertFalse(row["ok"])
+            self.assertIn("awaiting_transcription", row)
+            self.assertTrue(row["error"].startswith("没有字幕，等转写"))
+            self.assertIn("字幕只到 1 分 00 秒", row["error"])
+            self.assertIn("下载音频失败", row["error"])
+
+    def test_转写批次里识别出的结果也不完整_记普通失败_不出小结(self):
+        with tempfile.TemporaryDirectory() as root:
+            short = {"lang": "en", "path": _vtt(os.path.join(root, "s.vtt"), 60), "description": "",
+                     "upload_date": "", "kind": "auto"}
+            partial_asr = {"lang": "en", "path": _vtt(os.path.join(root, "a.vtt"), 120), "description": "",
+                           "upload_date": "", "kind": "asr"}
+            with mock.patch.object(pipeline, "download_subtitle", return_value=short), \
+                 mock.patch.object(pipeline, "transcribe_without_captions", return_value=(partial_asr, "")), \
+                 mock.patch.object(pipeline, "summarize",
+                                   side_effect=AssertionError("字幕不完整不该出小结")):
+                result = _run(root, _entry(3600), allow_asr=True)
+            row = result["rows"][0]
+            self.assertFalse(row["ok"])
+            self.assertNotIn("awaiting_transcription", row)
+            self.assertIn("字幕只到 1 分 00 秒", row["error"])
+            self.assertIn("本地语音识别也不完整", row["error"])
+            self.assertEqual([e["id"] for e in result["failed_entries"]], ["vid12345678"])
+
+    def test_普通处理_字幕不完整记成等转写_不识别(self):
+        with tempfile.TemporaryDirectory() as root:
+            short = {"lang": "en", "path": _vtt(os.path.join(root, "s.vtt"), 60), "description": "",
+                     "upload_date": "", "kind": "auto"}
+            with mock.patch.object(pipeline, "download_subtitle", return_value=short), \
+                 mock.patch.object(pipeline, "transcribe_without_captions",
+                                   side_effect=AssertionError("普通处理不该识别")), \
+                 mock.patch.object(pipeline, "summarize", side_effect=AssertionError("等转写不该出小结")):
                 result = _run(root, _entry(3600))
             row = result["rows"][0]
             self.assertFalse(row["ok"])
+            self.assertTrue(row["error"].startswith("没有字幕，等转写"))
             self.assertIn("字幕只到 1 分 00 秒", row["error"])
-            self.assertIn("下载音频失败", row["error"])
+            self.assertIn("awaiting_transcription", row)
 
     def test_字幕完整时不去做本地识别(self):
         with tempfile.TemporaryDirectory() as root:

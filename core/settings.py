@@ -113,6 +113,8 @@ def builtin() -> dict:
             "api_base": "",
             "model": "",
             "allow_cloud_upload": False,
+            # 有「等转写」的条目时自动开始转写批次（决定 12）；默认关，由用户在小结页手动开始
+            "auto_transcribe": False,
         },
         # 把笔记库里 Spark 的产物推到 GitHub（core/github_sync.py）
         "sync": {
@@ -353,6 +355,7 @@ def _normalize(data: dict, errors: dict) -> dict:
     out["asr"]["api_base"] = _clean_url(asr.get("api_base"), "asr.api_base", errors)
     out["asr"]["model"] = _clean_text(asr.get("model"), "asr.model", errors)
     out["asr"]["allow_cloud_upload"] = _clean_bool(asr.get("allow_cloud_upload"), "asr.allow_cloud_upload", errors)
+    out["asr"]["auto_transcribe"] = _clean_bool(asr.get("auto_transcribe"), "asr.auto_transcribe", errors)
 
     sync = data.get("sync") or {}
     if not isinstance(sync, dict):

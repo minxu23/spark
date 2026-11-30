@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 from core import atomic
+from core import manifest as core_manifest
 from . import pipeline, recording_groups
 
 STATE_PATH = Path(__file__).parent / '.state' / 'pending_meetings.json'
@@ -69,6 +70,8 @@ def describe(record):
     # 之前分批处理过的失败项也一起列出；未曾要求生成的小结/整理稿不算漏项。
     entries = {k: v.get('entry') for k, v in saved.items() if v.get('entry')}
     entries.update(requested)
+    # 等转写的交给转写批次：不算未完成，重试时也不带上（决定 12）
+    entries = {k: v for k, v in entries.items() if not core_manifest.awaiting_transcription(saved.get(k))}
     pending, reasons = [], set()
     for eid, entry in entries.items():
         old = saved.get(eid)

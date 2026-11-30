@@ -249,6 +249,16 @@ def is_short_video(e: dict) -> bool:
 UNFINISHED_NOTE = "任务半路停了，这一期没做完"
 
 
+def waiting_entries(sub: dict, entries: list[dict]) -> list[dict]:
+    """列表里在等转写的条目（docs/电脑端演进方案.md 决定 12）：find_new 不列它们，这里单列。"""
+    done = dict(_manifest_entries(sub["folder"]))
+    for new_id, old_id in pipeline.match_moved_entries(done, entries).items():
+        done[new_id] = done[old_id]
+    ignored = set(sub.get("ignored_ids") or [])
+    return [e for e in entries if e.get("id") and e.get("id") not in ignored
+            and core_manifest.awaiting_transcription(done.get(e.get("id")))]
+
+
 def find_new(sub: dict, entries: list[dict], *, only_newer: bool = False) -> list[dict]:
     """还没成功处理过、也没被忽略的条目。处理失败过的仍算新内容（下次可以重试），
     会带上上一次的失败原因。
@@ -287,6 +297,8 @@ def find_new(sub: dict, entries: list[dict], *, only_newer: bool = False) -> lis
             # no_content：再试也一样的，不再列出。没有字幕也没有人声的短视频（pipeline.process_job 记的）；
             # Medium 的会员文章、一直拦截自动抓取的网站上的文章、网站上已经没有的文章（process_item 记的）
             continue
+        if core_manifest.awaiting_transcription(rec):
+            continue   # 等转写：不算新内容，也不算失败（waiting_entries 单列）
         item = dict(e)
         if rec and rec.get("error"):
             item["last_error"] = rec["error"]
@@ -351,6 +363,7 @@ def check(sub: dict, fresh: bool = False, folder_busy: Optional[Callable[[str], 
         entries = got.get("entries") or []
         _backfill_categories(sub, entries, folder_busy)
         new = find_new(sub, entries, only_newer=only_newer)
+        waiting = waiting_entries(sub, entries)
         # 比已处理的更早、也没处理过的往期：不列出来，但告诉页面有多少
         older = len(find_new(sub, entries)) - len(new) if only_newer else 0
         store.touch_checked(sub["id"])
@@ -372,6 +385,10 @@ def check(sub: dict, fresh: bool = False, folder_busy: Optional[Callable[[str], 
             for e in new
         ],
         "total": len(entries),
+        # 等转写的：不算新内容、不算失败，单列一类（转写批次处理它们）
+        "waiting_count": len(waiting),
+        "waiting_entries": [{"id": e["id"], "title": e.get("title"), "publish_date": e.get("publish_date"),
+                             "url": e.get("url")} for e in waiting],
         "older_count": older,
         "capped": bool(got.get("capped")),   # 只看了最新的一段：total、older_count 是下限
         # 播放列表里没有标题的条目（pipeline.is_untitled_entry）列表里就没有：不算新内容、不记成已处理、
@@ -385,7 +402,16 @@ def check(sub: dict, fresh: bool = False, folder_busy: Optional[Callable[[str], 
 # 单条处理
 # ---------------------------------------------------------------------------
 
-def _fetch_paragraphs(entry: dict, cache_dir: str) -> Optional[list[str]]:
+class WaitTranscription(Exception):
+    """YouTube 条目没有字幕、这次不识别：process_item 把这一行记成「等转写」。"""
+
+
+class TranscriptionFailed(Exception):
+    """转写批次里识别没成功；参数是原因（local_asr.NO_SPEECH 时短视频记成没有内容）。"""
+
+
+def _fetch_paragraphs(entry: dict, cache_dir: str, allow_asr: bool = False) -> Optional[list[str]]:
+    """allow_asr：没有字幕时当场识别，只有转写批次传真；不传时没有字幕抛 WaitTranscription。"""
     st = entry.get("source_type")
     if st in ("rss", "wechat", "article"):
         got = sources.fetch_source_text(entry, cache_dir)
@@ -397,7 +423,11 @@ def _fetch_paragraphs(entry: dict, cache_dir: str) -> Optional[list[str]]:
     got = (pipeline.local_asr.cached(entry["id"], cache_dir)
            or pipeline.download_subtitle(entry["id"], cache_dir, YOUTUBE_LANG_PREFS, status=status))
     if not got and status.get("reason") == "no_subtitles":
-        got, _problem = pipeline.transcribe_without_captions(entry, cache_dir)
+        if not allow_asr:
+            raise WaitTranscription()
+        got, problem = pipeline.transcribe_without_captions(entry, cache_dir)
+        if not got:
+            raise TranscriptionFailed(problem)
     if not got:
         return None
     pipeline.stamp_video_publish(entry, got)   # 有发布时刻记时刻，没有记 upload_date 那天
@@ -482,11 +512,15 @@ def save_item(folder: str, entry: dict, summary: dict, rel: str, content: str, i
     return f"存进了笔记库：`{os.path.basename(folder)}/{rel}`"
 
 
+EPISODE_WAITING_NOTE = "这一期在电脑上等转写，转写完会同步到手机"
+
+
 def save_episode(folder: str, entry: dict, summary: dict, paragraphs: list[tuple[float, str]], lang: str,
                  speech: Optional[dict] = None, speakers: Optional[list[str]] = None,
                  speaker_mode: Optional[str] = None) -> str:
     """手机上写好的一期节目：用电脑自己的模板写文字记录、单集笔记和整理稿（speech：{text, mode}，
     旧版 App 不带），记进 manifest。这期已经处理过就不动，除非电脑上还没有整理稿、手机带来了。
+    这期在电脑上等转写（core/manifest.awaiting_transcription）也不动，返回 EPISODE_WAITING_NOTE。
     speakers、speaker_mode：手机推测的发言人（每段一个，single / multi），旧版 App 不带；
     文字记录按发言人分段、文件头写发言人那一行，跟电脑自己推测的写法一样。"""
     os.makedirs(folder, exist_ok=True)
@@ -495,6 +529,9 @@ def save_episode(folder: str, entry: dict, summary: dict, paragraphs: list[tuple
         records = manifest["entries"]
         eid = entry["id"]
         done = records.get(eid)
+        if core_manifest.awaiting_transcription(done):
+            # 电脑上在等转写（没有字幕或字幕不完整）：不拿手机这一版换掉等转写的行和设置；转写批次做完会同步到手机
+            return EPISODE_WAITING_NOTE
         if done and done.get("ok"):
             if speech and not done.get("speech_relative_path") and done.get("relative_path"):
                 _save_episode_speech(folder, manifest, done, speech, lang)
@@ -607,15 +644,31 @@ def _medium_teaser_only(entry: dict) -> bool:
     return sources._substantial_paragraphs(entry.get("rss_content_html") or "") is None
 
 
+def _seconds(value) -> int:
+    try:
+        return max(0, int(float(value or 0)))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _track_wait_settings(summary_length: str) -> dict:
+    """信息跟进的等转写行上记的设置：只有小结篇幅是这一批自己的，其余是信息跟进固定的做法。"""
+    return core_manifest.wait_settings(do_summary=True, do_speech_script=False, speech_lang_mode="",
+                                       summary_length=summary_length, lang_prefs=YOUTUBE_LANG_PREFS,
+                                       do_speaker_label=False)
+
+
 def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_chars: int,
                  stop_flag: Optional[Callable[[], bool]] = None,
                  translate_progress: Optional[Callable[[int, int], None]] = None,
-                 existing_tags: Optional[list[str]] = None) -> dict:
+                 existing_tags: Optional[list[str]] = None, allow_asr: bool = False) -> dict:
     """处理一条：抓正文 → 摘要 → 外文的逐段翻译 → 写成剪藏写法的一篇 → 记进 manifest。返回
     {ok, error, relative_path, summary, title, translate_note}。translate_note：翻译没做全时的提醒，没有就空。
     文字来源同剪藏：Markdown 正文（图片已是最终写法、不下载，原地址记进来源表）、剪藏的摘要写法和标签；
     视频（字幕）的小结提示词和字照旧，也写成剪藏写法。已有的一条沿用原来的文件名，旧写法的先换成剪藏写法再接笔记。
-    existing_tags：给模型看的已有标签（run_batch 每个订阅算一次传进来）；不给就这里现算（folder_tags）。"""
+    existing_tags：给模型看的已有标签（run_batch 每个订阅算一次传进来）；不给就这里现算（folder_tags）。
+    allow_asr：YouTube 条目没有字幕时当场识别，只有转写批次传真。不传时这一行记成「等转写」
+    （core/manifest.WAIT_KEY，记上 summary_length），不调模型。"""
     folder = sub["folder"]
     os.makedirs(folder, exist_ok=True)
     cache_dir = os.path.join(folder, ".cache", "sources")
@@ -624,7 +677,7 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
     eid = entry["id"]
 
     def record(ok: bool, error: Optional[str], rel: Optional[str], summary: Optional[dict],
-               **extra) -> dict:
+               duration: int = 0, **extra) -> dict:
         previous = records.get(eid) or {}
         if not ok and previous.get("ok"):
             # 这条以前成功过（手动再勾一次时这次抓取/小结失败）：原笔记还在，不能把记录
@@ -639,7 +692,7 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
             if eid not in records else records[eid].get("rank", 0),
             entry={
                 "id": eid, "title": entry.get("title"), "url": entry.get("url"),
-                "duration": 0, "is_raw_session": False,
+                "duration": duration, "is_raw_session": False,
                 "source_type": entry.get("source_type"), "publish_date": entry.get("publish_date"),
                 **time_fields(entry), **categories_field(entry, previous),
                 **({"body_url": entry["body_url"]} if entry.get("body_url") else {}),
@@ -660,7 +713,20 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
             # 按块分（块里的字不动、代码块不从中间分开）：后面 carry_paragraphs 用空行接回去，跟转换出来的一字不差
             paragraphs = clip_compose.markdown_blocks(got["markdown"]) if got else None
         else:
-            paragraphs = _fetch_paragraphs(entry, cache_dir)
+            paragraphs = _fetch_paragraphs(entry, cache_dir, allow_asr=allow_asr)
+    except WaitTranscription:
+        # 没有字幕：记成等转写（时长照列表里的记，转写批次靠它算「共 X 小时」），接着做下一条
+        return dict(record(False, core_manifest.WAIT_ERROR, None, None, duration=_seconds(entry.get("duration")),
+                           **{core_manifest.WAIT_KEY: _track_wait_settings(summary_length)}), waiting=True)
+    except TranscriptionFailed as e:
+        problem = str(e)
+        if problem == pipeline.local_asr.NO_SPEECH and is_short_video(entry):
+            return record(False, "这个短视频没有字幕，也没有识别出人声；不会再列出来", None, None, no_content=True)
+        if problem == pipeline.local_asr.NO_SPEECH:
+            return record(False, "没有字幕，语音识别也没识别出内容", None, None)
+        return dict(record(False, f"{core_manifest.WAIT_ERROR}（上次识别没成功：{problem}）", None, None,
+                           duration=_seconds(entry.get("duration")),
+                           **{core_manifest.WAIT_KEY: _track_wait_settings(summary_length)}), waiting=True)
     except (sources.FetchBlocked, sources.PageGone) as e:
         before = records.get(eid) or {}
         if before.get("ok"):
@@ -978,6 +1044,7 @@ def run_batch(
     total = sum(len(ids) for _, ids in selections)
     done_items: list[dict] = []
     failed: list[dict] = []
+    waiting: list[dict] = []   # 没有字幕、记成等转写的（不算失败，转写批次处理）
     warnings: list[str] = []   # 存成了、但没做全的（翻译有段落没译成）：不算失败
     i = 0
     was_stopped = False
@@ -1041,7 +1108,10 @@ def run_batch(
                     title = res["title"] or entry.get("title") or ""
                     warnings.append(f"{name}：{title}：{res['translate_note']}")
                     report(log=f"  ⚠️ 翻译：{res['translate_note']}，文章已保存，没译的段落留原文")
-                if res["ok"]:
+                if res.get("waiting"):
+                    waiting.append({"sub_name": name, "id": eid, "title": entry.get("title")})
+                    report(log=f"  ⏳ {res['error']}")
+                elif res["ok"]:
                     streak = 0
                     done_items.append({
                         "title": res["title"] or entry.get("title") or "", "source_name": name,
@@ -1060,7 +1130,7 @@ def run_batch(
         was_stopped = True
         report(log="收到停止指令，已停止；已处理完的条目都已保存，没处理的下次检查还会出现")
 
-    result = {"processed": len(done_items), "failed": failed, "stopped": was_stopped, "network_down": network_down, "warnings": warnings,
+    result = {"processed": len(done_items), "failed": failed, "waiting": waiting, "stopped": was_stopped, "network_down": network_down, "warnings": warnings,
               "brief_path": None, "brief_markdown": None, "brief_error": None}
     if not done_items:
         return result
