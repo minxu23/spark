@@ -50,7 +50,7 @@ PORT = int(os.environ.get("SPARK_PORT") or 8760)
 APPS = [
     {
         "key": "summit",
-        "name": "Summit 总结",
+        "name": "大会总结",
         "path": "/summit/?mode=summit",
         "tagline": "会议 / 峰会 → 逐议题小结 + 大会总结",
         "detail": "给一个 YouTube 峰会播放列表，拉字幕、整理演讲稿、逐个议题出小结，"
@@ -59,7 +59,7 @@ APPS = [
     },
     {
         "key": "notes",
-        "name": "Notes2Insight",
+        "name": "出报告",
         "path": "/notes/",
         "tagline": "笔记库 → 技术洞察报告",
         "detail": "按主题检索或手工勾选笔记，逐篇压成摘要卡，跨卡归纳出带证据编号、"
@@ -68,7 +68,7 @@ APPS = [
     },
     {
         "key": "podcast",
-        "name": "Podcast 跟进",
+        "name": "播客",
         "path": "/summit/?mode=series",
         "tagline": "订阅播客节目，一档节目一个文件夹",
         "detail": "订阅 Substack 播客或 YouTube 节目频道，有新单集就列出来；选中的整理成转写稿和逐期小结，"
@@ -332,7 +332,7 @@ def local_call(method: str, path: str, body=None):
 
 def main() -> None:
     url = f"http://127.0.0.1:{PORT}"
-    print(f"Spark：{url}\n  /summit/  Summit2MD\n  /notes/   Notes2Insight\n  /read/    在网页里读 Spark 产物\n  按 Ctrl+C 停止")
+    print(f"Spark：{url}\n  /summit/  大会总结、播客、信息\n  /notes/   出报告\n  /read/    在网页里读 Spark 产物\n  按 Ctrl+C 停止")
 
     if not os.environ.get("SPARK_NO_BROWSER"):
         threading.Thread(target=lambda: (time.sleep(1.2), webbrowser.open(url)),

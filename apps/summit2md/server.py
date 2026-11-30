@@ -1048,7 +1048,7 @@ def api_subscription_update(sub_id):
     if not sub:
         return jsonify({"error": "没有这条订阅"}), 404
     if sub.get("kind") != "podcast":
-        return jsonify({"error": "只有 Podcast 跟进的订阅能这样更新"}), 400
+        return jsonify({"error": "只有播客的订阅能这样更新"}), 400
     wanted = data.get("entry_ids")
     if wanted is not None and not isinstance(wanted, list):
         return jsonify({"error": "entry_ids 应该是一个列表"}), 400
@@ -2094,7 +2094,7 @@ def _launch_run(data: dict) -> tuple[dict, int]:
     try:
         os.makedirs(log_dir, exist_ok=True)
         with open(log_file, "w", encoding="utf-8") as f:
-            f.write("Summit2MD 任务日志\n")
+            f.write("Spark 任务日志\n")
             f.write(f"任务 ID：{job_id}\n")
             f.write(f"开始时间：{time.strftime('%Y-%m-%d %H:%M:%S')}\n")
             f.write(f"会议：{summit_title}\n")

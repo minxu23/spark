@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <link rel="icon" href="static/icon.png" />
 <link rel="stylesheet" href="common/spark-nav.css" />
-<title>Summit2MD — YouTube 峰会转录与总结工具</title>
+<title>Spark</title>
 <style>
   :root {
     --bg: #f7f7f8;
@@ -375,7 +375,7 @@
          会把这个 SVG 一起抹掉。 -->
     <svg class="mark" viewBox="0 0 24 24" aria-hidden="true">
       <path d="M23 12C16.75 12 12 16.75 12 23C12 16.75 7.25 12 1 12C7.25 12 12 7.25 12 1C12 7.25 16.75 12 23 12Z"/>
-    </svg><span id="titleText">Summit2MD</span></h1>
+    </svg><span id="titleText">Spark</span></h1>
     <span class="spacer"></span>
     <!-- 全局设置页（输出目录、默认后端/模型）由 spark.py 提供，单独跑这个 app 时没有 -->
     <a href="/settings" class="head-link">设置</a>
@@ -383,12 +383,12 @@
   <!-- 三个入口是同一个页面换 ?mode=，切过去是整页跳转；正在填的链接、勾选、查找结果
        在跳走前存进这个标签页的 sessionStorage，回来时放回去（见 app.js 的「草稿」）。 -->
   <nav class="ws-nav" id="wsNav" aria-label="切换工具">
-    <a href="?mode=summit" data-ws="summit">Summit 总结</a>
-    <a href="?mode=series" data-ws="series">Podcast 跟进</a>
+    <a href="?mode=summit" data-ws="summit">大会总结</a>
+    <a href="?mode=series" data-ws="series">播客</a>
     <a href="?mode=track" data-ws="track">信息</a>
-    <a href="/notes/">Notes2Insight</a>
+    <a href="/notes/">出报告</a>
     <a href="/review/">复盘</a>
-    <a href="/read/">阅读</a>
+    <a href="/read/">书架</a>
   </nav>
   <div class="subtitle">导入峰会视频或播放列表，整理原稿、议题小结与大会总结。</div>
   </header>

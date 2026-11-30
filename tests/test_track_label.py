@@ -25,6 +25,19 @@ def test_入口名字叫信息():
     assert 'case .track: return "信息"' in _read("apps/macos/Sources/Spark/Model.swift")
 
 
+def test_导航和标题用新名字_不再露出旧名():
+    names = {a["key"]: a["name"] for a in spark.APPS}
+    assert names["summit"] == "大会总结" and names["notes"] == "出报告" and names["podcast"] == "播客"
+    for rel in ("apps/summit2md/static/index.html", "apps/notes2insight/static/index.html",
+                "apps/review/static/index.html"):
+        html = _read(rel)
+        nav = html[html.index('class="ws-nav"'):html.index("</nav>")]
+        for label in (">大会总结</a>", ">播客</a>", ">信息</a>", ">出报告</a>", ">复盘</a>", ">书架</a>"):
+            assert label in nav, (rel, label)
+        for old in ("Summit2MD", "Notes2Insight", "Summit 总结", "Podcast 跟进", ">阅读</a>"):
+            assert old not in nav, (rel, old)
+
+
 def test_文件夹和数据键不动():
     assert subscriptions_store.TRACK_DIRNAME == "信息跟进"
     assert remote_tasks.TRACK_DIR.endswith("/信息跟进")

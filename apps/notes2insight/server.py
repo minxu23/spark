@@ -1133,7 +1133,7 @@ def main() -> None:
     except OSError as e:
         if getattr(e, "errno", None) in (48, 98):  # EADDRINUSE
             print(f"\n端口 {PORT} 已被占用。")
-            print("如果是 Notes2Insight 自己在跑，直接打开 http://127.0.0.1:%d 即可；" % PORT)
+            print("如果是出报告页自己在跑，直接打开 http://127.0.0.1:%d 即可；" % PORT)
             print("否则换个端口：NOTES2INSIGHT_PORT=9000 python3 -m apps.notes2insight.server")
             raise SystemExit(1) from e
         raise

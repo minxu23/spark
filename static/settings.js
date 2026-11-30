@@ -12,9 +12,9 @@
   const STORAGE = [
     { key: "storage.vault_root", label: "笔记库位置（Obsidian vault）",
       hint: "Spark 的产物默认写进这个库里的 Spark/ 文件夹，笔记洞察从这里选笔记。" },
-    { key: "storage.summit_output_dir", label: "Summit 总结的输出根目录",
+    { key: "storage.summit_output_dir", label: "大会总结的输出根目录",
       hint: "每场会议在下面建一个以会议名命名的文件夹。" + FOLDER_NOTE },
-    { key: "storage.podcast_output_dir", label: "Podcast 跟进：节目文件夹的上级目录",
+    { key: "storage.podcast_output_dir", label: "播客：节目文件夹的上级目录",
       hint: "新订阅的节目在下面建一个以节目名命名的文件夹。" + FOLDER_NOTE },
     { key: "storage.track_output_dir", label: "信息：上级目录",
       hint: "新订阅放在它下面的「信息跟进/订阅名/」里，简报在「信息跟进/简报/」。" + FOLDER_NOTE },

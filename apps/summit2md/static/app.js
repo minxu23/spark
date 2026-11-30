@@ -39,19 +39,19 @@
   const CONTENT_TYPE_FOR_MODE = { summit: "summit", series: "series", track: "series" };
   const MODE_TEXT = {
     summit: {
-      title: "Summit 总结",
+      title: "大会总结",
       subtitle: "导入峰会视频或播放列表，整理原稿、议题小结与大会总结。",
-      mismatch: "这个链接看起来像播客/视频栏目。仍会按「会议 / 峰会」处理——总结会去分析议程结构和策展思路，文件名用编号。想按节目处理请回落地页选「Podcast 跟进」。",
+      mismatch: "这个链接看起来像播客/视频栏目。仍会按「会议 / 峰会」处理——总结会去分析议程结构和策展思路，文件名用编号。想按节目处理请回落地页选「播客」。",
     },
     series: {
-      title: "Podcast 跟进",
+      title: "播客",
       subtitle: "跟进播客订阅，整理单集和节目总结；支持历史查找与临时链接。",
-      mismatch: "这个链接看起来像会议/峰会。仍会按「播客 / 视频栏目」处理——总结只按内容本身归纳话题，文件名用播出日期。想按大会处理请回落地页选「Summit 总结」。",
+      mismatch: "这个链接看起来像会议/峰会。仍会按「播客 / 视频栏目」处理——总结只按内容本身归纳话题，文件名用播出日期。想按大会处理请回落地页选「大会总结」。",
     },
     track: {
       title: "信息",
       subtitle: "跟进资讯订阅，生成逐条笔记和简报；支持历史查找与临时链接。",
-      mismatch: "这个链接看起来像会议/峰会。仍会按「信息」处理——总结只按内容本身归纳话题，文件名用发布日期。想按大会处理请回落地页选「Summit 总结」。",
+      mismatch: "这个链接看起来像会议/峰会。仍会按「信息」处理——总结只按内容本身归纳话题，文件名用发布日期。想按大会处理请回落地页选「大会总结」。",
     },
   };
 
@@ -3884,8 +3884,8 @@
       const others = (d.jobs || []).filter((j) => pageType && typeOf(j) !== pageType && !j.done).length;
       if (others) {
         $("otherTasksNote").textContent = pageType === "series"
-          ? `另有 ${others} 个会议任务在跑，到「Summit 总结」页查看。`
-          : `另有 ${others} 个节目任务在跑，到「Podcast 跟进」或「信息」页查看。`;
+          ? `另有 ${others} 个会议任务在跑，到「大会总结」页查看。`
+          : `另有 ${others} 个节目任务在跑，到「播客」或「信息」页查看。`;
         $("otherTasksNote").hidden = false;
       }
       const kept = all.filter((j) => !j.done).concat(all.filter((j) => j.done).slice(0, RESTORE_FINISHED_MAX));
