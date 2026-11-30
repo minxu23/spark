@@ -1,0 +1,1845 @@
+[
+ {
+  "name": "段落和行内空白",
+  "html": "<p>第一段   有   多余空白\n和换行</p><p>第二段</p>\n\n<div>  div 里的字  </div>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "images": [],
+   "shapes": {},
+   "markdown": "第一段 有 多余空白 和换行\n\n第二段\n\ndiv 里的字\n",
+   "article": {
+    "markdown": "第一段 有 多余空白 和换行\n\n第二段\n\ndiv 里的字\n",
+    "images": {}
+   }
+  }
+ },
+ {
+  "name": "标题h1到h4",
+  "html": "<h1>一级</h1><p>正文</p><h2>二级</h2><h3>三级</h3><h4>四级</h4><h5>五级</h5><h6></h6><p>结尾</p>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "markdown": "## 一级\n\n正文\n\n## 二级\n\n### 三级\n\n### 四级\n\n### 五级\n\n结尾\n",
+   "images": [],
+   "article": {
+    "markdown": "## 一级\n\n正文\n\n## 二级\n\n### 三级\n\n### 四级\n\n### 五级\n\n结尾\n",
+    "images": {}
+   },
+   "shapes": {}
+  }
+ },
+ {
+  "name": "嵌套列表",
+  "html": "<ul><li>一<ul><li>一.一</li><li>一.二<ol><li>深</li></ol></li></ul></li><li>二</li></ul><ol><li>甲</li><li>乙</li></ol>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "markdown": "- 一\n\n- 一.一\n- 一.二\n\n1. 深\n\n- 二\n\n1. 甲\n1. 乙\n",
+   "images": [],
+   "shapes": {},
+   "article": {
+    "markdown": "- 一\n\n- 一.一\n- 一.二\n\n1. 深\n\n- 二\n\n1. 甲\n1. 乙\n",
+    "images": {}
+   }
+  }
+ },
+ {
+  "name": "链接相对和绝对",
+  "html": "<p><a href=\"/about\">关于</a> <a href=\"https://other.org/x?a=1&amp;b=2\">外部</a> <a href=\"../up.html\">上级</a> <a href=\"//cdn.example.com/p\">协议相对</a> <a href=\"page2.html#sec\">页内</a></p>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "article": {
+    "images": {},
+    "markdown": "[关于](https://example.com/about) [外部](https://other.org/x?a=1&b=2) [上级](https://example.com/blog/up.html) [协议相对](https://cdn.example.com/p) [页内](https://example.com/blog/post/page2.html#sec)\n"
+   },
+   "images": [],
+   "markdown": "[关于](https://example.com/about) [外部](https://other.org/x?a=1&b=2) [上级](https://example.com/blog/up.html) [协议相对](https://cdn.example.com/p) [页内](https://example.com/blog/post/page2.html#sec)\n",
+   "shapes": {}
+  }
+ },
+ {
+  "name": "链接特殊",
+  "html": "<p><a href=\"javascript:void(0)\">脚本</a> <a href=\"mailto:a@b.c\">邮件</a> <a href=\"#top\">顶部</a> <a>无href</a> <a href=\"\">空</a> <a href=/unq>无引号</a> <a href=\"https://example.com/x\">https://example.com/x</a></p>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "images": [],
+   "shapes": {},
+   "markdown": "脚本 邮件 [顶部](https://example.com/blog/post/index.html#top) 无href 空 [无引号](https://example.com/unq) https://example.com/x\n",
+   "article": {
+    "images": {},
+    "markdown": "脚本 邮件 [顶部](https://example.com/blog/post/index.html#top) 无href 空 [无引号](https://example.com/unq) https://example.com/x\n"
+   }
+  }
+ },
+ {
+  "name": "链接带图片或换行",
+  "html": "<p><a href=\"/x\"><img src=\"/i.png\"></a> <a href=\"/y\">两行<br>文字</a></p>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "markdown": "![](IMG:0)\n\n两行  \n文字\n",
+   "images": [
+    "https://example.com/i.png"
+   ],
+   "article": {
+    "images": {
+     "attachments/9facb2dfb7059d9b.png": "https://example.com/i.png"
+    },
+    "markdown": "![](attachments/9facb2dfb7059d9b.png)\n\n两行  \n文字\n"
+   },
+   "shapes": {
+    "0": [
+     0,
+     false
+    ]
+   }
+  }
+ },
+ {
+  "name": "标题锚点符号",
+  "html": "<h2>标题<a href=\"#sec\">#</a></h2><h3>另一个 <a href=\"#x\">¶</a></h3><p>文 <a href=\"https://example.com/z\">#</a></p>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "article": {
+    "markdown": "## 标题\n\n### 另一个\n\n文 [#](https://example.com/z)\n",
+    "images": {}
+   },
+   "markdown": "## 标题\n\n### 另一个\n\n文 [#](https://example.com/z)\n",
+   "images": [],
+   "shapes": {}
+  }
+ },
+ {
+  "name": "图片src相对绝对",
+  "html": "<p>前</p><img src=\"a.jpg\"><img src=\"/b.png\"><img src=\"https://cdn.example.net/c.webp\"><img src=\"//img.example.org/d.gif\"><p>后</p>",
+  "base": "https://example.com/blog/post/index.html",
+  "title": "图",
+  "expect": {
+   "images": [
+    "https://example.com/blog/post/a.jpg",
+    "https://example.com/b.png",
+    "https://cdn.example.net/c.webp",
+    "https://img.example.org/d.gif"
+   ],
+   "article": {
+    "markdown": "前\n\n![](attachments/917aa3700b456f5e.jpg)\n\n![](attachments/a98844ab74490c22.png)\n\n![](attachments/175ced6afd21b58c.webp)\n\n后\n",
+    "images": {
+     "attachments/175ced6afd21b58c.webp": "https://cdn.example.net/c.webp",
+     "attachments/a98844ab74490c22.png": "https://example.com/b.png",
+     "attachments/917aa3700b456f5e.jpg": "https://example.com/blog/post/a.jpg"
+    }
+   },
+   "markdown": "前\n\n![](IMG:0)\n\n![](IMG:1)\n\n![](IMG:2)\n\n![](IMG:3)\n\n后\n",
+   "shapes": {
+    "2": [
+     0,
+     false
+    ],
+    "1": [
+     0,
+     false
+    ],
+    "0": [
+     0,
+     false
+    ],
+    "3": [
+     0,
+     true
+    ]
+   }
+  }
+ },
+ {
+  "name": "图片data-src和懒加载",
+  "html": "<img data-src=\"/lazy.jpg\" src=\"data:image/gif;base64,R0lGOD\"><img src=\"data:image/png;base64,AAA\"><div class=\"hwb-news__image\" data-src=\"https://cdn.example.com/hw.jpg\"></div><div class=\"plain\" data-src=\"https://cdn.example.com/no.jpg\">文字</div>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "shapes": {
+    "0": [
+     0,
+     false
+    ],
+    "1": [
+     0,
+     false
+    ]
+   },
+   "markdown": "![](IMG:0)\n\n![](IMG:1)\n\n文字\n",
+   "article": {
+    "markdown": "![](attachments/926eb10d4dd5497c.jpg)\n\n![](attachments/6f8e13fb81eb6176.jpg)\n\n文字\n",
+    "images": {
+     "attachments/926eb10d4dd5497c.jpg": "https://example.com/lazy.jpg",
+     "attachments/6f8e13fb81eb6176.jpg": "https://cdn.example.com/hw.jpg"
+    }
+   },
+   "images": [
+    "https://example.com/lazy.jpg",
+    "https://cdn.example.com/hw.jpg"
+   ]
+  }
+ },
+ {
+  "name": "图片srcset忽略",
+  "html": "<img srcset=\"small.jpg 1x, big.jpg 2x\" alt=\"x\"><img src=\"main.jpg\" srcset=\"m1.jpg 1x\"><picture><source srcset=\"s.webp\"><img src=\"fallback.jpg\"></picture>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "images": [
+    "https://example.com/blog/post/main.jpg",
+    "https://example.com/blog/post/fallback.jpg"
+   ],
+   "markdown": "![](IMG:0)\n\n![](IMG:1)\n",
+   "article": {
+    "markdown": "![](attachments/f1a9d60b5a8632b3.jpg)\n\n![](attachments/00a13b4326761f6f.jpg)\n",
+    "images": {
+     "attachments/f1a9d60b5a8632b3.jpg": "https://example.com/blog/post/main.jpg",
+     "attachments/00a13b4326761f6f.jpg": "https://example.com/blog/post/fallback.jpg"
+    }
+   },
+   "shapes": {
+    "0": [
+     0,
+     false
+    ],
+    "1": [
+     0,
+     false
+    ]
+   }
+  }
+ },
+ {
+  "name": "图片尺寸和比例",
+  "html": "<img src=\"/w1.jpg\" width=\"30\"><img src=\"/w2.jpg\" width=\"60\"><img data-src=\"/w3.jpg\" data-w=\"59\"><img src=\"/w4.jpg\" width=\"abc\"><img src=\"/r1.jpg\" data-ratio=\"0.5625\"><img src=\"/r2.jpg\" data-w=\"400\" data-h=\"100\"><img src=\"/g1.png\" data-type=\"gif\"><img src=\"https://mmbiz.qpic.cn/mmbiz_gif/Abc/640?wx_fmt=gif\" data-ratio=\"0.2\">",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "markdown": "![](IMG:0)\n\n![](IMG:1)\n\n![](IMG:2)\n\n![](IMG:3)\n\n![](IMG:4)\n\n![](IMG:5)\n",
+   "article": {
+    "images": {
+     "attachments/a251006d6a31a52e.jpg": "https://example.com/w4.jpg",
+     "attachments/0c219f09ea3544bc.jpg": "https://example.com/w2.jpg",
+     "attachments/c067b0207d49788a.jpg": "https://example.com/r1.jpg"
+    },
+    "markdown": "![](attachments/0c219f09ea3544bc.jpg)\n\n![](attachments/a251006d6a31a52e.jpg)\n\n![](attachments/c067b0207d49788a.jpg)"
+   },
+   "shapes": {
+    "2": [
+     0.5625,
+     false
+    ],
+    "0": [
+     0,
+     false
+    ],
+    "4": [
+     0,
+     true
+    ],
+    "1": [
+     0,
+     false
+    ],
+    "5": [
+     0.2,
+     true
+    ],
+    "3": [
+     0.25,
+     false
+    ]
+   },
+   "images": [
+    "https://example.com/w2.jpg",
+    "https://example.com/w4.jpg",
+    "https://example.com/r1.jpg",
+    "https://example.com/r2.jpg",
+    "https://example.com/g1.png",
+    "https://mmbiz.qpic.cn/mmbiz_gif/Abc/640?wx_fmt=gif"
+   ]
+  }
+ },
+ {
+  "name": "图片实体和引号",
+  "html": "<img src='/s&amp;q.jpg?a=1&amp;b=2'><img src=/unq.jpg><img SRC=\"/Upper.JPG\"><img src=\"/空 格/图 1.jpg\"><img src=\"/中文/图片.png\">",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "markdown": "![](IMG:0)\n\n![](IMG:1)\n\n![](IMG:2)\n\n![](IMG:3)\n\n![](IMG:4)\n",
+   "shapes": {
+    "3": [
+     0,
+     false
+    ],
+    "1": [
+     0,
+     false
+    ],
+    "4": [
+     0,
+     false
+    ],
+    "2": [
+     0,
+     false
+    ],
+    "0": [
+     0,
+     false
+    ]
+   },
+   "article": {
+    "images": {
+     "attachments/2bd904d78ab1cd36.jpg": "https://example.com/Upper.JPG",
+     "attachments/7f71661d381729d2.jpg": "https://example.com/%E7%A9%BA%20%E6%A0%BC/%E5%9B%BE%201.jpg",
+     "attachments/2d7d88fe2d9dc8e4.jpg": "https://example.com/s&q.jpg?a=1&b=2",
+     "attachments/5b9080e3f2ed5fc0.jpg": "https://example.com/unq.jpg",
+     "attachments/b9128cb1c7002b98.png": "https://example.com/%E4%B8%AD%E6%96%87/%E5%9B%BE%E7%89%87.png"
+    },
+    "markdown": "![](attachments/2d7d88fe2d9dc8e4.jpg)\n\n![](attachments/5b9080e3f2ed5fc0.jpg)\n\n![](attachments/2bd904d78ab1cd36.jpg)\n\n![](attachments/7f71661d381729d2.jpg)\n\n![](attachments/b9128cb1c7002b98.png)\n"
+   },
+   "images": [
+    "https://example.com/s&q.jpg?a=1&b=2",
+    "https://example.com/unq.jpg",
+    "https://example.com/Upper.JPG",
+    "https://example.com/%E7%A9%BA%20%E6%A0%BC/%E5%9B%BE%201.jpg",
+    "https://example.com/%E4%B8%AD%E6%96%87/%E5%9B%BE%E7%89%87.png"
+   ]
+  }
+ },
+ {
+  "name": "重复图片",
+  "html": "<img src=\"/dup.jpg\"><p>文</p><img src=\"/dup.jpg\"><img src=\"/other.jpg\"><img src=\"/dup.jpg\">",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "images": [
+    "https://example.com/dup.jpg",
+    "https://example.com/other.jpg"
+   ],
+   "shapes": {
+    "1": [
+     0,
+     false
+    ],
+    "0": [
+     0,
+     false
+    ]
+   },
+   "markdown": "![](IMG:0)\n\n文\n\n![](IMG:0)\n\n![](IMG:1)\n\n![](IMG:0)\n",
+   "article": {
+    "markdown": "![](attachments/a38e268d1efa68cc.jpg)\n\n文\n\n![](attachments/a38e268d1efa68cc.jpg)\n\n![](attachments/74f42552ccfcc0c1.jpg)\n\n![](attachments/a38e268d1efa68cc.jpg)\n",
+    "images": {
+     "attachments/74f42552ccfcc0c1.jpg": "https://example.com/other.jpg",
+     "attachments/a38e268d1efa68cc.jpg": "https://example.com/dup.jpg"
+    }
+   }
+  }
+ },
+ {
+  "name": "同图不同版本",
+  "html": "<img src=\"https://mmbiz.qpic.cn/sz_mmbiz_jpg/AbC123/640?wx_fmt=jpeg\"><p>中间</p><img src=\"https://mmbiz.qpic.cn/sz_mmbiz_jpg/AbC123/0?wx_fmt=jpeg\"><img src=\"https://mmbiz.qpic.cn/sz_mmbiz_jpg/ZZ9/640?wx_fmt=png\">",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "article": {
+    "images": {
+     "attachments/e9e63deaa4f7477a.jpg": "https://mmbiz.qpic.cn/sz_mmbiz_jpg/AbC123/0?wx_fmt=jpeg",
+     "attachments/f5db0c96b32b72ea.png": "https://mmbiz.qpic.cn/sz_mmbiz_jpg/ZZ9/640?wx_fmt=png"
+    },
+    "markdown": "![](attachments/e9e63deaa4f7477a.jpg)\n\n中间\n\n![](attachments/e9e63deaa4f7477a.jpg)\n\n![](attachments/f5db0c96b32b72ea.png)\n"
+   },
+   "markdown": "![](IMG:0)\n\n中间\n\n![](IMG:1)\n\n![](IMG:2)\n",
+   "images": [
+    "https://mmbiz.qpic.cn/sz_mmbiz_jpg/AbC123/640?wx_fmt=jpeg",
+    "https://mmbiz.qpic.cn/sz_mmbiz_jpg/AbC123/0?wx_fmt=jpeg",
+    "https://mmbiz.qpic.cn/sz_mmbiz_jpg/ZZ9/640?wx_fmt=png"
+   ],
+   "shapes": {
+    "2": [
+     0,
+     false
+    ],
+    "0": [
+     0,
+     false
+    ],
+    "1": [
+     0,
+     false
+    ]
+   }
+  }
+ },
+ {
+  "name": "引用块",
+  "html": "<blockquote>第一行<br>第二行<p>段落</p><blockquote>嵌套引用</blockquote></blockquote><p>后</p>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "markdown": "> 第一行  \n> 第二行\n\n> 段落\n\n> > 嵌套引用\n\n后\n",
+   "article": {
+    "markdown": "> 第一行  \n> 第二行\n\n> 段落\n\n> > 嵌套引用\n\n后\n",
+    "images": {}
+   },
+   "images": [],
+   "shapes": {}
+  }
+ },
+ {
+  "name": "引用块空和混合",
+  "html": "<blockquote></blockquote><blockquote><ul><li>项</li></ul><b>粗</b></blockquote>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "images": [],
+   "markdown": "> - 项\n\n> **粗**\n",
+   "article": {
+    "markdown": "> - 项\n\n> **粗**\n",
+    "images": {}
+   },
+   "shapes": {}
+  }
+ },
+ {
+  "name": "pre和code",
+  "html": "<p>前</p><pre><code>line1\n  line2 &lt;tag&gt;\n\n    indented</code></pre><p>后 <code>行内</code></p>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "markdown": "前\n\n```\nline1\n  line2 <tag>\n\n    indented\n\n```\n\n后 行内\n",
+   "shapes": {},
+   "images": [],
+   "article": {
+    "images": {},
+    "markdown": "前\n\n```\nline1\n  line2 <tag>\n\n    indented\n\n```\n\n后 行内\n"
+   }
+  }
+ },
+ {
+  "name": "pre里有br和空白",
+  "html": "<pre>a<br>b\n\n\n\nc   d</pre><pre></pre>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "article": {
+    "markdown": "```\na\nb\n\nc   d\n\n```\n\n```\n\n```\n",
+    "images": {}
+   },
+   "markdown": "```\na\nb\n\nc   d\n\n```\n\n```\n\n```\n",
+   "images": [],
+   "shapes": {}
+  }
+ },
+ {
+  "name": "pre里的CRLF",
+  "html": "<pre>a\r\nb\r\n</pre><p>after</p>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "markdown": "```\na\r\nb\r\n\n```\n\nafter\n",
+   "article": {
+    "markdown": "```\na\r\nb\r\n\n```\n\nafter\n",
+    "images": {}
+   },
+   "shapes": {},
+   "images": []
+  }
+ },
+ {
+  "name": "表格",
+  "html": "<table><tr><th>列一</th><th>列二</th></tr><tr><td>1</td><td>2</td></tr><tr><td>三</td><td></td></tr></table>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "markdown": "列一　列二\n\n1　2\n\n三\n",
+   "article": {
+    "markdown": "列一　列二\n\n1　2\n\n三\n",
+    "images": {}
+   },
+   "images": [],
+   "shapes": {}
+  }
+ },
+ {
+  "name": "加粗配对",
+  "html": "<p>A <b>memory store </b>is <strong> x </strong>y <b></b>z <b> </b>end</p><p><b>只有开头<p>跨段落</b></p>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "markdown": "A **memory store** is **x** y z end\n\n**只有开头 跨段落**\n",
+   "shapes": {},
+   "article": {
+    "markdown": "A **memory store** is **x** y z end\n\n**只有开头 跨段落**\n",
+    "images": {}
+   },
+   "images": []
+  }
+ },
+ {
+  "name": "加粗跨换行",
+  "html": "<p><strong>上半句</p><p>下半句</strong></p><p><b>a</b><b>b</b></p>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "article": {
+    "markdown": "**上半句 下半句**\n\n**ab**\n",
+    "images": {}
+   },
+   "markdown": "**上半句 下半句**\n\n**a****b**\n",
+   "images": [],
+   "shapes": {}
+  }
+ },
+ {
+  "name": "斜体和行内标签忽略",
+  "html": "<p><em>斜体</em> <i>i</i> <u>下划线</u> <span>span</span> <sup>1</sup> <small>小</small></p>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "markdown": "斜体 i 下划线 span 1 小\n",
+   "images": [],
+   "shapes": {},
+   "article": {
+    "markdown": "斜体 i 下划线 span 1 小\n",
+    "images": {}
+   }
+  }
+ },
+ {
+  "name": "实体",
+  "html": "<p>&amp; &lt;b&gt; &quot;引&quot; &#39;单&#39; &apos;x&apos; &nbsp;|&nbsp; &ldquo;左&rdquo; &lsquo;a&rsquo; &mdash; &hellip; &middot; &#65; &#x4e2d;&#X4e2d; &#128512; &#xD800; &#1114112; &#4a; &unknown; &copy; 5 &gt; 3</p>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "markdown": "& <b> \"引\" '单' 'x' | “左” ‘a’ — … · A 中&#X4e2d; 😀 &unknown; &copy; 5 > 3\n",
+   "images": [],
+   "shapes": {},
+   "article": {
+    "markdown": "& <b> \"引\" '单' 'x' | “左” ‘a’ — … · A 中&#X4e2d; 😀 &unknown; &copy; 5 > 3\n",
+    "images": {}
+   }
+  }
+ },
+ {
+  "name": "实体在属性里",
+  "html": "<a href=\"/q?a=1&amp;b=2&#38;c=3\">链</a><img src=\"/i.png?x=1&amp;y=2\">",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "markdown": "[链](https://example.com/q?a=1&b=2&c=3)\n\n![](IMG:0)\n",
+   "images": [
+    "https://example.com/i.png?x=1&y=2"
+   ],
+   "shapes": {
+    "0": [
+     0,
+     false
+    ]
+   },
+   "article": {
+    "markdown": "[链](https://example.com/q?a=1&b=2&c=3)\n\n![](attachments/c5d50b2342cb6fa8.png)\n",
+    "images": {
+     "attachments/c5d50b2342cb6fa8.png": "https://example.com/i.png?x=1&y=2"
+    }
+   }
+  }
+ },
+ {
+  "name": "广告和导航丢弃",
+  "html": "<nav>菜单<a href='/x'>首页</a></nav><p>正文</p><script>var a=1;</script><style>p{}</style><noscript>ns</noscript><form><input>表单</form><button>按钮</button><svg><text>svg字</text></svg><iframe>if</iframe><p>结尾</p>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "shapes": {},
+   "markdown": "正文\n\n结尾\n",
+   "article": {
+    "images": {},
+    "markdown": "正文\n\n结尾\n"
+   },
+   "images": []
+  }
+ },
+ {
+  "name": "隐藏元素和作者栏",
+  "html": "<div style=\"display: none\">隐藏</div><span style=\"display:none\"><img src=\"/hid.jpg\"></span><div class=\"author-info\">作者 <img src=\"/avatar.jpg\"></div><p class=\"news__source\">来源</p><p>正文</p>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "article": {
+    "markdown": "正文\n",
+    "images": {}
+   },
+   "images": [],
+   "markdown": "正文\n",
+   "shapes": {}
+  }
+ },
+ {
+  "name": "跳过标签嵌套",
+  "html": "<div><nav>a<nav>b</nav>c</nav>d</div><p>after</p><script src='x'/><p>x</p><template><p>t</p></template>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "shapes": {},
+   "markdown": "d\n\nafter\n\nx\n",
+   "article": {
+    "markdown": "d\n\nafter\n\nx\n",
+    "images": {}
+   },
+   "images": []
+  }
+ },
+ {
+  "name": "br和hr",
+  "html": "<p>a<br>b<br/>c</p><hr><p>d</p><p>末尾<br></p>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "shapes": {},
+   "images": [],
+   "markdown": "a  \nb  \nc\n\n---\n\nd\n\n末尾\n",
+   "article": {
+    "markdown": "a  \nb  \nc\n\n---\n\nd\n\n末尾\n",
+    "images": {}
+   }
+  }
+ },
+ {
+  "name": "中日韩和emoji",
+  "html": "<p>汉字、かな、한글 😀 👨‍👩‍👧 🇨🇳 é é</p><h2>标题😀</h2><ul><li>🔗 项</li></ul>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "images": [],
+   "article": {
+    "images": {},
+    "markdown": "汉字、かな、한글 😀 👨👩👧 🇨🇳 é é\n\n## 标题😀\n\n- 🔗 项\n"
+   },
+   "markdown": "汉字、かな、한글 😀 👨‍👩‍👧 🇨🇳 é é\n\n## 标题😀\n\n- 🔗 项\n",
+   "shapes": {}
+  }
+ },
+ {
+  "name": "emoji紧贴链接起点",
+  "html": "<p>😀<a href=\"/e\">带́标</a>👍‍<a href=\"/f\">🏳️‍🌈 彩虹</a></p>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "markdown": "😀[带́标](https://example.com/e)👍‍🏳️‍🌈[彩虹](https://example.com/f)\n",
+   "images": [],
+   "article": {
+    "markdown": "😀[带́标](https://example.com/e)👍🏳️🌈[彩虹](https://example.com/f)\n",
+    "images": {}
+   },
+   "shapes": {}
+  }
+ },
+ {
+  "name": "空白边界",
+  "html": "<p>   前导空白</p>  <p>\t\n尾部空白   </p><div> </div><p>a</p><p>&nbsp;</p><p>b c　d e</p>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "shapes": {},
+   "article": {
+    "images": {},
+    "markdown": "前导空白\n\n尾部空白\n\na\n\nb c d e\n"
+   },
+   "images": [],
+   "markdown": "前导空白\n\n尾部空白\n\na\n\nb c d e\n"
+  }
+ },
+ {
+  "name": "零宽字符",
+  "html": "<p>​</p><p>零​宽‌字‍符⁠﻿</p><p>​​</p><p>后</p>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "article": {
+    "markdown": "零宽字符\n\n后\n",
+    "images": {}
+   },
+   "images": [],
+   "shapes": {},
+   "markdown": "零​宽‌字‍符⁠﻿\n\n后\n"
+  }
+ },
+ {
+  "name": "轮播计数和章节号",
+  "html": "<p>01 / 11</p><p>1/3</p><p>01.</p><p>2)</p><p>/</p><p>-</p><p>*</p><p>12 / 345</p><p>正文 1 / 2 里</p><p>03.标题</p>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "markdown": "01 / 11\n\n1/3\n\n01.\n\n2)\n\n/\n\n-\n\n*\n\n12 / 345\n\n正文 1 / 2 里\n\n03.标题\n",
+   "shapes": {},
+   "article": {
+    "images": {},
+    "markdown": "\n\n12 / 345\n\n正文 1 / 2 里\n\n03.标题\n"
+   },
+   "images": []
+  }
+ },
+ {
+  "name": "带圈数字小标题",
+  "html": "<p>① 回复前，先读交接单</p><p>② 以句号结尾的话。</p><p>⑳</p><p>③  </p><p>④ 这是一个超过二十八个字的很长很长很长很长很长很长很长很长的行不应当变小标题</p>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "markdown": "① 回复前，先读交接单\n\n② 以句号结尾的话。\n\n⑳\n\n③\n\n④ 这是一个超过二十八个字的很长很长很长很长很长很长很长很长的行不应当变小标题\n",
+   "shapes": {},
+   "images": [],
+   "article": {
+    "images": {},
+    "markdown": "### ① 回复前，先读交接单\n\n② 以句号结尾的话。\n\n⑳\n\n③\n\n④ 这是一个超过二十八个字的很长很长很长很长很长很长很长很长的行不应当变小标题\n"
+   }
+  }
+ },
+ {
+  "name": "假列表圆点",
+  "html": "<p>•文字</p><p>● 带空格</p><p>▪︎标记</p><p>▪无选择符</p><p>·点</p><p>•</p><p>• </p>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "images": [],
+   "shapes": {},
+   "article": {
+    "markdown": "- 文字\n\n- 带空格\n\n- 标记\n\n▪无选择符\n\n- 点\n\n•\n\n•\n",
+    "images": {}
+   },
+   "markdown": "•文字\n\n● 带空格\n\n▪︎标记\n\n▪无选择符\n\n·点\n\n•\n\n•\n"
+  }
+ },
+ {
+  "name": "重复标题去掉",
+  "html": "<h1>我的 标题</h1><h2>我的标题</h2><blockquote><h2>译名</h2></blockquote><p>正文</p><h2>我的标题</h2>",
+  "base": "https://example.com/blog/post/index.html",
+  "title": "我的标题",
+  "expect": {
+   "shapes": {},
+   "article": {
+    "markdown": "\n\n## 我的标题\n\n> ## 译名\n\n正文\n\n## 我的标题\n",
+    "images": {}
+   },
+   "markdown": "## 我的 标题\n\n## 我的标题\n\n> ## 译名\n\n正文\n\n## 我的标题\n",
+   "images": []
+  }
+ },
+ {
+  "name": "重复标题空title取h1",
+  "html": "<h2>X</h2><p>正文</p>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "markdown": "## X\n\n正文\n",
+   "article": {
+    "markdown": "## X\n\n正文\n",
+    "images": {}
+   },
+   "shapes": {},
+   "images": []
+  }
+ },
+ {
+  "name": "连续同图去重",
+  "html": "<img src=\"/a.jpg\"><img src=\"/a.jpg\"><p>文</p><img src=\"/a.jpg\">",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "article": {
+    "markdown": "![](attachments/c8cad51b5df249ba.jpg)\n\n文\n\n![](attachments/c8cad51b5df249ba.jpg)\n",
+    "images": {
+     "attachments/c8cad51b5df249ba.jpg": "https://example.com/a.jpg"
+    }
+   },
+   "images": [
+    "https://example.com/a.jpg"
+   ],
+   "shapes": {
+    "0": [
+     0,
+     false
+    ]
+   },
+   "markdown": "![](IMG:0)\n\n![](IMG:0)\n\n文\n\n![](IMG:0)\n"
+  }
+ },
+ {
+  "name": "公众号广告图",
+  "html": "<div id=\"js_content\"><p>点击上方蓝字关注我们</p><img src=\"https://mmbiz.qpic.cn/mmbiz_png/A1/640?wx_fmt=png\" data-ratio=\"0.2\"><p>正文第一段正文第一段</p><img src=\"https://mmbiz.qpic.cn/mmbiz_jpg/B2/640?wx_fmt=jpeg\" data-ratio=\"0.75\"><p>正文第二段正文第二段</p><img src=\"https://mmbiz.qpic.cn/mmbiz_gif/C3/640?wx_fmt=gif\" data-ratio=\"0.5\"><p>长按识别二维码关注</p><img src=\"https://mmbiz.qpic.cn/mmbiz_jpg/D4/640?wx_fmt=jpeg\" data-ratio=\"1\"><h2>往期推荐</h2><p>别的文章</p><img src=\"https://mmbiz.qpic.cn/mmbiz_jpg/E5/640?wx_fmt=jpeg\" data-ratio=\"0.75\"></div>",
+  "base": "https://example.com/blog/post/index.html",
+  "page": true,
+  "expect": {
+   "markdown": "点击上方蓝字关注我们\n\n![](IMG:0)\n\n正文第一段正文第一段\n\n![](IMG:1)\n\n正文第二段正文第二段\n\n![](IMG:2)\n\n长按识别二维码关注\n\n![](IMG:3)\n\n## 往期推荐\n\n别的文章\n\n![](IMG:4)\n",
+   "images": [
+    "https://mmbiz.qpic.cn/mmbiz_png/A1/640?wx_fmt=png",
+    "https://mmbiz.qpic.cn/mmbiz_jpg/B2/640?wx_fmt=jpeg",
+    "https://mmbiz.qpic.cn/mmbiz_gif/C3/640?wx_fmt=gif",
+    "https://mmbiz.qpic.cn/mmbiz_jpg/D4/640?wx_fmt=jpeg",
+    "https://mmbiz.qpic.cn/mmbiz_jpg/E5/640?wx_fmt=jpeg"
+   ],
+   "shapes": {
+    "1": [
+     0.75,
+     false
+    ],
+    "0": [
+     0.2,
+     false
+    ],
+    "3": [
+     1,
+     false
+    ],
+    "2": [
+     0.5,
+     true
+    ],
+    "4": [
+     0.75,
+     false
+    ]
+   },
+   "article": {
+    "markdown": "正文第一段正文第一段\n\n![](attachments/fe96ccba2004784b.jpg)\n\n正文第二段正文第二段",
+    "images": {
+     "attachments/fe96ccba2004784b.jpg": "https://mmbiz.qpic.cn/mmbiz_jpg/B2/640?wx_fmt=jpeg"
+    }
+   }
+  }
+ },
+ {
+  "name": "带整页的article容器",
+  "html": "<html><head><title>t</title></head><body><header>页头</header><article><h1>标题</h1><p>正文</p><article><p>内嵌</p></article><p>尾</p></article><footer>页脚</footer></body></html>",
+  "base": "https://example.com/blog/post/index.html",
+  "page": true,
+  "expect": {
+   "article": {
+    "markdown": "## 标题\n\n正文\n\n内嵌\n\n尾\n",
+    "images": {}
+   },
+   "images": [],
+   "markdown": "t\n\n页头\n\n## 标题\n\n正文\n\n内嵌\n\n尾\n\n页脚\n",
+   "shapes": {}
+  }
+ },
+ {
+  "name": "没有容器的片段",
+  "html": "<p>只有片段</p>",
+  "base": "https://example.com/blog/post/index.html",
+  "page": true,
+  "expect": {
+   "markdown": "只有片段\n",
+   "article": {
+    "markdown": "",
+    "images": {}
+   },
+   "shapes": {},
+   "images": []
+  }
+ },
+ {
+  "name": "大小写和属性写法",
+  "html": "<P CLASS=\"x\">大写</P><IMG SRC=\"/U.png\"><A HREF=\"/U\">链</A><DIV ID=\"js_content\"><p>x</p></DIV>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "article": {
+    "markdown": "x\n",
+    "images": {}
+   },
+   "markdown": "大写\n\n![](IMG:0)\n\n[链](https://example.com/U)\n\nx\n",
+   "shapes": {
+    "0": [
+     0,
+     false
+    ]
+   },
+   "images": [
+    "https://example.com/U.png"
+   ]
+  }
+ },
+ {
+  "name": "注释和CDATA式文本",
+  "html": "<p>a<!-- 注释 <b>x</b> -->b</p><p>c < d > e</p><p>1 <2</p>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "markdown": "ab\n\nc < d > e\n\n1 <2\n",
+   "article": {
+    "images": {},
+    "markdown": "ab\n\nc < d > e\n\n1 <2\n"
+   },
+   "images": [],
+   "shapes": {}
+  }
+ },
+ {
+  "name": "宽度属性和data-w优先",
+  "html": "<img src=\"/p1.jpg\" width=\"40\" data-w=\"800\"><img src=\"/p2.jpg\" width=\"800\" data-w=\"10\">",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "shapes": {
+    "0": [
+     0,
+     false
+    ]
+   },
+   "article": {
+    "images": {
+     "attachments/3fedf378d1746b2a.jpg": "https://example.com/p1.jpg"
+    },
+    "markdown": "![](attachments/3fedf378d1746b2a.jpg)\n"
+   },
+   "markdown": "![](IMG:0)\n",
+   "images": [
+    "https://example.com/p1.jpg"
+   ]
+  }
+ },
+ {
+  "name": "li无列表和td",
+  "html": "<li>孤立项</li><p>x</p><table><tr><td>a</td><td>b</td></tr></table>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "markdown": "- 孤立项\n\nx\n\na　b\n",
+   "images": [],
+   "shapes": {},
+   "article": {
+    "markdown": "- 孤立项\n\nx\n\na　b\n",
+    "images": {}
+   }
+  }
+ },
+ {
+  "name": "行尾两空格硬换行",
+  "html": "<p>a<br>b</p><p>c  <br>  d</p>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "markdown": "a  \nb\n\nc  \nd\n",
+   "images": [],
+   "article": {
+    "markdown": "a  \nb\n\nc  \nd\n",
+    "images": {}
+   },
+   "shapes": {}
+  }
+ },
+ {
+  "name": "加粗里有首尾不同空白",
+  "html": "<p>x<b>　全角 </b>y<b> nb</b>z</p>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "images": [],
+   "shapes": {},
+   "article": {
+    "images": {},
+    "markdown": "x **全角** y **nb**z\n"
+   },
+   "markdown": "x **全角** y **nb**z\n"
+  }
+ },
+ {
+  "name": "链接嵌套和未闭合",
+  "html": "<p><a href=\"/a\">外<a href=\"/b\">内</a>后</a> <a href=\"/c\">未闭合 <p>新段</p></p>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "images": [],
+   "article": {
+    "images": {},
+    "markdown": "[外[内](https://example.com/b)后](https://example.com/a) 未闭合\n\n新段\n"
+   },
+   "shapes": {},
+   "markdown": "[外[内](https://example.com/b)后](https://example.com/a) 未闭合\n\n新段\n"
+  }
+ },
+ {
+  "name": "base有查询和端口",
+  "html": "<a href=\"x.html\">a</a><img src=\"i.png\">",
+  "base": "http://Example.com:8080/dir/sub/page.php?id=1#top",
+  "expect": {
+   "markdown": "[a](http://Example.com:8080/dir/sub/x.html)\n\n![](IMG:0)\n",
+   "shapes": {
+    "0": [
+     0,
+     false
+    ]
+   },
+   "images": [
+    "http://Example.com:8080/dir/sub/i.png"
+   ],
+   "article": {
+    "markdown": "[a](http://Example.com:8080/dir/sub/x.html)\n\n![](attachments/fd72d39dada817bb.png)\n",
+    "images": {
+     "attachments/fd72d39dada817bb.png": "http://Example.com:8080/dir/sub/i.png"
+    }
+   }
+  }
+ },
+ {
+  "name": "base无路径",
+  "html": "<a href=\"x.html\">a</a><img src=\"/i.png\"><img src=\"../../i2.png\">",
+  "base": "https://example.com",
+  "expect": {
+   "markdown": "[a](https://example.com/x.html)\n\n![](IMG:0)\n\n![](IMG:1)\n",
+   "images": [
+    "https://example.com/i.png",
+    "https://example.com/i2.png"
+   ],
+   "shapes": {
+    "0": [
+     0,
+     false
+    ],
+    "1": [
+     0,
+     false
+    ]
+   },
+   "article": {
+    "markdown": "[a](https://example.com/x.html)\n\n![](attachments/9facb2dfb7059d9b.png)\n\n![](attachments/e6951971e732158d.png)\n",
+    "images": {
+     "attachments/e6951971e732158d.png": "https://example.com/i2.png",
+     "attachments/9facb2dfb7059d9b.png": "https://example.com/i.png"
+    }
+   }
+  }
+ },
+ {
+  "name": "图片超过上限",
+  "html": "<img src=\"/img/0.jpg\"><img src=\"/img/1.jpg\"><img src=\"/img/2.jpg\"><img src=\"/img/3.jpg\"><img src=\"/img/4.jpg\"><img src=\"/img/5.jpg\"><img src=\"/img/6.jpg\"><img src=\"/img/7.jpg\"><img src=\"/img/8.jpg\"><img src=\"/img/9.jpg\"><img src=\"/img/10.jpg\"><img src=\"/img/11.jpg\"><img src=\"/img/12.jpg\"><img src=\"/img/13.jpg\"><img src=\"/img/14.jpg\"><img src=\"/img/15.jpg\"><img src=\"/img/16.jpg\"><img src=\"/img/17.jpg\"><img src=\"/img/18.jpg\"><img src=\"/img/19.jpg\"><img src=\"/img/20.jpg\"><img src=\"/img/21.jpg\"><img src=\"/img/22.jpg\"><img src=\"/img/23.jpg\"><img src=\"/img/24.jpg\"><img src=\"/img/25.jpg\"><img src=\"/img/26.jpg\"><img src=\"/img/27.jpg\"><img src=\"/img/28.jpg\"><img src=\"/img/29.jpg\"><img src=\"/img/30.jpg\"><img src=\"/img/31.jpg\"><img src=\"/img/32.jpg\"><img src=\"/img/33.jpg\"><img src=\"/img/34.jpg\"><img src=\"/img/35.jpg\"><img src=\"/img/36.jpg\"><img src=\"/img/37.jpg\"><img src=\"/img/38.jpg\"><img src=\"/img/39.jpg\"><img src=\"/img/40.jpg\"><img src=\"/img/41.jpg\"><img src=\"/img/42.jpg\"><img src=\"/img/43.jpg\"><img src=\"/img/44.jpg\"><img src=\"/img/45.jpg\"><img src=\"/img/46.jpg\"><img src=\"/img/47.jpg\"><img src=\"/img/48.jpg\"><img src=\"/img/49.jpg\"><img src=\"/img/50.jpg\"><img src=\"/img/51.jpg\"><img src=\"/img/52.jpg\"><img src=\"/img/53.jpg\"><img src=\"/img/54.jpg\"><img src=\"/img/55.jpg\"><img src=\"/img/56.jpg\"><img src=\"/img/57.jpg\"><img src=\"/img/58.jpg\"><img src=\"/img/59.jpg\"><img src=\"/img/60.jpg\"><img src=\"/img/61.jpg\"><img src=\"/img/62.jpg\">",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "images": [
+    "https://example.com/img/0.jpg",
+    "https://example.com/img/1.jpg",
+    "https://example.com/img/2.jpg",
+    "https://example.com/img/3.jpg",
+    "https://example.com/img/4.jpg",
+    "https://example.com/img/5.jpg",
+    "https://example.com/img/6.jpg",
+    "https://example.com/img/7.jpg",
+    "https://example.com/img/8.jpg",
+    "https://example.com/img/9.jpg",
+    "https://example.com/img/10.jpg",
+    "https://example.com/img/11.jpg",
+    "https://example.com/img/12.jpg",
+    "https://example.com/img/13.jpg",
+    "https://example.com/img/14.jpg",
+    "https://example.com/img/15.jpg",
+    "https://example.com/img/16.jpg",
+    "https://example.com/img/17.jpg",
+    "https://example.com/img/18.jpg",
+    "https://example.com/img/19.jpg",
+    "https://example.com/img/20.jpg",
+    "https://example.com/img/21.jpg",
+    "https://example.com/img/22.jpg",
+    "https://example.com/img/23.jpg",
+    "https://example.com/img/24.jpg",
+    "https://example.com/img/25.jpg",
+    "https://example.com/img/26.jpg",
+    "https://example.com/img/27.jpg",
+    "https://example.com/img/28.jpg",
+    "https://example.com/img/29.jpg",
+    "https://example.com/img/30.jpg",
+    "https://example.com/img/31.jpg",
+    "https://example.com/img/32.jpg",
+    "https://example.com/img/33.jpg",
+    "https://example.com/img/34.jpg",
+    "https://example.com/img/35.jpg",
+    "https://example.com/img/36.jpg",
+    "https://example.com/img/37.jpg",
+    "https://example.com/img/38.jpg",
+    "https://example.com/img/39.jpg",
+    "https://example.com/img/40.jpg",
+    "https://example.com/img/41.jpg",
+    "https://example.com/img/42.jpg",
+    "https://example.com/img/43.jpg",
+    "https://example.com/img/44.jpg",
+    "https://example.com/img/45.jpg",
+    "https://example.com/img/46.jpg",
+    "https://example.com/img/47.jpg",
+    "https://example.com/img/48.jpg",
+    "https://example.com/img/49.jpg",
+    "https://example.com/img/50.jpg",
+    "https://example.com/img/51.jpg",
+    "https://example.com/img/52.jpg",
+    "https://example.com/img/53.jpg",
+    "https://example.com/img/54.jpg",
+    "https://example.com/img/55.jpg",
+    "https://example.com/img/56.jpg",
+    "https://example.com/img/57.jpg",
+    "https://example.com/img/58.jpg",
+    "https://example.com/img/59.jpg"
+   ],
+   "article": {
+    "images": {
+     "attachments/de40428986b4914d.jpg": "https://example.com/img/28.jpg",
+     "attachments/f2134c0dde58d7da.jpg": "https://example.com/img/29.jpg",
+     "attachments/8aaddc24f71b0225.jpg": "https://example.com/img/7.jpg",
+     "attachments/747510763a3e7529.jpg": "https://example.com/img/53.jpg",
+     "attachments/e19a4e3d6fea889d.jpg": "https://example.com/img/5.jpg",
+     "attachments/687c401b9027c257.jpg": "https://example.com/img/37.jpg",
+     "attachments/756201f2c41eb484.jpg": "https://example.com/img/59.jpg",
+     "attachments/814b614f5bd70fc8.jpg": "https://example.com/img/8.jpg",
+     "attachments/7843f638e0592cf6.jpg": "https://example.com/img/43.jpg",
+     "attachments/ceea78be28afbabd.jpg": "https://example.com/img/50.jpg",
+     "attachments/2fec8cb85c188ec8.jpg": "https://example.com/img/27.jpg",
+     "attachments/af727ea3a58f52e0.jpg": "https://example.com/img/49.jpg",
+     "attachments/8d809b41f78b41eb.jpg": "https://example.com/img/13.jpg",
+     "attachments/abb5cf17d1b95a61.jpg": "https://example.com/img/3.jpg",
+     "attachments/cbf9345a809f51be.jpg": "https://example.com/img/24.jpg",
+     "attachments/a7fb116c3ab84860.jpg": "https://example.com/img/45.jpg",
+     "attachments/502d195e797f418f.jpg": "https://example.com/img/52.jpg",
+     "attachments/4e06e32545634857.jpg": "https://example.com/img/32.jpg",
+     "attachments/712b6f32cfffa1f1.jpg": "https://example.com/img/16.jpg",
+     "attachments/57d16e2961e5772a.jpg": "https://example.com/img/39.jpg",
+     "attachments/532ea5859e0cece3.jpg": "https://example.com/img/41.jpg",
+     "attachments/1947c05b4cac49a1.jpg": "https://example.com/img/54.jpg",
+     "attachments/2751a36f43276ff1.jpg": "https://example.com/img/56.jpg",
+     "attachments/40830390c95ec5f2.jpg": "https://example.com/img/31.jpg",
+     "attachments/20fef46b0f28d20d.jpg": "https://example.com/img/23.jpg",
+     "attachments/5a8a04adc8754522.jpg": "https://example.com/img/40.jpg",
+     "attachments/093b13750dc9620d.jpg": "https://example.com/img/35.jpg",
+     "attachments/02c4caee71dfc212.jpg": "https://example.com/img/42.jpg",
+     "attachments/ac2434d0d593efb0.jpg": "https://example.com/img/12.jpg",
+     "attachments/ff6073e973d22a4b.jpg": "https://example.com/img/25.jpg",
+     "attachments/149c9090e7ff3e8a.jpg": "https://example.com/img/11.jpg",
+     "attachments/6f74c5b9fc2de978.jpg": "https://example.com/img/57.jpg",
+     "attachments/4ae19f5ceeb81b8a.jpg": "https://example.com/img/19.jpg",
+     "attachments/20abd2954c5c0b9a.jpg": "https://example.com/img/2.jpg",
+     "attachments/226760bb4220dbc5.jpg": "https://example.com/img/55.jpg",
+     "attachments/a6e9a57a6dfef02c.jpg": "https://example.com/img/33.jpg",
+     "attachments/b433b327bbff10da.jpg": "https://example.com/img/9.jpg",
+     "attachments/185064d8673d619b.jpg": "https://example.com/img/6.jpg",
+     "attachments/fa95196e15c2d0ec.jpg": "https://example.com/img/21.jpg",
+     "attachments/d9f3299313700dbc.jpg": "https://example.com/img/46.jpg",
+     "attachments/83b9f86a9adac8e3.jpg": "https://example.com/img/26.jpg",
+     "attachments/dc77cc0234bd37af.jpg": "https://example.com/img/18.jpg",
+     "attachments/0e558260ae6dcc82.jpg": "https://example.com/img/4.jpg",
+     "attachments/16719f738a96aed9.jpg": "https://example.com/img/22.jpg",
+     "attachments/c051102f340fa83e.jpg": "https://example.com/img/0.jpg",
+     "attachments/53b8a82d1b655f09.jpg": "https://example.com/img/38.jpg",
+     "attachments/30ba82bf6d05b5a8.jpg": "https://example.com/img/17.jpg",
+     "attachments/5f5849a67ccc89d1.jpg": "https://example.com/img/47.jpg",
+     "attachments/ae78057e40144607.jpg": "https://example.com/img/58.jpg",
+     "attachments/1fe9bfd0e82ab473.jpg": "https://example.com/img/51.jpg",
+     "attachments/6ff0f052a543fa26.jpg": "https://example.com/img/15.jpg",
+     "attachments/d2e85fc06c47aab0.jpg": "https://example.com/img/20.jpg",
+     "attachments/e797d679036c0c54.jpg": "https://example.com/img/36.jpg",
+     "attachments/4efd6a0b19f2e65f.jpg": "https://example.com/img/44.jpg",
+     "attachments/b0895d05d041adc2.jpg": "https://example.com/img/10.jpg",
+     "attachments/c86ba55af280d75f.jpg": "https://example.com/img/34.jpg",
+     "attachments/eb861938d782e1b1.jpg": "https://example.com/img/1.jpg",
+     "attachments/ed8b25e7c9528f8b.jpg": "https://example.com/img/30.jpg",
+     "attachments/eb5d169a42fc6c24.jpg": "https://example.com/img/14.jpg",
+     "attachments/948b9d98520bd901.jpg": "https://example.com/img/48.jpg"
+    },
+    "markdown": "![](attachments/c051102f340fa83e.jpg)\n\n![](attachments/eb861938d782e1b1.jpg)\n\n![](attachments/20abd2954c5c0b9a.jpg)\n\n![](attachments/abb5cf17d1b95a61.jpg)\n\n![](attachments/0e558260ae6dcc82.jpg)\n\n![](attachments/e19a4e3d6fea889d.jpg)\n\n![](attachments/185064d8673d619b.jpg)\n\n![](attachments/8aaddc24f71b0225.jpg)\n\n![](attachments/814b614f5bd70fc8.jpg)\n\n![](attachments/b433b327bbff10da.jpg)\n\n![](attachments/b0895d05d041adc2.jpg)\n\n![](attachments/149c9090e7ff3e8a.jpg)\n\n![](attachments/ac2434d0d593efb0.jpg)\n\n![](attachments/8d809b41f78b41eb.jpg)\n\n![](attachments/eb5d169a42fc6c24.jpg)\n\n![](attachments/6ff0f052a543fa26.jpg)\n\n![](attachments/712b6f32cfffa1f1.jpg)\n\n![](attachments/30ba82bf6d05b5a8.jpg)\n\n![](attachments/dc77cc0234bd37af.jpg)\n\n![](attachments/4ae19f5ceeb81b8a.jpg)\n\n![](attachments/d2e85fc06c47aab0.jpg)\n\n![](attachments/fa95196e15c2d0ec.jpg)\n\n![](attachments/16719f738a96aed9.jpg)\n\n![](attachments/20fef46b0f28d20d.jpg)\n\n![](attachments/cbf9345a809f51be.jpg)\n\n![](attachments/ff6073e973d22a4b.jpg)\n\n![](attachments/83b9f86a9adac8e3.jpg)\n\n![](attachments/2fec8cb85c188ec8.jpg)\n\n![](attachments/de40428986b4914d.jpg)\n\n![](attachments/f2134c0dde58d7da.jpg)\n\n![](attachments/ed8b25e7c9528f8b.jpg)\n\n![](attachments/40830390c95ec5f2.jpg)\n\n![](attachments/4e06e32545634857.jpg)\n\n![](attachments/a6e9a57a6dfef02c.jpg)\n\n![](attachments/c86ba55af280d75f.jpg)\n\n![](attachments/093b13750dc9620d.jpg)\n\n![](attachments/e797d679036c0c54.jpg)\n\n![](attachments/687c401b9027c257.jpg)\n\n![](attachments/53b8a82d1b655f09.jpg)\n\n![](attachments/57d16e2961e5772a.jpg)\n\n![](attachments/5a8a04adc8754522.jpg)\n\n![](attachments/532ea5859e0cece3.jpg)\n\n![](attachments/02c4caee71dfc212.jpg)\n\n![](attachments/7843f638e0592cf6.jpg)\n\n![](attachments/4efd6a0b19f2e65f.jpg)\n\n![](attachments/a7fb116c3ab84860.jpg)\n\n![](attachments/d9f3299313700dbc.jpg)\n\n![](attachments/5f5849a67ccc89d1.jpg)\n\n![](attachments/948b9d98520bd901.jpg)\n\n![](attachments/af727ea3a58f52e0.jpg)\n\n![](attachments/ceea78be28afbabd.jpg)\n\n![](attachments/1fe9bfd0e82ab473.jpg)\n\n![](attachments/502d195e797f418f.jpg)\n\n![](attachments/747510763a3e7529.jpg)\n\n![](attachments/1947c05b4cac49a1.jpg)\n\n![](attachments/226760bb4220dbc5.jpg)\n\n![](attachments/2751a36f43276ff1.jpg)\n\n![](attachments/6f74c5b9fc2de978.jpg)\n\n![](attachments/ae78057e40144607.jpg)\n\n![](attachments/756201f2c41eb484.jpg)\n"
+   },
+   "shapes": {
+    "11": [
+     0,
+     false
+    ],
+    "35": [
+     0,
+     false
+    ],
+    "3": [
+     0,
+     false
+    ],
+    "1": [
+     0,
+     false
+    ],
+    "59": [
+     0,
+     false
+    ],
+    "31": [
+     0,
+     false
+    ],
+    "25": [
+     0,
+     false
+    ],
+    "18": [
+     0,
+     false
+    ],
+    "51": [
+     0,
+     false
+    ],
+    "43": [
+     0,
+     false
+    ],
+    "23": [
+     0,
+     false
+    ],
+    "32": [
+     0,
+     false
+    ],
+    "17": [
+     0,
+     false
+    ],
+    "55": [
+     0,
+     false
+    ],
+    "53": [
+     0,
+     false
+    ],
+    "5": [
+     0,
+     false
+    ],
+    "9": [
+     0,
+     false
+    ],
+    "36": [
+     0,
+     false
+    ],
+    "6": [
+     0,
+     false
+    ],
+    "48": [
+     0,
+     false
+    ],
+    "45": [
+     0,
+     false
+    ],
+    "16": [
+     0,
+     false
+    ],
+    "10": [
+     0,
+     false
+    ],
+    "12": [
+     0,
+     false
+    ],
+    "37": [
+     0,
+     false
+    ],
+    "13": [
+     0,
+     false
+    ],
+    "2": [
+     0,
+     false
+    ],
+    "44": [
+     0,
+     false
+    ],
+    "22": [
+     0,
+     false
+    ],
+    "14": [
+     0,
+     false
+    ],
+    "52": [
+     0,
+     false
+    ],
+    "49": [
+     0,
+     false
+    ],
+    "8": [
+     0,
+     false
+    ],
+    "7": [
+     0,
+     false
+    ],
+    "26": [
+     0,
+     false
+    ],
+    "19": [
+     0,
+     false
+    ],
+    "56": [
+     0,
+     false
+    ],
+    "29": [
+     0,
+     false
+    ],
+    "41": [
+     0,
+     false
+    ],
+    "34": [
+     0,
+     false
+    ],
+    "58": [
+     0,
+     false
+    ],
+    "33": [
+     0,
+     false
+    ],
+    "24": [
+     0,
+     false
+    ],
+    "0": [
+     0,
+     false
+    ],
+    "38": [
+     0,
+     false
+    ],
+    "46": [
+     0,
+     false
+    ],
+    "39": [
+     0,
+     false
+    ],
+    "21": [
+     0,
+     false
+    ],
+    "28": [
+     0,
+     false
+    ],
+    "20": [
+     0,
+     false
+    ],
+    "27": [
+     0,
+     false
+    ],
+    "15": [
+     0,
+     false
+    ],
+    "4": [
+     0,
+     false
+    ],
+    "57": [
+     0,
+     false
+    ],
+    "30": [
+     0,
+     false
+    ],
+    "54": [
+     0,
+     false
+    ],
+    "47": [
+     0,
+     false
+    ],
+    "50": [
+     0,
+     false
+    ],
+    "40": [
+     0,
+     false
+    ],
+    "42": [
+     0,
+     false
+    ]
+   },
+   "markdown": "![](IMG:0)\n\n![](IMG:1)\n\n![](IMG:2)\n\n![](IMG:3)\n\n![](IMG:4)\n\n![](IMG:5)\n\n![](IMG:6)\n\n![](IMG:7)\n\n![](IMG:8)\n\n![](IMG:9)\n\n![](IMG:10)\n\n![](IMG:11)\n\n![](IMG:12)\n\n![](IMG:13)\n\n![](IMG:14)\n\n![](IMG:15)\n\n![](IMG:16)\n\n![](IMG:17)\n\n![](IMG:18)\n\n![](IMG:19)\n\n![](IMG:20)\n\n![](IMG:21)\n\n![](IMG:22)\n\n![](IMG:23)\n\n![](IMG:24)\n\n![](IMG:25)\n\n![](IMG:26)\n\n![](IMG:27)\n\n![](IMG:28)\n\n![](IMG:29)\n\n![](IMG:30)\n\n![](IMG:31)\n\n![](IMG:32)\n\n![](IMG:33)\n\n![](IMG:34)\n\n![](IMG:35)\n\n![](IMG:36)\n\n![](IMG:37)\n\n![](IMG:38)\n\n![](IMG:39)\n\n![](IMG:40)\n\n![](IMG:41)\n\n![](IMG:42)\n\n![](IMG:43)\n\n![](IMG:44)\n\n![](IMG:45)\n\n![](IMG:46)\n\n![](IMG:47)\n\n![](IMG:48)\n\n![](IMG:49)\n\n![](IMG:50)\n\n![](IMG:51)\n\n![](IMG:52)\n\n![](IMG:53)\n\n![](IMG:54)\n\n![](IMG:55)\n\n![](IMG:56)\n\n![](IMG:57)\n\n![](IMG:58)\n\n![](IMG:59)\n"
+  }
+ },
+ {
+  "name": "转义的简介",
+  "html": "<p>第一行\\x0a第二行\\x0a\\x0a\\x0a第三行\\x26lt;b\\x26gt;粗\\x26lt;/b\\x26gt;</p>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "shapes": {},
+   "article": {
+    "images": {},
+    "markdown": "第一行\n第二行\n\n第三行粗"
+   },
+   "images": [],
+   "markdown": "第一行\\x0a第二行\\x0a\\x0a\\x0a第三行\\x26lt;b\\x26gt;粗\\x26lt;/b\\x26gt;\n"
+  }
+ },
+ {
+  "name": "URL边角",
+  "html": "<img src=\"HTTP://X.com/a.jpg\"><img src=\"https://x.com:abc/a.png\"><img src=\"http:foo.jpg\"><img src=\"ftp://x/a.jpg\"><img src=\"https://x.com/a.jpg?wx_fmt=\"><img src=\"https://x.com/a.png;v=1\"><img src=\"https://x.com/B.PNG\"><img src=\"https://x.com/c.webp\"><img src=\"\" data-src=\"/ds.jpg\"><img data-src=\"\" src=\"/s.jpg\"><img src=\"//\"><img src=\"https://例子.com/路径/图.jpg?名=值#片\"><img src=\"https://x.com/a%zz.jpg\"><img src=\"https://x.com/p/../q/./r.jpg\">",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "images": [
+    "http:foo.jpg",
+    "https://x.com/a.jpg?wx_fmt=",
+    "https://x.com/a.png;v=1",
+    "https://x.com/B.PNG",
+    "https://x.com/c.webp",
+    "https://example.com/ds.jpg",
+    "https://",
+    "https://xn--fsqu00a.com/%E8%B7%AF%E5%BE%84/%E5%9B%BE.jpg?%E5%90%8D=%E5%80%BC#%E7%89%87",
+    "https://x.com/a%25zz.jpg",
+    "https://x.com/p/../q/./r.jpg"
+   ],
+   "article": {
+    "images": {
+     "attachments/8d74acaef30d8e76.jpg": "https://x.com/p/../q/./r.jpg",
+     "attachments/4b6302f50a9d6ed8.png": "https://x.com/B.PNG",
+     "attachments/9ad2fbc075c59ed6.jpg": "http:foo.jpg",
+     "attachments/d07ec5102d392ec1.jpg": "https://x.com/a.png;v=1",
+     "attachments/942f00964ce4793f.jpg": "https://example.com/ds.jpg",
+     "attachments/bc3cd120505931f0.webp": "https://x.com/c.webp",
+     "attachments/0578b44bec3fb53c.jpg": "https://x.com/a.jpg?wx_fmt=",
+     "attachments/a9a13761cc52db0d.jpg": "https://",
+     "attachments/d8f019ed94891028.jpg": "https://xn--fsqu00a.com/%E8%B7%AF%E5%BE%84/%E5%9B%BE.jpg?%E5%90%8D=%E5%80%BC#%E7%89%87",
+     "attachments/0e9df290f44d2415.jpg": "https://x.com/a%25zz.jpg"
+    },
+    "markdown": "![](attachments/9ad2fbc075c59ed6.jpg)\n\n![](attachments/0578b44bec3fb53c.jpg)\n\n![](attachments/d07ec5102d392ec1.jpg)\n\n![](attachments/4b6302f50a9d6ed8.png)\n\n![](attachments/bc3cd120505931f0.webp)\n\n![](attachments/942f00964ce4793f.jpg)\n\n![](attachments/a9a13761cc52db0d.jpg)\n\n![](attachments/d8f019ed94891028.jpg)\n\n![](attachments/0e9df290f44d2415.jpg)\n\n![](attachments/8d74acaef30d8e76.jpg)\n"
+   },
+   "shapes": {
+    "4": [
+     0,
+     false
+    ],
+    "6": [
+     0,
+     false
+    ],
+    "3": [
+     0,
+     false
+    ],
+    "1": [
+     0,
+     false
+    ],
+    "5": [
+     0,
+     false
+    ],
+    "2": [
+     0,
+     false
+    ],
+    "8": [
+     0,
+     false
+    ],
+    "7": [
+     0,
+     false
+    ],
+    "9": [
+     0,
+     false
+    ],
+    "0": [
+     0,
+     false
+    ]
+   },
+   "markdown": "![](IMG:0)\n\n![](IMG:1)\n\n![](IMG:2)\n\n![](IMG:3)\n\n![](IMG:4)\n\n![](IMG:5)\n\n![](IMG:6)\n\n![](IMG:7)\n\n![](IMG:8)\n\n![](IMG:9)\n"
+  }
+ },
+ {
+  "name": "链接URL边角",
+  "html": "<a href=\"a b\">空格</a> <a href=\"#\">#</a> <a href=\"https://例子.com/路径\">中文域名</a> <a href=\"HTTP://X.COM/A\">大写协议</a> <a href=\"tel:123\">电话</a> <a href=\"http://[::1]/x\">v6</a> <a href=\"?q=1\">查询</a> <a href='/single'>单引号</a> <a href=a.html#f>无引号带锚</a>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "shapes": {},
+   "article": {
+    "markdown": "[空格](https://example.com/blog/post/a%20b) [中文域名](https://xn--fsqu00a.com/%E8%B7%AF%E5%BE%84) 大写协议 电话 [v6](http://[::1]/x) [查询](https://example.com/blog/post/index.html?q=1) [单引号](https://example.com/single) [无引号带锚](https://example.com/blog/post/a.html#f)\n",
+    "images": {}
+   },
+   "markdown": "[空格](https://example.com/blog/post/a%20b) [中文域名](https://xn--fsqu00a.com/%E8%B7%AF%E5%BE%84) 大写协议 电话 [v6](http://[::1]/x) [查询](https://example.com/blog/post/index.html?q=1) [单引号](https://example.com/single) [无引号带锚](https://example.com/blog/post/a.html#f)\n",
+   "images": []
+  }
+ },
+ {
+  "name": "ratio边角",
+  "html": "<img src=\"/e1.jpg\" data-ratio=\"abc\" data-w=\"10\" data-h=\"20\"><img src=\"/e2.jpg\" data-ratio=\"1e-1\"><img src=\"/e3.jpg\" data-ratio=\"0\" data-w=\"100\" data-h=\"25\"><img src=\"/e4.jpg\" data-w=\"0\" data-h=\"5\"><img src=\"/e5.jpg\" data-w=\"100\" data-h=\"x\">",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "images": [
+    "https://example.com/e2.jpg",
+    "https://example.com/e3.jpg",
+    "https://example.com/e5.jpg"
+   ],
+   "article": {
+    "markdown": "![](attachments/53cefd6e26b29ab4.jpg)\n",
+    "images": {
+     "attachments/53cefd6e26b29ab4.jpg": "https://example.com/e5.jpg"
+    }
+   },
+   "shapes": {
+    "2": [
+     0,
+     false
+    ],
+    "1": [
+     0.25,
+     false
+    ],
+    "0": [
+     0.1,
+     false
+    ]
+   },
+   "markdown": "![](IMG:0)\n\n![](IMG:1)\n\n![](IMG:2)\n"
+  }
+ },
+ {
+  "name": "手写井号标题",
+  "html": "<p># 手写标题</p><h2>手写 标题</h2><p>正文</p>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "article": {
+    "markdown": "# 手写标题\n\n正文\n",
+    "images": {}
+   },
+   "markdown": "# 手写标题\n\n## 手写 标题\n\n正文\n",
+   "images": [],
+   "shapes": {}
+  }
+ },
+ {
+  "name": "大小写闭合",
+  "html": "<P>a</P><UL><LI>x</LI><Li>y</li></UL><BLOCKQUOTE>q</BlockQuote>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "images": [],
+   "shapes": {},
+   "markdown": "a\n\n- x\n- y\n\n> q\n",
+   "article": {
+    "markdown": "a\n\n- x\n- y\n\n> q\n",
+    "images": {}
+   }
+  }
+ },
+ {
+  "name": "列表里有块",
+  "html": "<ul><li><p>段一</p><p>段二</p></li><li><h3>标题项</h3></li><li><pre>code</pre></li></ul>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "images": [],
+   "markdown": "-\n\n段一\n\n段二\n\n-\n\n### 标题项\n\n-\n\n```\ncode\n\n```\n",
+   "article": {
+    "markdown": "\n\n段一\n\n段二\n\n### 标题项\n\n```\ncode\n\n```\n",
+    "images": {}
+   },
+   "shapes": {}
+  }
+ },
+ {
+  "name": "有序嵌套无序",
+  "html": "<ol><li>a<ul><li>b</li></ul></li><li>c</li></ol><ul><li>x<ol><li>y</li></ol></li></ul>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "images": [],
+   "shapes": {},
+   "markdown": "1. a\n\n- b\n\n1. c\n\n- x\n\n1. y\n",
+   "article": {
+    "images": {},
+    "markdown": "1. a\n\n- b\n\n1. c\n\n- x\n\n1. y\n"
+   }
+  }
+ },
+ {
+  "name": "特殊空白字符",
+  "html": "<p>a\u000bbc d e</p><p>  </p><p>x y</p><p>1 / 2</p>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "markdown": "a b c d e\n\nx y\n\n1 / 2\n",
+   "images": [],
+   "shapes": {},
+   "article": {
+    "markdown": "a b c d e\n\nx y\n\n",
+    "images": {}
+   }
+  }
+ },
+ {
+  "name": "pre里的井号和星号",
+  "html": "<pre># 不是标题\n**加粗**\n  \n01 / 11\n</pre><p>**文**</p>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "shapes": {},
+   "images": [],
+   "markdown": "```\n# 不是标题\n**加粗**\n  \n01 / 11\n\n```\n\n**文**\n",
+   "article": {
+    "markdown": "```\n# 不是标题\n**加粗**\n  \n01 / 11\n\n```\n\n**文**\n",
+    "images": {}
+   }
+  }
+ },
+ {
+  "name": "pre后紧跟列表",
+  "html": "<pre>x</pre><ul><li>a</li></ul>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "images": [],
+   "article": {
+    "images": {},
+    "markdown": "```\nx\n\n```\n\n- a\n"
+   },
+   "markdown": "```\nx\n\n```\n\n- a\n",
+   "shapes": {}
+  }
+ },
+ {
+  "name": "引用里的链接和图",
+  "html": "<blockquote><a href=\"/x\">链</a> <img src=\"/q.jpg\"></blockquote><blockquote><p>一</p><p>二</p></blockquote>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "article": {
+    "markdown": "> [链](https://example.com/x)\n\n> ![](attachments/4019e4b362b454a8.jpg)\n\n> 一\n\n> 二\n",
+    "images": {
+     "attachments/4019e4b362b454a8.jpg": "https://example.com/q.jpg"
+    }
+   },
+   "shapes": {
+    "0": [
+     0,
+     false
+    ]
+   },
+   "images": [
+    "https://example.com/q.jpg"
+   ],
+   "markdown": "> [链](https://example.com/x)\n\n> ![](IMG:0)\n\n> 一\n\n> 二\n"
+  }
+ },
+ {
+  "name": "标题内链接加粗",
+  "html": "<h2><a href=\"/x\">链接标题</a></h2><h3><b>粗标题</b></h3><h2><span>空</span></h2><h2></h2>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "shapes": {},
+   "markdown": "## [链接标题](https://example.com/x)\n\n### **粗标题**\n\n## 空\n",
+   "article": {
+    "markdown": "## [链接标题](https://example.com/x)\n\n### **粗标题**\n\n## 空\n",
+    "images": {}
+   },
+   "images": []
+  }
+ },
+ {
+  "name": "连续加粗标记",
+  "html": "<p>****</p><p><b><b>双</b></b></p><p>前<b>a</b>中<b>b</b>后<b>c</p>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "article": {
+    "markdown": "双\n\n前**a**中**b**后**c\n",
+    "images": {}
+   },
+   "images": [],
+   "shapes": {},
+   "markdown": "双\n\n前**a**中**b**后**c\n"
+  }
+ },
+ {
+  "name": "两空格压缩",
+  "html": "<p>a<b> x </b>b</p><pre>a   b</pre><p>keep  two</p>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "markdown": "a **x** b\n\n```\na   b\n\n```\n\nkeep two\n",
+   "images": [],
+   "shapes": {},
+   "article": {
+    "markdown": "a **x** b\n\n```\na   b\n\n```\n\nkeep two\n",
+    "images": {}
+   }
+  }
+ },
+ {
+  "name": "br开头结尾",
+  "html": "<br><p>a</p><br><br><p>b<br><br>c</p>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "images": [],
+   "shapes": {},
+   "markdown": "a\n\nb  \n\nc\n",
+   "article": {
+    "markdown": "a\n\nb  \n\nc\n",
+    "images": {}
+   }
+  }
+ },
+ {
+  "name": "td和th在行首",
+  "html": "<table><tr><td>a</td></tr></table><p>x</p><td>孤td</td>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "images": [],
+   "shapes": {},
+   "markdown": "a\n\nx\n\n孤td\n",
+   "article": {
+    "images": {},
+    "markdown": "a\n\nx\n\n孤td\n"
+   }
+  }
+ },
+ {
+  "name": "table内图和链接",
+  "html": "<table><tr><td><img src=\"/t.jpg\"></td><td><a href=\"/t\">链</a></td></tr></table>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "shapes": {
+    "0": [
+     0,
+     false
+    ]
+   },
+   "images": [
+    "https://example.com/t.jpg"
+   ],
+   "markdown": "![](IMG:0)\n\n[链](https://example.com/t)\n",
+   "article": {
+    "images": {
+     "attachments/c4b2a0aea361482f.jpg": "https://example.com/t.jpg"
+    },
+    "markdown": "![](attachments/c4b2a0aea361482f.jpg)\n\n[链](https://example.com/t)\n"
+   }
+  }
+ },
+ {
+  "name": "emoji标题和数字",
+  "html": "<h2>1️⃣ 第一</h2><p>#️⃣ 标签</p><h3><a href='#a'>#️⃣</a></h3>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "images": [],
+   "shapes": {},
+   "article": {
+    "images": {},
+    "markdown": "## 1️⃣ 第一\n\n#️⃣ 标签\n"
+   },
+   "markdown": "## 1️⃣ 第一\n\n#️⃣ 标签\n"
+  }
+ },
+ {
+  "name": "注释里的标签和属性里的大于号",
+  "html": "<p title=\"a>b\">x</p><!-- <img src=\"/c.jpg\"> --><p>y</p>",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "images": [],
+   "article": {
+    "markdown": "b\">x\n\ny\n",
+    "images": {}
+   },
+   "markdown": "b\">x\n\ny\n",
+   "shapes": {}
+  }
+ },
+ {
+  "name": "同URL不同写法图",
+  "html": "<img src=\"/a.jpg\"><img src=\"https://example.com/a.jpg\"><img src=\"/a.jpg#frag\"><img src=\"http://example.com/a.jpg\">",
+  "base": "https://example.com/blog/post/index.html",
+  "expect": {
+   "markdown": "![](IMG:0)\n\n![](IMG:0)\n\n![](IMG:1)\n\n![](IMG:2)\n",
+   "images": [
+    "https://example.com/a.jpg",
+    "https://example.com/a.jpg#frag",
+    "http://example.com/a.jpg"
+   ],
+   "shapes": {
+    "0": [
+     0,
+     false
+    ],
+    "2": [
+     0,
+     false
+    ],
+    "1": [
+     0,
+     false
+    ]
+   },
+   "article": {
+    "images": {
+     "attachments/c8cad51b5df249ba.jpg": "https://example.com/a.jpg"
+    },
+    "markdown": "![](attachments/c8cad51b5df249ba.jpg)\n\n![](attachments/c8cad51b5df249ba.jpg)\n\n![](attachments/c8cad51b5df249ba.jpg)\n"
+   }
+  }
+ },
+ {
+  "name": "动图和长条在正文中间",
+  "html": "<p>文一文一文一</p><img src=\"https://mmbiz.qpic.cn/mmbiz_gif/G1/640?wx_fmt=gif\"><p>文二文二文二</p><img src=\"https://mmbiz.qpic.cn/mmbiz_jpg/H1/640?wx_fmt=jpeg\" data-ratio=\"0.2\"><p>文三文三文三</p>",
+  "base": "https://example.com/blog/post/index.html",
+  "page": true,
+  "expect": {
+   "images": [
+    "https://mmbiz.qpic.cn/mmbiz_gif/G1/640?wx_fmt=gif",
+    "https://mmbiz.qpic.cn/mmbiz_jpg/H1/640?wx_fmt=jpeg"
+   ],
+   "markdown": "文一文一文一\n\n![](IMG:0)\n\n文二文二文二\n\n![](IMG:1)\n\n文三文三文三\n",
+   "shapes": {
+    "1": [
+     0.2,
+     false
+    ],
+    "0": [
+     0,
+     true
+    ]
+   },
+   "article": {
+    "images": {},
+    "markdown": ""
+   }
+  }
+ },
+ {
+  "name": "二维码在文末",
+  "html": "<div id=\"js_content\"><p>正文很长很长很长很长</p><img src=\"https://mmbiz.qpic.cn/mmbiz_jpg/Q1/640?wx_fmt=jpeg\" data-ratio=\"1\"><p>END</p><img src=\"https://mmbiz.qpic.cn/mmbiz_jpg/Q2/640?wx_fmt=jpeg\" data-ratio=\"0.75\"></div>",
+  "base": "https://example.com/blog/post/index.html",
+  "page": true,
+  "expect": {
+   "shapes": {
+    "0": [
+     1,
+     false
+    ],
+    "1": [
+     0.75,
+     false
+    ]
+   },
+   "images": [
+    "https://mmbiz.qpic.cn/mmbiz_jpg/Q1/640?wx_fmt=jpeg",
+    "https://mmbiz.qpic.cn/mmbiz_jpg/Q2/640?wx_fmt=jpeg"
+   ],
+   "article": {
+    "images": {
+     "attachments/277848e6e8ceeab1.jpg": "https://mmbiz.qpic.cn/mmbiz_jpg/Q1/640?wx_fmt=jpeg"
+    },
+    "markdown": "正文很长很长很长很长\n\n![](attachments/277848e6e8ceeab1.jpg)"
+   },
+   "markdown": "正文很长很长很长很长\n\n![](IMG:0)\n\nEND\n\n![](IMG:1)\n"
+  }
+ },
+ {
+  "name": "推广语很长和带星号",
+  "html": "<div id=\"js_content\"><p>正文一</p><p><b>扫码关注</b></p><img src=\"https://mmbiz.qpic.cn/mmbiz_jpg/P1/640?wx_fmt=jpeg\"><p>这句话里有关注我们但是超过四十个字所以不算推广语的整句话整句话整句话整句话整句话整句话。</p><p>正文二</p></div>",
+  "base": "https://example.com/blog/post/index.html",
+  "page": true,
+  "expect": {
+   "markdown": "正文一\n\n**扫码关注**\n\n![](IMG:0)\n\n这句话里有关注我们但是超过四十个字所以不算推广语的整句话整句话整句话整句话整句话整句话。\n\n正文二\n",
+   "article": {
+    "markdown": "正文一\n\n这句话里有关注我们但是超过四十个字所以不算推广语的整句话整句话整句话整句话整句话整句话。\n\n正文二\n",
+    "images": {}
+   },
+   "images": [
+    "https://mmbiz.qpic.cn/mmbiz_jpg/P1/640?wx_fmt=jpeg"
+   ],
+   "shapes": {
+    "0": [
+     0,
+     false
+    ]
+   }
+  }
+ }
+]
