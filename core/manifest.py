@@ -13,6 +13,9 @@
 - problems：检查一份记录哪里不合定义。只报告，不修改。
 - new_row、next_rank：建一行、算下一条的编号。电脑上新建的行都走这两个。
 - wait_settings、awaiting_transcription：「等转写」的行（WAIT_KEY）怎么记、怎么认。
+- update：短事务。拿锁、重读、改、存，再把结果拷回调用方手里那份。写入方只改自己的键，不再交出旧副本。
+- reserve_row、release_row：新行先占编号和文件名（占位行），做完由写入方整行写上，停下或出错时放掉。
+- keep_others：整行重建时，别人在这期间改过的、自己不管的键留下。
 """
 
 from __future__ import annotations
@@ -25,7 +28,8 @@ import os
 import threading
 import time
 import unicodedata
-from typing import Any, Iterable, Iterator, Optional, TypedDict
+from dataclasses import dataclass
+from typing import Any, Callable, Iterable, Iterator, Optional, TypedDict
 
 from core import atomic
 
@@ -370,6 +374,204 @@ def save(folder: str, manifest: dict, *, ledger: bool = False) -> None:
         if not ledger:
             adopt_disk_deleted(folder, manifest)
         atomic.write_json(path(folder), manifest, indent=2)
+
+
+# ---------------------------------------------------------------- 短事务（docs/电脑端演进方案.md 决定 3）
+
+def _copy_into(dst: dict, src: dict) -> None:
+    """src 原地拷进 dst。dst 和 dst["entries"] 两个对象不换，只换内容：调用方手里 manifest["entries"] 的别名照样能用。
+    拿着某一行（dst["entries"][id]）别名的，事务后要重新取。"""
+    entries = dst.get("entries")
+    dst.clear()
+    dst.update(src)
+    if isinstance(entries, dict) and isinstance(src.get("entries"), dict):
+        entries.clear()
+        entries.update(src["entries"])
+        dst["entries"] = entries
+
+
+def update(folder: str, fn: Callable[[dict], Any], *, into: Optional[dict] = None, ledger: bool = False) -> Any:
+    """短事务：拿锁、从磁盘重读、调 fn(记录) 原地改、存回，放锁。返回 fn 的返回值。
+    - fn 只改自己要写的键。同一个键两个写入方都改了，后写的算数。
+    - fn 里不调模型、不联网、不做长的文件操作：锁只包这一小段。写一个小文件可以。
+    - fn 什么都没改（前后序列化一样）且文件已经在，就不写。fn 抛错就什么都不写，错照样抛出去。
+    - 存走 save：磁盘上手填的会议时间、删除标记照旧以磁盘为准（ledger 同 save）。
+    - into：调用方手里的那份记录。事务后把存下的结果原地拷进去（_copy_into），调用方的内存副本就是最新的。
+      没传 into 的调用方，要用新内容就自己再 load。"""
+    with manifest_lock(folder):
+        existed = os.path.exists(path(folder))
+        manifest = load(folder)
+        before = json.dumps(manifest, ensure_ascii=False)
+        result = fn(manifest)
+        if not existed or json.dumps(manifest, ensure_ascii=False) != before:
+            save(folder, manifest, ledger=ledger)
+    if into is not None:
+        _copy_into(into, manifest)
+    return result
+
+
+# 占位行的 error：ok 是假，读取方都不把它当成做好的。任务中途断了留下的占位行，下次当成失败项重做
+RESERVED_ERROR = "正在处理，还没写完（任务中途断了的话，下次会重做）"
+# 任务开头碰到的旧占位行（上次任务崩了没放掉）改成普通失败行时写的 error（settle_reserved）
+INTERRUPTED_ERROR = "上次没做完（任务中断），下次会重做"
+
+
+def _reserved_entry(entry_id: str, entry: Optional[dict]) -> dict:
+    """占位行的 entry：读取方直接取的几项都给上（总览页取 title、duration、url，见 docs/处理记录格式.md「占位行」）。"""
+    entry = entry or {}
+    return {"id": entry_id, "title": str(entry.get("title") or entry_id), "url": str(entry.get("url") or ""),
+            "duration": 0, "is_raw_session": False}
+
+
+def is_reserved(row: object) -> bool:
+    """这一行是 reserve_row 建的占位行，还没由写入方写完。"""
+    return isinstance(row, dict) and row.get("ok") is not True and row.get("error") == RESERVED_ERROR
+
+
+@dataclass
+class Reservation:
+    """reserve_row 的结果。rank、relative_path 是占下的编号和文件（没要文件名时 relative_path 是 None）。
+    created：这一行是新建的占位行。set_path、set_rank：已有的行上补写了这一项；
+    previous_path、previous_rank：补写前的值（ABSENT 是原来没有这一项），放掉时恢复。"""
+    entry_id: str
+    rank: int
+    relative_path: Optional[str]
+    created: bool
+    set_path: bool = False
+    previous_path: Any = ABSENT
+    set_rank: bool = False
+    previous_rank: Any = ABSENT
+
+
+def _stem(rel: str) -> str:
+    return os.path.splitext(os.path.basename(rel))[0]
+
+
+def reserve_row(folder: str, entry_id: str, *, entry: Optional[dict] = None, rank: Optional[int] = None,
+                fixed_rank: bool = False, name: Optional[Callable[[int], str]] = None, subdir: str = "",
+                ext: str = ".md", taken: Iterable[str] = (), into: Optional[dict] = None) -> Reservation:
+    """一个短事务里给 entry_id 占编号和文件名，并先把这一行写进磁盘。两个写入方同时加行，拿到的编号、文件名不相撞。
+    编号：磁盘上这一行已有整数 rank 就用它；否则用 rank（fixed_rank 为真时照用；为假时别的行没占才用）；都不行取 next_rank。
+    文件名：给了 name 才分。这一行已有 relative_path 就用它；否则 name(编号) 给出不带扩展名的文件名，
+    跟磁盘上各行 relative_path 的文件名（不带扩展名）和 taken 都不重，重了加 _2、_3。结果是 subdir/文件名+ext。
+    磁盘上没有这一行：写一行占位行（rank、entry 只留 id/title/url、ok 假、error 是 RESERVED_ERROR、relative_path）。
+    已有这一行：只补上占下的 relative_path 和缺的 rank，别的不动。
+    写入方做完用自己的事务整行写上（覆盖占位行）；停下、出错时调 release_row。"""
+    def fn(manifest: dict) -> Reservation:
+        rows = manifest["entries"]
+        row = rows.get(entry_id)
+        others = [r for k, r in rows.items() if k != entry_id and isinstance(r, dict)]
+        have_rank = isinstance(row, dict) and isinstance(row.get("rank"), int) and not isinstance(row.get("rank"), bool) \
+            and row.get("rank") > 0
+        if have_rank:
+            got_rank = row["rank"]
+        elif rank and (fixed_rank or rank not in {r.get("rank") for r in others}):
+            got_rank = rank
+        else:
+            got_rank = next_rank(others)
+        rel: Optional[str] = None
+        if name is not None:
+            rel = row.get("relative_path") if isinstance(row, dict) and row.get("relative_path") else None
+            if rel is None:
+                used = {_stem(r["relative_path"]) for r in others if isinstance(r.get("relative_path"), str)
+                        and r.get("relative_path")} | set(taken)
+                base = name(got_rank)
+                stem, n = base, 2
+                while stem in used:
+                    stem = f"{base}_{n}"
+                    n += 1
+                rel = os.path.join(subdir, stem + ext) if subdir else stem + ext
+        if not isinstance(row, dict):
+            rows[entry_id] = new_row(rank=got_rank, entry=_reserved_entry(entry_id, entry), ok=False,
+                                     error=RESERVED_ERROR,
+                                     relative_path=rel if rel else ABSENT)
+            return Reservation(entry_id, got_rank, rel, True)
+        res = Reservation(entry_id, got_rank, rel, False)
+        if rel and row.get("relative_path") != rel:
+            res.set_path, res.previous_path = True, row.get("relative_path", ABSENT)
+            row["relative_path"] = rel
+        if not have_rank:
+            res.set_rank, res.previous_rank = True, row.get("rank", ABSENT)
+            row["rank"] = got_rank
+        return res
+
+    return update(folder, fn, into=into)
+
+
+def settle_reserved(manifest: dict) -> int:
+    """把记录里的占位行都改成普通失败行（在事务的 fn 里调）：error 写 INTERRUPTED_ERROR，编号、文件名、entry 留着，
+    entry 缺的读取方要取的几项补上。只在确定没有别的任务占着这个文件夹时调（流水线任务开头：同一个文件夹同时只跑一个任务）。
+    返回改了几行。"""
+    n = 0
+    for eid, row in (manifest.get("entries") or {}).items():
+        if not is_reserved(row):
+            continue
+        entry = row.get("entry") if isinstance(row.get("entry"), dict) else {}
+        for key, value in _reserved_entry(str(eid), entry).items():
+            entry.setdefault(key, value)
+        row["entry"] = entry
+        row["error"] = INTERRUPTED_ERROR
+        n += 1
+    return n
+
+
+def release_row(folder: str, reservation: Reservation, *, into: Optional[dict] = None) -> None:
+    """放掉 reserve_row 占的行：占位行还在（没被写完）就删掉；已有的行把补上的 relative_path、rank 恢复原样
+    （这期间这两项被别人或自己的事务改过就不动）。"""
+    def fn(manifest: dict) -> None:
+        rows = manifest["entries"]
+        row = rows.get(reservation.entry_id)
+        if not isinstance(row, dict):
+            return
+        if reservation.created:
+            if is_reserved(row):
+                rows.pop(reservation.entry_id)
+            return
+        if row.get("ok") is True:
+            return
+        if reservation.set_path and row.get("relative_path") == reservation.relative_path:
+            if reservation.previous_path is ABSENT:
+                row.pop("relative_path", None)
+            else:
+                row["relative_path"] = reservation.previous_path
+        if reservation.set_rank and row.get("rank") == reservation.rank:
+            if reservation.previous_rank is ABSENT:
+                row.pop("rank", None)
+            else:
+                row["rank"] = reservation.previous_rank
+
+    update(folder, fn, into=into)
+
+
+def keep_others(new: dict, disk: Optional[dict], base: Optional[dict], owned: Iterable[str],
+                owned_entry: Iterable[str] = ()) -> dict:
+    """整行重建时用：new 是这次重建的整行，disk 是事务里刚读的这一行，base 是写入方上次看到的这一行（新行是 None）。
+    owned 里的键由写入方说了算（后写的算数）。别的键：磁盘上和 base 不一样的，是别人这期间改的，用磁盘上的
+    （磁盘上删了就删）；一样的照 new。entry 里同理，按 owned_entry 分。返回合好的一行（new 本身也改了）。"""
+    if not isinstance(disk, dict):
+        return new
+    base = base if isinstance(base, dict) else {}
+    owned = set(owned) | {"entry"}
+
+    def carry(dst: dict, d: dict, b: dict, mine: set) -> None:
+        for key in list(dict.fromkeys([*d, *b])):
+            if key in mine:
+                continue
+            dv, bv = d.get(key, ABSENT), b.get(key, ABSENT)
+            if dv == bv:
+                continue
+            if dv is ABSENT:
+                dst.pop(key, None)
+            else:
+                dst[key] = dv
+
+    carry(new, disk, base, owned)
+    if isinstance(new.get("entry"), dict) and isinstance(disk.get("entry"), dict):
+        entry = dict(new["entry"])
+        carry(entry, disk["entry"], base.get("entry") if isinstance(base.get("entry"), dict) else {},
+              set(owned_entry) | {"id"})
+        new["entry"] = entry
+    return new
 
 
 # ---------------------------------------------------------------- 检查

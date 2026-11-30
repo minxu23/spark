@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import copy
 import os
 import re
 import socket
@@ -657,6 +658,17 @@ def _track_wait_settings(summary_length: str) -> dict:
                                        do_speaker_label=False)
 
 
+# process_item 记一行时整行重建、自己说了算的键（core/manifest.keep_others）：后写的算数。
+# 别的键（note_relative_path、speech_checked_complete、entry.categories……）别人这期间改了就留下
+RECORD_ROW_KEYS = frozenset({
+    "rank", "entry", "ok", "error", "relative_path", "speech_relative_path", "speech_en_relative_path",
+    "speech_lang_mode", "summary", "truncated", "updated_at", "blocked_count", "no_content", "last_error",
+    core_manifest.WAIT_KEY})
+RECORD_ENTRY_KEYS = frozenset({
+    "id", "title", "url", "duration", "is_raw_session", "source_type", "publish_date", "publish_at",
+    "captured_at", "body_url"})
+
+
 def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_chars: int,
                  stop_flag: Optional[Callable[[], bool]] = None,
                  translate_progress: Optional[Callable[[int, int], None]] = None,
@@ -674,21 +686,24 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
     manifest = core_manifest.load(folder)
     records = manifest["entries"]
     eid = entry["id"]
+    # 开头读到的这一行（深拷贝）：记一行时据此认出别人这期间改过的键（core/manifest.keep_others）
+    base = copy.deepcopy(records.get(eid))
 
-    def record(ok: bool, error: Optional[str], rel: Optional[str], summary: Optional[dict],
-               duration: int = 0, **extra) -> dict:
-        previous = records.get(eid) or {}
+    def write_row(m: dict, ok: bool, error: Optional[str], rel: Optional[str], summary: Optional[dict],
+                  duration: int = 0, **extra) -> dict:
+        """在事务里（m 是锁内刚读的记录）只写这一行。"""
+        rows = m["entries"]
+        previous = rows.get(eid) or {}
         if not ok and previous.get("ok"):
             # 这条以前成功过（手动再勾一次时这次抓取/小结失败）：原笔记还在，不能把记录
             # 改成失败、路径清空——那样原笔记成孤儿，下次成功还会另起一个 _2.md
             previous["last_error"] = error
             previous["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
-            core_manifest.save(folder, manifest)
             return {"ok": False, "error": error, "relative_path": previous.get("relative_path"),
                     "summary": previous.get("summary"), "title": entry.get("title")}
-        records[eid] = core_manifest.new_row(
-            rank=core_manifest.next_rank(records.values())
-            if eid not in records else records[eid].get("rank", 0),
+        new = core_manifest.new_row(
+            rank=core_manifest.next_rank(rows.values())
+            if eid not in rows else rows[eid].get("rank", 0),
             entry={
                 "id": eid, "title": entry.get("title"), "url": entry.get("url"),
                 "duration": duration, "is_raw_session": False,
@@ -700,9 +715,15 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
             summary=summary, truncated=False,
             **extra,   # blocked_count、no_content：只在被拦截时带；成功或别的失败重写这一行，自然清掉
         )
-        core_manifest.save(folder, manifest)
+        rows[eid] = core_manifest.keep_others(new, rows.get(eid), base, RECORD_ROW_KEYS, RECORD_ENTRY_KEYS)
         return {"ok": ok, "error": error, "relative_path": rel, "summary": summary,
                 "title": entry.get("title")}
+
+    def record(ok: bool, error: Optional[str], rel: Optional[str], summary: Optional[dict],
+               duration: int = 0, **extra) -> dict:
+        """短事务：拿锁、重读、只写这一行、存；内存里这份跟着刷新成最新的。"""
+        return core_manifest.update(
+            folder, lambda m: write_row(m, ok, error, rel, summary, duration, **extra), into=manifest)
 
     text_source = track_translate.wants_source(entry)   # 文字来源写成剪藏写法；视频（字幕）的小结照旧，文件也是剪藏写法
     got = None
@@ -791,10 +812,6 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
         shown = summary
 
     clipped = _clipped(entry, old)
-    if not rel:
-        taken = {r.get("relative_path") for r in records.values() if r.get("relative_path")}
-        rel = _unique_relpath(folder, clip_compose.file_name(article["title"], clip_compose.name_day(article, clipped)),
-                              taken)
     if not article["published"] and old:   # 这次没取到发表时间：文件里原来写着的不丢
         fm = clips.frontmatter(old)
         article["published"], article["publishedAt"] = fm.get("published") or "", fm.get("published_at") or ""
@@ -810,14 +827,24 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
         content = core_notes.carry_over(old, content)[0]
         from core import clip_capture   # 用到时再导入：它连着阅读页那一套
         content = clip_capture._keep_flags(old, content)
-    # 写文件、记处理记录拿着处理记录的锁：处理这条的时候在阅读页上删掉了它（core/feed_ledger.mark_deleted），
-    # 就不再写回来（删除也拿着这把锁移文件、标记，两边排开）
-    with core_manifest.manifest_lock(folder):
+    # 定文件名、写文件、记处理记录在一个短事务里（拿着处理记录的锁）：
+    # - 处理这条的时候在阅读页上删掉了它（core/feed_ledger.mark_deleted），就不再写回来（删除也拿着这把锁移文件、标记，两边排开）；
+    # - 新文件名对着锁内刚读的各行取，别的写入方这期间加的行占的名字不会撞上
+    name = clip_compose.file_name(article["title"], clip_compose.name_day(article, clipped))
+
+    def write_done(m: dict) -> Optional[dict]:
         if feed_ledger.is_deleted(folder, eid):
-            return {"ok": False, "error": feed_ledger.DELETED_NOTE, "relative_path": None, "summary": None,
-                    "title": entry.get("title")}
-        atomic.write_text(os.path.join(folder, rel), content)
-        res = dict(record(True, None, rel, summary), translate_note=translate_note)
+            return None
+        target = rel or _unique_relpath(folder, name, {r.get("relative_path") for r in m["entries"].values()
+                                                        if isinstance(r, dict) and r.get("relative_path")})
+        atomic.write_text(os.path.join(folder, target), content)
+        return write_row(m, True, None, target, summary)
+
+    done = core_manifest.update(folder, write_done, into=manifest)
+    if done is None:
+        return {"ok": False, "error": feed_ledger.DELETED_NOTE, "relative_path": None, "summary": None,
+                "title": entry.get("title")}
+    res = dict(done, translate_note=translate_note)
     if got and got.get("images"):
         # 图片不下：原地址记进这个订阅的来源表，打开文章时才下（core/clips.ensure_images）
         try:

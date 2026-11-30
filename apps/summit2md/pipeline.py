@@ -12,6 +12,7 @@ from __future__ import annotations
 import glob
 import html
 import contextlib
+import copy
 import json
 import math
 import os
@@ -3720,7 +3721,8 @@ def render_index_md(summit_title: str, source_url: str, overall_summary: Optiona
 
     lines.append(f"## 议题列表（共 {len(rows)} 个）")
     lines.append("")
-    truncated_titles = [r["entry"]["title"] for r in rows if r.get("truncated")]
+    # 行的 entry 缺项时（别的写入方的占位行、旧格式）不报错：取不到的按空的出
+    truncated_titles = [str((r.get("entry") or {}).get("title") or "") for r in rows if r.get("truncated")]
     if truncated_titles:
         lines.append(
             f"> ⚠️ 以下 {len(truncated_titles)} 个议题的文字记录超过了小结/演讲稿的读取上限，"
@@ -3731,13 +3733,14 @@ def render_index_md(summit_title: str, source_url: str, overall_summary: Optiona
     lines.append("| # | 议题 | 时长 | 视频链接 | 一句话小结 | 演讲稿（含小结） | 原始文字记录 |")
     lines.append("|---|------|------|----------|------------|-------------------|--------------|")
     for i, r in enumerate(rows, start=1):
-        title = r["entry"]["title"].replace("|", "-")
+        entry = r.get("entry") or {}
+        title = str(entry.get("title") or entry.get("id") or "未命名").replace("|", "-")
         if r.get("truncated"):
             title = "⚠️ " + title
-        dur = format_duration(r["entry"]["duration"])
-        url = r["entry"]["url"]
+        dur = format_duration(entry.get("duration") or 0)
+        url = entry.get("url") or ""
         tldr = (r.get("summary", {}) or {}).get("tldr", "").replace("|", "-") if r.get("summary") else (
-            "" if r.get("ok") else "⚠️ " + r.get("error", "处理失败")
+            "" if r.get("ok") else "⚠️ " + (r.get("error") or "处理失败")
         )
         transcript_link = f"[记录]({r['relative_path']})" if r.get("relative_path") else "-"
         speech_link = f"[演讲稿]({r['speech_relative_path']})" if r.get("speech_relative_path") else "-"
@@ -3834,6 +3837,16 @@ ManifestCorrupt = core_manifest.ManifestCorrupt
 
 # 处理记录里"选中了还没做完"的单集 id（见 process_job）
 QUEUED_KEY = "queued_ids"
+
+# process_job 的 finalize_row 整行重建时自己说了算的键（core/manifest.keep_others）：后写的算数。
+# 别的键（note_relative_path、speech_checked_complete、last_error……）别人这期间改了就留下
+FINALIZE_ROW_KEYS = frozenset({
+    "rank", "entry", "ok", "error", "relative_path", "speech_relative_path", "speech_en_relative_path",
+    "speech_lang_mode", "summary", "truncated", "updated_at", "no_content", core_manifest.WAIT_KEY})
+FINALIZE_ENTRY_KEYS = frozenset({
+    "id", "title", "url", "duration", "is_raw_session", "source_type", "publish_date", "publish_at",
+    "captured_at", "publish_guessed", "session_date", "session_type", "session_type_override", "agenda_meta",
+    "sub_kind"})
 
 
 def _load_manifest(out_dir: str) -> dict:
@@ -4074,7 +4087,7 @@ def list_topic_groups(out_dir: str) -> list[dict]:
     entries = manifest.get("entries", {})
     result = []
     for name, ids in topic_groups.items():
-        titles = [entries[eid]["entry"]["title"] for eid in ids if eid in entries]
+        titles = [(entries[eid].get("entry") or {}).get("title") or eid for eid in ids if eid in entries]
         if titles:
             result.append({"name": name, "count": len(titles), "titles": titles})
     return result
@@ -4863,6 +4876,9 @@ class _Job:
     summary_length: str = "medium"
     host_name: str = ""
     allow_asr: bool = False   # 转写批次才允许当场识别；普通处理遇到没有字幕的记成「等转写」（决定 12）
+    # 新的一条定文件名时调：(条目 id, 条目, 想用的编号, 编号→不带扩展名的文件名) → (编号, 文字记录的相对路径)。
+    # process_job 里是 core/manifest.reserve_row：编号、文件名在磁盘上先占住，跟别的写入方不撞
+    reserve_name: Optional[Callable[..., tuple]] = None
 
 
 def _mark_waiting(job: "_Job", row: dict, entry_do_summary: bool, note: str = "") -> dict:
@@ -5281,30 +5297,6 @@ def _process_entry(job: "_Job", i: int, total: int, entry: dict, existing: Optio
             except SummarizeError as e:
                 report(log=f"  ⚠️ 发言人推测失败（{e}），文字记录不受影响")
 
-        if existing and existing.get("relative_path"):
-            transcript_rel = existing["relative_path"]
-            fname = os.path.splitext(os.path.basename(transcript_rel))[0]
-            used_names.add(fname)
-        else:
-            if content_type == "series" and entry.get("publish_date"):
-                # 播客/访谈类节目（栏目持续更新，不是某一场大会）用播出时间做文件名前缀，
-                # 方便直接从文件名看出期数时间；大会类议题仍按处理顺序编号。
-                base_name = f"{entry['publish_date']}_{sanitize_filename(title, 80)}"
-            else:
-                base_name = f"{stable_rank:03d}_{sanitize_filename(title, 80)}"
-            fname = base_name
-            n = 2
-            while fname in used_names:
-                fname = f"{base_name}_{n}"
-                n += 1
-            used_names.add(fname)
-            transcript_rel = os.path.join("transcripts", fname + ".md")
-        speech_rel = (
-            existing.get("speech_relative_path")
-            if existing and existing.get("speech_relative_path")
-            else os.path.join("speech", os.path.basename(transcript_rel))
-        )
-
         speech_text, speech_mode_used, speech_ok = None, speech_lang_mode, False
         # 演讲稿这道工序是把"口语转写"整理成书面表达——文章来源本来就是书面
         # 文字，不需要这道加工，直接展示原文正文即可。
@@ -5338,6 +5330,35 @@ def _process_entry(job: "_Job", i: int, total: int, entry: dict, existing: Optio
                 report(log=f"  ⚠️ 正文翻译失败（{e}），原文不受影响")
             if speech_ok:
                 _warn_speech_translation(report, title, speech_text, "bilingual", "bilingual")
+
+        # 文件名在模型调用都做完、要写文件前才定：新的一条在磁盘上先占住编号和文件名（job.reserve_name），
+        # 占位行只在这里到 finalize_row 之间存在
+        if existing and existing.get("relative_path"):
+            transcript_rel = existing["relative_path"]
+            fname = os.path.splitext(os.path.basename(transcript_rel))[0]
+            used_names.add(fname)
+        else:
+            def name_for(rank: int) -> str:
+                if content_type == "series" and entry.get("publish_date"):
+                    # 播客/访谈类节目（栏目持续更新，不是某一场大会）用播出时间做文件名前缀，
+                    # 方便直接从文件名看出期数时间；大会类议题仍按处理顺序编号。
+                    return f"{entry['publish_date']}_{sanitize_filename(title, 80)}"
+                return f"{rank:03d}_{sanitize_filename(title, 80)}"
+            if job.reserve_name is not None:
+                stable_rank, transcript_rel = job.reserve_name(vid, entry, stable_rank, name_for)
+            else:
+                base_name = fname = name_for(stable_rank)
+                n = 2
+                while fname in used_names:
+                    fname = f"{base_name}_{n}"
+                    n += 1
+                used_names.add(fname)
+                transcript_rel = os.path.join("transcripts", fname + ".md")
+        speech_rel = (
+            existing.get("speech_relative_path")
+            if existing and existing.get("speech_relative_path")
+            else os.path.join("speech", os.path.basename(transcript_rel))
+        )
 
         # speech 目录是主目录：生成成功时，议题小结放进演讲稿文档，
         # 原始文字记录只保留正文，避免内容重复；speech 生成失败/未开启时，
@@ -5521,7 +5542,7 @@ def _series_overall_prompt(summit_title: str, manifest: dict, full_rows: list[di
     if previous and _is_new_series_summary(previous) and new_rows:
         # 原总结里的主题索引是渲染成链接的版本，交给模型时换回"主题：/- 标题"的原始格式
         before, _ = _split_topic_index_section(previous)
-        by_id = {r["entry"].get("id"): r["entry"]["title"] for r in full_rows}
+        by_id = {r["entry"].get("id"): r["entry"].get("title") or r["entry"].get("id") for r in full_rows}
         index_lines = ["### 主题索引", ""]
         for name, ids in (manifest.get("topic_groups") or {}).items():
             index_lines.append(f"主题：{name}")
@@ -5585,8 +5606,7 @@ def _refresh_overall_summary(job: "_Job", manifest: dict, full_rows: list[dict],
         # 小结已经有了，这里直接不生成，也不沿用旧的。
         want_new_overall_summary = has_real_overall_summary = False
         overall_summary = None
-        manifest.pop("overall_summary", None)
-        _save_manifest(out_dir, manifest)
+        core_manifest.update(out_dir, lambda m: m.pop("overall_summary", None), into=manifest)
         report(log="只有一个议题，不生成大会总结（这个议题的小结已经有了）", stage="overall_summary")
     # 输出计划的主题改过（或第一次定）：现有总结不是按这些主题写的，整篇按新主题重写
     plan_titles = [g.get("title") for g in manifest.get("topic_plan") or [] if g.get("title")]
@@ -5606,6 +5626,9 @@ def _refresh_overall_summary(job: "_Job", manifest: dict, full_rows: list[dict],
         # 偶发失败就会把之前好好的总结冲掉。只有压根没有旧总结可退回时才显示失败占位符；
         # 上一次本身就是失败占位符的话，也不当成"有旧总结"保留，避免占位符一直循环。
         previous_summary = overall_summary if has_real_overall_summary else None
+        # 模型调用在事务外；调完只写总结相关的这几个顶层键（短事务，决定 3），不带 entries。
+        # 停下时什么都不写（原总结本来就在磁盘上）
+        top: dict = {}
         try:
             if plan_changed:
                 report(log="按输出计划里的主题重写节目总结", stage="overall_summary")
@@ -5637,12 +5660,13 @@ def _refresh_overall_summary(job: "_Job", manifest: dict, full_rows: list[dict],
                 overall_summary, topic_groups = order_by_topic_plan(overall_summary, topic_groups, plan_titles)
             if topic_groups:
                 # 解析不出结构化分组时保留上一次已经存好的分组，不因为这次格式没对上就清空。
-                manifest["topic_groups"] = topic_groups
+                top["topic_groups"] = topic_groups
             if content_type == "series":
                 # 记下这份总结已经并进了哪些单集：这次停掉/失败没并进去的，下次还算"新的"
-                manifest["summary_merged_ids"] = [r["entry"].get("id") for r in full_rows if r["ok"]]
+                top["summary_merged_ids"] = [r["entry"].get("id") for r in full_rows if r["ok"]]
                 if plan_titles:
-                    manifest["topic_plan_applied"] = plan_titles
+                    top["topic_plan_applied"] = plan_titles
+            top["overall_summary"] = overall_summary
         except Stopped:
             was_stopped = True
             overall_summary = manifest.get("overall_summary")
@@ -5650,8 +5674,9 @@ def _refresh_overall_summary(job: "_Job", manifest: dict, full_rows: list[dict],
         except SummarizeError as e:
             report(log=f"⚠️ 大会总结生成失败：{e}" + ("，已保留原有总结" if previous_summary else ""))
             overall_summary = previous_summary or f"_（大会总结生成失败：{e}）_"
-        manifest["overall_summary"] = overall_summary
-        _save_manifest(out_dir, manifest)
+            top["overall_summary"] = overall_summary
+        if top:
+            core_manifest.update(out_dir, lambda m: m.update(top), into=manifest)
     return overall_summary, was_stopped
 
 
@@ -5723,20 +5748,29 @@ def process_job(
     #   出来的输出仍然是一份完整的索引，不会因为只跑了一部分就把之前的结果冲掉。
     manifest = _load_manifest(out_dir)
     manifest_entries: dict[str, dict] = manifest["entries"]
-    # 记下这次跑用的节目类型和来源链接，供以后"导入已有目录重跑总结"、
-    # "按播出时间重命名"这些不经过重新发现流程的操作直接读，不用重新猜。
-    manifest["content_type"] = content_type
-    manifest["source_url"] = source_url
-    # 节目的主持人姓名填一次就记住，以后更新新单集时不用再填
-    host_name = (host_name or "").strip() or manifest.get("host_name") or ""
-    if host_name:
-        manifest["host_name"] = host_name
-    # 订阅的输出计划里定好的主题（[{title, ids}]）：节目总结的长期主线和主题索引按它分组
-    if topic_plan is not None:
-        manifest["topic_plan"] = [g for g in topic_plan if g.get("title")]
-    if collection:
-        manifest["collection"] = collection
-    _save_manifest(out_dir, manifest)
+    # 任务开头的顶层键：一个短事务，只写这几个键（决定 3），事务后 manifest 是磁盘上最新的
+    given_host = (host_name or "").strip()
+
+    def write_top(m: dict) -> str:
+        # 记下这次跑用的节目类型和来源链接，供以后"导入已有目录重跑总结"、
+        # "按播出时间重命名"这些不经过重新发现流程的操作直接读，不用重新猜。
+        m["content_type"] = content_type
+        m["source_url"] = source_url
+        # 节目的主持人姓名填一次就记住，以后更新新单集时不用再填
+        host = given_host or m.get("host_name") or ""
+        if host:
+            m["host_name"] = host
+        # 订阅的输出计划里定好的主题（[{title, ids}]）：节目总结的长期主线和主题索引按它分组
+        if topic_plan is not None:
+            m["topic_plan"] = [g for g in topic_plan if g.get("title")]
+        if collection:
+            m["collection"] = collection
+        # 上次任务崩了留下的占位行（core/manifest.reserve_row）：同一个文件夹同时只跑一个任务（ACTIVE_OUTPUT_DIRS），
+        # 开头碰到的都是旧的，改成普通失败行（编号、文件名留着，下次重做时沿用）
+        core_manifest.settle_reserved(m)
+        return host
+
+    host_name = core_manifest.update(out_dir, write_top, into=manifest)
     if _bootstrap_manifest_from_disk(out_dir, manifest):
         _save_manifest(out_dir, manifest)
         report(log=f"（已将输出目录里 {len(manifest_entries)} 个已存在的旧产物纳入续跑记录）", stage="bootstrap")
@@ -5768,15 +5802,15 @@ def process_job(
     queued = [e.get("id") for e in entries
               if e.get("id") and not (manifest_entries.get(e.get("id")) or {}).get("ok")]
     if queued:
-        manifest[QUEUED_KEY] = list(dict.fromkeys(list(manifest.get(QUEUED_KEY) or []) + queued))
-        _save_manifest(out_dir, manifest)
+        core_manifest.update(out_dir, lambda m: m.__setitem__(
+            QUEUED_KEY, list(dict.fromkeys(list(m.get(QUEUED_KEY) or []) + queued))), into=manifest)
 
-    def unqueue(vid: str) -> None:
-        left = [q for q in manifest.get(QUEUED_KEY) or [] if q != vid]
+    def unqueue(m: dict, vid: str) -> None:
+        left = [q for q in m.get(QUEUED_KEY) or [] if q != vid]
         if left:
-            manifest[QUEUED_KEY] = left
+            m[QUEUED_KEY] = left
         else:
-            manifest.pop(QUEUED_KEY, None)
+            m.pop(QUEUED_KEY, None)
 
     # 如果这次带着"按议程重新排序"的完整顺序信息（覆盖的是浏览器里看到的全部议题，
     # 不只是这次勾选处理的），先把已经生成好的旧文件按新顺序重新编号、改名，
@@ -5789,13 +5823,39 @@ def process_job(
         os.path.splitext(os.path.basename(r["relative_path"]))[0]
         for r in manifest_entries.values() if r.get("relative_path")
     }
-    next_rank = core_manifest.next_rank(manifest_entries.values(), rank_map.values())
+    # 新条目的编号先按内存里这份顺着排（单独一个写入方时跟以前一样）；真正写进磁盘时（reserve_name、finalize_row）
+    # 在事务里核对，别的写入方这期间占了这个编号就改取磁盘上的下一个（core/manifest.reserve_row）
+    rank_state = {"next": core_manifest.next_rank(manifest_entries.values(), rank_map.values())}
+    fresh_ranks: set[str] = set()                                   # 编号是上面顺着排出来的条目
+    reservations: dict[str, core_manifest.Reservation] = {}         # 已经在磁盘上占了编号和文件名、还没写完的
+    # 每条开始处理时这一行的样子（深拷贝）：整行重建时据此认出别人这期间改过的键（core/manifest.keep_others）
+    bases: dict[str, Optional[dict]] = {}
+    done_ids: set[str] = set()   # 这次任务写完（finalize_row）的条目：节目总结、单集笔记只看这些，别处这期间改的行不算
 
-    existing_rows_before = dict(manifest_entries)
+    def reserve_name(vid: str, entry: dict, rank: int, name_for: Callable[[int], str]) -> tuple[int, str]:
+        res = core_manifest.reserve_row(out_dir, vid, entry=entry, rank=rank, fixed_rank=vid not in fresh_ranks,
+                                        name=name_for, subdir="transcripts", taken=used_names, into=manifest)
+        reservations[vid] = res
+        used_names.add(os.path.splitext(os.path.basename(res.relative_path))[0])
+        if vid in fresh_ranks:
+            rank_state["next"] = max(rank_state["next"], res.rank + 1)
+        return res.rank, res.relative_path
+
+    def release_reservation(vid: str) -> None:
+        res = reservations.pop(vid, None)
+        if res is not None:
+            try:
+                core_manifest.release_row(out_dir, res, into=manifest)
+            except (OSError, core_manifest.ManifestCorrupt):
+                pass   # 放不掉就留着：占位行 ok 是假，下次当成失败项重做
 
     def finalize_row(vid: str, stable_rank: int, entry: dict, row: dict) -> None:
-        manifest_entries[vid] = core_manifest.new_row(
-            rank=stable_rank,
+        """这一条做完（成功或失败）：一个短事务里只写这一行（整行重建）和待做队列里划掉它。
+        占位记录等事务写成以后才划掉：事务抛错时 process_job 的 finally 还能放掉占位行。"""
+        res = reservations.get(vid)
+        base = bases.get(vid)
+        new = core_manifest.new_row(
+            rank=res.rank if res else stable_rank,
             entry={
                 "id": entry.get("id"), "title": entry.get("title"), "url": entry.get("url"),
                 "duration": entry.get("duration", 0), "is_raw_session": entry.get("is_raw_session", False),
@@ -5822,11 +5882,28 @@ def process_job(
             **{k: row[k] for k in ("no_content", core_manifest.WAIT_KEY) if row.get(k)},
         )
         # 单集笔记的路径不是这一步产生的，重新处理时沿用原来的（改名撞车时它可能不是默认名）
-        prev_note = (existing_rows_before.get(vid) or {}).get("note_relative_path")
+        prev_note = (base or {}).get("note_relative_path")
         if prev_note:
-            manifest_entries[vid]["note_relative_path"] = prev_note
-        unqueue(vid)
-        _save_manifest(out_dir, manifest)
+            new["note_relative_path"] = prev_note
+
+        def write(m: dict) -> None:
+            disk_rows = m["entries"]
+            disk_row = disk_rows.get(vid)
+            if vid in fresh_ranks and res is None:
+                others = [r for k, r in disk_rows.items() if k != vid and isinstance(r, dict)]
+                if isinstance(disk_row, dict) and isinstance(disk_row.get("rank"), int) and disk_row["rank"] > 0:
+                    new["rank"] = disk_row["rank"]          # 别人这期间建了这一行：用它的编号
+                elif new["rank"] in {r.get("rank") for r in others}:
+                    new["rank"] = core_manifest.next_rank(others)
+            disk_rows[vid] = core_manifest.keep_others(dict(new), disk_row, base, FINALIZE_ROW_KEYS,
+                                                       FINALIZE_ENTRY_KEYS)
+            unqueue(m, vid)
+
+        core_manifest.update(out_dir, write, into=manifest)
+        reservations.pop(vid, None)
+        done_ids.add(vid)
+        if vid in fresh_ranks:
+            rank_state["next"] = max(rank_state["next"], int(manifest_entries[vid].get("rank") or 0) + 1)
         rows.append(row)
 
     total = len(entries)
@@ -5844,7 +5921,7 @@ def process_job(
         speech_lang_mode=speech_lang_mode, role_context=role_context,
         length_instruction=length_instruction, stop_flag=stop_flag, report=report,
         used_names=used_names, finalize_row=finalize_row, rows=rows, summary_length=summary_length,
-        host_name=host_name, allow_asr=allow_asr,
+        host_name=host_name, allow_asr=allow_asr, reserve_name=reserve_name,
     )
     was_stopped = False
     stopped_after = total
@@ -5916,22 +5993,30 @@ def process_job(
             else rank_map.get(vid) or entry.get("rank") or entry.get("index")
         )
         if not stable_rank:
-            stable_rank = next_rank
-            next_rank += 1
+            stable_rank = rank_state["next"]
+            rank_state["next"] += 1
+            fresh_ranks.add(vid)
+        bases[vid] = copy.deepcopy(existing)
 
         kind, entry_do_summary, needs_summary_retry, needs_speech_backfill = _entry_plan(
             entry, existing, out_dir, do_summary=do_summary, do_speech_script=do_speech_script,
             skip_existing=skip_existing, speech_lang_mode=speech_lang_mode)
 
         if kind == "skip":
-            saved_entry = existing.setdefault("entry", {})
             metadata = {"session_type_override": entry.get("session_type_override"),
                         "agenda_meta": entry.get("agenda_meta")}
-            if any(saved_entry.get(key) != value for key, value in metadata.items()):
-                saved_entry.update(metadata, session_type=session_types.classify(entry))
-                if agenda_session_date(entry):
-                    saved_entry["session_date"] = agenda_session_date(entry)
-                _save_manifest(out_dir, manifest)
+            if any((existing.get("entry") or {}).get(key) != value for key, value in metadata.items()):
+                # 只改这一行 entry 里的这几项（短事务）；这一行在磁盘上已经没了就不建回来
+                def write_metadata(m: dict) -> None:
+                    disk_row = m["entries"].get(vid)
+                    if not isinstance(disk_row, dict):
+                        return
+                    saved_entry = disk_row.setdefault("entry", {})
+                    saved_entry.update(metadata, session_type=session_types.classify(entry))
+                    if agenda_session_date(entry):
+                        saved_entry["session_date"] = agenda_session_date(entry)
+                core_manifest.update(out_dir, write_metadata, into=manifest)
+                existing = manifest_entries.get(vid) or existing
             report(log=f"[{i}/{total}] ⏭️ 已生成过，跳过：{title}", stage="skip", current=i, total=total)
             rows.append(dict(existing, entry=entry))
             continue
@@ -5948,6 +6033,8 @@ def process_job(
             stopped_after = i - 1
             report(log=f"收到停止指令，已处理 {i - 1}/{total}（正在处理的这一个没有保存）", stage="stopped")
             break
+        finally:
+            release_reservation(vid)   # 占了编号和文件名却没写完（停下、出错）：放掉；写完的已经不在 reservations 里
 
     # Also honor a request during the last entry before starting overall summaries or another group.
     if not was_stopped:
@@ -5962,31 +6049,53 @@ def process_job(
     # 会议时间（core/summit_dates.py）：会议目录这份没手动填过的按议程日期更新（只存 agenda，老的 sessions 删掉）；
     # 大会下面的专题文件夹（collection）不存会议时间，自动存过的去掉
     if content_type == "summit":
-        changed = summit_dates.strip_event_dates(manifest) if collection else summit_dates.auto_event_dates(manifest)
-        if changed:
-            _save_manifest(out_dir, manifest)
+        # 短事务：在磁盘上最新的各行上算，只改 event_dates
+        core_manifest.update(out_dir, summit_dates.strip_event_dates if collection else summit_dates.auto_event_dates,
+                             into=manifest)
 
     # README 汇总的是 manifest 里累计的全部议题（可能横跨好几次分批运行），
     # 不只是这次运行处理的那些，这样分批/续跑出来的输出仍然是一份完整索引。
     full_rows = sorted(manifest_entries.values(), key=lambda r: r.get("rank", 0))
     if "summary_merged_ids" in manifest:
         merged = set(manifest["summary_merged_ids"])
-        new_rows = [r for k, r in manifest_entries.items() if r.get("ok") and k not in merged]
+        # 开头就做好了的、或者这次做完的；任务期间别处加的、别处改成做好的不算（不是这次任务处理的）
+        new_rows = [r for k, r in manifest_entries.items() if r.get("ok") and k not in merged
+                    and (k in prev_ok_ids or k in done_ids)]
     else:
-        new_rows = [r for k, r in manifest_entries.items() if r.get("ok") and k not in prev_ok_ids]
+        new_rows = [r for k, r in manifest_entries.items() if r.get("ok") and k not in prev_ok_ids
+                    and k in done_ids]
 
     if content_type == "series":
         # 先写单集笔记：节目总结里的主题索引要链到笔记上
-        changed_ids = {k for k, r in manifest_entries.items()
-                       if json.dumps(r.get("summary"), sort_keys=True, ensure_ascii=False) != prev_summaries.get(k)}
-        if write_episode_notes(out_dir, full_rows, overwrite_ids=changed_ids, manifest=manifest):
-            _save_manifest(out_dir, manifest)
+        # 只看这次任务写完的条目：别处这期间改了小结的，不替它整篇重写单集笔记
+        changed_ids = {k for k, r in manifest_entries.items() if k in done_ids
+                       and json.dumps(r.get("summary"), sort_keys=True, ensure_ascii=False) != prev_summaries.get(k)}
+        notes_before = {k: r.get("note_relative_path") for k, r in manifest_entries.items()}
+        summary_before = manifest.get("overall_summary")
+        write_episode_notes(out_dir, full_rows, overwrite_ids=changed_ids, manifest=manifest)
+        # 写回只写变了的笔记路径，和挪笔记时改过链接的总结（短事务，不带别的行）
+        notes = {k: r["note_relative_path"] for k, r in manifest_entries.items()
+                 if r.get("note_relative_path") and r.get("note_relative_path") != notes_before.get(k)}
+        new_summary = manifest.get("overall_summary")
+
+        def write_notes(m: dict) -> None:
+            for k, note in notes.items():
+                if isinstance(m["entries"].get(k), dict):
+                    m["entries"][k]["note_relative_path"] = note
+            if new_summary != summary_before:
+                m["overall_summary"] = new_summary
+
+        if notes or new_summary != summary_before:
+            core_manifest.update(out_dir, write_notes, into=manifest)
+            full_rows = sorted(manifest_entries.values(), key=lambda r: r.get("rank", 0))
 
     overall_summary, was_stopped = _refresh_overall_summary(
         job, manifest, full_rows,
         do_summary=do_summary if do_overall_summary is None else do_overall_summary,
         regenerate_summary=regenerate_summary,
         overall_model=overall_model, was_stopped=was_stopped, new_rows=new_rows)
+    # 总结的事务刷新了内存副本：总览页按磁盘上最新的各行出（总结调用期间别处加的行也在）
+    full_rows = sorted(manifest_entries.values(), key=lambda r: r.get("rank", 0))
 
     logo_relative_path = "../logo.svg" if os.path.exists(os.path.join(output_base_dir, "logo.svg")) else None
     index_path = _refresh_grouped_index(out_dir, manifest, report)

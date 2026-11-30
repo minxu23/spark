@@ -72,13 +72,16 @@ class PlanPromptTests(unittest.TestCase):
                     "entries": {}}
         job = mock.Mock(out_dir=tempfile.mkdtemp(), summit_title="节目", content_type="series", backend="api",
                         api_key="k", model="m", api_base="", llm_cache="", stop_flag=None, report=lambda **k: None)
-        with mock.patch.object(pipeline, "_cached_summarize", return_value="### 内容总结\n新\n\n### 长期主线\n#### 睡眠\n好") as llm, \
-             mock.patch.object(pipeline, "_save_manifest"):
+        # 总结写回走短事务（core/manifest.update）：在磁盘上重读再写，所以记录先放在磁盘上（任务开头就是这样）
+        pipeline._save_manifest(job.out_dir, manifest)
+        with mock.patch.object(pipeline, "_cached_summarize", return_value="### 内容总结\n新\n\n### 长期主线\n#### 睡眠\n好") as llm:
             pipeline._refresh_overall_summary(job, manifest, rows, do_summary=True, regenerate_summary=True,
                                               overall_model="", was_stopped=False, new_rows=[])
             self.assertEqual(llm.call_count, 1)
             self.assertNotIn("原总结", llm.call_args[0][0])     # 不是增量更新
             self.assertEqual(manifest["topic_plan_applied"], ["睡眠"])
+            self.assertEqual(manifest["topic_plan"], [{"title": "睡眠", "ids": ["e1"]}])   # 主题计划还在
+            self.assertEqual(pipeline._load_manifest(job.out_dir)["topic_plan_applied"], ["睡眠"])
             pipeline._refresh_overall_summary(job, manifest, rows, do_summary=True, regenerate_summary=True,
                                               overall_model="", was_stopped=False, new_rows=[])
             self.assertEqual(llm.call_count, 1)                  # 主题没变、也没有新单集：不再调用
