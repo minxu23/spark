@@ -366,12 +366,42 @@ def _group_item(root: str, g: dict, index: dict) -> dict:
             doc = {}
         title, date, tldr = title or doc.get("title", ""), date or doc.get("date", ""), tldr or doc.get("summary", "")
     topics = [t for t in summary.get("topics") or [] if isinstance(t, str)] if isinstance(summary.get("topics"), list) else []
-    got, tagged = item_tags(index, [f[len(spark):] for f in g["files"]])
+    paths = [f[len(spark):] for f in g["files"]]
+    fm_tags = _front_tags(root, main) if clips.is_feed_article(main) else None
+    if fm_tags:
+        # 剪藏写法的信息文章、文件头里写了 tags：以文件为准（同剪藏），算已经打过标签，不再交给模型补。
+        # 「tags: []」（写摘要时模型没给标签）不算：照旧查 .tags.json，没补过的交给模型补
+        got = _clean_tags(fm_tags + source_tags(folder_of(paths), index.get("sources") or {}), index["aliases"])
+        tagged = True
+    else:
+        got, tagged = item_tags(index, paths)
     own = got
     got = with_categories(got, entry, index["aliases"])   # 不算模型补过：_tagged 照旧，没补过的照样去补
     return {"path": main[len(spark):], "title": title, "date": date, "type": g["type"], "summary": tldr,
             "source": g["folder"].rsplit("/", 1)[-1],      # 节目、会议、信息来源的文件夹名
             "tags": got, "_tagged": tagged, "_topics": topics, "_cats": [t for t in got if t not in own]}
+
+
+_FRONT_TAGS_CACHE: dict[str, tuple[tuple, Optional[list]]] = {}   # 文件路径 → ((修改时间, 大小), 文件头的标签；没有 tags 行是 None)
+
+
+def _front_tags(root: str, rel: str) -> Optional[list[str]]:
+    """信息文章文件头里的 tags（剪藏写法，core/tracking 新写的）；没有文件头或文件头里没有 tags 行返回 None。
+    一个订阅上千篇，按（修改时间、大小）缓存。"""
+    full = os.path.join(root, *rel.split("/"))
+    try:
+        st = os.stat(full)
+        key = (st.st_mtime_ns, st.st_size)
+        hit = _FRONT_TAGS_CACHE.get(full)
+        if hit and hit[0] == key:
+            return list(hit[1]) if hit[1] is not None else None
+        with open(full, encoding="utf-8", errors="replace") as f:
+            fm = clips.frontmatter(f.read(8192))
+    except OSError:
+        return None
+    got = clips._tags(fm["tags"]) if "tags" in fm else None
+    _FRONT_TAGS_CACHE[full] = (key, got)
+    return list(got) if got is not None else None
 
 
 def _collect(root: str, index: dict) -> list[dict]:

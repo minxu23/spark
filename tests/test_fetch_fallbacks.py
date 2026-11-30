@@ -186,7 +186,7 @@ def test_被拦截后抓成了_次数清掉():
         entry = {"id": "e1", "title": "一篇", "url": url, "source_type": "rss", "rss_content_html": "<p>短</p>"}
         _process_blocked(sub, dict(entry))
         with mock.patch.object(sources, "_http_get", side_effect=_fake_get({url: BODY}, [])), \
-             mock.patch.object(pipeline, "_cached_summarize", return_value="小结"):
+             mock.patch.object(pipeline, "_cached_summarize", return_value="TLDR: 小结\n- 要点"):
             got = tracking.process_item(sub, dict(entry), llm={"backend": "x", "api_key": "", "model": "m", "api_base": ""},
                                         summary_length="medium", max_chars=1000)
         assert got["ok"] is True
@@ -217,7 +217,7 @@ def test_Medium免费文章_源里带全文_不去抓网页():
         entry = {"id": "e1", "title": "一篇", "url": url, "source_type": "rss",
                  "rss_content_html": "<p>这是一段足够长的正文内容，讲模型怎样工作。</p>" * 8}
         with mock.patch.object(sources, "_http_get", side_effect=AssertionError("不该抓网页")), \
-             mock.patch.object(pipeline, "_cached_summarize", return_value="小结"):
+             mock.patch.object(pipeline, "_cached_summarize", return_value="TLDR: 小结\n- 要点"):
             got = tracking.process_item(sub, entry, llm={"backend": "x", "api_key": "", "model": "m", "api_base": ""},
                                         summary_length="medium", max_chars=1000)
         assert got["ok"] is True
@@ -317,7 +317,8 @@ def test_信息跟进的笔记写明正文取自哪一页():
         assert got["ok"] is True
         with open(os.path.join(sub["folder"], got["relative_path"]), encoding="utf-8") as f:
             text = f.read()
-        assert f"- 原文链接：{url}\n- 正文取自：{paper}\n" in text
+        # 剪藏写法：原文链接在文件头和文末，「- 正文取自：」跟在时间行后面
+        assert f'url: "{url}"' in text and f"\n- 正文取自：{paper}\n" in text and text.endswith(f"[阅读原文]({url})\n")
         row = pipeline._load_manifest(sub["folder"])["entries"]["e1"]
         assert row["entry"]["body_url"] == paper and row["entry"]["url"] == url
 
@@ -399,12 +400,12 @@ def test_以前存成过笔记的再被拦截_报原样的拦截原因_记录不
         sub = _track_sub(root)
         entry = {"id": "e1", "title": "一篇", "url": url, "source_type": "rss", "rss_content_html": "<p>短</p>"}
         with mock.patch.object(sources, "_http_get", side_effect=_fake_get({url: BODY}, [])), \
-             mock.patch.object(pipeline, "_cached_summarize", return_value="小结"):
+             mock.patch.object(pipeline, "_cached_summarize", return_value="TLDR: 小结\n- 要点"):
             tracking.process_item(sub, dict(entry), llm={"backend": "x", "api_key": "", "model": "m", "api_base": ""},
                                   summary_length="medium", max_chars=1000)
         why = "网站拦截了自动抓取（HTTP 403），过一会儿可以再试"
         for _ in range(3):   # 正文有缓存时不会再去抓；这里直接让抓取报被拦截
-            with mock.patch.object(tracking, "_fetch_paragraphs", side_effect=sources.FetchBlocked(why)):
+            with mock.patch.object(tracking, "_fetch_article", side_effect=sources.FetchBlocked(why)):
                 got = tracking.process_item(sub, dict(entry), llm={}, summary_length="medium", max_chars=1000)
             assert got["error"] == "网站拦截了自动抓取（HTTP 403），过一会儿可以再试"
         row = pipeline._load_manifest(sub["folder"])["entries"]["e1"]

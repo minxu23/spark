@@ -53,6 +53,7 @@ class RunBatchTests(unittest.TestCase):
         calls, logs = [], []
         with mock.patch.object(tracking, "list_entries", return_value={"entries": ENTRIES}), \
              mock.patch.object(sources, "_fetch_generic_article_paragraphs", return_value=None), \
+             mock.patch.object(sources, "_fetch_generic_article_body", return_value=None), \
              mock.patch.object(pipeline, "_cached_summarize", side_effect=fake_llm(calls)):
             result = tracking.run_batch([(self.sub, ["e1", "e2"])], output_dir=self.root, llm=LLM,
                                         progress_cb=logs.append, **kw)

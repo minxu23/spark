@@ -2,7 +2,7 @@
 
 跟会议/播客那条 process_job 流程的区别：
 - 检查新内容只做轻量的列表请求（RSS 一个请求、sitemap 只列链接），不抓正文；
-- 每条内容一篇笔记（小结在上、清洗过的原文在下），放在订阅自己的文件夹里；
+- 每条内容一篇笔记，跟剪藏同一种写法（文件头、摘要在上、正文在下，core/clip_compose.render），放在订阅自己的文件夹里；
 - 没有"累计总结"：每次运行只针对这一批勾选的内容出一份简报，按主题归并，
   放在 信息跟进/简报/ 下，每个要点都链接回对应的单条笔记。
 
@@ -22,8 +22,10 @@ from typing import Callable, Optional
 from core import annotations as core_notes
 from core import atomic
 from core import clip_compose
+from core import clips
 from core import doctime
 from core import feed_ledger
+from core import feed_migrate
 from core import manifest as core_manifest
 from core import sources
 from core import summit_dates
@@ -414,12 +416,6 @@ def time_fields(entry: dict) -> dict:
     return {k: entry[k] for k in ("publish_at", "captured_at") if entry.get(k)}
 
 
-def _note_filename(entry: dict) -> str:
-    date = entry.get("publish_date") or ""
-    title = pipeline.sanitize_filename(entry.get("title") or "untitled", maxlen=100)
-    return f"{date}_{title}.md" if date else f"{title}.md"
-
-
 def _unique_relpath(folder: str, fname: str, taken: set[str]) -> str:
     stem, ext = os.path.splitext(fname)
     candidate, n = fname, 2
@@ -431,7 +427,8 @@ def _unique_relpath(folder: str, fname: str, taken: set[str]) -> str:
 
 def render_note(entry: dict, source_name: str, summary: dict, paragraphs: list[str],
                 body: Optional[str] = None) -> str:
-    """body：「## 原文」一节的正文（外文文章译过以后是对照稿，见 core/track_translate.py）；
+    """旧写法（「## 小结」「## 原文」）。process_item 已经不用它写了（改成剪藏写法），留着给旧写法的对照和测试，
+    等批次 12 移除旧路径时一起删。body：「## 原文」一节的正文（外文文章译过以后是对照稿，见 core/track_translate.py）；
     不给就是 paragraphs 一段一行、段间空一行。"""
     lines = [f"# {entry.get('title') or 'Untitled'}", ""]
     lines.append(f"- 来源：{source_name}")
@@ -611,9 +608,13 @@ def _medium_teaser_only(entry: dict) -> bool:
 
 def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_chars: int,
                  stop_flag: Optional[Callable[[], bool]] = None,
-                 translate_progress: Optional[Callable[[int, int], None]] = None) -> dict:
-    """处理一条：抓正文 → 小结 → 外文的逐段翻译 → 写笔记 → 记进 manifest。返回
-    {ok, error, relative_path, summary, title, translate_note}。translate_note：翻译没做全时的提醒，没有就空。"""
+                 translate_progress: Optional[Callable[[int, int], None]] = None,
+                 existing_tags: Optional[list[str]] = None) -> dict:
+    """处理一条：抓正文 → 摘要 → 外文的逐段翻译 → 写成剪藏写法的一篇 → 记进 manifest。返回
+    {ok, error, relative_path, summary, title, translate_note}。translate_note：翻译没做全时的提醒，没有就空。
+    文字来源同剪藏：Markdown 正文（图片已是最终写法、不下载，原地址记进来源表）、剪藏的摘要写法和标签；
+    视频（字幕）的小结提示词和字照旧，也写成剪藏写法。已有的一条沿用原来的文件名，旧写法的先换成剪藏写法再接笔记。
+    existing_tags：给模型看的已有标签（run_batch 每个订阅算一次传进来）；不给就这里现算（folder_tags）。"""
     folder = sub["folder"]
     os.makedirs(folder, exist_ok=True)
     cache_dir = os.path.join(folder, ".cache", "sources")
@@ -650,8 +651,15 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
         return {"ok": ok, "error": error, "relative_path": rel, "summary": summary,
                 "title": entry.get("title")}
 
+    text_source = track_translate.wants_source(entry)   # 文字来源写成剪藏写法；视频（字幕）的小结照旧，文件也是剪藏写法
+    got = None
     try:
-        paragraphs = _fetch_paragraphs(entry, cache_dir)
+        if text_source:
+            got = _fetch_article(entry, cache_dir)
+            # 按块分（块里的字不动、代码块不从中间分开）：后面 carry_paragraphs 用空行接回去，跟转换出来的一字不差
+            paragraphs = clip_compose.markdown_blocks(got["markdown"]) if got else None
+        else:
+            paragraphs = _fetch_paragraphs(entry, cache_dir)
     except (sources.FetchBlocked, sources.PageGone) as e:
         before = records.get(eid) or {}
         if before.get("ok"):
@@ -673,46 +681,69 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
     if not paragraphs:
         return record(False, "没有抓到正文（可能是付费墙、需要登录，或者只有简介）", None, None)
 
-    text = "\n".join(paragraphs)
-    length_instruction = pipeline.PER_TOPIC_LENGTH_INSTRUCTIONS.get(
-        summary_length, pipeline.PER_TOPIC_LENGTH_INSTRUCTIONS["medium"])
-    prompt = TRACK_ITEM_PROMPT.format(
-        source_name=sub.get("name") or "",
-        title=entry.get("title") or "",
-        length_instruction=length_instruction,
-        text=pipeline._cap_transcript(text, max_chars),
-    )
-    try:
-        raw = pipeline._cached_summarize(
-            prompt, llm["backend"], api_key=llm["api_key"], model=llm["model"], api_base=llm["api_base"],
-            cache_dir=pipeline.llm_cache_dir(folder), stop_flag=stop_flag,
-        )
-    except pipeline.Stopped:
-        raise
-    except pipeline.SummarizeError as e:
-        return record(False, f"小结生成失败：{e}", None, None)
-    summary = pipeline.parse_topic_summary(raw)
-
     existing = records.get(eid) or {}
-    rel = existing.get("relative_path")
-    if not rel:
-        taken = {r.get("relative_path") for r in records.values() if r.get("relative_path")}
-        rel = _unique_relpath(folder, _note_filename(entry), taken)
     if not entry.get("captured_at") and (existing.get("entry") or {}).get("captured_at"):
         entry["captured_at"] = existing["entry"]["captured_at"]   # 重做的一条：收录时间不变
-    try:
-        with open(os.path.join(folder, rel), encoding="utf-8") as f:
-            old = f.read()
-    except OSError:
-        old = ""
+    article = _article(sub, entry, got["markdown"] if got else "\n\n".join(paragraphs))
+    rel = existing.get("relative_path")   # 已有的一条沿用原来的文件名（简报按相对路径链接，绝不改名）
+    old = _old_text(folder, rel, sub, existing) if rel else ""
+    if old is None:
+        # 旧写法、转不成剪藏写法（CRLF、认不出的小节、核对没过）：文件一字不动，不调模型，这一条算失败
+        return record(False, OLD_UNCONVERTIBLE, None, None)
+    if text_source:
+        # 摘要同剪藏（clip_compose.summarize：剪藏的提示词、标签，长文写导读）。没写成整条算失败：简报要用摘要
+        try:
+            tags = existing_tags if existing_tags is not None else folder_tags(folder)
+            full = clip_compose.summarize(article, tags, _translate_ask(llm, folder, stop_flag))
+        except pipeline.Stopped:
+            raise
+        except (pipeline.SummarizeError, clip_compose.SummaryError) as e:
+            return record(False, f"小结生成失败：{e}", None, None)
+        summary = {"tldr": full["tldr"], "body": full["body"]}   # 处理记录里照旧只存这两项（简报、复盘、旧版手机在读）
+        shown = dict(summary, tags=full["tags"])
+    else:
+        # 视频：提示词、小结的字跟以前一样（TRACK_ITEM_PROMPT），不出标签
+        text = "\n".join(paragraphs)
+        length_instruction = pipeline.PER_TOPIC_LENGTH_INSTRUCTIONS.get(
+            summary_length, pipeline.PER_TOPIC_LENGTH_INSTRUCTIONS["medium"])
+        prompt = TRACK_ITEM_PROMPT.format(
+            source_name=sub.get("name") or "",
+            title=entry.get("title") or "",
+            length_instruction=length_instruction,
+            text=pipeline._cap_transcript(text, max_chars),
+        )
+        try:
+            raw = pipeline._cached_summarize(
+                prompt, llm["backend"], api_key=llm["api_key"], model=llm["model"], api_base=llm["api_base"],
+                cache_dir=pipeline.llm_cache_dir(folder), stop_flag=stop_flag,
+            )
+        except pipeline.Stopped:
+            raise
+        except pipeline.SummarizeError as e:
+            return record(False, f"小结生成失败：{e}", None, None)
+        summary = pipeline.parse_topic_summary(raw)
+        shown = summary
+
+    clipped = _clipped(entry, old)
+    if not rel:
+        taken = {r.get("relative_path") for r in records.values() if r.get("relative_path")}
+        rel = _unique_relpath(folder, clip_compose.file_name(article["title"], clip_compose.name_day(article, clipped)),
+                              taken)
+    if not article["published"] and old:   # 这次没取到发表时间：文件里原来写着的不丢
+        fm = clips.frontmatter(old)
+        article["published"], article["publishedAt"] = fm.get("published") or "", fm.get("published_at") or ""
     body, translate_note = _original_body(entry, paragraphs, old, llm=llm, folder=folder, stop_flag=stop_flag,
                                           progress=translate_progress)
-    content = render_note(entry, sub.get("name") or "", summary, paragraphs, body=body)
+    article["markdown"] = body
+    content = clip_compose.render(article, clips.frontmatter(old).get("note") or "", shown, clipped)
     if old:
         # 重做已有的一条：文件里原来写着的发表日期、收录时间不丢；划线、批注、读后感、星标接回去
-        # （原文没变的段落上的划线已经跟着段落接上了，carry_over 只补别处的，找不到的放进文末「以前的划线」）
+        # （原文没变的段落上的划线已经跟着段落接上了，carry_over 只补别处的，找不到的放进文末「以前的划线」）；
+        # 星标、置顶、稍后再读按原来的先后放回文件头最后
         content = doctime.keep_time_lines(old, content)
         content = core_notes.carry_over(old, content)[0]
+        from core import clip_capture   # 用到时再导入：它连着阅读页那一套
+        content = clip_capture._keep_flags(old, content)
     # 写文件、记处理记录拿着处理记录的锁：处理这条的时候在阅读页上删掉了它（core/feed_ledger.mark_deleted），
     # 就不再写回来（删除也拿着这把锁移文件、标记，两边排开）
     with summit_dates.manifest_lock(folder):
@@ -720,7 +751,85 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
             return {"ok": False, "error": feed_ledger.DELETED_NOTE, "relative_path": None, "summary": None,
                     "title": entry.get("title")}
         atomic.write_text(os.path.join(folder, rel), content)
-        return dict(record(True, None, rel, summary), translate_note=translate_note)
+        res = dict(record(True, None, rel, summary), translate_note=translate_note)
+    if got and got.get("images"):
+        # 图片不下：原地址记进这个订阅的来源表，打开文章时才下（core/clips.ensure_images）
+        try:
+            clips.add_image_sources(folder, {k.split("/", 1)[1]: v for k, v in got["images"].items()
+                                             if k.startswith("attachments/")})
+        except (OSError, clips.JournalError):   # 只是记账：没记上的图以后退回打开原文找
+            pass
+    return res
+
+
+def _fetch_article(entry: dict, cache_dir: str) -> Optional[dict]:
+    """文字来源的正文（Markdown，图片已是最终写法），{markdown, images, …}；抓不到 None。
+    Substack 的是对话文字稿，没有图片，段落一段一块。"""
+    if entry.get("source_type") == "substack":
+        got = pipeline.fetch_substack_transcript(entry, cache_dir)
+        return {"markdown": "\n\n".join(t for _, t in got["paragraphs"]), "images": {}} if got else None
+    return sources.fetch_source_article(entry, cache_dir)
+
+
+def folder_tags(folder: str) -> list[str]:
+    """写摘要时给模型看的已有标签：剪藏的标签并上这个订阅文件夹里各篇文件头的标签。
+    folder：订阅文件夹的绝对路径（<笔记库>/Spark/信息跟进/<订阅>）。读不出来当没有（只是给模型参考）。"""
+    spark = os.path.dirname(os.path.dirname(folder))
+    root, spark_name = os.path.split(spark)
+    out: set = set()
+    for rel_dir in (f"{spark_name}/{os.path.basename(clips.CLIPS_DIR)}",
+                    f"{spark_name}/{os.path.basename(os.path.dirname(folder))}/{os.path.basename(folder)}"):
+        try:
+            out.update(t for c in clips.load_clips(root, rel_dir) for t in c["tags"])
+        except Exception:  # noqa: BLE001
+            continue
+    return sorted(out)
+
+
+def _article(sub: dict, entry: dict, markdown: str) -> dict:
+    """clip_compose 用的 article：来源是订阅名，发表时间取条目的（手机上猜的日期不算）。"""
+    when = None if entry.get("publish_guessed") else doctime.entry_published(entry)
+    return {"url": entry.get("url") or "", "title": entry.get("title") or "Untitled", "source": sub.get("name") or "",
+            "published": doctime.day(when).isoformat() if when else "",
+            "publishedAt": doctime.iso(when) if isinstance(when, datetime) else "",
+            "markdown": markdown, "titleGuessed": False, "imagesOnly": False,
+            **({"bodyUrl": entry["body_url"]} if entry.get("body_url") else {})}
+
+
+OLD_UNCONVERTIBLE = "这篇是旧写法、转不了，没有重做"
+
+
+def _old_text(folder: str, rel: str, sub: dict, row: dict) -> Optional[str]:
+    """重做一条时文件里现在的内容；没有文件返回空串。不是剪藏写法的（旧写法「## 小结」「## 原文」）先换成剪藏写法
+    （core/feed_migrate.convert），笔记照剪藏的接法接回去。换不了的（CRLF、认不出的小节）、换出来核对没过的
+    （feed_migrate.check）返回 None：调用方不重做，文件一字不动，读的人自己加的小节不会丢。"""
+    try:
+        with open(os.path.join(folder, rel), encoding="utf-8", newline="") as f:   # 不换行尾：CRLF 的认得出来
+            old = f.read()
+    except OSError:
+        return ""
+    if feed_migrate.is_new_format(old) and "\r" not in old:
+        return old
+    new, notes = feed_migrate.convert(old, source_name=sub.get("name") or "", row=row)
+    # 原文里多出「## 」小节（旧写法自己不写，多半是读的人加的）：转过去会算进正文、重做时被新正文换掉，也不重做
+    if (new == old or not feed_migrate.is_new_format(new) or feed_migrate.check(old, new)
+            or any(kind == feed_migrate.ODD_HEADINGS for kind, _ in notes)):
+        return None
+    return new
+
+
+def _clipped(entry: dict, old: str):
+    """收录的那一刻：条目里记着的（重做的沿用处理记录里的），没有就用文件头里的，再没有就是现在（记回条目，跟着存进处理记录）。"""
+    v = doctime.parse(entry.get("captured_at"))
+    if isinstance(v, datetime):
+        return v
+    fm = clips.frontmatter(old) if old else {}
+    v = doctime.parse(fm.get("clipped_at")) or doctime.parse(fm.get("clipped"))
+    if v is not None:
+        return v
+    v = doctime.now()
+    entry["captured_at"] = doctime.iso(v)
+    return v
 
 
 # ---------------------------------------------------------------------------
@@ -897,6 +1006,7 @@ def run_batch(
                 fail_streak()
                 continue
             renamed = _adopt_moved(sub["folder"], list(by_id.values()))
+            tags = folder_tags(sub["folder"])   # 给模型看的已有标签：每个订阅算一次
             for eid in ids:
                 if stopped():
                     raise _Stop
@@ -918,7 +1028,8 @@ def run_batch(
                     report(log=f"  翻译 {n}/{of}", stage="translate")
                 try:
                     res = process_item(sub, entry, llm=llm, summary_length=summary_length,
-                                       max_chars=max_chars, stop_flag=stop_flag, translate_progress=translating)
+                                       max_chars=max_chars, stop_flag=stop_flag, translate_progress=translating,
+                                       existing_tags=tags)
                 except pipeline.Stopped:
                     raise
                 except Exception as e:  # noqa: BLE001

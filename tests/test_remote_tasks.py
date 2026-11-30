@@ -634,6 +634,28 @@ def test_save_downloads_images_outside_doc_lock(show, monkeypatch):
         {"fedcba9876543210.png": "https://img.example.com/2.png"}
 
 
+def test_save_records_image_sources_when_index_rebuild_fails(show, monkeypatch):
+    """剪藏写好了、重写索引出错：任务照样报原来的错；图片原地址照样记进来源表（以后打开时补下）；
+    临时键 _images_after_save 不留在任务上（不会跟着任务存进数据线的任务文件）；没下图。"""
+    from core import clips, sources, vault
+    got = []
+    monkeypatch.setattr(sources, "http_get", lambda url, **kw: got.append(url) or b"PNG")
+
+    def broken(*a, **kw):
+        raise OSError("索引写不进去")
+    monkeypatch.setattr(rt.clips, "rebuild_index", broken)
+    key = "Spark/剪藏/attachments/fedcba9876543210.png"
+    t = rt.parse_task({"type": "save", "path": "Spark/剪藏/20261110_图.md", "replace": True,
+                       "content": "---\nurl: \"https://example.com/a\"\n---\n\n![](attachments/fedcba9876543210.png)\n",
+                       "images": {key: "https://img.example.com/2.png"}})
+    with pytest.raises(OSError, match="索引写不进去"):
+        rt.save_file(t)
+    assert "_images_after_save" not in t and got == []
+    folder = os.path.join(vault.vault_root(), "Spark", "剪藏")
+    assert os.path.exists(os.path.join(folder, "20261110_图.md"))
+    assert clips.load_image_sources(folder) == {"fedcba9876543210.png": "https://img.example.com/2.png"}
+
+
 def test_purge_images_follows_delete_rules_for_feed(show):
     t = rt.parse_task({"type": "purge_images", "path": FEED_REL, "images": [FEED_KEY]})
     assert t["images"] == [FEED_KEY]

@@ -211,10 +211,12 @@ def test_process_item_rows_ok_and_blocked(tmp_path):
           "captured_at": "2026-11-05T09:00:00+00:00", "body_url": "https://y.test/b1/full"}
     blocked = {"id": "b2", "title": "Post two", "url": "https://y.test/b2", "source_type": "rss",
                "publish_date": "20261105", "captured_at": "2026-11-06T09:00:00+00:00"}
-    with mock.patch.object(tracking, "_fetch_paragraphs", return_value=["第一段正文。" * 20, "第二段正文。" * 20]), \
+    # 文字来源的正文走 _fetch_article（剪藏写法的 Markdown）；处理记录的行跟以前一字不差
+    with mock.patch.object(tracking, "_fetch_article",
+                           return_value={"markdown": "第一段正文。" * 20 + "\n\n" + "第二段正文。" * 20, "images": {}}), \
          mock.patch.object(pipeline, "_cached_summarize", return_value="TLDR: 一句\n- 点"):
         assert tracking.process_item(sub, ok, llm=LLM, summary_length="medium", max_chars=20000)["ok"]
-    with mock.patch.object(tracking, "_fetch_paragraphs", side_effect=sources.FetchBlocked("被拦了")):
+    with mock.patch.object(tracking, "_fetch_article", side_effect=sources.FetchBlocked("被拦了")):
         assert not tracking.process_item(sub, blocked, llm=LLM, summary_length="medium", max_chars=20000)["ok"]
     _same(_disk(sub["folder"]), PROCESS_ITEM)
 
@@ -796,10 +798,10 @@ def test_process_item_previous_ok_fails_again(tmp_path):
     sub = {"id": "s", "name": "乙", "folder": str(tmp_path / "信息跟进" / "乙"), "source_type": "rss", "category": "c"}
     ok = {"id": "b1", "title": "Post one", "url": "https://y.test/b1", "source_type": "rss",
           "publish_date": "20261104", "captured_at": "2026-11-05T09:00:00+00:00"}
-    with mock.patch.object(tracking, "_fetch_paragraphs", return_value=["第一段正文。" * 20]), \
+    with mock.patch.object(tracking, "_fetch_article", return_value={"markdown": "第一段正文。" * 20, "images": {}}), \
          mock.patch.object(pipeline, "_cached_summarize", return_value="TLDR: 一句\n- 点"):
         assert tracking.process_item(sub, ok, llm=LLM, summary_length="medium", max_chars=20000)["ok"]
-    with mock.patch.object(tracking, "_fetch_paragraphs", side_effect=sources.FetchBlocked("被拦了")):
+    with mock.patch.object(tracking, "_fetch_article", side_effect=sources.FetchBlocked("被拦了")):
         assert not tracking.process_item(sub, dict(ok), llm=LLM, summary_length="medium", max_chars=20000)["ok"]
     _same(_disk(sub["folder"]), PROCESS_ITEM_LAST_ERROR)
 
@@ -837,7 +839,7 @@ def test_process_item_no_content_row(tmp_path):
     sub = {"id": "s", "name": "乙", "folder": str(tmp_path / "信息跟进" / "乙"), "source_type": "rss", "category": "c"}
     item = {"id": "m1", "title": "Member", "url": "https://medium.com/@a/m1", "source_type": "rss",
             "publish_date": "20261106"}
-    with mock.patch.object(tracking, "_fetch_paragraphs", side_effect=sources.FetchBlocked("被拦了")), \
+    with mock.patch.object(tracking, "_fetch_article", side_effect=sources.FetchBlocked("被拦了")), \
          mock.patch.object(tracking, "_medium_teaser_only", return_value=True):
         assert not tracking.process_item(sub, item, llm=LLM, summary_length="medium", max_chars=20000)["ok"]
     _same(_disk(sub["folder"]), PROCESS_ITEM_NO_CONTENT)

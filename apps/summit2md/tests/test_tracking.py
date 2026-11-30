@@ -132,6 +132,7 @@ class ProcessAndBriefTests(_StoreCase):
 
         with mock.patch.object(tracking, "list_entries", return_value={"entries": self._entries()}), \
              mock.patch.object(sources, "_fetch_generic_article_paragraphs", return_value=None), \
+             mock.patch.object(sources, "_fetch_generic_article_body", return_value=None), \
              mock.patch.object(pipeline, "_cached_summarize", side_effect=fake_llm):
             result = tracking.run_batch([(sub, ["e1", "e2"])], output_dir=self.root, llm=LLM)
 
@@ -142,10 +143,12 @@ class ProcessAndBriefTests(_StoreCase):
         note = os.path.join(sub["folder"], "20260923_Robotiq 开源工具.md")
         with open(note, encoding="utf-8") as f:
             text = f.read()
-        self.assertIn("## 小结", text)
-        self.assertIn("**夹爪软件开源**", text)
-        self.assertIn("## 原文", text)
-        self.assertIn("机器人夹爪软件", text)
+        # 剪藏写法：文件头、「## 摘要」（一句话不加粗）、「## 正文」、文末原文链接
+        self.assertTrue(text.startswith('---\ntitle: "Robotiq 开源工具"\nsource: "AI Insider"\nurl: "https://x/1"\n'))
+        self.assertIn('\ntldr: "夹爪软件开源"\n', text)
+        self.assertIn("## 摘要\n\n夹爪软件开源\n\n- 要点一\n- 要点二\n\n## 正文\n\n机器人夹爪软件", text)
+        self.assertTrue(text.endswith("\n\n[阅读原文](https://x/1)\n"))
+        self.assertNotIn("## 小结", text)
 
         manifest = pipeline._load_manifest(sub["folder"])["entries"]
         self.assertTrue(manifest["e1"]["ok"])
@@ -172,7 +175,8 @@ class ProcessAndBriefTests(_StoreCase):
         before = pipeline._load_manifest(sub["folder"])["entries"]["e1"]
         self.assertTrue(before["ok"])
         # 手动再勾一次，这次抓正文失败
-        with mock.patch.object(tracking, "_fetch_paragraphs", side_effect=RuntimeError("429")):
+        with mock.patch.object(tracking, "_fetch_article", side_effect=RuntimeError("429")), \
+             mock.patch.object(pipeline, "_cached_summarize", side_effect=AssertionError("不该调模型")):
             res = tracking.process_item(sub, self._entries()[0], llm=LLM, summary_length="medium",
                                         max_chars=0)
         self.assertFalse(res["ok"])
@@ -279,6 +283,7 @@ class ProcessAndBriefTests(_StoreCase):
         with mock.patch.object(tracking, "list_entries", side_effect=fake_list), \
              mock.patch.object(tracking, "_network_down", probe), \
              mock.patch.object(sources, "_fetch_generic_article_paragraphs", return_value=None), \
+             mock.patch.object(sources, "_fetch_generic_article_body", return_value=None), \
              mock.patch.object(pipeline, "_cached_summarize", return_value="TLDR: x\n- y"):
             result = tracking.run_batch(
                 [(subs[0], ["a"]), (subs[1], ["a"]), (subs[2], ["e1"]), (subs[3], ["a"]), (subs[4], ["a"])],

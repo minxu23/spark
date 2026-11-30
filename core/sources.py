@@ -11,6 +11,7 @@
 对 summit2md/pipeline.py 暴露的两种统一形状：
   - fetch_xxx_playlist(url) -> {summit_title, playlist_id, entries, content_type}
   - fetch_source_text(entry, cache_dir) -> {paragraphs, speakers, speaker_mode, lang} | None
+  - fetch_source_article(entry, cache_dir) -> {markdown, images, lang, paragraphs, …} | None（信息文章写成剪藏写法用）
 notes2insight 走的是更底层的 fetch_generic_article_entry / fetch_wechat_article_playlist /
 fetch_rss_playlist 等函数，自己把结果拼成笔记，不需要上面这两种形状。
 """
@@ -738,6 +739,188 @@ def fetch_source_text(entry: dict, cache_dir: str) -> Optional[dict]:
     return result
 
 
+def fetch_source_article(entry: dict, cache_dir: str) -> Optional[dict]:
+    """信息文章写成剪藏写法用的正文：返回 {"markdown", "images", "lang", "paragraphs", "speakers", "speaker_mode"}；
+    抓不到正文返回 None。markdown 里图片已是最终写法 ![](attachments/<16hex>.<扩展名>)，images 是 {本地名: 原图地址}
+    （core/html_markdown.to_article；这里不下图）。
+    分支同 fetch_source_text：够不够当正文、是不是节选、换不换全文，照旧用段落函数判断
+    （_substantial_paragraphs、_is_feed_excerpt、_full_text_for_excerpt 的规则），定下用哪份 HTML 以后再转 Markdown；
+    开头重复的标题、末尾的订阅框按 Markdown 块的纯文字算出切点再整块去掉（_trim_markdown_chrome）。
+    缓存跟 fetch_source_text 同一个文件，多存 markdown、images；以前存的没有这两项的重新抓。
+    FetchBlocked、PageGone 原样往外抛。"""
+    source_type = entry.get("source_type")
+    entry_meta: dict = {}
+    cache_id = entry.get("id") or _stable_id(entry.get("url") or "")
+    os.makedirs(cache_dir, exist_ok=True)
+    cache_path = os.path.join(cache_dir, f"{cache_id}.{source_type}.json")
+    try:
+        with open(cache_path, encoding="utf-8") as f:
+            cached = json.load(f)
+        if (isinstance(cached, dict) and cached.get("paragraphs") and isinstance(cached.get("markdown"), str)
+                and cached["markdown"].strip() and isinstance(cached.get("images"), dict)
+                and not (source_type == "rss" and _is_feed_excerpt(cached["paragraphs"]))):
+            cached["paragraphs"] = [tuple(p) for p in cached["paragraphs"]]
+            for key, value in (cached.pop("entry_meta", None) or {}).items():
+                if value:
+                    entry[key] = merge_categories(entry.get(key), value) if key == "categories" else value
+            return cached
+    except (OSError, ValueError):
+        pass  # 没有缓存、缓存坏了：重新抓
+
+    url = entry.get("url") or ""
+    body: Optional[dict] = None
+    if source_type == "rss":
+        html = entry.get("rss_content_html") or ""
+        paragraphs = _substantial_paragraphs(html)
+        if paragraphs is None and url:
+            body = _fetch_generic_article_body(url)
+        elif paragraphs and _is_feed_excerpt(paragraphs):
+            body = _full_body_for_excerpt(url, paragraphs, html)
+        elif paragraphs:
+            body = {"paragraphs": paragraphs, "html": html, "base": url}
+        lang = entry.get("rss_lang") or _guess_lang(" ".join(t for _, t in ((body or {}).get("paragraphs") or [])))
+    elif source_type == "wechat":
+        html = entry.get("wechat_content_html") or ""
+        paragraphs = _substantial_paragraphs(html)
+        body = {"paragraphs": paragraphs, "html": html, "base": url} if paragraphs else None
+        lang = "zh"
+    elif source_type == "article":
+        if not entry.get("article_text") and not entry.get("article_content_html") and url:
+            try:
+                fetched = fetch_generic_article_entry(url)
+            except FetchBlocked:
+                raise
+            except RuntimeError:
+                return None
+            for key in ("article_text", "article_content_html", "title", "publish_date", "publish_at", "body_url"):
+                if fetched.get(key):
+                    entry[key] = fetched[key]
+            if fetched.get("categories"):
+                entry["categories"] = merge_categories(entry.get("categories"), fetched["categories"])
+            entry_meta = {k: entry.get(k) for k in ("title", "publish_date", "publish_at", "categories", "body_url")
+                          if fetched.get(k)}
+        if entry.get("article_text"):
+            paragraphs = [(0.0, re.sub(r"\s+", " ", p).strip())
+                          for p in re.split(r"\n\s*\n", entry["article_text"]) if p.strip()]
+            if not paragraphs or sum(len(t) for _, t in paragraphs) < _MIN_PLAIN_BODY_LEN:
+                paragraphs = None
+            body = {"paragraphs": paragraphs, "text": entry["article_text"]} if paragraphs else None
+        else:
+            html = entry.get("article_content_html") or ""
+            paragraphs = _substantial_paragraphs(html)
+            body = {"paragraphs": paragraphs, "html": html, "base": entry.get("body_url") or url} if paragraphs else None
+        lang = _guess_lang(" ".join(t for _, t in ((body or {}).get("paragraphs") or [])))
+    else:
+        return None
+
+    if not body or not body.get("paragraphs"):
+        return None
+    title = entry.get("title") or ""
+    paragraphs = body["paragraphs"]
+    markdown, images = _body_markdown(body, title)
+    if source_type in ("rss", "article"):
+        paragraphs = _trim_page_chrome(paragraphs, title) or paragraphs
+        markdown = _trim_markdown_chrome(markdown, title)
+    images = {k: v for k, v in images.items() if f"]({k})" in markdown}   # 切掉的块里的图不记
+    result = {"paragraphs": paragraphs, "markdown": markdown, "images": images,
+              "speakers": None, "speaker_mode": None, "lang": lang}
+    atomic.write_json(cache_path, {**result, "entry_meta": entry_meta} if entry_meta else result)
+    return result
+
+
+def _full_body_for_excerpt(url: str, excerpt: list, html: str) -> dict:
+    """同 _full_text_for_excerpt 的规则，带着正文：文章页抠出来的比节选长 1.5 倍以上用文章页的；
+    不然用节选，去掉「appeared first on」那句（drop_appeared）。"""
+    full = None
+    if url:
+        try:
+            full = _fetch_generic_article_body(url)
+        except (FetchBlocked, PageGone):
+            full = None
+    size = sum(len(t) for _, t in excerpt)
+    if full and sum(len(t) for _, t in full["paragraphs"]) >= size * _FULL_TEXT_MIN_RATIO:
+        return full
+    kept = [p for p in excerpt if not re.search(_APPEARED_RE, p[1], re.IGNORECASE)]
+    return {"paragraphs": kept or excerpt, "html": html, "base": url, "drop_appeared": bool(kept)}
+
+
+_APPEARED_RE = r"(appeared first on|first appeared on)"
+
+
+def _body_markdown(body: dict, title: str) -> tuple[str, dict]:
+    """定下的正文 → (Markdown, {本地名: 原图地址})。PDF 文字按段落空行分开；网页走 html_markdown.to_article。
+    转出来的字比段落函数抠出来的少很多（markdown_lost_text：丢了一节）就退回段落文字，不让正文悄悄少一块。"""
+    if "html" not in body:
+        return plain_markdown(body["paragraphs"]), {}
+    from core import clip_compose, html_markdown
+    got = html_markdown.to_article(body["html"], body.get("base") or "", title, whole=True)
+    markdown, images = got["markdown"].strip("\n"), dict(got["images"])
+    if body.get("drop_appeared"):
+        markdown = "\n\n".join(b for b in clip_compose.markdown_blocks(markdown)
+                                if not re.search(_APPEARED_RE, _block_plain(b), re.IGNORECASE))
+    if markdown_lost_text(markdown, body["paragraphs"]):
+        return plain_markdown(body["paragraphs"]), {}
+    return markdown, images
+
+
+def plain_markdown(paragraphs: list) -> str:
+    """段落函数的结果当 Markdown：一段一块。"""
+    return "\n\n".join(t for _, t in paragraphs)
+
+
+MARKDOWN_KEEP_RATIO = 0.6   # 转出来的字不到段落函数那份的六成：当转换丢了内容
+
+
+def _letters(s: str) -> int:
+    return len(re.sub(r"[\s*_#>`|~\-]", "", s))
+
+
+def markdown_lost_text(markdown: str, paragraphs: list) -> bool:
+    """转出来的 Markdown（去掉图片、链接地址、排版符号）比段落函数抠出来的字（判断够不够当正文、是不是节选用的那份）
+    少到不足 MARKDOWN_KEEP_RATIO：转换丢了一块。段落函数只收 <p>、<h1-4>，Markdown 还多列表、表格、代码，正常只会更多。"""
+    want = sum(_letters(str(t)) for _, t in paragraphs)
+    got = sum(_letters(_block_plain(b)) for b in markdown.split("\n\n"))
+    return want > 0 and got < want * MARKDOWN_KEEP_RATIO
+
+
+def _block_plain(block: str) -> str:
+    """一个 Markdown 块的纯文字（切页面杂项用，对应段落函数里的一段）：去掉图片，链接只留文字，
+    标题写成「**标题**」（_html_to_paragraphs 对小标题的写法），空白并成一个空格。"""
+    t = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", block)
+    t = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", t)
+    t = re.sub(r"\s+", " ", t).strip()
+    m = re.match(r"^#{1,6} (.+)$", t)
+    if m:
+        t = "**" + m.group(1).replace("**", "").strip() + "**"
+    return t
+
+
+def _trim_markdown_chrome(markdown: str, title: str) -> str:
+    """_trim_page_chrome 用在 Markdown 上：在各块（clip_compose.markdown_blocks，代码块是一整块）的纯文字上算出去掉哪些，
+    再整块去掉。没有字的块（只有图片）和代码块不参与判断（段落函数里也没有它们）；开头去掉的只是重复标题那一块，
+    末尾从订阅框那一块起到结尾都去掉——要去掉的那一截里有代码块就不切（订阅框不会带代码）。"""
+    from core import clip_compose
+    blocks = clip_compose.markdown_blocks(markdown)
+    code = {i for i, b in enumerate(blocks) if clip_compose._is_fence(b.split("\n", 1)[0]) or "\n```" in b}
+    proj = [(i, t) for i, t in ((i, _block_plain(b)) for i, b in enumerate(blocks)) if t and i not in code]
+    if not proj:
+        return markdown
+    kept = _trim_page_chrome(proj, title)
+    if not kept:
+        return markdown
+    drop = set()
+    if kept[0][0] != proj[0][0]:
+        drop.add(proj[0][0])
+    if kept[-1][0] != proj[-1][0]:
+        k = next(n for n, (i, _) in enumerate(proj) if i == kept[-1][0])
+        tail = set(range(proj[k + 1][0], len(blocks)))
+        if not tail & code:
+            drop |= tail
+    if not drop:
+        return markdown
+    return "\n\n".join(b for i, b in enumerate(blocks) if i not in drop)
+
+
 # 文章页抠出来的正文常带两样不是正文的东西：开头把标题又写一遍；末尾一块「订阅我们的通讯」
 # （THE DECODER：「Already a subscriber? Sign in」「The Decoder newsletter」……「Free and weekly. Unsubscribe any time.」）。
 _NEWSLETTER_RE = re.compile(
@@ -945,6 +1128,13 @@ def _fetch_article_pages(url: str) -> tuple[bytes, Optional[str], bytes]:
 
 def _fetch_generic_article_paragraphs(url: str) -> Optional[list[tuple[float, str]]]:
     """RSS 里只有摘要时抓文章页正文。被网站拦截抛 FetchBlocked，文章页不存在抛 PageGone，别的抓不到返回 None。"""
+    body = _fetch_generic_article_body(url)
+    return body["paragraphs"] if body else None
+
+
+def _fetch_generic_article_body(url: str) -> Optional[dict]:
+    """同 _fetch_generic_article_paragraphs，多带上正文本身：网页是 {"paragraphs", "html": 挑出的正文容器, "base": 正文所在页},
+    PDF 是 {"paragraphs", "text"}。fetch_source_article 拿 html 转成带图片、链接的 Markdown。"""
     try:
         _meta_raw, body_url, raw = _fetch_article_pages(url)
     except urllib.error.HTTPError as e:
@@ -961,12 +1151,14 @@ def _fetch_generic_article_paragraphs(url: str) -> Optional[list[tuple[float, st
             return None
         paragraphs = [(0.0, re.sub(r"\s+", " ", p).strip())
                       for p in re.split(r"\n\s*\n", text) if p.strip()]
-        return paragraphs or None
+        return {"paragraphs": paragraphs, "text": text} if paragraphs else None
     soup = _html_soup(raw)
     article = _select_article_container(soup)
     if article is None:
         return None
-    return _substantial_paragraphs(str(article))
+    html = str(article)
+    paragraphs = _substantial_paragraphs(html)
+    return {"paragraphs": paragraphs, "html": html, "base": url} if paragraphs else None
 
 
 # --------------------------------------------------------------------------

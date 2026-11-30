@@ -117,7 +117,10 @@ def _fixture_cases():
         items.append(_it(f"p:{c['name']}", "paper", [f"论文/{c['name']}"], c["clipped"] or c["published"], c["tags"]))
     for g in tags._episode_groups(FIXTURE):
         main = tags._group_item(FIXTURE, g, idx)
-        items.append(_it(f"g:{main['path']}", g["type"], [f[len("Spark/"):] for f in g["files"]], main["date"]))
+        # 剪藏写法的信息文章：手机从文件头读 tags（headerTags），电脑 _group_item 同一条
+        header = tags._front_tags(FIXTURE, "Spark/" + main["path"]) if g["type"] == "track" else None
+        items.append(_it(f"g:{main['path']}", g["type"], [f[len("Spark/"):] for f in g["files"]], main["date"],
+                         header or None))
     return text, items
 
 

@@ -1257,9 +1257,21 @@ def save_file(task: dict) -> str:
     数据线同步都卡住。文档已经写好、引用了这些图，清理工具看到的是「引用了、文件还没有」，不会移走什么；
     下好的图有文档引用着，算在用。"""
     task.pop("_images_after_save", None)
-    with clips.DOC_LOCK:
-        text = _save_file(task)
-    pending = task.pop("_images_after_save", None)
+    ok = False
+    try:
+        with clips.DOC_LOCK:
+            text = _save_file(task)
+        ok = True
+    finally:
+        # 这个临时键一定拿掉：不能跟着任务存进数据线的任务文件
+        pending = task.pop("_images_after_save", None)
+        if pending and not ok:
+            # 文档已经写进去、后面一步（重写索引、记账）出错：任务照样报原来的错，
+            # 但原地址记进来源表，以后打开时还能按表补下图
+            try:
+                clips.record_image_sources(pending["root"], pending["images"])
+            except Exception:  # noqa: BLE001  只是记账，不盖掉原来的错
+                pass
     return text + _images_after_save(pending) if pending else text
 
 

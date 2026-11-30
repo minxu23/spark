@@ -132,6 +132,10 @@ def test_处理这条时它被删了_不写文件也不改成ok(folder, monkeypa
     sub = {"folder": folder, "name": "AI Insider", "kind": "rss"}
     entry = ttt.entry(title="A")
     deleted = []
+    # 已有的一篇是剪藏写法（夹具里的「# A」是认不出的旧文件，重做时会原样留着、不调模型）
+    with open(os.path.join(folder, "20261101_A.md"), "w", encoding="utf-8") as f:
+        f.write('---\ntitle: "A"\nsource: "AI Insider"\nurl: "https://x/e1"\nclipped: 2026-11-01\n---\n\n# A\n\n'
+                '## 正文\n\n旧正文。\n\n[阅读原文](https://x/e1)\n')
 
     def llm(prompt, *a, **kw):
         if not deleted:
@@ -141,6 +145,7 @@ def test_处理这条时它被删了_不写文件也不改成ok(folder, monkeypa
         return ttt.numbered_reply(prompt) if ttt.is_translate(prompt) else "TLDR: 一句话\n- 要点"
     monkeypatch.setattr(pipeline, "_cached_summarize", llm)
     monkeypatch.setattr(sources, "_fetch_generic_article_paragraphs", lambda url: None)
+    monkeypatch.setattr(sources, "_fetch_generic_article_body", lambda url: None)   # 写成剪藏写法时取文章页走这个
     res = tracking.process_item(sub, entry, llm=ttt.LLM, summary_length="medium", max_chars=0)
     assert deleted == [True]
     assert not res["ok"] and "删掉了" in res["error"]

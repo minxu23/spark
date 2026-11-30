@@ -11,7 +11,7 @@
 - Swift 的「\\r\\n」是一个 Character：hasSuffix("\\n")、split("\\n") 都认不出它里面的 \\n，这里照样处理。
 - URL(string:relativeTo:) 是 Foundation 的：绝对地址原样保留（不去 ./..、不改大小写），相对地址才合并；空格、非 ASCII 按百分号编码；
   主机名里的非 ASCII 转 punycode。
-本批不接入任何调用方。"""
+电脑端批量抓取信息文章（core/sources.fetch_source_article）、存链接和补抓（core/clip_capture.fetch_article）用它。"""
 
 import re
 import unicodedata
@@ -647,11 +647,12 @@ def convert(html: str, base: str) -> tuple:
     return md, conv.images, conv.shapes
 
 
-def to_article(html: str, base: str, title: str = "") -> dict:
+def to_article(html: str, base: str, title: str = "", whole: bool = False) -> dict:
     """整页 HTML → {"markdown": 图片引用已是 ![](attachments/<16hex>.<扩展名>) 的正文, "images": {本地文件名: 原图地址}}。
     照手机 Clipper.fetch 的普通文章那一支：找正文容器 → 转换 → 去广告 → ClipTidy.clean → 同一张图的几个地址换成最好的那个，
-    正文里 IMG:序号 换成本地名。纯图片的文章（正文不到 50 个字）那一支（imagePost）这里没做。"""
-    c = container(html)
+    正文里 IMG:序号 换成本地名。纯图片的文章（正文不到 50 个字）那一支（imagePost）这里没做。
+    whole：html 已经是挑好的正文（订阅源里的全文、电脑抓文章页时 core/sources 挑出的容器），不再找容器，整段转换。"""
+    c = html if whole else container(html)
     md, images, shapes = convert(c, base) if c is not None else ("", [], {})
     out = clean(drop_ads(md, shapes), title)
     best = clips.unique_image_urls(images)

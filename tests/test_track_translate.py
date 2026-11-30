@@ -54,6 +54,7 @@ def test_is_article_path():
 def track(tmp_path, monkeypatch):
     monkeypatch.setattr(subscriptions_store, "STORE_PATH", str(tmp_path / "subscriptions.json"))
     monkeypatch.setattr(sources, "_fetch_generic_article_paragraphs", lambda url: None)
+    monkeypatch.setattr(sources, "_fetch_generic_article_body", lambda url: None)   # 写成剪藏写法时取文章页走这个
     sub = subscriptions_store.add(url="https://example.com/feed", name="AI Insider", category="海外",
                                   output_dir=str(tmp_path / "Spark"), source_type="rss")
     return sub
@@ -87,6 +88,16 @@ class pytestmock:
         setattr(self.obj, self.name, self.old)
 
 
+def body_text(text):
+    """剪藏写法的「## 正文」一节（到「[阅读原文]」前面），末尾补一个换行，跟以前按「## 原文」切出来的一样比。"""
+    assert track_translate_is_clip(text)
+    return clip_compose.body_of(text) + "\n"
+
+
+def track_translate_is_clip(text):
+    return tt.is_clip_format(text) and text.startswith("---\n")
+
+
 def note_text(sub, title="Robot gripper"):
     return open(os.path.join(sub["folder"], f"20261101_{title}.md"), encoding="utf-8").read()
 
@@ -105,9 +116,9 @@ def test_english_article_gets_paired_translation_and_summary_brief_read_no_trans
     result, logs = run(track, [entry()], llm)
     assert result["processed"] == 1 and result["failed"] == [] and result["warnings"] == []
     text = note_text(track)
-    body = text.split("\n## 原文\n\n", 1)[1]
+    body = body_text(text)
     assert body == "\n\n".join(f"{p}\n\n> 译文{i}" for i, p in enumerate(EN)) + "\n", "每段原文后面跟一段「> 译文」"
-    assert "## 小结\n\n**夹爪软件开源**" in text
+    assert "## 摘要\n\n夹爪软件开源\n\n" in text and "## 小结" not in text, "剪藏写法：摘要的一句话不加粗"
     # 翻译跟小结同一个后端、同一个模型，走同一个缓存目录
     tr = [kw for p, kw in prompts if is_translate(p)]
     assert len(tr) == 1 and tr[0]["model"] == "m" and tr[0]["cache_dir"] == pipeline.llm_cache_dir(track["folder"])
@@ -151,7 +162,7 @@ def test_translation_failure_still_saves_article(track):
     assert result["processed"] == 1 and result["failed"] == []
     assert result["warnings"] == ["AI Insider：Robot gripper：有 4 段没译成"]
     assert any("有 4 段没译成" in (kw.get("log") or "") for kw in logs)
-    assert note_text(track).split("\n## 原文\n\n", 1)[1] == "\n\n".join(EN) + "\n", "没译的段落留原文"
+    assert body_text(note_text(track)) == "\n\n".join(EN) + "\n", "没译的段落留原文"
 
 
 def test_partial_translation_reports_missing(track):
@@ -162,7 +173,7 @@ def test_partial_translation_reports_missing(track):
 
     result, _ = run(track, [entry()], llm, make_brief=False)
     assert result["warnings"] == ["AI Insider：Robot gripper：有 1 段没译成"]
-    body = note_text(track).split("\n## 原文\n\n", 1)[1]
+    body = body_text(note_text(track))
     assert "> 译文2" in body and body.rstrip().endswith(EN[3])
 
 
@@ -181,7 +192,7 @@ def test_stop_between_batches_keeps_translated_part(track):
     assert state["calls"] == 1
     assert result["stopped"] and result["processed"] == 1, "停在第一篇：已存，第二篇没处理"
     assert result["warnings"] == ["AI Insider：Robot gripper：有 2 段没译成（中途停止）"]
-    body = note_text(track).split("\n## 原文\n\n", 1)[1]
+    body = body_text(note_text(track))
     assert body == f"{big[0]}\n\n> 译文0\n\n{big[1]}\n\n{big[2]}\n"
     assert not os.path.exists(os.path.join(track["folder"], "20261101_Second.md"))
     assert result["brief_path"] is None

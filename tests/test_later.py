@@ -342,9 +342,16 @@ def test_fetch_article_converts_html(monkeypatch):
     from core import sources
     monkeypatch.setattr(sources, "fetch_generic_article_entry", lambda url: {
         "title": "标题", "url": url,
-        "article_content_html": "<div><h2>小节</h2><p>第一段 <b>粗</b></p><ul><li>一</li><li>二</li></ul></div>"})
+        "article_content_html": "<div><h2>小节</h2><p>第一段 <b>粗</b> <a href='/y'>链</a></p><img src='/i.png'>"
+                                "<ul><li>一</li><li>二</li></ul></div>"})
     a = clip_capture.fetch_article("https://www.example.com/x")
-    assert a["markdown"] == "## 小节\n\n第一段 粗\n\n- 一\n\n- 二" and a["title"] == "标题" and a["source"] == "example.com"
+    # 跟手机同一套转换（core/html_markdown）：加粗、链接、图片（最终写法，不下载）、列表都留着
+    assert a["markdown"] == ("## 小节\n\n第一段 **粗** [链](https://www.example.com/y)\n\n"
+                             "![](attachments/8300df2c5658dec0.png)\n\n- 一\n- 二")
+    assert a["images"] == {"attachments/8300df2c5658dec0.png": "https://www.example.com/i.png"}
+    assert a["title"] == "标题" and a["source"] == "example.com"
+    assert clip_capture._in_folder(dict(a), "Spark/剪藏")["images"] == \
+        {"Spark/剪藏/attachments/8300df2c5658dec0.png": "https://www.example.com/i.png"}
 
 
 def _stub(root, extra=""):
@@ -646,6 +653,7 @@ def test_track_refetch_keeps_later(tmp_path, monkeypatch):
     from apps.summit2md import subscriptions_store
     monkeypatch.setattr(subscriptions_store, "STORE_PATH", str(tmp_path / "subscriptions.json"))
     monkeypatch.setattr(sources, "_fetch_generic_article_paragraphs", lambda url: None)
+    monkeypatch.setattr(sources, "_fetch_generic_article_body", lambda url: None)   # 写成剪藏写法时取文章页走这个
     sub = subscriptions_store.add(url="https://example.com/feed", name="AI Insider", category="海外",
                                   output_dir=str(tmp_path / "Spark"), source_type="rss")
 

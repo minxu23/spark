@@ -47,7 +47,10 @@ def name_day(article: dict, clipped: doctime.When) -> date:
 
 
 def render(article: dict, note: str, summary: Optional[dict], clipped: doctime.When) -> str:
-    """clipped：收录的那一刻（带时区）；旧调用传日期的只写日期。"""
+    """clipped：收录的那一刻（带时区）；旧调用传日期的只写日期。
+    只有电脑写信息文章时用到的两处（手机不写，剪藏不受影响）：article 带 bodyUrl（原文页只是封面或跳转页，正文取自另一页，
+    core/sources._fetch_article_pages）时时间行后面多一行「- 正文取自：」；summary 里没有 tags 这一项（信息订阅里的视频，
+    小结照节目的写法、不出标签）时文件头不写 tags 行。"""
     published = published_of(article)
     fm = ["---", f"title: {yaml(article['title'])}", f"source: {yaml(article['source'])}", f"url: {yaml(article['url'])}"]
     if published is not None:
@@ -58,7 +61,8 @@ def render(article: dict, note: str, summary: Optional[dict], clipped: doctime.W
     if isinstance(clipped, datetime):
         fm.append(f"clipped_at: {yaml(doctime.iso(clipped))}")
     if summary:
-        fm.append("tags: [" + ", ".join(yaml(t) for t in summary["tags"]) + "]")
+        if "tags" in summary:
+            fm.append("tags: [" + ", ".join(yaml(t) for t in summary["tags"]) + "]")
         fm.append(f"tldr: {yaml(summary['tldr'])}")
     if note:
         fm.append(f"note: {yaml(note)}")
@@ -68,6 +72,8 @@ def render(article: dict, note: str, summary: Optional[dict], clipped: doctime.W
     if article.get("authors"):
         lines.append(f"- 作者：{authors_line(article['authors'])}")
     lines += doctime.lines(published, clipped)
+    if article.get("bodyUrl"):
+        lines.append(f"- 正文取自：{article['bodyUrl']}")
     if note:
         lines.append(f"- 备注：{note.replace(chr(10), ' ')}")
     lines.append("")
@@ -404,25 +410,45 @@ def needs_translation(markdown: str) -> bool:
     return len(t) >= 200 and cjk_share(t) < 0.1
 
 
+def _is_fence(line: str) -> bool:
+    return line.lstrip(" \t").startswith("```")
+
+
+def markdown_blocks(markdown: str) -> list[str]:
+    """正文按空行分成块，块里的字一个不动（行首的缩进、嵌套列表的空格都留着），只去掉块两头的换行、扔掉空块。
+    代码块（「```」到「```」）里有空行也算一块，不从中间分开。"\n\n".join(结果) 就是原文（原文里多余的空行、
+    空白块除外）。剪藏和信息文章的翻译、重新抓取接段落（track_translate.carry_paragraphs）都按它分块。"""
+    out: list[str] = []
+    cur: Optional[str] = None
+    fence = False
+    for raw in markdown.split("\n\n"):
+        cur = raw if cur is None else cur + "\n\n" + raw
+        for ln in raw.split("\n"):
+            if _is_fence(ln):
+                fence = not fence
+        if fence:
+            continue   # 代码块还没收尾：下一块接着并进来
+        b = cur.strip("\n")
+        if b.strip():
+            out.append(b)
+        cur = None
+    if cur is not None and cur.strip():   # 没收尾的代码块：剩下的整段算一块
+        out.append(cur.strip("\n"))
+    return out
+
+
 def _pieces(markdown: str) -> list[dict]:
-    out, code = [], None
+    out = []
     blocks = []
-    for block in markdown.split("\n\n"):
+    for block in markdown_blocks(markdown):
         lines = block.split("\n")
         is_list = len(lines) > 1 and all(re.match(r"^([-*+] |\d{1,3}[.)] )", ln) for ln in lines)
         blocks += lines if is_list else [block]
-    for block in blocks:
-        b = block.strip()
-        if not b:
+    for b in blocks:
+        if not b.strip():
             continue
-        if code is not None:
-            code.append(b)
-            if b.endswith("```"):
-                out.append({"original": "\n\n".join(code), "plain": True})
-                code = None
-            continue
-        if b.startswith("```") and "```" not in b[3:]:
-            code = [b]
+        if _is_fence(b.split("\n", 1)[0]):   # 代码块（中间有空行的也是一整块）：不翻译，原样
+            out.append({"original": b, "plain": True})
             continue
         # 已经译过的（补译时）：带汉字的「> 」段紧跟在原文后面，就是它的译文，留着不再送去翻译
         prev = out[-1] if out else None
@@ -436,7 +462,8 @@ def _pieces(markdown: str) -> list[dict]:
             out.append({"original": b, "plain": True})
             continue
         # 原文里的引用照样是引用，译文另起一段「> 」跟在后面，阅读时按一对显示
-        line = b[2:] if b.startswith("> ") else b
+        # 行首的缩进（嵌套列表）留在原文里，标记和送去翻译的字按去掉缩进以后的算
+        line = (b[2:] if b.startswith("> ") else b).lstrip(" \t")
         m = re.match(r"^(#{1,6} |[-*+] |\d{1,3}[.)] )", line)
         marker = m.group(0) if m else ""
         # 手机上写的批注号「[^note-3]」不送去翻译，免得译文里也带一个
@@ -621,7 +648,7 @@ def without_translation(body: str) -> str:
 
 def untranslated(body: str) -> int:
     """对照稿里没跟译文的英文段落有几段（同手机 Markdown.untranslated 的意思）。"""
-    blocks = [b.strip() for b in body.split("\n\n") if b.strip()]
+    blocks = [b.strip() for b in markdown_blocks(body)]   # 代码块里的空行不分开：代码不算没译的段落
     n = 0
     for i, b in enumerate(blocks):
         if b.startswith((">", "!", "```", "|", "$$")) or len(b) <= 40:   # 公式块不用译

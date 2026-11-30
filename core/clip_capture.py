@@ -143,9 +143,27 @@ def start(raw, folder=clips.CLIPS_DIR):
 
 def fetch_article(url):
     """按链接抓一篇的正文，返回跟 parse 一样的 article。抓不到抛 RuntimeError。
-    用 core/sources 的通用文章抓取（只连公网地址）；Mac 应用自己的 Clipper 抓得更全，抓到了会直接交 article 来。"""
-    from core import sources
-    return article_from_entry(url, sources.fetch_generic_article_entry(url))
+    用 core/sources 的通用文章抓取（只连公网地址）；Mac 应用自己的 Clipper 抓得更全，抓到了会直接交 article 来。
+    网页的正文用跟手机同一套转换（core/html_markdown.to_article）：带图片、链接、列表、表格、代码。
+    images 的键是 attachments/<名>（不带文件夹），调用方用 _in_folder 换成存进哪个文件夹的写法。PDF 照旧是纯文字。"""
+    from core import html_markdown, sources
+    entry = sources.fetch_generic_article_entry(url)
+    article = article_from_entry(url, entry)
+    html = entry.get('article_content_html')
+    if html and not entry.get('article_text'):
+        got = html_markdown.to_article(html, entry.get('body_url') or url, article['title'], whole=True)
+        # 转出来的字比段落那份少很多（丢了一节、没有字）：留着纯文字那份（sources.markdown_lost_text）
+        if not sources.markdown_lost_text(got['markdown'], sources._html_to_paragraphs(html)):
+            article['markdown'] = got['markdown'].strip('\n')[:_MAX_MARKDOWN]
+            article['images'] = {k: v for k, v in got['images'].items() if f']({k})' in article['markdown']}
+    return article
+
+
+def _in_folder(article, folder):
+    """fetch_article 抓到的图片键（attachments/<名>）换成库内写法 <文件夹>/attachments/<名>；写法不对的不要。"""
+    article['images'] = {f'{folder}/{k}': v for k, v in (article.get('images') or {}).items()
+                         if clips.image_key_ok_for(folder, f'{folder}/{k}', v)}
+    return article
 
 
 def article_from_entry(url, entry):
@@ -186,7 +204,7 @@ def article_from_entry(url, entry):
 def _run_link(job_id, url, title, note, root, later, folder=clips.CLIPS_DIR):
     """存链接：先抓正文，抓到了照常存；抓不到存占位剪藏，任务不算失败，提示里说一句。"""
     try:
-        article = fetch_article(url)
+        article = _in_folder(fetch_article(url), folder)
     except Exception as e:  # noqa: BLE001  抓不到（打不开、不是文章、超时）都存占位
         _save_stub(job_id, url, title, note, root, later, why=str(e), folder=folder)
         return
@@ -258,7 +276,7 @@ def _refetch_run(job_id, rel, article, root, force=False):
         url = fm.get('url') or ''
         if article is None:
             try:
-                article = fetch_article(url)
+                article = _in_folder(fetch_article(url), folder)
             except Exception as e:  # noqa: BLE001
                 _update(job_id, done=True, error=f'没抓到正文：{e}', phase='没抓到')
                 return
@@ -274,7 +292,7 @@ def _refetch_run(job_id, rel, article, root, force=False):
         if body_only and not _body_slot(old, paper):
             _update(job_id, done=True, error='这篇的「## 正文」或文末「阅读原文」那一行找不到，没覆盖', phase='没覆盖')
             return
-        fetched = [b.strip() for b in article['markdown'].split('\n\n') if b.strip()]
+        fetched = clip_compose.markdown_blocks(article['markdown'])   # 块里的字不动、代码块不从中间分开
         if body_only:
             # 跟旧正文里一样的段落先接上旧的译文，免得再送去翻译（写回时还会按最新的文件再接一遍，见下面）
             article['markdown'] = track_translate.carry_paragraphs(old, fetched)

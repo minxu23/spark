@@ -190,18 +190,45 @@ def test_papers_are_read_from_frontmatter(lib):
     assert "论文/20261101_Attention.md" not in tags.load(lib)["docs"]
 
 
+def test_feed_article_with_frontmatter_tags_uses_file(lib):
+    """剪藏写法的信息文章文件头有 tags：以文件为准、算已经打过标签（不交给模型补）；
+    没有 tags 行的（旧写法、视频）照旧查 .tags.json。"""
+    folder = os.path.join(lib, "Spark", "信息跟进", "新源")
+    _write(os.path.join(folder, "20261101_A.md"),
+           '---\ntitle: "A"\nsource: "新源"\nurl: "https://x/a"\nclipped: 2026-11-01\ntags: ["DIY", "具身智能"]\n'
+           'tldr: "一句话"\n---\n\n# A\n\n## 摘要\n\n一句话\n\n## 正文\n\n正文\n')
+    _write(os.path.join(folder, "20261102_B.md"),
+           '---\ntitle: "B"\nsource: "新源"\nurl: "https://x/b"\nclipped: 2026-11-02\ntldr: "视频"\n---\n\n# B\n\n'
+           '## 摘要\n\n视频\n\n## 正文\n\n字幕\n')
+    idx = tags.load(lib)
+    idx["docs"]["信息跟进/新源/20261101_A.md"] = ["不该用"]
+    idx["docs"]["信息跟进/新源/20261102_B.md"] = ["收纳"]
+    items = {it["path"]: it for it in tags._collect(lib, idx)}
+    a, b = items["信息跟进/新源/20261101_A.md"], items["信息跟进/新源/20261102_B.md"]
+    assert a["tags"] == ["动手做", "具身智能"] and a["_tagged"] is True   # 过一遍别名（样例库 DIY → 动手做）
+    assert b["tags"] == ["收纳"] and b["_tagged"] is True
+    # 「tags: []」（模型没给标签）不算打过：照旧查 .tags.json
+    _write(os.path.join(folder, "20261103_C.md"), '---\ntitle: "C"\nclipped: 2026-11-03\ntags: []\n---\n\n# C\n\n## 正文\n\nx\n')
+    c = next(it for it in tags._collect(lib, idx) if it["path"] == "信息跟进/新源/20261103_C.md")
+    assert c["tags"] == [] and c["_tagged"] is False
+    del idx["docs"]["信息跟进/新源/20261102_B.md"]
+    assert tags._collect(lib, idx) and next(it for it in tags._collect(lib, idx)
+                                            if it["path"] == "信息跟进/新源/20261102_B.md")["_tagged"] is False
+
+
 # ---------------------------------------------------------------- 标签云和条目
 
 def test_cloud_counts_sorts_and_min():
     c = tags.cloud(root=FIXTURE)
     assert len(c) == 28 and {x["kind"] for x in c} == {"tech", "org", "biz"}   # 手机「主题」词云要有 25 个以上的词
-    assert c[:3] == [{"tag": "教育", "count": 8, "kind": "biz"}, {"tag": "测量", "count": 8, "kind": "tech"},
+    # 剪藏写法的那篇信息文章用文件头的 tags（批次 9 起，同手机 TagIndex）：「测量」多算它一篇
+    assert c[:3] == [{"tag": "测量", "count": 9, "kind": "tech"}, {"tag": "教育", "count": 8, "kind": "biz"},
                      {"tag": "写作", "count": 6, "kind": "tech"}]
     all1 = {x["tag"]: x for x in tags.cloud(1, FIXTURE)}
     # 第 12 期同时有「实验记录」和「Lab Notebook」（指向实验记录）：只算一次
     assert all1["实验记录"]["count"] == 6 and "Lab Notebook" not in all1
     assert all1["文具"]["kind"] == "tech"                     # 没有类别按 tech
-    assert tags.cloud(9, FIXTURE) == []
+    assert tags.cloud(10, FIXTURE) == []
     counts = [(-x["count"], x["tag"]) for x in tags.cloud(1, FIXTURE)]
     assert counts == sorted(counts)
 
@@ -265,9 +292,9 @@ def test_fill_writes_docs_and_kinds(lib):
     before = _checksums(lib)
     calls = []
     r = tags.tag_untagged(ask=_fake_ask(calls), root=lib, batch=4)
-    assert r["total"] == 11 and r["tagged"] == 11 and r["batches"] == 3 == len(calls)   # 含剪藏写法的信息文章（电脑批次 9 前不读它的文件头 tags）
+    assert r["total"] == 10 and r["tagged"] == 10 and r["batches"] == 3 == len(calls)   # 剪藏写法的信息文章文件头有 tags：算打过（批次 9 起）
     data = tags.load(lib)
-    assert len(data["docs"]) == 11 and data["kinds"]["新标签1"] == "biz"
+    assert len(data["docs"]) == 10 and data["kinds"]["新标签1"] == "biz"
     assert "动手做" not in data["kinds"]                    # 已有标签不由模型定类别
     # 提示词里有已有标签表、原有话题、类型
     assert "动手做" in calls[0].split("已有标签（")[1] and "播客" in "".join(calls) and "实验记录、工作习惯" in "".join(calls)
@@ -289,10 +316,10 @@ def test_dry_run_writes_preview_only(lib, tmp_path):
     before = _checksums(lib, skip=())
     preview = str(tmp_path / "preview.json")
     r = tags.tag_untagged(dry_run=True, ask=_fake_ask([]), root=lib, preview_path=preview, batch=40)
-    assert r["tagged"] == 11 and not os.path.exists(_tags_file(lib))
+    assert r["tagged"] == 10 and not os.path.exists(_tags_file(lib))
     assert _checksums(lib, skip=()) == before
     p = json.load(open(preview, encoding="utf-8"))
-    assert len(p["items"]) == 11 and {"path", "title", "type", "tags"} <= set(p["items"][0])
+    assert len(p["items"]) == 10 and {"path", "title", "type", "tags"} <= set(p["items"][0])
     assert p["new_tags"] == {"新标签1": "biz"}
 
 
@@ -302,7 +329,7 @@ def test_failure_mid_way_keeps_finished_batches(lib):
         tags.tag_untagged(ask=_fake_ask([], fail_on=2), root=lib, batch=4)
     assert len(tags.load(lib)["docs"]) == 4                  # 第一批留着
     r = tags.tag_untagged(ask=_fake_ask([]), root=lib, batch=4)
-    assert r["total"] == 7                                   # 下次只补剩下的
+    assert r["total"] == 6                                   # 下次只补剩下的
 
 
 def test_reconcile_only_drops_missing(lib):
@@ -317,7 +344,7 @@ def test_reconcile_only_drops_missing(lib):
     assert "没有了/notes/x.md" not in {it["path"] for it in tags.all_items(lib)}   # 留着无害
     assert tags.reconcile(lib) == 1
     after = tags.load(lib)["docs"]
-    assert "没有了/notes/x.md" not in after and len(after) == 11   # 补标签任务补上了剪藏写法的那篇信息文章
+    assert "没有了/notes/x.md" not in after and len(after) == 10   # 剪藏写法的那篇信息文章用文件头的 tags，不补
     assert tags.reconcile(lib) == 0
 
 
@@ -395,11 +422,11 @@ def client(lib):
 
 def test_api(client, lib, monkeypatch):
     r = client.get("/api/tags").get_json()
-    assert r["total"] == len(tags.all_items(lib)) and [t["tag"] for t in r["tags"]][:3] == ["教育", "测量", "写作"]
+    assert r["total"] == len(tags.all_items(lib)) and [t["tag"] for t in r["tags"]][:3] == ["测量", "教育", "写作"]
     assert len(client.get("/api/tags?min=1").get_json()["tags"]) > 3
     assert client.get("/api/tags?min=x").status_code == 400
     r = client.get("/api/tags/items?tag=DIY").get_json()
-    assert r["tag"] == "动手做" and len(r["items"]) == 4
+    assert r["tag"] == "动手做" and len(r["items"]) == 5   # 含剪藏写法的那篇信息文章（文件头 tags）
     assert client.get("/api/tags/items").status_code == 400
     assert client.get("/api/tags/aliases").get_json()["aliases"]["DIY"] == "动手做"
     r = client.post("/api/tags/alias", json={"src": "NVIDIA", "dst": "英伟达"}).get_json()
