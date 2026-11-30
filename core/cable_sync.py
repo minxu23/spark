@@ -48,6 +48,7 @@ from core import sync_lock
 from core import settings as core_settings
 from core import sources
 from core import vault
+from core import vault_media
 
 BUNDLE_ID = "com.minxu.spark"
 GROUP_ID = "group.com.minxu.spark"
@@ -328,14 +329,7 @@ def deleted_versions(root: str, files: dict) -> dict[str, list[str]]:
     return out
 
 
-def blob_sha(path: str) -> str:
-    """跟 git / GitHub 一样的 blob sha：sha1("blob <大小>\\0" + 内容)。"""
-    h = hashlib.sha1()
-    h.update(b"blob %d\0" % os.path.getsize(path))
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
+blob_sha = vault_media.blob_sha_file   # 搬到 core/vault_media.py，这里转出
 
 
 def stage(root: str, staging: str, sha_cache: dict) -> dict[str, list]:
