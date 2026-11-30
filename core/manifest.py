@@ -11,6 +11,7 @@
   （core/settings.settings_path() 所在目录，一般是 ~/.spark）下 locks/ 里的 flock 文件——不放进笔记库，免得被同步到手机；
   不放系统临时目录，Mac App、终端、沙盒里的终端拿到的临时目录可能不一样，系统还会清掉旧文件。
 - problems：检查一份记录哪里不合定义。只报告，不修改。
+- new_row、next_rank：建一行、算下一条的编号。电脑上新建的行都走这两个。
 """
 
 from __future__ import annotations
@@ -21,8 +22,9 @@ import hashlib
 import json
 import os
 import threading
+import time
 import unicodedata
-from typing import Any, Iterator, Optional, TypedDict
+from typing import Any, Iterable, Iterator, Optional, TypedDict
 
 from core import atomic
 
@@ -120,6 +122,44 @@ TOP_KEYS = frozenset(Manifest.__annotations__)
 ROW_KEYS = frozenset(Row.__annotations__)
 ENTRY_KEYS = frozenset(Entry.__annotations__)
 PATH_KEYS = ("relative_path", "speech_relative_path", "speech_en_relative_path", "note_relative_path")
+
+
+# ---------------------------------------------------------------- 建行
+
+class _Absent:
+    """new_row 的默认值：这一项不写进行里。和传 None（写成 null）分开。"""
+
+    def __repr__(self) -> str:
+        return "ABSENT"
+
+
+ABSENT: Any = _Absent()
+
+
+def next_rank(rows: Iterable[dict], reserved: Iterable[int] = ()) -> int:
+    """下一条的编号：rows 里最大的 rank（没有这一项的当 0）和 reserved 里最大的，再加一；都没有时是 1。
+    rank 写成 None 的行照原样让 max 抛 TypeError，这里不兜。"""
+    return max([r.get("rank", 0) for r in rows] + list(reserved), default=0) + 1
+
+
+def new_row(*, rank: Any, entry: Any, ok: Any,
+            error: Any = ABSENT, relative_path: Any = ABSENT, speech_relative_path: Any = ABSENT,
+            speech_en_relative_path: Any = ABSENT, speech_lang_mode: Any = ABSENT,
+            summary: Any = ABSENT, truncated: Any = ABSENT, **extra: Any) -> Row:
+    """建一行。字段顺序固定：rank、entry、ok、error、relative_path、speech_relative_path、
+    speech_en_relative_path、speech_lang_mode、summary、truncated、updated_at，再接 extra（按传入的顺序）。
+    没传的项（默认 ABSENT）不写；传 None 就写成 null。entry 原样放进去，不拷贝、不筛字段。
+    updated_at 是现在的本地时间，不带时差。"""
+    row: dict = {"rank": rank, "entry": entry, "ok": ok}
+    for key, value in (("error", error), ("relative_path", relative_path),
+                       ("speech_relative_path", speech_relative_path),
+                       ("speech_en_relative_path", speech_en_relative_path),
+                       ("speech_lang_mode", speech_lang_mode), ("summary", summary), ("truncated", truncated)):
+        if value is not ABSENT:
+            row[key] = value
+    row["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+    row.update(extra)
+    return row  # type: ignore[return-value]
 
 
 class ManifestCorrupt(RuntimeError):

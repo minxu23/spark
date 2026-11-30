@@ -24,6 +24,7 @@ from core import atomic
 from core import clip_compose
 from core import doctime
 from core import feed_ledger
+from core import manifest as core_manifest
 from core import sources
 from core import summit_dates
 from core import track_translate
@@ -466,14 +467,14 @@ def save_item(folder: str, entry: dict, summary: dict, rel: str, content: str, i
             return f"这条在电脑上删掉了（移进了废纸篓），没再建：`{done.get('deleted_path')}`"
         rel = _unique_relpath(folder, rel, {r.get("relative_path") for r in records.values() if r.get("relative_path")})
         atomic.write_text(os.path.join(folder, rel), content)
-        records[entry["id"]] = {
-            "rank": (done or {}).get("rank") or max([r.get("rank", 0) for r in records.values()], default=0) + 1,
-            "entry": {"id": entry["id"], "title": entry.get("title"), "url": entry.get("url"), "duration": 0,
-                      "is_raw_session": False, "source_type": entry.get("source_type"),
-                      "publish_date": entry.get("publish_date"), **time_fields(entry), **categories_field(entry, done)},
-            "ok": True, "error": None, "relative_path": rel, "speech_relative_path": None,
-            "summary": summary, "truncated": False, "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
-        }
+        records[entry["id"]] = core_manifest.new_row(
+            rank=(done or {}).get("rank") or core_manifest.next_rank(records.values()),
+            entry={"id": entry["id"], "title": entry.get("title"), "url": entry.get("url"), "duration": 0,
+                   "is_raw_session": False, "source_type": entry.get("source_type"),
+                   "publish_date": entry.get("publish_date"), **time_fields(entry), **categories_field(entry, done)},
+            ok=True, error=None, relative_path=rel, speech_relative_path=None,
+            summary=summary, truncated=False,
+        )
         pipeline._save_manifest(folder, manifest)
     if images:   # 手机带来的图片原地址（{文件名: 地址}）记进来源表，打开时才下（core/clips.ensure_images）
         from core import clips
@@ -507,10 +508,9 @@ def save_episode(folder: str, entry: dict, summary: dict, paragraphs: list[tuple
     atomic.write_text(os.path.join(folder, rel), pipeline.render_transcript_md(
         entry, os.path.basename(folder), paragraphs, summary, lang, speakers=speakers, speaker_mode=speaker_mode,
         include_summary=False, content_type="series"))
-    row = {"rank": (done or {}).get("rank") or max([r.get("rank", 0) for r in records.values()], default=0) + 1,
-           "entry": entry, "ok": True, "error": None, "relative_path": rel, "speech_relative_path": None,
-           "speech_en_relative_path": None, "summary": summary, "truncated": False,
-           "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    row = core_manifest.new_row(rank=(done or {}).get("rank") or core_manifest.next_rank(records.values()),
+                                entry=entry, ok=True, error=None, relative_path=rel, speech_relative_path=None,
+                                speech_en_relative_path=None, summary=summary, truncated=False)
     records[eid] = row
     manifest.setdefault("content_type", "series")
     if speech:
@@ -632,21 +632,20 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
             pipeline._save_manifest(folder, manifest)
             return {"ok": False, "error": error, "relative_path": previous.get("relative_path"),
                     "summary": previous.get("summary"), "title": entry.get("title")}
-        records[eid] = {
-            "rank": max([r.get("rank", 0) for r in records.values()], default=0) + 1
+        records[eid] = core_manifest.new_row(
+            rank=core_manifest.next_rank(records.values())
             if eid not in records else records[eid].get("rank", 0),
-            "entry": {
+            entry={
                 "id": eid, "title": entry.get("title"), "url": entry.get("url"),
                 "duration": 0, "is_raw_session": False,
                 "source_type": entry.get("source_type"), "publish_date": entry.get("publish_date"),
                 **time_fields(entry), **categories_field(entry, previous),
                 **({"body_url": entry["body_url"]} if entry.get("body_url") else {}),
             },
-            "ok": ok, "error": error, "relative_path": rel, "speech_relative_path": None,
-            "summary": summary, "truncated": False,
-            "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            ok=ok, error=error, relative_path=rel, speech_relative_path=None,
+            summary=summary, truncated=False,
             **extra,   # blocked_count、no_content：只在被拦截时带；成功或别的失败重写这一行，自然清掉
-        }
+        )
         pipeline._save_manifest(folder, manifest)
         return {"ok": ok, "error": error, "relative_path": rel, "summary": summary,
                 "title": entry.get("title")}

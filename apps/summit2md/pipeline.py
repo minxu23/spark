@@ -4480,12 +4480,12 @@ def _bootstrap_manifest_from_disk(out_dir: str, manifest: dict) -> bool:
                 source_type = _source_type_from_header(content)
                 if source_type:
                     entry["source_type"] = source_type   # 文章类来源不走字幕 / 不生成整理稿，得记下来
-                row = {
-                    "rank": rank,
-                    "entry": entry,
-                    "ok": True, "error": None, "relative_path": None, "speech_relative_path": None,
-                    "summary": summary, "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
-                }
+                row = core_manifest.new_row(
+                    rank=rank,
+                    entry=entry,
+                    ok=True, error=None, relative_path=None, speech_relative_path=None,
+                    summary=summary,
+                )
                 manifest_entries[vid] = row
             if row.get("rank") is None:
                 row["rank"] = rank
@@ -5943,16 +5943,14 @@ def process_job(
         os.path.splitext(os.path.basename(r["relative_path"]))[0]
         for r in manifest_entries.values() if r.get("relative_path")
     }
-    next_rank = max(
-        [r.get("rank", 0) for r in manifest_entries.values()] + list(rank_map.values()), default=0
-    ) + 1
+    next_rank = core_manifest.next_rank(manifest_entries.values(), rank_map.values())
 
     existing_rows_before = dict(manifest_entries)
 
     def finalize_row(vid: str, stable_rank: int, entry: dict, row: dict) -> None:
-        manifest_entries[vid] = {
-            "rank": stable_rank,
-            "entry": {
+        manifest_entries[vid] = core_manifest.new_row(
+            rank=stable_rank,
+            entry={
                 "id": entry.get("id"), "title": entry.get("title"), "url": entry.get("url"),
                 "duration": entry.get("duration", 0), "is_raw_session": entry.get("is_raw_session", False),
                 "source_type": entry.get("source_type"), "publish_date": entry.get("publish_date"),
@@ -5966,16 +5964,15 @@ def process_job(
                 # 字幕来源（manual / auto / asr）：之后补生成整理稿、重排目录时要重写原稿开头的来源说明
                 "sub_kind": entry.get("sub_kind"),
             },
-            "ok": row.get("ok", False),
-            "error": row.get("error"),
-            "relative_path": row.get("relative_path"),
-            "speech_relative_path": row.get("speech_relative_path"),
-            "speech_en_relative_path": row.get("speech_en_relative_path"),
-            "speech_lang_mode": row.get("speech_lang_mode"),
-            "summary": row.get("summary"),
-            "truncated": row.get("truncated", False),
-            "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
-        }
+            ok=row.get("ok", False),
+            error=row.get("error"),
+            relative_path=row.get("relative_path"),
+            speech_relative_path=row.get("speech_relative_path"),
+            speech_en_relative_path=row.get("speech_en_relative_path"),
+            speech_lang_mode=row.get("speech_lang_mode"),
+            summary=row.get("summary"),
+            truncated=row.get("truncated", False),
+        )
         # 单集笔记的路径不是这一步产生的，重新处理时沿用原来的（改名撞车时它可能不是默认名）
         prev_note = (existing_rows_before.get(vid) or {}).get("note_relative_path")
         if prev_note:

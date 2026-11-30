@@ -1,8 +1,9 @@
 """处理记录模块 core/manifest.py：读（文件不在、读不出来、格式不对）、写（原子写、手动填的会议时间以磁盘为准）、
-锁（同一线程可嵌套）、旧名字转出（summit_dates 里的老名字就是新模块里的同一个函数）、检查（每一种提示各一条）。"""
+锁（同一线程可嵌套）、旧名字转出（summit_dates 里的老名字就是新模块里的同一个函数）、检查（每一种提示各一条）、建行（字段顺序、没传的项不写、下一条的编号）。"""
 
 import json
 import os
+import re
 import threading
 
 import pytest
@@ -329,3 +330,56 @@ def test_problems_真实笔记库里见到的三个字段不报定义里没有()
     row = _row(speech_checked_complete=0.55)
     row["entry"].update(agenda_title="开幕", want_summary=False)
     assert manifest.problems({"entries": {"a": row}}) == []
+
+
+# ---------------------------------------------------------------- 建行
+
+def test_next_rank_没有行时是1():
+    assert manifest.next_rank([]) == 1
+
+
+def test_next_rank_最大编号加一_没有rank的行当0():
+    assert manifest.next_rank([{"rank": 3}, {"rank": 7}, {}]) == 8
+    assert manifest.next_rank([{}]) == 1
+
+
+def test_next_rank_reserved里的编号也算():
+    assert manifest.next_rank([{"rank": 2}], [5, 4]) == 6
+    assert manifest.next_rank([{"rank": 9}], [5]) == 10
+    assert manifest.next_rank([], [3]) == 4
+
+
+def test_next_rank_rank是None照原样报错():
+    with pytest.raises(TypeError):
+        manifest.next_rank([{"rank": None}, {"rank": 1}])
+
+
+def test_new_row_字段顺序固定_extra接在最后(monkeypatch):
+    monkeypatch.setattr(manifest.time, "strftime", lambda fmt: "2026-11-30T10:00:00")
+    row = manifest.new_row(no_content=True, truncated=False, summary=None, speech_lang_mode="separate",
+                           speech_en_relative_path="speech/a_EN.md", speech_relative_path="speech/a.md",
+                           relative_path="transcripts/a.md", error=None, ok=True, entry={"id": "a"}, rank=2,
+                           blocked_count=1)
+    assert list(row) == ["rank", "entry", "ok", "error", "relative_path", "speech_relative_path",
+                         "speech_en_relative_path", "speech_lang_mode", "summary", "truncated", "updated_at",
+                         "no_content", "blocked_count"]
+    assert row["updated_at"] == "2026-11-30T10:00:00"
+    assert row["no_content"] is True and row["blocked_count"] == 1
+
+
+def test_new_row_updated_at的格式():
+    row = manifest.new_row(rank=1, entry={"id": "a"}, ok=True)
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}", row["updated_at"])
+
+
+def test_new_row_没传的项不写_传None写成null():
+    row = manifest.new_row(rank=None, entry={"id": "a"}, ok=False, error=None, summary=None)
+    assert list(row) == ["rank", "entry", "ok", "error", "summary", "updated_at"]
+    assert row["rank"] is None and row["error"] is None and row["summary"] is None
+    assert repr(manifest.ABSENT) == "ABSENT"
+
+
+def test_new_row_entry原样放进去不拷贝():
+    entry = {"id": "a", "随便什么": 1}
+    row = manifest.new_row(rank=1, entry=entry, ok=True)
+    assert row["entry"] is entry
