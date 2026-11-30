@@ -697,6 +697,12 @@ def _md_link(target: str) -> str:
     return f"<{target}>"
 
 
+def brief_stamp(now: time.struct_time) -> str:
+    """简报里「生成时间」的写法：「2026年10月30日 21:16」，同复盘（core/review.zh_stamp）。
+    手机靠它给同一天的几份简报排先后（Doc.generatedTime），以前写成「2026-10-30 21:16」的它也认。"""
+    return f"{now.tm_year}年{now.tm_mon}月{now.tm_mday}日 {now.tm_hour:02d}:{now.tm_min:02d}"
+
+
 def render_brief(items: list[dict], brief_body: str, brief_dir: str, generated_at: str, topic: str = "") -> str:
     """items: [{n, title, source_name, publish_date, note_path(绝对路径)}]"""
     by_n = {it["n"]: it for it in items}
@@ -928,7 +934,7 @@ def run_batch(
 
     topic, body = split_brief_topic(body)
     now = time.localtime()
-    content = render_brief(done_items, body, brief_dir, time.strftime("%Y-%m-%d %H:%M", now), topic=topic)
+    content = render_brief(done_items, body, brief_dir, brief_stamp(now), topic=topic)
     path = _write_brief(brief_dir, time.strftime("%Y%m%d", now), content, topic)
     result["brief_path"] = path
     result["brief_markdown"] = content

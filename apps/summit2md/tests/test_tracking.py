@@ -150,6 +150,8 @@ class ProcessAndBriefTests(_StoreCase):
         self.assertTrue(result["brief_path"].endswith(" 信息简报：Robotiq 夹爪软件开源.md"))  # 文件名带这批的主题
         self.assertNotIn("主题：", brief)  # 主题那行不留在正文里
         self.assertTrue(brief.startswith("# 信息简报：Robotiq 夹爪软件开源\n\n生成时间："))  # 标题不带时间
+        self.assertRegex(brief, r"\n生成时间：\d{4}年\d{1,2}月\d{1,2}日 \d\d:\d\d。本批 ")   # 日期的写法同复盘
+        self.assertEqual(tracking.brief_stamp(time.struct_time((2026, 1, 3, 7, 5, 0, 5, 3, 0))), "2026年1月3日 07:05")
         rel = "../AI Insider/20260923_Robotiq 开源工具.md"
         self.assertIn(f"[\\[1\\]](<{rel}>)", brief)  # 引用编号变成链接
         self.assertIn("[9]", brief)  # 不存在的编号原样保留

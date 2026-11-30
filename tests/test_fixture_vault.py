@@ -152,6 +152,15 @@ def is_bilingual(text):
                              for i in idx)
 
 
+# 同手机 Doc.generatedTime（apps/mobile-ios/Spark/Library.swift）：简报的生成时刻，HHmm
+GENERATED_TIME_RE = r"(?m)^(?:生成时间：|# 信息简报 · )(?:\d{4}-\d{2}-\d{2}|\d{4}年\d{1,2}月\d{1,2}日) (\d{2}:\d{2})"
+
+
+def generated_time(text):
+    m = re.search(GENERATED_TIME_RE, text[:600])
+    return m.group(1).replace(":", "") if m else None
+
+
 # ---------------------------------------------------------------- 每个页签都有内容
 
 def test_every_shelf_tab_has_content():
@@ -257,7 +266,12 @@ def test_track_two_subscriptions_two_articles_each_and_a_brief():
     brief = [s for s in shows("track") if s["name"] == "简报"][0]
     assert not brief["episodes"] and len(brief["docs"]) == 1
     text = read(brief["docs"][0])
-    assert re.search(r"^生成时间：\d{4}-\d{2}-\d{2} \d{2}:\d{2}", text, re.M)   # Doc.generatedTime
+    assert generated_time(text) == "1805"
+    assert generated_time("# 信息简报：x\n\n生成时间：2026-10-30 21:16。本批 3 条") == "2116", "以前的写法也认"
+    assert generated_time("# 信息简报 · 2026年10月30日 07:05\n\n正文") == "0705", "没主题的老简报时间在标题里"
+    assert generated_time("# 信息简报：x\n\n正文里提到 生成时间：2026年10月30日 21:16") is None, "只认行首"
+    swift = open(os.path.join(os.path.dirname(__file__), "..", "apps", "mobile-ios", "Spark", "Library.swift"), encoding="utf-8").read()
+    assert GENERATED_TIME_RE in swift, "和 Doc.generatedTime 的正则一字不差"
     assert re.match(r"\d{8} 信息简报：", os.path.basename(brief["docs"][0]))
 
 

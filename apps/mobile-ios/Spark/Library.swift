@@ -157,7 +157,7 @@ struct Show: Identifiable, Hashable {
         let summaryPath = mine.first { ($0 as NSString).lastPathComponent == "\(name).md" }
         let docs = mine.filter { $0.hasSuffix(".md") && !used.contains($0) && $0 != summaryPath }.sorted()
             .map { path in
-                // 信息简报的文件名只到日期，同一天几份按正文里的「生成时间：2026-10-30 21:16」排先后
+                // 信息简报的文件名只到日期，同一天几份按正文里的「生成时间：2026年10月30日 21:16」排先后
                 var d = Doc(path: path, kind: kind, source: name)
                 if track {
                     func time() -> String { read(path).flatMap { Doc.generatedTime($0) } ?? "" }
@@ -311,9 +311,10 @@ struct Doc: Identifiable, Hashable {
     /// 排先后用：日期 + 生成时刻
     var order: String { date + time }
 
-    /// 简报正文开头的「生成时间：2026-10-30 21:16」（老简报写在标题里「# 信息简报 · 2026-10-30 21:16」）→ 2116
+    /// 简报正文开头的「生成时间：2026年10月30日 21:16」（老简报写在标题里「# 信息简报 · …」）→ 2116。
+    /// 日期两种写法都认：2026-11-30 以前的简报写的是「2026-10-30 21:16」
     static func generatedTime(_ text: String) -> String? {
-        guard let t = RX.first(#"(?m)^(?:生成时间：|# 信息简报 · )\d{4}-\d{2}-\d{2} (\d{2}:\d{2})"#, String(text.prefix(600))) else { return nil }
+        guard let t = RX.first(#"(?m)^(?:生成时间：|# 信息简报 · )(?:\d{4}-\d{2}-\d{2}|\d{4}年\d{1,2}月\d{1,2}日) (\d{2}:\d{2})"#, String(text.prefix(600))) else { return nil }
         return t.replacingOccurrences(of: ":", with: "")
     }
 
