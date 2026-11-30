@@ -103,7 +103,7 @@ def image_key_ok_for(folder: str, key: str, url: str = "") -> bool:
         return False
     if not (folder in CLIP_DIRS or _is_feed_folder(folder)):
         return False
-    if url and not (isinstance(url, str) and re.match(r"^https?://[^\s/]+\S*$", url) and len(url) <= 2000):
+    if url and not (isinstance(url, str) and re.match(r"^https?://[^\s/]+\S*\Z", url) and len(url) <= 2000):
         return False
     return key.startswith(folder + "/") and bool(_RE_IMAGE_NAME.match(key[len(folder) + 1:]))
 
@@ -528,7 +528,7 @@ def migrated_from(root: str, rel: str, base: str, current: bytes) -> bool:
 
 def image_key_ok(key: str, url: str) -> bool:
     return bool(isinstance(key, str) and _RE_IMAGE_KEY.match(key)
-                and isinstance(url, str) and re.match(r"^https?://[^\s/]+\S*$", url) and len(url) <= 2000)
+                and isinstance(url, str) and re.match(r"^https?://[^\s/]+\S*\Z", url) and len(url) <= 2000)
 
 
 def pdf_path_ok(key: str) -> bool:
@@ -539,7 +539,7 @@ def pdf_path_ok(key: str) -> bool:
 def pdf_key_ok(key: str, url: str) -> bool:
     """论文 attachments/ 下的 PDF 原件（<16 位 hex>.pdf）→ http(s) 网址。剪藏文件夹不收 PDF。"""
     return bool(isinstance(key, str) and _RE_PDF_KEY.match(key)
-                and isinstance(url, str) and re.match(r"^https?://[^\s/]+\S*$", url) and len(url) <= 2000)
+                and isinstance(url, str) and re.match(r"^https?://[^\s/]+\S*\Z", url) and len(url) <= 2000)
 
 
 _DOWNLOAD_LOCKS: dict[str, threading.Lock] = {}
@@ -609,7 +609,7 @@ _ENSURE_LOCKS: dict[str, threading.Lock] = {}
 
 def _source_ok(name, url) -> bool:
     return bool(isinstance(name, str) and _RE_SOURCE_NAME.match(name) and isinstance(url, str)
-                and re.match(r"^https?://[^\s/]+\S*$", url) and len(url) <= 2000)
+                and re.match(r"^https?://[^\s/]+\S*\Z", url) and len(url) <= 2000)
 
 
 def image_sources_path(folder: str) -> str:
@@ -692,14 +692,25 @@ def ensure_images(root: str, rel: str) -> dict:
     if not missing:
         return out
     with _path_lock(_ENSURE_LOCKS, full):
+        # 拿到锁以后重读一遍正文，只下现在还引用着的：等锁的时候清理工具可能合并了重复图片（core/cleanup._merge
+        # 先在 DOC_LOCK 里把引用换成留下的那张，再移走合并掉的那张），这时候不能把合并掉的那张当缺图又下回来。
+        # 重读之后、下完之前再合并的：合并只碰已经在磁盘上的图，这里下的都是缺的，碰不到一起；
+        # 真有一张下回来没人引用，清理工具下次扫描当没人用的图处理（再查引用、移进废纸篓），不需要另加锁
+        try:
+            with open(full, encoding="utf-8", errors="replace") as f:
+                still = set(_RE_ATTACHMENT_REF.findall(f.read()))
+        except OSError:
+            still = set()   # 文章刚被删了、移走了：不下
         table = load_image_sources(folder_full)
         todo = {}
-        for src in missing:
+        for src in (s for s in missing if s in still):
             url = table.get(src.split("/", 1)[1])
-            if url:
-                todo[f"{folder}/{src}"] = url
-            else:
+            if not url:
                 out["missing_source"].append(src)
+            elif os.path.commonpath([os.path.realpath(os.path.join(folder_full, *src.split("/"))), root]) != root:
+                out["failed"].append(src)   # attachments/ 是指到笔记库外面的符号链接：不往外写
+            else:
+                todo[f"{folder}/{src}"] = url
         if todo:
             download_images(todo, root)
         for key in todo:
@@ -922,7 +933,7 @@ def rebuild_index(root: str = "", rel_dir: str = CLIPS_DIR) -> str:
 
 # ---------------------------------------------------------------- 单张图：重下、删除（Mac App 的阅读页）
 
-_RE_LOCAL_SRC = re.compile(r"^attachments/[0-9a-f]{16}\.(?:jpg|png|gif|webp)$")
+_RE_LOCAL_SRC = re.compile(r"^attachments/[0-9a-f]{16}\.(?:jpg|png|gif|webp)\Z")
 _RE_IMG_TAG = re.compile(r"<img\b([^>]*)>", re.I)
 
 

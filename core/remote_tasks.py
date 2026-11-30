@@ -1080,14 +1080,12 @@ def note_conflicts_dir() -> str:
 def _save_noted(task: dict, root: str) -> str:
     """手机上划线、批注过的一篇：电脑上那篇还是手机改之前那一版（或者已经一样）才覆盖。
     电脑上后来又改过（重新生成、在 Mac 上也划了线）就不覆盖，手机这一版存进 note-conflicts/，不在笔记库里另生一份。
-    信息文章带的 images：收下以后（写了、或者已经是这一版）按地址下图、记进来源表；没收下（冲突、没有了）不下。"""
+    信息文章带的 images：收下以后（写了、或者已经是这一版）按地址下图、记进来源表；没收下（冲突、没有了）不下。
+    图片不在这里下：记在任务上，save_file 放开 DOC_LOCK 以后再下（_images_after_save）。"""
     text = _write_noted(task, root)
     images = task.get("images") or {}
     if images and clips.is_feed_article(task["path"]):
-        clips.record_image_sources(root, images)
-        got, failed = clips.download_images(images, root)
-        text += f"，图片下了 {got} 张" if got else ""
-        text += f"（{failed} 张没下成）" if failed else ""
+        task["_images_after_save"] = {"root": root, "images": images}
     return text
 
 
@@ -1188,9 +1186,28 @@ def _keep_phone_version(rel: str, content: str, kind: str = "conflict") -> None:
 
 def save_file(task: dict) -> str:
     """把手机生成好的文件写进笔记库。已经有同名文件：内容一样就不动，不一样另存成 _2、_3……
-    写的时候拿着 clips.DOC_LOCK：清理工具移走图片前的最后一查跟它排开。"""
+    写的时候拿着 clips.DOC_LOCK：清理工具移走图片前的最后一查跟它排开。
+    图片（剪藏、信息文章带的 images）放开锁以后再下：最坏几十张 × 两个地址 × 20 秒，拿着锁会把别的存、清理工具、
+    数据线同步都卡住。文档已经写好、引用了这些图，清理工具看到的是「引用了、文件还没有」，不会移走什么；
+    下好的图有文档引用着，算在用。"""
+    task.pop("_images_after_save", None)
     with clips.DOC_LOCK:
-        return _save_file(task)
+        text = _save_file(task)
+    pending = task.pop("_images_after_save", None)
+    return text + _images_after_save(pending) if pending else text
+
+
+def _images_after_save(pending: dict) -> str:
+    """save_file 放开锁以后：原地址记进来源表（图丢了先按表重下），再下图。返回接在结果后面的一句。"""
+    root, images = pending["root"], pending["images"]
+    clips.record_image_sources(root, images)
+    got, failed = clips.download_images(images, root)
+    if failed and "signed_url" in pending:   # 小红书的签名地址过期了：重新打开笔记拿新地址补下
+        more = clips.refresh_signed_images(images, pending["signed_url"], root)
+        got, failed = got + more, failed - more
+    tail = f"，图片下了 {got} 张" if got else ""
+    tail += f"（{failed} 张没下成）" if failed else ""
+    return tail
 
 
 def _save_file(task: dict) -> str:
@@ -1293,15 +1310,11 @@ def _save_clip(task: dict, root: str) -> str:
     atomic.write_text(full, content)
     _record_edit(task, root, rel, content, _bases(task) + before)
     _applied(task, full)
-    clips.record_image_sources(root, task.get("images") or {})   # 原地址记进来源表：图丢了先按表重下
-    got, failed = clips.download_images(task.get("images") or {}, root)
-    if failed:   # 小红书的签名地址过期了：重新打开笔记拿新地址补下
-        more = clips.refresh_signed_images(task.get("images") or {}, clips.frontmatter(task["content"]).get("url") or "", root)
-        got, failed = got + more, failed - more
+    if task.get("images"):   # 图片放开 DOC_LOCK 以后再下、记进来源表（save_file）；索引不看图片，照旧在锁里重写
+        task["_images_after_save"] = {"root": root, "images": task["images"],
+                                      "signed_url": clips.frontmatter(task["content"]).get("url") or ""}
     clips.rebuild_index(root, clips.clip_folder(rel))
-    tail = f"，图片下了 {got} 张" if got else ""
-    tail += f"（{failed} 张没下成）" if failed else ""
-    return f"{clips.kind_name(clips.clip_folder(rel))}存进了笔记库：`{rel}`{tail}" + _journal_note(task)
+    return f"{clips.kind_name(clips.clip_folder(rel))}存进了笔记库：`{rel}`" + _journal_note(task)
 
 
 def _save_jotting(task: dict, root: str) -> str:

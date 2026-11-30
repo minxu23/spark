@@ -1769,6 +1769,25 @@ def test_phone_track_item_images_only_recorded_not_downloaded(env, monkeypatch):
             cs.remote_tasks.parse_task(dict(_track_task(), images=bad))
 
 
+def test_phone_track_item_images_not_recorded_when_not_written(env):
+    """这条已经有了、或者电脑上删掉了：笔记没写，图片地址也不记进来源表。"""
+    from apps.summit2md import pipeline
+    from core import clips
+    folder = os.path.join(cs.vault.vault_root(), "Spark", "信息跟进", "AI Insider")
+    k1 = "Spark/信息跟进/AI Insider/attachments/0123456789abcdef.png"
+    k2 = "Spark/信息跟进/AI Insider/attachments/1111111111111111.png"
+    assert cs.remote_tasks.save_track_item(cs.remote_tasks.parse_task(_track_task())).startswith("存进了笔记库")
+    t = cs.remote_tasks.parse_task(dict(_track_task(), images={k1: "https://img.example.com/1.png"}))
+    assert cs.remote_tasks.save_track_item(t).startswith("已经有了")
+    manifest = pipeline._load_manifest(folder)
+    manifest["entries"]["2222222222222222"] = {"ok": False, "deleted": True, "deleted_path": "20261104_删掉的.md"}
+    pipeline._save_manifest(folder, manifest)
+    t = cs.remote_tasks.parse_task(dict(_track_task(eid="2222222222222222", name="20261104_删掉的.md"),
+                                        images={k2: "https://img.example.com/2.png"}))
+    assert "删掉了" in cs.remote_tasks.save_track_item(t)
+    assert clips.load_image_sources(folder) == {}
+
+
 def test_phone_images_task_done_during_sync(env, monkeypatch):
     """手机打开文章时下好的图交一个 images 任务：同步时就地下进这篇文章文件夹、记进来源表，文章不动。"""
     from core import clips, sources

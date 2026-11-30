@@ -164,6 +164,74 @@ def test_ensure_concurrent_calls_download_once(root, monkeypatch):
         assert sorted(r["downloaded"]) == [f"attachments/{N1}", f"attachments/{N2}"] and not r["failed"]
 
 
+def test_validators_reject_trailing_newline(root):
+    """键和地址末尾带换行：一律不收（$ 会放过结尾的 \\n，要用 \\Z）。"""
+    folder = os.path.join(root, *FEED.split("/"))
+    key = f"{FEED}/attachments/{N1}"
+    assert clips.image_key_ok_for(FEED, key, "https://a.com/1.png")
+    assert not clips.image_key_ok_for(FEED, key + "\n", "https://a.com/1.png")
+    assert not clips.image_key_ok_for(FEED, key, "https://a.com/1.png\n")
+    assert not clips._source_ok(N1 + "\n", "https://a.com/1.png")
+    assert not clips._source_ok(N1, "https://a.com/1.png\n")
+    clip_key = f"{clips.CLIPS_DIR}/attachments/{N1}"
+    assert clips.image_key_ok(clip_key, "https://a.com/1.png") and not clips.image_key_ok(clip_key, "https://a.com/1.png\n")
+    assert not clips.image_key_ok(clip_key + "\n", "https://a.com/1.png")
+    pdf = f"{clips.PAPERS_DIR}/attachments/{N1[:-4]}.pdf"
+    assert clips.pdf_key_ok(pdf, "https://a.com/p.pdf") and not clips.pdf_key_ok(pdf, "https://a.com/p.pdf\n")
+    assert clips.local_src_ok(f"attachments/{N1}") and not clips.local_src_ok(f"attachments/{N1}\n")
+    assert clips.add_image_sources(folder, {N1: "https://a.com/1.png\n", N1 + "\n": "https://a.com/1.png"}) == 0
+    assert clips.record_image_sources(root, {key: "https://a.com/1.png\n", key + "\n": "https://a.com/1.png"}) == 0
+
+
+def test_ensure_never_writes_outside_vault_through_symlinks(root, tmp_path, monkeypatch):
+    """attachments/ 或整个订阅文件夹是指到笔记库外面的符号链接：补图不往外写、不联网。"""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    got = []
+    monkeypatch.setattr(sources, "http_get", lambda url, **kw: got.append(url) or b"IMG")
+    folder = os.path.join(root, *FEED.split("/"))
+    rel = _article(root, [N1])
+    clips.add_image_sources(folder, {N1: "https://a.com/1.png"})
+    os.symlink(str(outside), os.path.join(folder, "attachments"))
+    out = clips.ensure_images(root, rel)
+    assert out["failed"] == [f"attachments/{N1}"] and out["downloaded"] == []
+    assert got == [] and os.listdir(outside) == []
+    # 整个订阅文件夹指到外面：文章本身就在库外，直接不认
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    _write(str(other / "20261101_B.md"), f"# B\n\n![](attachments/{N2})\n")
+    clips.add_image_sources(str(other), {N2: "https://a.com/2.jpg"})
+    os.symlink(str(other), os.path.join(root, "Spark", "信息跟进", "外面"))
+    with pytest.raises(ValueError):
+        clips.ensure_images(root, "Spark/信息跟进/外面/20261101_B.md")
+    assert got == [] and sorted(os.listdir(other)) == [clips.IMAGE_SOURCES_NAME, "20261101_B.md"]
+
+
+def test_ensure_skips_image_merged_away_while_waiting(root, monkeypatch):
+    """等补图的锁时，清理工具合并了重复图片、把正文里的引用换成留下的那张：合并掉的那张不再下回来。"""
+    import contextlib
+    folder = os.path.join(root, *FEED.split("/"))
+    rel = _article(root, [N1, N2])
+    full = os.path.join(root, *rel.split("/"))
+    clips.add_image_sources(folder, {N1: "https://a.com/1.png", N2: "https://a.com/2.jpg"})
+    got = []
+    monkeypatch.setattr(sources, "http_get", lambda url, **kw: got.append(url) or b"IMG")
+    real = clips._path_lock
+
+    @contextlib.contextmanager
+    def merged_while_waiting(table, path):
+        if table is clips._ENSURE_LOCKS:   # 模拟 cleanup._merge：N2 的引用换成 N1
+            with open(full, encoding="utf-8") as f:
+                text = f.read()
+            _write(full, text.replace(f"attachments/{N2}", f"attachments/{N1}"))
+        with real(table, path):
+            yield
+    monkeypatch.setattr(clips, "_path_lock", merged_while_waiting)
+    out = clips.ensure_images(root, rel)
+    assert out["downloaded"] == [f"attachments/{N1}"] and out["failed"] == []
+    assert got == ["https://a.com/1.png"] and not os.path.exists(os.path.join(folder, "attachments", N2))
+
+
 def test_redownload_uses_table_before_opening_page(root, monkeypatch):
     folder = os.path.join(root, *clips.CLIPS_DIR.split("/"))
     text = '---\ntitle: "A"\nurl: "https://example.com/post"\n---\n\n![](attachments/%s)\n' % N1

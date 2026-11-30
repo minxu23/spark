@@ -869,6 +869,25 @@ def test_article_images_fills_missing_from_sources_table(vault, monkeypatch):
     assert "/article/images" in js and "dataset.reloaded" in js   # 阅读页先补图，补不到才显示重新下载
 
 
+def test_reader_js_local_image_key_ignores_reload_query_and_reensures():
+    """补下以后重新加载的图 src 带 ?t=…：还认得是本地图（有「删除」）；正文换过以后补图重新问一次。"""
+    import shutil
+    import subprocess
+    js = (Path(__file__).resolve().parent.parent / "apps" / "reader" / "static" / "reader.js").read_text(encoding="utf-8")
+    assert js.count("getAttribute('src')") == 1 and "localKey(img.getAttribute('src'))" in js   # 只有一处认本地图
+    post = js[js.index("async function post("):js.index("const isClip")]
+    assert post.index("ensured = null") < post.index("setupImages()")
+    if not shutil.which("node"):
+        pytest.skip("没有 node，下面跑不了")
+    helper = re.search(r"  const localKey = raw => \{.*?\n  \};\n", js, re.S).group(0)
+    probe = helper + ("console.log(JSON.stringify(['attachments/0123456789abcdef.png', "
+                      "'attachments/0123456789abcdef.png?t=1795000000000', 'attachments/0123456789abcdef.png?x=1', "
+                      "'https://a.com/attachments/0123456789abcdef.png', null].map(localKey)));")
+    out = subprocess.run(["node", "-e", probe], capture_output=True, text=True, timeout=20)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == ["attachments/0123456789abcdef.png", "attachments/0123456789abcdef.png", "", "", ""]
+
+
 def test_quoted_original_pairs_with_quoted_translation():
     md = "\n\n".join(f"Para {i} in English.\n\n> 第{i}段" for i in range(3)) + \
         "\n\n> A famous quote.\n\n> 一句名言。\n\n> Another quote.\n\n> still english"
@@ -988,6 +1007,17 @@ def test_clip_reflection_draft_needs_marks(vault, monkeypatch):
     r = c.post("/read/api/reflection/draft", json={"path": "剪藏/20261115_a.md"})
     assert r.status_code == 400 and "没有划线" in r.json["error"]
     assert c.post("/read/api/reflection/draft", json={"path": "Show/notes/20260110 第一期.md"}).status_code == 400
+
+
+def test_is_article_row_top_level_md_with_episode_files_is_episode():
+    """处理记录的一行：顶层 .md 才可能是文章；带整理稿或单集小结的是单集，即使 relative_path 在顶层。"""
+    assert reader._is_article_row({"ok": True, "relative_path": "20261101_A.md"})
+    assert not reader._is_article_row({"ok": True, "relative_path": "20261101_A.md",
+                                       "speech_relative_path": "speech/20261101_A.md"})
+    assert not reader._is_article_row({"ok": True, "relative_path": "20261101_A.md",
+                                       "note_relative_path": "notes/20261101 A.md"})
+    assert not reader._is_article_row({"ok": True, "relative_path": "transcripts/20261101_A.md"})
+    assert not reader._is_article_row({"relative_path": "20261101_A.md", "deleted": True})
 
 
 def test_track_articles_carry_origin_and_saved(vault):

@@ -602,6 +602,38 @@ def test_feed_save_needs_base_and_accepts_own_images(show, monkeypatch):
     assert got == [] and "1111111111111111.jpg" not in clips.load_image_sources(folder)
 
 
+def test_save_downloads_images_outside_doc_lock(show, monkeypatch):
+    """手机交来的存（信息文章、剪藏）：文档在 DOC_LOCK 里写，图片放开锁以后再下；下的时候别的线程拿得到锁、文档已经写好。"""
+    import threading
+    from core import clips, sources, vault
+    folder, base = _feed_article()
+    seen = []   # 每次下图：(别的线程能不能拿到锁, 文档是不是已经写好)
+
+    def http_get(url, **kw):
+        free = []
+        t = threading.Thread(target=lambda: free.append(clips.DOC_LOCK.acquire(blocking=False)
+                                                        and (clips.DOC_LOCK.release() or True)))
+        t.start()
+        t.join(2)
+        written = [p for p in (os.path.join(folder, "20261101_A.md"),
+                               os.path.join(vault.vault_root(), "Spark", "剪藏", "20261110_图.md"))
+                   if os.path.exists(p) and "attachments/" in open(p, encoding="utf-8").read()]
+        seen.append((free == [True], bool(written)))
+        return b"PNG"
+    monkeypatch.setattr(sources, "http_get", http_get)
+    t = rt.parse_task({"type": "save", "path": FEED_REL, "content": "==划线==\n\n![](attachments/0123456789abcdef.png)\n",
+                       "replace": True, "base": base, "images": {FEED_KEY: "https://img.example.com/1.png"}})
+    assert "图片下了 1 张" in rt.save_file(t) and "_images_after_save" not in t
+    clip_key = "Spark/剪藏/attachments/fedcba9876543210.png"
+    c = rt.parse_task({"type": "save", "path": "Spark/剪藏/20261110_图.md", "replace": True,
+                       "content": "---\nurl: \"https://example.com/a\"\n---\n\n![](attachments/fedcba9876543210.png)\n",
+                       "images": {clip_key: "https://img.example.com/2.png"}})
+    assert "图片下了 1 张" in rt.save_file(c)
+    assert seen == [(True, True), (True, True)]
+    assert clips.load_image_sources(os.path.join(vault.vault_root(), "Spark", "剪藏")) == \
+        {"fedcba9876543210.png": "https://img.example.com/2.png"}
+
+
 def test_purge_images_follows_delete_rules_for_feed(show):
     t = rt.parse_task({"type": "purge_images", "path": FEED_REL, "images": [FEED_KEY]})
     assert t["images"] == [FEED_KEY]

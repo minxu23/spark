@@ -351,6 +351,7 @@ if (doc) {
       if (refsOpen) doc.querySelector('.refs')?.setAttribute('open', '');
       doc.dataset.mtime = d.mtime;
       getSelection().removeAllRanges();
+      ensured = null;   // 正文换过了：缺的图重新问一次，不用换之前那次的结果
       setupImages();
       return d;
     } finally {
@@ -360,10 +361,12 @@ if (doc) {
 
   // 文章里的图：没下下来的显示「重新下载 / 删除这张图」，下好的鼠标移上去能删（同手机）
   const isClip = doc.dataset.article === 'true';   // 服务端按 core/clips.is_article_path 给的：剪藏、论文、信息文章
-  const localSrc = img => {
-    const src = img.getAttribute('src') || '';
+  // 本地图的写法 attachments/<名>：补下以后重新加载过的带着 ?t=…（missing 里加的），认的时候去掉
+  const localKey = raw => {
+    const src = String(raw || '').replace(/\?t=\d+$/, '');
     return /^attachments\/[0-9a-f]{16}\.(jpg|png|gif|webp)$/.test(src) ? src : '';
   };
+  const localSrc = img => localKey(img.getAttribute('src'));
 
   async function imageAction(src, action, button) {
     if (busy) return;
