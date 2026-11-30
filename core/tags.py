@@ -653,6 +653,8 @@ _LOCK = threading.Lock()
 _JOBS: dict[str, dict] = {}
 _KEEP_SECONDS = 24 * 3600
 _KEEP_DONE = 20
+# 任务注册表（core/jobs.REGISTRY）：/api/activity 的任务数从那里数
+jobs.REGISTRY.register("tags", table=lambda: _JOBS, lock=_LOCK)
 
 
 def _uses_ollama(cfg: dict) -> bool:
@@ -681,20 +683,12 @@ def _ask(model: str = "") -> Optional[Ask]:
 
 
 def status(job_id: str) -> Optional[dict]:
-    with _LOCK:
-        return dict(_JOBS[job_id]) if job_id in _JOBS else None
+    return jobs.REGISTRY.handle("tags", job_id).snapshot()
 
 
 def active_count() -> int:
-    with _LOCK:
-        return sum(not j["done"] for j in _JOBS.values())
-
-
-def _update(job_id: str, **values) -> None:
-    if values.get("done"):
-        values.setdefault("finished_at", time.time())
-    with _LOCK:
-        _JOBS[job_id].update(values)
+    """在跑的补标签任务数（0 或 1）。/api/activity 不调它，直接问注册表。"""
+    return jobs.REGISTRY.count("tags")
 
 
 def start_fill(*, limit: Optional[int] = None, dry_run: bool = False, kinds: bool = False,
@@ -706,17 +700,19 @@ def start_fill(*, limit: Optional[int] = None, dry_run: bool = False, kinds: boo
     ask = ask or (_ask(model) if model else _ask())
     if ask is None:
         raise TagsError("没配好云端模型（本地 Ollama 不用来补标签），去设置里填好再补")
-    with _LOCK:
-        if any(not j["done"] for j in _JOBS.values()):
+    def admit(table: dict) -> None:
+        if any(not j["done"] for j in table.values()):
             raise TagsError("已经有一个补标签任务在跑，等它做完")
-        jobs.prune_finished(_JOBS, retention_seconds=_KEEP_SECONDS, max_completed=_KEEP_DONE)
-        job_id = uuid.uuid4().hex
-        _JOBS[job_id] = {"id": job_id, "done": False, "kind": "kinds" if kinds else "tags", "dry_run": dry_run,
-                         "phase": "开始", "done_count": 0, "total": 0, "error": "", "result": None,
-                         "preview": preview_path if dry_run else "", "created_at": time.time()}
+        jobs.prune_finished(table, retention_seconds=_KEEP_SECONDS, max_completed=_KEEP_DONE)
+
+    job_id = uuid.uuid4().hex
+    job = jobs.REGISTRY.start("tags", job_id, {
+        "id": job_id, "done": False, "kind": "kinds" if kinds else "tags", "dry_run": dry_run,
+        "phase": "开始", "done_count": 0, "total": 0, "error": "", "result": None,
+        "preview": preview_path if dry_run else "", "created_at": time.time()}, admit=admit)
 
     def progress(done, total):
-        _update(job_id, done_count=done, total=total, phase=f"{done}/{total}")
+        job.update(done_count=done, total=total, phase=f"{done}/{total}")
 
     def run():
         try:
@@ -724,17 +720,17 @@ def start_fill(*, limit: Optional[int] = None, dry_run: bool = False, kinds: boo
                 result = classify_kinds(ask, root, progress=progress)
             else:
                 result = tag_untagged(limit, dry_run, ask, root=root, preview_path=preview_path, progress=progress)
-            _update(job_id, done=True, phase="做完了", result=result)
+            job.update(done=True, phase="做完了", result=result)
             if not dry_run:
                 from core import github_sync
                 github_sync.schedule_sync()   # 不走 after_task：它会再触发补标签
         except Exception as e:  # noqa: BLE001  错误带回给查进度的一方；做完的批次已经写好了
-            _update(job_id, done=True, phase="出错了", error=str(e))
+            job.update(done=True, phase="出错了", error=str(e))
 
     try:
         threading.Thread(target=run, daemon=True).start()
     except BaseException:
-        _update(job_id, done=True, phase="出错了", error="后台线程起不来")
+        job.update(done=True, phase="出错了", error="后台线程起不来")
         raise
     return job_id
 

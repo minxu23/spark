@@ -14,6 +14,8 @@ from core import clip_compose, clips, doctime, github_sync, jobs, remote_tasks, 
 
 _LOCK = threading.RLock()
 _JOBS = {}
+# 任务注册表（core/jobs.REGISTRY）：剪藏、论文、信息文章补译共用这一个任务位，登记成一类；/api/activity 从那里数
+jobs.REGISTRY.register('clips', table=lambda: _JOBS, lock=_LOCK)
 _KEEP_SECONDS = 24 * 3600    # 做完的任务留一天、最多 40 个，Mac 应用查得到结果就行
 _KEEP_DONE = 40
 _MAX_MARKDOWN = 2_000_000
@@ -22,13 +24,12 @@ _IMAGE_EDGE = 1280
 
 
 def status(job_id):
-    with _LOCK:
-        return dict(_JOBS[job_id]) if job_id in _JOBS else None
+    return jobs.REGISTRY.handle('clips', job_id).snapshot()
 
 
 def active_count():
-    with _LOCK:
-        return sum(not j['done'] for j in _JOBS.values())
+    """剪藏任务位上在跑的任务数（0 或 1）。/api/activity 不调它，直接问注册表。"""
+    return jobs.REGISTRY.count('clips')
 
 
 def _text(raw, key, limit, required=False):
@@ -82,14 +83,15 @@ def _new_job(phase, kind='clip', **extra):
     """一次只做一篇。查「有没有在做的」和登记新任务在同一把锁里，前一篇标完成的同时就能接下一篇
     （core/jobs.JobSlots 要等线程退出才还名额，紧接着的请求会被误拒，这里不用它）。
     kind：clip（剪藏）、track（信息文章补译，core/track_translate.py）或 paper（论文，core/papers.py），共用这一个任务位。"""
-    with _LOCK:
-        running = next((j for j in _JOBS.values() if not j['done']), None)
+    def admit(table):
+        running = next((j for j in table.values() if not j['done']), None)
         if running:
             raise remote_tasks.TaskError(_BUSY.get(running.get('kind'), _BUSY['clip']))
-        jobs.prune_finished(_JOBS, retention_seconds=_KEEP_SECONDS, max_completed=_KEEP_DONE)
-        job_id = uuid.uuid4().hex
-        _JOBS[job_id] = dict(id=job_id, done=False, phase=phase, path='', title='', error='', warning='',
-                             created_at=time.time(), kind=kind, **extra)
+        jobs.prune_finished(table, retention_seconds=_KEEP_SECONDS, max_completed=_KEEP_DONE)
+
+    job_id = uuid.uuid4().hex
+    jobs.REGISTRY.start('clips', job_id, dict(id=job_id, done=False, phase=phase, path='', title='', error='', warning='',
+                                              created_at=time.time(), kind=kind, **extra), admit=admit)
     return job_id
 
 
@@ -543,10 +545,7 @@ def _fill_run(job_id, paths, mode, root, held=None):
 
 
 def _update(job_id, **values):
-    if values.get('done'):
-        values.setdefault('finished_at', time.time())
-    with _LOCK:
-        _JOBS[job_id].update(values)
+    jobs.REGISTRY.handle('clips', job_id).update(**values)
 
 
 def _ask():

@@ -35,6 +35,7 @@ from core import cleanup  # noqa: E402
 from core import clip_capture  # noqa: E402
 from core import tags as core_tags  # noqa: E402
 from core import github_sync  # noqa: E402
+from core import jobs as core_jobs  # noqa: E402
 from core import model_catalog  # noqa: E402
 from core import paths as core_paths  # noqa: E402
 from core import remote_tasks  # noqa: E402
@@ -151,16 +152,21 @@ def api_sync():
     return jsonify(dict(github_sync.status(), remote_tasks=remote_tasks.status()))
 
 
-def _other_jobs() -> int:
-    """各模块在跑的任务，不算清理工具（清理工具问本机模型前看它，自己不能挡自己）。"""
+def _unregistered_jobs() -> int:
+    """还没接进任务注册表的 6 张表里没结束的任务。C3 后两小批逐张接进 core/jobs.REGISTRY，接完删掉这个函数。"""
     tables = (summit_server.JOBS, summit_server.TRACK_JOBS, summit_server.SIMPLE_JOBS, summit_server.TRANSCRIBE_JOBS,
               notes_server.JOBS, review_server.JOBS)
-    jobs = sum(not job.get("done") for table in tables for job in list(table.values()))
-    return jobs + clip_capture.active_count() + core_tags.active_count()
+    return sum(not job.get("done") for table in tables for job in list(table.values()))
+
+
+def _other_jobs() -> int:
+    """各模块在跑的任务，不算清理工具（清理工具问本机模型前看它，自己不能挡自己）。
+    剪藏任务位（clips）、补标签（tags）、清理工具（cleanup）从注册表数。"""
+    return _unregistered_jobs() + core_jobs.REGISTRY.active_count(exclude=("cleanup",))
 
 
 def _job_count() -> int:
-    return _other_jobs() + cleanup.active()
+    return _unregistered_jobs() + core_jobs.REGISTRY.active_count()
 
 
 def _syncing() -> bool:

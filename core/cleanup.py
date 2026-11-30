@@ -38,7 +38,7 @@ import unicodedata
 import urllib.parse
 from typing import Callable
 
-from core import atomic, clips, vault
+from core import atomic, clips, jobs, vault
 from core import remote_tasks as rt
 
 HOME_ENV = "SPARK_CLEANUP_HOME"
@@ -96,6 +96,11 @@ def configure(busy_jobs: Callable[[], int] | None = None, syncing: Callable[[], 
 def active() -> int:
     """清理工具这会儿在跑几件（0 或 1）：算进 /api/activity 的任务数。"""
     return 1 if _RUN_LOCK.locked() else 0
+
+
+# 任务注册表（core/jobs.REGISTRY）：清理工具没有任务表，只登记计数；/api/activity 从注册表数。
+# 写成 lambda：每次现取模块里的 active，测试换掉它也数得对
+jobs.REGISTRY.register("cleanup", active=lambda: active())
 
 
 # ---------------------------------------------------------------- 存放
