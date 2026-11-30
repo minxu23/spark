@@ -105,6 +105,13 @@ class LightSitemapTests(unittest.TestCase):
 
 
 class ProcessAndBriefTests(_StoreCase):
+    def setUp(self):
+        super().setUp()
+        # 连着失败时 run_batch 会探网络：测试里一律不真解析域名
+        self._net = mock.patch.object(tracking, "_network_down", return_value=False)
+        self._net.start()
+        self.addCleanup(self._net.stop)
+
     def _entries(self):
         return [
             {"id": "e1", "title": "Robotiq 开源工具", "url": "https://x/1", "source_type": "rss",
@@ -215,6 +222,72 @@ class ProcessAndBriefTests(_StoreCase):
         self.assertIn("不在", result["failed"][0]["error"])
 
 
+    def test_已不在列表里的条目_标题用记录里存的标题(self):
+        sub = self.add()
+        os.makedirs(sub["folder"], exist_ok=True)
+        manifest = pipeline._load_manifest(sub["folder"])
+        manifest["entries"]["old"] = {"entry": {"id": "old", "title": "旧文章"}, "ok": False, "error": "x"}
+        pipeline._save_manifest(sub["folder"], manifest)
+        with mock.patch.object(tracking, "list_entries", return_value={"entries": []}):
+            result = tracking.run_batch([(sub, ["old", "gone"])], output_dir=self.root, llm=LLM)
+        self.assertEqual([f["title"] for f in result["failed"]], ["旧文章", "gone"])
+
+    def test_取不到列表_每个源只记一条(self):
+        sub = self.add()
+        with mock.patch.object(tracking, "list_entries", side_effect=OSError("dns")):
+            result = tracking.run_batch([(sub, ["a", "b", "c"])], output_dir=self.root, llm=LLM)
+        self.assertEqual(len(result["failed"]), 1)
+        f = result["failed"][0]
+        self.assertEqual((f["kind"], f["count"], f["id"], f["title"]), ("list", 3, "", ""))
+        self.assertIn("获取列表失败", f["error"])
+        self.assertFalse(result["network_down"])
+
+    def _many_subs(self, n):
+        return [self.add(name=f"源{k}", url=f"https://example.com/feed{k}") for k in range(n)]
+
+    def test_连着三个源取不到列表且网络不通_停下整批(self):
+        subs = self._many_subs(4)
+        lister = mock.Mock(side_effect=OSError("dns"))
+        with mock.patch.object(tracking, "list_entries", lister), \
+             mock.patch.object(tracking, "_network_down", return_value=True):
+            result = tracking.run_batch([(s, ["a", "b"]) for s in subs], output_dir=self.root, llm=LLM)
+        self.assertTrue(result["stopped"])
+        self.assertTrue(result["network_down"])
+        self.assertEqual(lister.call_count, 3)
+        self.assertEqual(len(result["failed"]), 3)
+
+    def test_连着失败但网络是通的_每个源都试到(self):
+        subs = self._many_subs(4)
+        lister = mock.Mock(side_effect=OSError("dns"))
+        with mock.patch.object(tracking, "list_entries", lister), \
+             mock.patch.object(tracking, "_network_down", return_value=False):
+            result = tracking.run_batch([(s, ["a", "b"]) for s in subs], output_dir=self.root, llm=LLM)
+        self.assertFalse(result["stopped"])
+        self.assertFalse(result["network_down"])
+        self.assertEqual(lister.call_count, 4)
+        self.assertEqual(len(result["failed"]), 4)
+
+    def test_处理成功一条就清零连续失败计数(self):
+        subs = self._many_subs(5)
+        ok_entry = self._entries()[0]
+        # 源0、1 取不到列表；源2 成功处理一条；源3、4 取不到列表：最长连续失败是 2，不探网络
+        def fake_list(sub):
+            if sub["name"] == "源2":
+                return {"entries": [ok_entry]}
+            raise OSError("dns")
+        probe = mock.Mock(return_value=True)
+        with mock.patch.object(tracking, "list_entries", side_effect=fake_list), \
+             mock.patch.object(tracking, "_network_down", probe), \
+             mock.patch.object(sources, "_fetch_generic_article_paragraphs", return_value=None), \
+             mock.patch.object(pipeline, "_cached_summarize", return_value="TLDR: x\n- y"):
+            result = tracking.run_batch(
+                [(subs[0], ["a"]), (subs[1], ["a"]), (subs[2], ["e1"]), (subs[3], ["a"]), (subs[4], ["a"])],
+                output_dir=self.root, llm=LLM, make_brief=False)
+        probe.assert_not_called()
+        self.assertEqual(result["processed"], 1)
+        self.assertFalse(result["network_down"])
+        self.assertEqual(len(result["failed"]), 4)
+
     def test_一条的_manifest_坏了只算这条失败_其它照常出简报(self):
         good = self.add()
         bad = self.add(name="坏掉的订阅", url="https://example.com/bad")
@@ -279,11 +352,12 @@ class ProcessAndBriefTests(_StoreCase):
         names = sorted(n for n in os.listdir(sub["folder"]) if n.endswith(".md"))
         self.assertEqual(names, ["20260923_Robotiq 开源工具.md", "20260923_Robotiq 开源工具_2.md"])
 
-    def test_获取列表失败时这个订阅的条目都记失败(self):
+    def test_获取列表失败时这个订阅只记一条失败_带勾选条数(self):
         sub = self.add()
         with mock.patch.object(tracking, "list_entries", side_effect=RuntimeError("超时")):
             result = tracking.run_batch([(sub, ["e1", "e2"])], output_dir=self.root, llm=LLM)
-        self.assertEqual([f["id"] for f in result["failed"]], ["e1", "e2"])
+        self.assertEqual(len(result["failed"]), 1)
+        self.assertEqual(result["failed"][0]["count"], 2)
         self.assertIn("获取列表失败", result["failed"][0]["error"])
 
     def test_简报阶段停止_不出简报(self):

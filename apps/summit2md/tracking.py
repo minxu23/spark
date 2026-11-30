@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import re
+import socket
 import time
 from datetime import datetime, timedelta
 from typing import Callable, Optional
@@ -524,6 +525,26 @@ class _Stop(Exception):
     pass
 
 
+class _NetDown(Exception):
+    pass
+
+
+# 连着这么多次失败，再探一下网络；探下来确实不通就停下整批
+NET_FAIL_STREAK = 3
+_NET_PROBE_HOSTS = ("www.apple.com", "www.cloudflare.com")
+
+
+def _network_down() -> bool:
+    """两个探测域名都解析不出来才算网络不通；有一个能解析就当网络是通的。"""
+    for host in _NET_PROBE_HOSTS:
+        try:
+            socket.getaddrinfo(host, 443)
+            return False
+        except OSError:
+            continue
+    return True
+
+
 def _translate_ask(llm: dict, folder: str, stop_flag: Optional[Callable[[], bool]]):
     """翻译用的模型：跟这篇写小结的同一个后端和模型，结果一样走缓存（重跑同一篇不用再译）。"""
     def ask(prompt, max_tokens=8000, timeout=300, images=None):
@@ -833,6 +854,14 @@ def run_batch(
     warnings: list[str] = []   # 存成了、但没做全的（翻译有段落没译成）：不算失败
     i = 0
     was_stopped = False
+    network_down = False
+    streak = 0   # 连续失败的次数：获取列表失败、条目处理失败各算一次；处理成功一条就清零
+
+    def fail_streak() -> None:
+        nonlocal streak
+        streak += 1
+        if streak >= NET_FAIL_STREAK and _network_down():
+            raise _NetDown
 
     try:
         for sub, ids in selections:
@@ -843,10 +872,12 @@ def run_batch(
             try:
                 by_id = {e["id"]: e for e in (list_entries(sub).get("entries") or []) if e.get("id")}
             except Exception as e:  # noqa: BLE001
-                for eid in ids:
-                    failed.append({"sub_name": name, "id": eid, "title": eid, "error": f"获取列表失败：{e}"})
+                # 一个源取不到列表，只记一条（勾了几条写在 count 里），不按条目各记一行
+                failed.append({"sub_name": name, "id": "", "title": "", "error": f"获取列表失败：{e}",
+                               "kind": "list", "count": len(ids)})
                 i += len(ids)
                 report(log=f"  ⚠️ 获取列表失败：{e}", current=i, total=total)
+                fail_streak()
                 continue
             renamed = _adopt_moved(sub["folder"], list(by_id.values()))
             for eid in ids:
@@ -860,7 +891,8 @@ def run_batch(
                     saved = (_manifest_entries(sub["folder"]).get(eid) or {}).get("entry") or {}
                     entry = saved if saved.get("url") else None
                 if not entry:
-                    failed.append({"sub_name": name, "id": eid, "title": eid, "error": "这一条已经不在源的列表里了"})
+                    failed.append({"sub_name": name, "id": eid, "title": saved.get("title") or eid,
+                                   "error": "这一条已经不在源的列表里了"})
                     report(log=f"[{i}/{total}] ⚠️ 已不在「{name}」的列表里，跳过", current=i, total=total)
                     continue
                 report(log=f"[{i}/{total}] {name}：{entry.get('title')}", stage="item", current=i, total=total)
@@ -881,6 +913,7 @@ def run_batch(
                     warnings.append(f"{name}：{title}：{res['translate_note']}")
                     report(log=f"  ⚠️ 翻译：{res['translate_note']}，文章已保存，没译的段落留原文")
                 if res["ok"]:
+                    streak = 0
                     done_items.append({
                         "title": res["title"] or entry.get("title") or "", "source_name": name,
                         "publish_date": entry.get("publish_date"), "summary": res["summary"],
@@ -889,11 +922,16 @@ def run_batch(
                 else:
                     failed.append({"sub_name": name, "id": eid, "title": entry.get("title"), "error": res["error"]})
                     report(log=f"  ⚠️ {res['error']}")
+                    fail_streak()
+    except _NetDown:
+        was_stopped = True
+        network_down = True
+        report(log="网络不通，已停下；已处理完的条目都已保存，没处理的下次检查还会出现")
     except (_Stop, pipeline.Stopped):
         was_stopped = True
         report(log="收到停止指令，已停止；已处理完的条目都已保存，没处理的下次检查还会出现")
 
-    result = {"processed": len(done_items), "failed": failed, "stopped": was_stopped, "warnings": warnings,
+    result = {"processed": len(done_items), "failed": failed, "stopped": was_stopped, "network_down": network_down, "warnings": warnings,
               "brief_path": None, "brief_markdown": None, "brief_error": None}
     if not done_items:
         return result

@@ -277,6 +277,7 @@
       button,
       running: (current, total) => `正在抓取 ${current}/${total} 条${brief ? "，抓完生成本批简报" : ""}……`,
       stopped: (n) => `已停止。抓取完的 ${n} 条已经存成笔记${brief ? "，这一批没有生成简报" : ""}；没抓取的下次还会出现在新内容里。`,
+      netDown: (n) => `网络不通，已自动停下。抓取完的 ${n} 条已经存成笔记${brief ? "，这一批没有生成简报" : ""}；没抓取的下次还会出现在新内容里。`,
       again: `再点「${button}」`,
       calls: (n) => brief ? n + 1 : n,
     };
@@ -1673,10 +1674,15 @@
     delete box.dataset.jobView;
     const r = j.result || {};
     const failed = r.failed || [];
+    // 整个订阅源取不到列表的，按源记一条（count 是勾了几条）；其余是逐条失败
+    const listFailed = failed.filter((f) => f.kind === "list");
+    const itemFailed = failed.filter((f) => f.kind !== "list");
+    const listCount = listFailed.reduce((n, f) => n + (f.count || 0), 0);
     let summary;
     if (j.error) summary = `<p class="subs-err">${escHtml(j.error)}</p>`;
+    else if (r.network_down) summary = `<p class="hint">${trackBatchWords(j.brief).netDown(r.processed || 0)}</p>`;
     else if (r.stopped) summary = `<p class="hint">${trackBatchWords(j.brief).stopped(r.processed || 0)}</p>`;
-    else summary = `<p class="hint">处理了 ${r.processed || 0} 条${failed.length ? `，${failed.length} 条失败（原因见下面；还能重试的下次检查会再出现）` : ""}。</p>`;
+    else summary = `<p class="hint">处理了 ${r.processed || 0} 条${itemFailed.length ? `，${itemFailed.length} 条失败` : ""}${listFailed.length ? `，${listFailed.length} 个订阅源取不到列表（共 ${listCount} 条没处理）` : ""}${failed.length ? "（原因见下面；还能重试的下次检查会再出现）" : ""}。</p>`;
     const path = r.brief_path ? `
       <p class="hint" style="margin:0 0 var(--space-3)">简报已保存：<code>${escHtml(r.brief_path)}</code>
         <a href="obsidian://open?path=${encodeURIComponent(r.brief_path)}">在 Obsidian 中打开</a></p>` : "";
@@ -1686,10 +1692,13 @@
       <details class="more"><summary>${warns.length} 篇的译文没译全（没译的段落留原文，阅读页可以再补译）</summary>
         ${warns.map((w) => `<p class="hint" style="margin:4px 0 0">${escHtml(w)}</p>`).join("")}
       </details>` : "";
-    const failedHtml = failed.length ? `
-      <details class="more"><summary>失败的 ${failed.length} 条</summary>
-        ${failed.map((f) => `<p class="hint" style="margin:4px 0 0">${escHtml(f.sub_name)} · ${escHtml(f.title || f.id)}：${escHtml(f.error)}</p>`).join("")}
-      </details>` : "";
+    const failedHtml = (itemFailed.length ? `
+      <details class="more"><summary>失败的 ${itemFailed.length} 条</summary>
+        ${itemFailed.map((f) => `<p class="hint" style="margin:4px 0 0">${escHtml(f.sub_name)} · ${escHtml(f.title || f.id)}：${escHtml(f.error)}</p>`).join("")}
+      </details>` : "") + (listFailed.length ? `
+      <details class="more"><summary>${listFailed.length} 个订阅源取不到列表（共 ${listCount} 条）</summary>
+        ${listFailed.map((f) => `<p class="hint" style="margin:4px 0 0">${escHtml(`${f.sub_name}（勾了 ${f.count || 0} 条）：${f.error}`)}</p>`).join("")}
+      </details>` : "");
     box.innerHTML = `
       <div class="inbox-head"><strong>${j.notice ? (r.brief_path ? "另一批的简报" : "另一批的处理结果") : (r.brief_path ? "本批简报" : "处理结果")}</strong><span class="spacer"></span>
         <button type="button" class="mini" id="inboxDone">完成</button></div>
