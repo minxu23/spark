@@ -24,6 +24,7 @@ sha 一样，所以手机之后再从 GitHub 同步时，这些文件都算已�
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import ipaddress
 import json
@@ -716,49 +717,87 @@ def receive_pdfs(tr, book: TaskBook, root: str) -> tuple[int, int]:
     先列文件名：路径不合规的记失败、不拉；电脑上已有同名普通文件的直接记收下、不拉（文件名就是内容哈希）；
     剩下的一份一份拉回来校验、收下（receive_pdf）。手机按清单里出现了这个文件才放手（Vault.keepGenerated → PDFOutbox），
     没收下的下次同步再来。列目录出错：这次一份都不拉，原因记进 pdf_error，同步照常往下走。
-    拉某一份出错只记那一份。返回 (收下几份, 没收下几份)。"""
+    拉某一份出错只记那一份。返回 (收下几份, 没收下几份)。
+    分两步：_fetch_pdfs 从手机拉到临时目录（不拿同步锁），_apply_pdfs 写进笔记库（sync_device 拿着同步锁调）。
+    这里两步连着调、不拿锁，给单独收 PDF 的调用方和测试用。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        plan = _fetch_pdfs(tr, book, root, tmp)
+        return _apply_pdfs(plan, book, root)
+
+
+def _fetch_pdfs(tr, book: TaskBook, root: str, tmp: str) -> Optional[list[tuple[str, str, str]]]:
+    """receive_pdfs 的第一步：列手机上的 pdfs/、把要收的拉进 tmp。只读笔记库（看路径、看同名文件在不在），不写。
+    在同步锁外调：拉文件是 USB / Wi-Fi 传输，可能很慢。
+    返回 [(库内路径, 结果, 值)]，按文件名排好：结果是 have（电脑上已有）/ pulled（值是拉回来的临时文件）/
+    failed（值是带回手机的说明）。返回 None：不碰 book.pdfs（传输层不支持），或者列目录出错（已记进 book）。"""
     if not (hasattr(tr, "list_group_files") and hasattr(tr, "pull_group_file")):
-        return 0, 0
+        return None
     _STATE["phase"] = "看手机上待交的论文 PDF"
     try:
         listed = tr.list_group_files(PDF_OUTBOX)
     except CableError as e:
         book.pdfs, book.pdf_error = {}, f"没列出手机上的论文 PDF：{e}"
-        return 0, 0
+        return None
     # 点开头的是手机正在拷的临时文件（.<名字>.partial），不算
     names = sorted(n for n in set(listed) if n and not n.startswith("."))
+    plan: list[tuple[str, str, str]] = []
+    for i, name in enumerate(names, 1):
+        key = f"{clips.PAPERS_DIR}/attachments/{name}"
+        try:
+            full = _pdf_target(root, key)
+            have = _existing(full)
+            if have == "file":
+                plan.append((key, "have", ""))
+                continue
+            if have == "other":
+                raise PdfRejected("电脑上同名的不是普通文件，没动它")
+            _STATE["phase"] = f"收手机上的论文 PDF（{i}/{len(names)}）"
+            src = os.path.join(tmp, name)
+            tr.pull_group_file(f"{PDF_OUTBOX}/{name}", src)
+            plan.append((key, "pulled", src))
+        except PdfRejected as e:
+            plan.append((key, "failed", f"没收下：{e}"))
+        except CableError as e:
+            plan.append((key, "failed", f"没拉成：{e}"))
+        except OSError as e:
+            plan.append((key, "failed", f"没收下：写文件出错：{e}"))
+    return plan
+
+
+def _apply_pdfs(plan: Optional[list[tuple[str, str, str]]], book: TaskBook, root: str) -> tuple[int, int]:
+    """receive_pdfs 的第二步：把拉回来的 PDF 校验后写进笔记库（receive_pdf 在这里重新查路径和同名文件），
+    结果记进 book.pdfs。sync_device 拿着同步锁调。plan 是 None 时什么都不做，返回 (0, 0)。"""
+    if plan is None:
+        return 0, 0
     out: dict[str, dict] = {}
     ok = bad = 0
-    with tempfile.TemporaryDirectory() as tmp:
-        for i, name in enumerate(names, 1):
-            key = f"{clips.PAPERS_DIR}/attachments/{name}"
+    for key, kind, value in plan:
+        if kind == "failed":
+            out[key] = {"state": "failed", "text": value}
+            bad += 1
+            continue
+        if kind == "have":
+            # 拉的那一步看到电脑上已有；拿到锁以后再看一眼。这期间被移走了：这次没拉，记没拉成，手机下次再交
+            if _existing(os.path.join(root, *key.split("/"))) == "file":
+                out[key] = {"state": "done", "text": "电脑上已经有了"}
+                ok += 1
+            else:
+                out[key] = {"state": "failed", "text": "没拉成：电脑上的同名文件刚被移走，下次同步再收"}
+                bad += 1
+            continue
+        try:
             try:
-                full = _pdf_target(root, key)
-                have = _existing(full)
-                if have == "file":
-                    out[key] = {"state": "done", "text": "电脑上已经有了"}
-                    ok += 1
-                    continue
-                if have == "other":
-                    raise PdfRejected("电脑上同名的不是普通文件，没动它")
-                _STATE["phase"] = f"收手机上的论文 PDF（{i}/{len(names)}）"
-                src = os.path.join(tmp, name)
-                tr.pull_group_file(f"{PDF_OUTBOX}/{name}", src)
-                try:
-                    out[key] = {"state": "done", "text": receive_pdf(root, key, src)}
-                    ok += 1
-                finally:
-                    if os.path.lexists(src):
-                        os.remove(src)      # 拉回来的临时副本，收下的已经拷进笔记库了
-            except PdfRejected as e:
-                out[key] = {"state": "failed", "text": f"没收下：{e}"}
-                bad += 1
-            except CableError as e:
-                out[key] = {"state": "failed", "text": f"没拉成：{e}"}
-                bad += 1
-            except OSError as e:
-                out[key] = {"state": "failed", "text": f"没收下：写文件出错：{e}"}
-                bad += 1
+                out[key] = {"state": "done", "text": receive_pdf(root, key, value)}
+                ok += 1
+            finally:
+                if os.path.lexists(value):
+                    os.remove(value)      # 拉回来的临时副本，收下的已经拷进笔记库了
+        except PdfRejected as e:
+            out[key] = {"state": "failed", "text": f"没收下：{e}"}
+            bad += 1
+        except OSError as e:
+            out[key] = {"state": "failed", "text": f"没收下：写文件出错：{e}"}
+            bad += 1
     book.pdfs, book.pdf_error = out, ""
     return ok, bad
 
@@ -787,9 +826,17 @@ def _book() -> TaskBook:
         return b
 
 
-def _pull(tr, book: TaskBook, device: Optional[dict] = None) -> tuple[int, int, int]:
+def _vault_guard(root: str) -> Callable[[], Any]:
+    """读写笔记库那几步用的同步锁（core/sync_lock）。返回一个每次调用给一个新 with 的函数。"""
+    return lambda: sync_lock.hold(root, "cable")
+
+
+def _pull(tr, book: TaskBook, device: Optional[dict] = None,
+          guard: Optional[Callable[[], Any]] = None) -> tuple[int, int, int]:
     """读手机发件箱和阅读记录；手机上生成好的复盘、剪藏（type: save）马上存进笔记库；最后收拾任务记录（TaskBook.tidy）。
-    返回 (收到几个任务, 几条阅读记录, 存下几篇)。"""
+    返回 (收到几个任务, 几条阅读记录, 存下几篇)。
+    同步锁（guard）：从手机拉发件箱、阅读记录在锁外（只写临时目录和 ~/.spark 下的任务记录、阅读记录、阅读设置，
+    不读写笔记库）；_save_now 每件存进笔记库时拿锁，下图在锁外。不传 guard 时不拿锁。"""
     _STATE["phase"] = "读手机上添加的任务和阅读记录"
     key = _device_key(device)
     with tempfile.TemporaryDirectory() as tmp:
@@ -803,7 +850,7 @@ def _pull(tr, book: TaskBook, device: Optional[dict] = None) -> tuple[int, int, 
             reads = _merge_readlog(tmp)
             _keep_prefs(tmp)
             released = _read_release(tmp)
-    saved = _save_now(book)
+    saved = _save_now(book, guard)
     book.tidy(released, key, in_outbox)
     return received, reads, saved
 
@@ -816,8 +863,7 @@ def check_device(device: dict, *, transport: Optional[Transport] = None) -> dict
         return sync_device(device, transport=transport)
     tr = transport or Transport(device)
     book = _book()
-    with sync_lock.hold(vault.vault_root(), "cable"):
-        received, reads, saved = _pull(tr, book, device)
+    received, reads, saved = _pull(tr, book, device, _vault_guard(vault.vault_root()))
     if saved:
         # 就地存下了手机的修改：马上把结果推回去，手机发件箱里那件能清掉（不用等下一次整个同步）
         _push_results(device, book, tr)
@@ -844,36 +890,40 @@ def sync_device(device: dict, *, transport: Optional[Transport] = None) -> dict:
         raise CableError(f"笔记库里没有 {' / '.join(SYNC_DIRS)}：{root}")
     home = _spark_home()
     book = _book()
-    with sync_lock.hold(root, "cable"):
-        received, reads, saved = _pull(tr, book, device)
-        # 放在打包之前：这次收下的 PDF 进这次的清单，手机同一趟就能放手
-        pdfs_ok, pdfs_bad = receive_pdfs(tr, book, root)
+    guard = _vault_guard(root)
+    received, reads, saved = _pull(tr, book, device, guard)
+    with tempfile.TemporaryDirectory() as pdf_tmp:
+        # 从手机拉 PDF 在同步锁外（USB / Wi-Fi 传输）；写进笔记库和打包在锁里
+        pdf_plan = _fetch_pdfs(tr, book, root, pdf_tmp)
+        with guard():
+            # 放在打包之前：这次收下的 PDF 进这次的清单，手机同一趟就能放手
+            pdfs_ok, pdfs_bad = _apply_pdfs(pdf_plan, book, root)
 
-        _STATE["phase"] = "整理要同步的文件"
-        staging = os.path.join(home, "cable-staging", "vault")
-        os.makedirs(staging, exist_ok=True)
-        cache_path = os.path.join(home, "cable-sha-cache.json")
-        try:
-            with open(cache_path, encoding="utf-8") as f:
-                sha_cache = json.load(f)
-        except (OSError, ValueError):
-            sha_cache = {}
-        files = stage(root, staging, sha_cache)
-        atomic.write_json(cache_path, sha_cache)
-        now = datetime.now().astimezone().isoformat(timespec="seconds")   # 2026-11-02T10:05:00+08:00，手机端按 ISO 8601 读
-        manifest = {"version": 1, "generated_at": now, "device": device.get("name"), "files": files,
-                    "deleted": deleted_versions(root, files)}
-        atomic.write_json(os.path.join(staging, RESULTS), book.results())
-        atomic.write_json(os.path.join(staging, SUBS_COPY), {"subscriptions": export_subscriptions(root)})
-        # 电脑上的阅读记录（含之前收到的手机记录）带给手机：手机上自己做阅读复盘时用
-        try:
-            shutil.copyfile(readlog.log_path(), os.path.join(staging, READLOG_COPY))
-        except OSError:
-            pass
-        try:
-            shutil.copyfile(os.path.join(home, "device-prefs.json"), os.path.join(staging, PREFS_COPY))
-        except OSError:
-            pass
+            _STATE["phase"] = "整理要同步的文件"
+            staging = os.path.join(home, "cable-staging", "vault")
+            os.makedirs(staging, exist_ok=True)
+            cache_path = os.path.join(home, "cable-sha-cache.json")
+            try:
+                with open(cache_path, encoding="utf-8") as f:
+                    sha_cache = json.load(f)
+            except (OSError, ValueError):
+                sha_cache = {}
+            files = stage(root, staging, sha_cache)
+            atomic.write_json(cache_path, sha_cache)
+            now = datetime.now().astimezone().isoformat(timespec="seconds")   # 2026-11-02T10:05:00+08:00，手机端按 ISO 8601 读
+            manifest = {"version": 1, "generated_at": now, "device": device.get("name"), "files": files,
+                        "deleted": deleted_versions(root, files)}
+            atomic.write_json(os.path.join(staging, RESULTS), book.results())
+            atomic.write_json(os.path.join(staging, SUBS_COPY), {"subscriptions": export_subscriptions(root)})
+            # 电脑上的阅读记录（含之前收到的手机记录）带给手机：手机上自己做阅读复盘时用
+            try:
+                shutil.copyfile(readlog.log_path(), os.path.join(staging, READLOG_COPY))
+            except OSError:
+                pass
+            try:
+                shutil.copyfile(os.path.join(home, "device-prefs.json"), os.path.join(staging, PREFS_COPY))
+            except OSError:
+                pass
 
     _STATE["phase"] = f"拷到「{device.get('name')}」"
     with _PUSH_LOCK:   # 跟只推任务结果的那次排队：旧的结果文件不会晚于新的落到手机上
@@ -890,8 +940,31 @@ def sync_device(device: dict, *, transport: Optional[Transport] = None) -> dict:
             "tasks_waiting": len(book.waiting()), "saved": saved, "pdfs_received": pdfs_ok, "pdfs_failed": pdfs_bad}
 
 
-def _save_now(book: TaskBook) -> int:
-    """发件箱里「存进笔记库」「删掉复盘」的任务不用排队，同步时就地做。返回做了几个。"""
+def _save_one(task: dict, guard: Callable[[], Any]) -> str:
+    """_save_now 里的一件：写笔记库的那一步拿着 guard（同步锁），联网下图不拿。
+    save：文档在锁里写，带的图记下来（remote_tasks.images_later），放开锁以后再下，
+    下好的图每张写进笔记库时再短暂拿一次锁（remote_tasks._images_after_save 的 write_guard）。
+    images：整件不在锁里；查文章在不在、记来源表、每张图写盘时短暂拿锁（remote_tasks.save_images 的 write_guard）。
+    一件做完（含下图）才做下一件，先后跟原来一样：后面的 purge_images、delete 看到的是前一件下好图之后的笔记库。"""
+    kind = task["type"]
+    if kind == "images":
+        return remote_tasks.save_images(task, write_guard=guard)
+    if kind == "save":
+        with guard(), remote_tasks.images_later() as later:
+            text = remote_tasks.save_file(task)
+        for pending in later:
+            text += remote_tasks._images_after_save(pending, write_guard=guard)
+        return text
+    fn = {"delete": remote_tasks.delete_file, "purge_images": remote_tasks.purge_images,
+          "track_item": remote_tasks.save_track_item, "episode_item": remote_tasks.save_episode_item}[kind]
+    with guard():
+        return fn(task)
+
+
+def _save_now(book: TaskBook, guard: Optional[Callable[[], Any]] = None) -> int:
+    """发件箱里「存进笔记库」「删掉复盘」的任务不用排队，同步时就地做。返回做了几个。
+    guard：写笔记库时拿的同步锁（见 _save_one）；不传时不拿锁。"""
+    guard = guard or contextlib.nullcontext
     n = 0
     # 按手机上做的先后（只决定先做哪件；收不收看内容，见 remote_tasks._same_version / _contained）
     for tid in book.waiting():
@@ -899,10 +972,7 @@ def _save_now(book: TaskBook) -> int:
         if task.get("type") not in ("save", "delete", "purge_images", "images", "track_item", "episode_item"):
             continue
         try:
-            fn = {"save": remote_tasks.save_file, "delete": remote_tasks.delete_file, "purge_images": remote_tasks.purge_images,
-                  "images": remote_tasks.save_images,
-                  "track_item": remote_tasks.save_track_item, "episode_item": remote_tasks.save_episode_item}[task["type"]]
-            text = fn(task)
+            text = _save_one(task, guard)
             book.update(tid, "done", f"完成：{text}", **({"applied_sha": task["_applied_sha"]} if task.get("_applied_sha") else {}))
             n += 1
         except remote_tasks.TaskError as e:

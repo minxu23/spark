@@ -672,6 +672,14 @@ _KEEP_SECONDS = 24 * 3600
 _KEEP_DONE = 20
 
 
+def _uses_ollama(cfg: dict) -> bool:
+    """设置里的后端加地址是不是 Ollama 地址：按 core/llm_gate.gate_key 认，不只看后端名。
+    「OpenAI 兼容」后端填的是 Ollama 地址时也算：补标签在没有闸门持有者的后台线程里跑，
+    请求层会放它过去，跟占着闸门的任务同时用 Ollama 就会两个模型一起进内存。"""
+    from core import llm_gate
+    return llm_gate.gate_key(cfg.get("backend") or "", cfg.get("api_base") or "") is not None
+
+
 def _ask(model: str = "") -> Optional[Ask]:
     """设置里的云端模型（core/llm_config），同 core/clip_capture._ask；没配好或选的是本地 Ollama 返回 None。
     model：只这一步换一个模型（后端、Key、接口地址照设置里的），不改设置。"""
@@ -680,7 +688,7 @@ def _ask(model: str = "") -> Optional[Ask]:
         cfg = llm_config.resolve({}, default_backend="api")
     except llm_config.ConfigError:
         return None
-    if cfg["backend"] == "ollama":
+    if _uses_ollama(cfg):
         return None
 
     def ask(prompt, max_tokens=4000, timeout=600):
@@ -771,7 +779,7 @@ def fill_new(*, root: str = "", ask: Optional[Ask] = None) -> str:
         model = ""
         if ask is None:
             cfg = llm_config.resolve({}, default_backend="api")
-            if cfg["backend"] == "ollama":
+            if _uses_ollama(cfg):
                 return ""
             model = fill_model(cfg)
         job_id = start_fill(root=root, ask=ask, model=model)

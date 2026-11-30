@@ -160,7 +160,8 @@ def _ensure_repo(root: str, url: str) -> None:
 def _skip_oversized(root: str) -> list[str]:
     """已暂存的文件里超过 MAX_FILE_BYTES 的撤出暂存，返回它们的相对路径。"""
     out = _git(["diff", "--cached", "--name-only", "--diff-filter=AM", "-z"], work_tree=root).stdout
-    big = [p for p in out.split("\0") if p and os.path.getsize(os.path.join(root, p)) > MAX_FILE_BYTES]
+    # lstat：符号链接按链接本身算（git 存的是链接），指向的东西不在也不报错
+    big = [p for p in out.split("\0") if p and os.lstat(os.path.join(root, p)).st_size > MAX_FILE_BYTES]
     if big:
         _git(["rm", "--cached", "--quiet", "--"] + big, work_tree=root)
     return big
@@ -244,7 +245,10 @@ def sync_now() -> dict:
                             continue
                         full_p = os.path.join(root, p)
                         try:
-                            if os.path.isfile(full_p) and os.path.getsize(full_p) <= MAX_FILE_BYTES:
+                            # 已暂存为新增/修改的：普通文件和符号链接（含指向的东西不在的）都加回来。
+                            # 原来用 isfile，会跟着链接走，指向不在的链接被丢掉、永远提交不上
+                            if (os.path.islink(full_p) or os.path.isfile(full_p)) \
+                                    and os.lstat(full_p).st_size <= MAX_FILE_BYTES:
                                 here.append(p)
                         except OSError:
                             pass

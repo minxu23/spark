@@ -138,6 +138,31 @@ def test_quiet_when_ollama(lib, monkeypatch):
     assert tags.fill_new() == ""
 
 
+def test_quiet_when_openai_compatible_points_at_ollama(lib, monkeypatch):
+    """「OpenAI 兼容」后端填的是 Ollama 地址：按闸门的认法算 Ollama，不开补标签任务、不建模型调用。"""
+    cfg = {"backend": "openai_compatible", "api_key": "k", "api_base": "http://localhost:11434/v1", "model": "m"}
+    monkeypatch.setattr(llm_config, "resolve", lambda data, default_backend: cfg)
+    monkeypatch.setattr(tags, "start_fill", lambda **k: pytest.fail("不该开任务"))
+    assert tags.fill_new() == ""
+    assert tags._ask() is None
+
+
+def test_openai_compatible_cloud_address_still_fills(lib, monkeypatch):
+    """「OpenAI 兼容」后端填的是云端地址：照常开任务。"""
+    cfg = {"backend": "openai_compatible", "api_key": "k", "api_base": "https://api.example.com/v1", "model": "m"}
+    monkeypatch.setattr(llm_config, "resolve", lambda data, default_backend: cfg)
+    started = []
+    monkeypatch.setattr(tags, "start_fill", lambda **k: started.append(k) or "job")
+    assert tags.fill_new() == "job"
+    assert started and started[0]["model"] == "m"
+    assert tags._ask() is not None
+
+
+def test_plain_ollama_ask_is_none(monkeypatch):
+    monkeypatch.setattr(llm_config, "resolve", lambda data, default_backend: _cfg("ollama"))
+    assert tags._ask() is None
+
+
 def test_fill_model_by_backend():
     assert tags.fill_model(_cfg("api", "claude-opus-x")) == tags.TAG_MODEL
     for b in ("openrouter", "openai_compatible", "ollama", "cli"):

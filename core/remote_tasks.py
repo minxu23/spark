@@ -32,6 +32,8 @@ Spark/ 下真实存在的文件夹名。令牌按 core/keys 的规矩读（环�
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import hashlib
 import json
 import os
@@ -446,20 +448,23 @@ def _parse_images(raw: dict) -> dict:
     return {"type": "images", "path": path, "images": images}
 
 
-def save_images(task: dict) -> str:
+def save_images(task: dict, write_guard: Optional[Callable[[], Any]] = None) -> str:
     """手机交来的图：按地址下进这篇文章文件夹的 attachments/，地址记进来源表。文章文件不动，已经有的图不重下。
-    电脑上已经没有这篇（删了）：什么都不做，算完成。"""
+    电脑上已经没有这篇（删了）：什么都不做，算完成。
+    write_guard：读写笔记库那几步（查文章在不在、记来源表、每张图写盘）拿的锁，联网下图不拿（数据线同步传同步锁）。"""
+    guard = write_guard or contextlib.nullcontext
     root = os.path.realpath(vault.vault_root())
-    rel = clips.renamed(root, task["path"])
-    if not os.path.isfile(os.path.join(root, *rel.split("/"))):
-        return f"电脑上已经没有这篇了，图片没下：`{rel}`"
     images = task.get("images") or {}
-    for key in images:
-        full = os.path.realpath(os.path.join(root, *key.split("/")))
-        if os.path.commonpath([full, root]) != root:
-            raise TaskError("路径不在笔记库里")
-    clips.record_image_sources(root, images)
-    got, failed = clips.download_images(images, root)
+    with guard():
+        rel = clips.renamed(root, task["path"])
+        if not os.path.isfile(os.path.join(root, *rel.split("/"))):
+            return f"电脑上已经没有这篇了，图片没下：`{rel}`"
+        for key in images:
+            full = os.path.realpath(os.path.join(root, *key.split("/")))
+            if os.path.commonpath([full, root]) != root:
+                raise TaskError("路径不在笔记库里")
+        clips.record_image_sources(root, images)
+    got, failed = clips.download_images(images, root, **_guard_kw(write_guard))
     tail = f"（{failed} 张没下成）" if failed else ""
     return f"图片下了 {got} 张：`{task['path']}`{tail}"
 
@@ -1250,6 +1255,27 @@ def _keep_phone_version(rel: str, content: str, kind: str = "conflict") -> None:
     raise TaskError(f"电脑上这篇在手机改之后又变过，没覆盖：`{rel}`。手机上的版本存在 {keep}", kind="conflict")
 
 
+def _guard_kw(write_guard) -> dict:
+    """下图函数的 write_guard 只在给了时才传：不传时调用跟原来一模一样（测试里换掉的下图函数不认这个参数）。"""
+    return {"write_guard": write_guard} if write_guard is not None else {}
+
+
+_DEFER_IMAGES: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar("spark_defer_images", default=None)
+
+
+@contextlib.contextmanager
+def images_later():
+    """在这个 with 里调 save_file：带的图不下，待下的（_images_after_save 要的那份）记进 yield 出来的列表，
+    save_file 返回的结果里也不带「图片下了几张」。调用方放开自己的锁以后再逐个 _images_after_save，把那句接上。
+    数据线同步用：存文档时拿着笔记库同步锁，下图不能拿着它。"""
+    later: list[dict] = []
+    reset = _DEFER_IMAGES.set(later)
+    try:
+        yield later
+    finally:
+        _DEFER_IMAGES.reset(reset)
+
+
 def save_file(task: dict) -> str:
     """把手机生成好的文件写进笔记库。已经有同名文件：内容一样就不动，不一样另存成 _2、_3……
     写的时候拿着 clips.DOC_LOCK：清理工具移走图片前的最后一查跟它排开。
@@ -1272,16 +1298,24 @@ def save_file(task: dict) -> str:
                 clips.record_image_sources(pending["root"], pending["images"])
             except Exception:  # noqa: BLE001  只是记账，不盖掉原来的错
                 pass
-    return text + _images_after_save(pending) if pending else text
+    if not pending:
+        return text
+    later = _DEFER_IMAGES.get()
+    if later is not None:   # 调用方（数据线同步）放开同步锁以后自己下（images_later）
+        later.append(pending)
+        return text
+    return text + _images_after_save(pending)
 
 
-def _images_after_save(pending: dict) -> str:
-    """save_file 放开锁以后：原地址记进来源表（图丢了先按表重下），再下图。返回接在结果后面的一句。"""
+def _images_after_save(pending: dict, write_guard: Optional[Callable[[], Any]] = None) -> str:
+    """save_file 放开锁以后：原地址记进来源表（图丢了先按表重下），再下图。返回接在结果后面的一句。
+    write_guard：记来源表、每张图写盘时拿的锁，联网不拿（数据线同步传笔记库同步锁）；不传不拿。"""
     root, images = pending["root"], pending["images"]
-    clips.record_image_sources(root, images)
-    got, failed = clips.download_images(images, root)
+    with (write_guard or contextlib.nullcontext)():
+        clips.record_image_sources(root, images)
+    got, failed = clips.download_images(images, root, **_guard_kw(write_guard))
     if failed and "signed_url" in pending:   # 小红书的签名地址过期了：重新打开笔记拿新地址补下
-        more = clips.refresh_signed_images(images, pending["signed_url"], root)
+        more = clips.refresh_signed_images(images, pending["signed_url"], root, **_guard_kw(write_guard))
         got, failed = got + more, failed - more
     tail = f"，图片下了 {got} 张" if got else ""
     tail += f"（{failed} 张没下成）" if failed else ""

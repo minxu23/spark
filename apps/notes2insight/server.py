@@ -929,7 +929,8 @@ def api_deck():
         except Exception as e:
             _finish(job_id, ok=False, error=str(e)[:800])
 
-    threading.Thread(target=work, daemon=True).start()
+    # 带上调用线程的闸门持有者身份（同 core/jobs.JobSlots.start）
+    threading.Thread(target=llm_gate.carry(work), daemon=True).start()
     return jsonify({"job_id": job_id})
 
 

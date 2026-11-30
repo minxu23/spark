@@ -163,7 +163,8 @@ def test_cable_sync_and_github_sync_are_mutually_exclusive_on_vault(tmp_path: Pa
     assert overlap["detected"] is False
 
 
-def test_check_device_holds_vault_sync_lock_during_pull(tmp_path: Path, monkeypatch):
+def test_check_device_pulls_outbox_outside_vault_sync_lock(tmp_path: Path, monkeypatch):
+    """A3 修复（A5 补充）：从手机拉发件箱是 USB / Wi-Fi 传输，不拿笔记库锁（原来这条测的是拉的时候拿着锁）。"""
     root, _remote, home = _init_vault_and_bare_remote(tmp_path)
     monkeypatch.setenv("SPARK_HOME", str(home))
     monkeypatch.setattr(vault, "vault_root", lambda: str(root))
@@ -177,7 +178,7 @@ def test_check_device_holds_vault_sync_lock_during_pull(tmp_path: Path, monkeypa
     tr = _FakeCableTransport(on_pull=on_pull)
     res = cable_sync.check_device(_device(), transport=tr)
     assert res["ok"] is True
-    assert seen_owner == ["cable"]
+    assert seen_owner == [""]
     assert not sync_lock.is_locked(str(root))
 
 
@@ -283,6 +284,25 @@ def test_github_multibatch_releases_lock_between_batches(tmp_path: Path, monkeyp
     assert not sync_lock.is_locked(str(root))
 
 
+def test_github_multibatch_commits_dangling_symlink(tmp_path: Path, monkeypatch):
+    """分批提交时，已暂存为新增的符号链接（指向的东西不在）也要提交上去，不能被 isfile 筛掉、永远留在暂存里。"""
+    root, remote, home = _init_vault_and_bare_remote(tmp_path)
+    (root / "Spark" / "随手记" / "a.md").write_text("A" * 200, encoding="utf-8")
+    (root / "Spark" / "随手记" / "断链.md").symlink_to(root / "Spark" / "不在的.md")
+    monkeypatch.setenv("SPARK_HOME", str(home))
+    monkeypatch.setattr(vault, "vault_root", lambda: str(root))
+    monkeypatch.setattr(github_sync, "repo_url", lambda: str(remote))
+    monkeypatch.setattr(github_sync, "BATCH_BYTES", 100)   # 每个文件单独成批，走分批的筛选
+
+    res = github_sync.sync_now()
+    assert res["ok"] is True and res["batches"] >= 2
+    tree = subprocess.run(["git", "-c", "core.quotepath=off", "--git-dir", str(remote), "ls-tree", "-r", github_sync.BRANCH],
+                          check=True, capture_output=True, text=True).stdout
+    line = next(ln for ln in tree.splitlines() if ln.endswith("Spark/随手记/断链.md"))
+    assert line.startswith("120000 ")   # 存成符号链接
+    assert "Spark/随手记/a.md" in tree
+
+
 def test_taihe_sync_runs_under_vault_lock(tmp_path, monkeypatch):
     """鸿蒙设备的 sync_device 调太和同步时持有笔记库锁，别的同步在这期间拿不到锁。"""
     root = tmp_path / "vault"
@@ -304,3 +324,190 @@ def test_taihe_sync_runs_under_vault_lock(tmp_path, monkeypatch):
     assert seen["owner"] == "taihe"
     assert seen["other_got_lock"] is False
     assert not sync_lock.is_locked(str(root))
+
+
+# ---------------------------------------------------------------- A3 修复：从手机拉、下图在锁外，写笔记库在锁里
+
+import hashlib as _hashlib
+import json as _json
+import shutil as _shutil
+
+
+class _OutboxTransport:
+    """假传输层：发件箱、论文 PDF 都从本地文件夹拷；可以在拉发件箱、拉 PDF 时停住。"""
+
+    def __init__(self, outbox: Path, group: Path, *, block_outbox=None, block_pdf=None):
+        self.outbox, self.group = outbox, group
+        self.block_outbox, self.block_pdf = block_outbox, block_pdf
+        self.lock_seen: dict[str, list[bool]] = {"outbox": [], "pdf": []}
+        self.root = ""
+
+    def pull_outbox(self, local_dir: str) -> None:
+        self.lock_seen["outbox"].append(sync_lock.is_locked(self.root))
+        if self.block_outbox:
+            self.block_outbox()
+        if self.outbox.is_dir():
+            _shutil.copytree(self.outbox, local_dir, dirs_exist_ok=True)
+
+    def pull_group_dir(self, name: str, local_dir: str) -> None:
+        return
+
+    def list_group_files(self, name: str) -> list[str]:
+        folder = self.group / name
+        return sorted(p.name for p in folder.iterdir()) if folder.is_dir() else []
+
+    def pull_group_file(self, name: str, local_path: str) -> None:
+        self.lock_seen["pdf"].append(sync_lock.is_locked(self.root))
+        if self.block_pdf:
+            self.block_pdf()
+        _shutil.copyfile(self.group / name, local_path)
+
+    def push(self, local_dir: str, dest: str) -> None:
+        return
+
+
+def _cable_env(tmp_path: Path, monkeypatch):
+    root, _remote, home = _init_vault_and_bare_remote(tmp_path)
+    monkeypatch.setenv("SPARK_HOME", str(home))
+    monkeypatch.setenv("SPARK_VAULT", str(root))
+    monkeypatch.setattr(vault, "vault_root", lambda: str(root))
+    monkeypatch.setattr(cable_sync, "_start_worker", lambda dev: None)
+    monkeypatch.setitem(cable_sync._CALL, "fn", None)
+    monkeypatch.setitem(cable_sync._BOOK, "book", None)
+    outbox, group = tmp_path / "outbox", tmp_path / "group"
+    outbox.mkdir()
+    return root, outbox, group
+
+
+def _put_task(outbox: Path, tid: str, task: dict) -> None:
+    (outbox / f"{tid}.json").write_text(_json.dumps({"id": tid, "title": tid, "task": task}, ensure_ascii=False),
+                                        encoding="utf-8")
+
+
+def _blocker():
+    entered, go = threading.Event(), threading.Event()
+
+    def block():
+        entered.set()
+        assert go.wait(5)
+    return entered, go, block
+
+
+def test_cable_pull_blocks_without_vault_lock_and_save_holds_it(tmp_path: Path, monkeypatch):
+    """拉发件箱停住时别的同步拿得到笔记库锁；发件箱里的「存」写笔记库时拿着锁。"""
+    root, outbox, group = _cable_env(tmp_path, monkeypatch)
+    _put_task(outbox, "s1", {"type": "save", "path": "output/手机.md", "content": "# 手机\n"})
+    in_pull, go, block = _blocker()
+    tr = _OutboxTransport(outbox, group, block_outbox=block)
+    tr.root = str(root)
+    write_locked = []
+    real_save = cable_sync.remote_tasks._save_file
+    monkeypatch.setattr(cable_sync.remote_tasks, "_save_file",
+                        lambda task: write_locked.append(sync_lock.current_owner(str(root))) or real_save(task))
+    res = {}
+    t = threading.Thread(target=lambda: res.update(cable_sync.sync_device(_device(), transport=tr)))
+    t.start()
+    try:
+        assert in_pull.wait(5)
+        with sync_lock.try_hold(str(root), "github") as got:
+            assert got is True, "拉发件箱的时候不该拿着笔记库锁"
+    finally:
+        go.set()
+        t.join(10)
+    assert res.get("ok") is True and res["saved"] == 1
+    assert tr.lock_seen["outbox"] == [False]
+    assert write_locked == ["cable"]
+    assert (root / "output" / "手机.md").read_text(encoding="utf-8") == "# 手机\n"
+    assert not sync_lock.is_locked(str(root))
+
+
+def test_cable_pdf_pull_outside_lock_and_receive_inside(tmp_path: Path, monkeypatch):
+    """从手机拉论文 PDF 不拿锁；写进笔记库（receive_pdf）拿着锁。"""
+    root, outbox, group = _cable_env(tmp_path, monkeypatch)
+    data = b"%PDF-1.7\npaper"
+    name = f"{_hashlib.sha256(data).hexdigest()[:16]}.pdf"
+    (group / cable_sync.PDF_OUTBOX).mkdir(parents=True)
+    (group / cable_sync.PDF_OUTBOX / name).write_bytes(data)
+    in_pull, go, block = _blocker()
+    tr = _OutboxTransport(outbox, group, block_pdf=block)
+    tr.root = str(root)
+    receive_locked = []
+    real_receive = cable_sync.receive_pdf
+    monkeypatch.setattr(cable_sync, "receive_pdf",
+                        lambda r, k, s: receive_locked.append(sync_lock.current_owner(str(root))) or real_receive(r, k, s))
+    res = {}
+    t = threading.Thread(target=lambda: res.update(cable_sync.sync_device(_device(), transport=tr)))
+    t.start()
+    try:
+        assert in_pull.wait(5)
+        with sync_lock.try_hold(str(root), "github") as got:
+            assert got is True, "拉 PDF 的时候不该拿着笔记库锁"
+    finally:
+        go.set()
+        t.join(10)
+    assert res.get("ok") is True and res["pdfs_received"] == 1 and res["pdfs_failed"] == 0
+    assert tr.lock_seen["pdf"] == [False]
+    assert receive_locked == ["cable"]
+    assert (root / "Spark" / "论文" / "attachments" / name).read_bytes() == data
+
+
+def _spy_image_io(monkeypatch, root: Path, key: str):
+    """记下载图联网时、图写进笔记库（os.replace 到这张图）时锁在不在。"""
+    from core import sources
+    seen = {"fetch": [], "write": []}
+    monkeypatch.setattr(sources, "http_get",
+                        lambda url, **kw: seen["fetch"].append(sync_lock.is_locked(str(root))) or b"PNG")
+    real_replace = os.replace
+    target = os.path.join(str(root), *key.split("/"))
+
+    def spy_replace(src, dst, *a, **kw):
+        if os.fspath(dst) == target:
+            seen["write"].append(sync_lock.current_owner(str(root)))
+        return real_replace(src, dst, *a, **kw)
+    monkeypatch.setattr(os, "replace", spy_replace)
+    return seen
+
+
+def test_cable_save_images_download_outside_lock_write_inside(tmp_path: Path, monkeypatch):
+    """「存」带的图：文档在锁里写，联网下图不拿锁，图写进笔记库时再短暂拿锁；结果里照旧有「图片下了 1 张」。"""
+    root, outbox, group = _cable_env(tmp_path, monkeypatch)
+    key = "Spark/剪藏/attachments/0123456789abcdef.png"
+    _put_task(outbox, "c1", {"type": "save", "path": "Spark/剪藏/20261120_一篇.md", "replace": True,
+                             "content": "# 一篇\n\n![](attachments/0123456789abcdef.png)\n",
+                             "images": {key: "https://img.example.com/1.png"}})
+    seen = _spy_image_io(monkeypatch, root, key)
+    tr = _OutboxTransport(outbox, group)
+    tr.root = str(root)
+    res = cable_sync.sync_device(_device(), transport=tr)
+    assert res["ok"] is True and res["saved"] == 1
+    entry = cable_sync._book().tasks["c1"]
+    assert entry["state"] == "done" and "图片下了 1 张" in entry["text"], entry
+    assert seen["fetch"] == [False]
+    assert seen["write"] == ["cable"]
+    assert (root / "Spark" / "剪藏" / "attachments" / "0123456789abcdef.png").read_bytes() == b"PNG"
+    assert not sync_lock.is_locked(str(root))
+
+
+def test_cable_images_task_download_outside_lock_write_inside(tmp_path: Path, monkeypatch):
+    """images 任务：联网下图不拿锁，写图、记来源表拿锁。"""
+    from core import clips
+    root, outbox, group = _cable_env(tmp_path, monkeypatch)
+    folder = root / "Spark" / "信息跟进" / "AI Insider"
+    folder.mkdir(parents=True)
+    (folder / "20261101_A.md").write_text("# A\n\n![](attachments/0123456789abcdef.png)\n", encoding="utf-8")
+    key = "Spark/信息跟进/AI Insider/attachments/0123456789abcdef.png"
+    _put_task(outbox, "i1", {"type": "images", "path": "Spark/信息跟进/AI Insider/20261101_A.md",
+                             "images": {key: "https://img.example.com/1.png"}})
+    seen = _spy_image_io(monkeypatch, root, key)
+    record_locked = []
+    real_record = clips.record_image_sources
+    monkeypatch.setattr(clips, "record_image_sources",
+                        lambda r, i: record_locked.append(sync_lock.current_owner(str(root))) or real_record(r, i))
+    tr = _OutboxTransport(outbox, group)
+    tr.root = str(root)
+    res = cable_sync.sync_device(_device(), transport=tr)
+    assert res["ok"] is True and res["saved"] == 1
+    assert seen["fetch"] == [False]
+    assert seen["write"] == ["cable"]
+    assert record_locked == ["cable"]
+    assert clips.load_image_sources(str(folder)) == {"0123456789abcdef.png": "https://img.example.com/1.png"}

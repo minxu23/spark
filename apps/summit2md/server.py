@@ -147,7 +147,7 @@ def _start_simple_job(target, /, *, reserve_dir: str | None = None, **kwargs) ->
     """
     job_id = uuid.uuid4().hex
     job = {"done": False, "error": None, "stopped": False, "result": None,
-          "stop_requested": False, "created_at": time.time()}
+          "stop_requested": False, "created_at": time.time(), "log": []}
     dir_key = os.path.normcase(os.path.realpath(reserve_dir)) if reserve_dir else None
     if dir_key:
         with JOBS_LOCK:
@@ -166,9 +166,14 @@ def _start_simple_job(target, /, *, reserve_dir: str | None = None, **kwargs) ->
     gate_backend = kwargs.get("backend") or cfg_dict.get("backend") or ""
     gate_api_base = kwargs.get("api_base") or cfg_dict.get("api_base") or ""
 
+    def on_wait() -> None:
+        # 跟 /api/run 那几个入口一样：要等闸门时记一行，状态接口能看到在等什么
+        with SIMPLE_JOBS_LOCK:
+            job["log"].append(f"⏳ {llm_gate.WAIT_MESSAGE}")
+
     def run():
         try:
-            with llm_gate.hold_for(gate_backend, gate_api_base, stop_flag):
+            with llm_gate.hold_for(gate_backend, gate_api_base, stop_flag, on_wait=on_wait):
                 result = target(stop_flag=stop_flag, **kwargs)
             with SIMPLE_JOBS_LOCK:
                 job["result"] = result
@@ -193,7 +198,8 @@ def _start_simple_job(target, /, *, reserve_dir: str | None = None, **kwargs) ->
             github_sync.after_task()
 
     try:
-        threading.Thread(target=run, daemon=True).start()
+        # 带上调用线程的闸门持有者身份（同 core/jobs.JobSlots.start）
+        threading.Thread(target=llm_gate.carry(run), daemon=True).start()
     except RuntimeError:
         # 线程起不来：把占的目录和登记的任务撤掉，不然这个目录之后的任务全部 409 直到重启
         with SIMPLE_JOBS_LOCK:
@@ -215,6 +221,7 @@ def api_simple_job_status(job_id):
         return jsonify({
             "done": job["done"], "error": job["error"],
             "stopped": job["stopped"], "result": job["result"],
+            "log": list(job.get("log") or []),
         })
 
 

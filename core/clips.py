@@ -556,9 +556,11 @@ def _path_lock(table: dict, path: str):
         yield
 
 
-def download_images(images: dict, root: str = "") -> tuple[int, int]:
+def download_images(images: dict, root: str = "", write_guard=None) -> tuple[int, int]:
     """把还没有的图片按原地址下下来。返回 (下好的, 没下成的)。
-    论文的 PDF 原件（.pdf 键，pdf_key_ok）也走这里：上限 50MB，下到的不是 PDF 算没下成。"""
+    论文的 PDF 原件（.pdf 键，pdf_key_ok）也走这里：上限 50MB，下到的不是 PDF 算没下成。
+    write_guard：每张图写进笔记库（建文件夹、写 .partial、换名）时拿的锁，联网下载时不拿；不传不拿。
+    数据线同步传笔记库同步锁（core/sync_lock）。锁的先后：这里的按路径的下载锁在外，write_guard 在里。"""
     from core import sources   # 抓网页那一套（带防内网地址的检查），用到时再导入
     root = root or vault.vault_root()
     ok = bad = 0
@@ -586,11 +588,12 @@ def download_images(images: dict, root: str = "") -> tuple[int, int]:
             if not data:
                 bad += 1
                 continue
-            os.makedirs(os.path.dirname(full), exist_ok=True)
-            tmp = full + ".partial"
-            with open(tmp, "wb") as f:
-                f.write(data)
-            os.replace(tmp, full)
+            with (write_guard or contextlib.nullcontext)():
+                os.makedirs(os.path.dirname(full), exist_ok=True)
+                tmp = full + ".partial"
+                with open(tmp, "wb") as f:
+                    f.write(data)
+                os.replace(tmp, full)
             ok += 1
     return ok, bad
 
@@ -1376,7 +1379,7 @@ def remote_images(page_html: str, base: str) -> dict:
     return out
 
 
-def refresh_signed_images(images: dict, clip_url: str, root: str = "") -> int:
+def refresh_signed_images(images: dict, clip_url: str, root: str = "", write_guard=None) -> int:
     """小红书的图地址带签名，过一阵会失效：images 里还没下下来的，重新打开笔记拿新地址再下一次（文件名按文件编号起，对得上）。
     不是小红书、都下好了、笔记打不开都什么也不做。返回这次补下的张数。"""
     from core import sources
@@ -1390,4 +1393,8 @@ def refresh_signed_images(images: dict, clip_url: str, root: str = "") -> int:
         return 0
     fresh = remote_images(page, clip_url)
     renewed = {k: fresh[_local(k)] for k in missing if fresh.get(_local(k)) and fresh[_local(k)] != images[k]}
-    return download_images(renewed, root)[0] if renewed else 0
+    if not renewed:
+        return 0
+    # write_guard 只在给了时才传，不给时调用跟原来一样
+    return (download_images(renewed, root, write_guard=write_guard) if write_guard is not None
+            else download_images(renewed, root))[0]

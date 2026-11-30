@@ -62,7 +62,15 @@ class JobSlots:
 
     def start(self, target: Callable[..., Any], *args: Any) -> None:
         """在后台线程里跑 target，跑完（不管成功、出错还是被停止）归还名额。
-        调用前必须已经 try_acquire 成功；线程起不来时也归还，再把异常抛给调用方。"""
+        调用前必须已经 try_acquire 成功；线程起不来时也归还，再把异常抛给调用方。
+
+        Ollama 闸门：后台线程带上调用线程的闸门持有者身份（llm_gate.carry）。占着闸门的任务
+        通过 spark.local_call 在本线程里起的任务（复盘的主题检索走 /notes/api/search）算同一个
+        任务，不会去等自己占着的闸门。普通 HTTP 请求的线程没有持有者，带过去的是空的，行为不变。
+        只带闸门这一个 contextvar，不整份 copy_context：Flask 的请求上下文也在 contextvar 里，
+        带进后台线程会让任务读到已经结束的请求。"""
+        from core import llm_gate
+
         def run() -> None:
             try:
                 target(*args)
@@ -70,7 +78,7 @@ class JobSlots:
                 self.release()
 
         try:
-            threading.Thread(target=run, daemon=True).start()
+            threading.Thread(target=llm_gate.carry(run), daemon=True).start()
         except BaseException:
             self.release()
             raise
