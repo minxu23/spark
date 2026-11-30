@@ -1,7 +1,8 @@
 """
 笔记库扫描：把 Obsidian vault 里的 .md 文件整理成前端可勾选的树。
 
-只读文件头部（4KB）取标题与日期，整库元数据缓存在 .cache/index.json，
+只读文件头部（4KB）取标题与日期，整库元数据缓存在缓存目录的 index.json（cache_dir()：core/paths 的
+"notes2insight_cache"，迁移前是本目录下的 .cache，迁移后是 $SPARK_HOME/cache/notes2insight），
 按 (路径, mtime, 大小) 判断是否需要重新解析，4700 篇笔记的二次扫描在 1 秒内完成。
 """
 
@@ -14,8 +15,9 @@ import threading
 from typing import Iterable, Optional
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
-CACHE_DIR = os.path.join(APP_DIR, ".cache")
-INDEX_PATH = os.path.join(CACHE_DIR, "index.json")
+# 测试用：设成路径就只用它（conftest 指到临时目录）。平时是 None，按 core/paths 每次现定位置。
+CACHE_DIR: Optional[str] = None
+INDEX_PATH: Optional[str] = None
 
 # 库的位置由 core/vault.py 统一定义（支持 SPARK_VAULT 覆盖），这里只做转发。
 # vault.py 可能先于 llm.py 被导入，所以这里也要自己把仓库根目录放进 import 路径。
@@ -26,6 +28,7 @@ if _SPARK_ROOT not in _sys.path:
     _sys.path.insert(0, _SPARK_ROOT)
 
 from core import atomic  # noqa: E402
+from core import paths as core_paths  # noqa: E402
 from core import track_translate  # noqa: E402
 from core.vault import vault_root as _vault_root  # noqa: E402
 
@@ -120,9 +123,18 @@ def note_titles(root: str, rels: Iterable[str]) -> dict[str, str]:
     return out
 
 
+def cache_dir() -> str:
+    """笔记洞察的缓存目录（索引、摘要卡、检索记录都在里面）。"""
+    return CACHE_DIR or core_paths.resolve("notes2insight_cache")
+
+
+def index_path() -> str:
+    return INDEX_PATH or os.path.join(cache_dir(), "index.json")
+
+
 def _load_index() -> dict:
     try:
-        with open(INDEX_PATH, "r", encoding="utf-8") as f:
+        with open(index_path(), "r", encoding="utf-8") as f:
             data = json.load(f)
         return data if isinstance(data, dict) else {}
     except (OSError, json.JSONDecodeError):
@@ -134,8 +146,9 @@ def _save_index(index: dict) -> None:
     # 纯垃圾，保存时顺手去掉，免得索引文件越攒越大。
     index = {root: v for root, v in index.items() if os.path.isdir(root)}
     try:
-        os.makedirs(CACHE_DIR, exist_ok=True)
-        atomic.write_json(INDEX_PATH, index)
+        path = index_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        atomic.write_json(path, index)
     except OSError:
         pass
 

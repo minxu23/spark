@@ -32,7 +32,7 @@ from core import sources
 from core import track_translate
 
 from . import pipeline
-from . import subscriptions_store as store
+from core import subscriptions_store as store
 
 ProgressCB = Callable[[dict], None]
 

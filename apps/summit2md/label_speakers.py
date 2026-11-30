@@ -29,7 +29,7 @@ from core import manifest as core_manifest
 from core import vault as core_vault
 
 from . import pipeline
-from . import subscriptions_store
+from core import subscriptions_store
 
 SPEECH_HEADING = "## 演讲稿"
 AI_LABEL_LINE = "- 发言人：AI 基于上下文推测标注，可能不准确，仅供参考"

@@ -5,7 +5,7 @@
 相对强弱指标）。库里的笔记是多年积累的，多数用法代表的是过去；最近检索过什么、生成过
 什么报告、新订阅了哪些来源，更能代表现在。
 
-检索记录存在 .cache/search_history.json，只记主题和最后按哪个含义检索的，不记结果。
+检索记录存在缓存目录（vault.cache_dir()）的 search_history.json，只记主题和最后按哪个含义检索的，不记结果。
 """
 
 from __future__ import annotations
@@ -30,8 +30,8 @@ _LOCK = threading.Lock()
 
 
 def _history_path() -> str:
-    # 每次现取：测试会把 vault.CACHE_DIR 指到临时目录
-    return os.path.join(vault.CACHE_DIR, "search_history.json")
+    # 每次现取：测试会把 vault.CACHE_DIR 指到临时目录；迁移（core/paths）之后换到新位置
+    return os.path.join(vault.cache_dir(), "search_history.json")
 
 
 def load_history() -> list[dict]:
@@ -55,8 +55,9 @@ def record_search(topic: str, label: str = "", meaning: str = "", *, manual: boo
         hist = load_history()
         hist.append(item)
         try:
-            os.makedirs(os.path.dirname(_history_path()), exist_ok=True)
-            atomic.write_json(_history_path(), hist[-HISTORY_MAX:])
+            path = _history_path()
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            atomic.write_json(path, hist[-HISTORY_MAX:])
         except OSError:
             pass
 
@@ -64,7 +65,7 @@ def record_search(topic: str, label: str = "", meaning: str = "", *, manual: boo
 def _load_subscriptions() -> list[dict]:
     """信息跟进和播客的订阅列表（summit2md 管着）。读不到就当没有，不影响检索。"""
     try:
-        from apps.summit2md import subscriptions_store
+        from core import subscriptions_store
         return subscriptions_store.list_all()
     except Exception:
         return []

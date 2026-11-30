@@ -24,7 +24,7 @@ from core import manifest as core_manifest
 
 from . import pipeline
 from . import recording_groups
-from . import subscriptions_store as store
+from core import subscriptions_store as store
 from . import tracking
 
 ProgressCB = Callable[[dict], None]

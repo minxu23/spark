@@ -608,7 +608,7 @@ def _merge_readlog(folder: str) -> int:
 
 def export_subscriptions(root: str) -> list[dict]:
     """给手机的订阅列表：文件夹换成相对笔记库的路径，笔记库外面的留空（手机上写不到那里）。"""
-    from apps.summit2md import subscriptions_store as store
+    from core import subscriptions_store as store
     root = os.path.realpath(root)
     out = []
     for s in store.list_all():

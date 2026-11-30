@@ -1,4 +1,9 @@
-"""持久保存会议续跑计划；实际完成情况仍以产物 manifest 为准，不保存密钥。"""
+"""持久保存会议续跑计划；实际完成情况仍以产物 manifest 为准，不保存密钥。
+
+文件放在哪由 core/paths 定（名字 "pending_meetings"）：迁移前是仓库里的 apps/summit2md/.state/pending_meetings.json，
+迁移后（tools/migrate_state.py）是 $SPARK_HOME/state/pending_meetings.json。每次读改写开头定一次位置，
+拿着 paths.state_lock("pending_meetings")，迁移工具搬家时就不会有人往旧位置写。
+"""
 from __future__ import annotations
 
 import hashlib
@@ -6,19 +11,47 @@ import json
 import os
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
-from core import atomic
+from core import atomic, paths
 from core import manifest as core_manifest
 from . import pipeline, recording_groups
 
-STATE_PATH = Path(__file__).parent / '.state' / 'pending_meetings.json'
+# 测试用：设成一个路径就只用它（不看 core/paths 的新旧位置，也不拿跨进程锁）。平时是 None。
+STATE_PATH = None
 _LOCK = threading.RLock()
+# 本线程已经拿着跨进程锁时记下用的文件：嵌套调用 _locked 不再开新的 flock（每次开新 fd，同一线程也会卡死）
+_HELD = threading.local()
 
 
-def _read(state_path=None):
+def state_path():
+    """这一次该读写的续跑计划文件。"""
+    return Path(STATE_PATH) if STATE_PATH else Path(paths.resolve('pending_meetings'))
+
+
+@contextmanager
+def _locked(state_path=None):
+    """拿锁并定好这一次读改写用哪个文件。state_path 是调用方指定的（任务开始时记下的测试路径）。"""
+    with _LOCK:
+        if state_path or STATE_PATH:
+            yield Path(state_path or STATE_PATH)
+            return
+        held = getattr(_HELD, 'path', None)
+        if held is not None:
+            yield held
+            return
+        with paths.state_lock('pending_meetings'):
+            _HELD.path = Path(paths.resolve('pending_meetings'))
+            try:
+                yield _HELD.path
+            finally:
+                _HELD.path = None
+
+
+def _read(state_path):
     try:
-        return json.loads(Path(state_path or STATE_PATH).read_text(encoding='utf-8'))
+        return json.loads(Path(state_path).read_text(encoding='utf-8'))
     except FileNotFoundError:
         return {}
 
@@ -35,8 +68,7 @@ def key(path):
 def remember(path, config, entries):
     if config.get('content_type') != 'summit':
         return
-    state_path = STATE_PATH
-    with _LOCK:
+    with _locked() as state_path:
         records = _read(state_path)
         previous = records.get(key(path), {})
         merged = {e['id']: e for e in previous.get('entries', [])}
@@ -47,8 +79,7 @@ def remember(path, config, entries):
 
 
 def finish(path, job, state_path=None):
-    state_path = state_path or STATE_PATH
-    with _LOCK:
+    with _locked(state_path) as state_path:
         records = _read(state_path)
         record = records.get(key(path))
         if record is None:
@@ -99,8 +130,8 @@ def describe(record):
 
 
 def list_pending(root):
-    with _LOCK:
-        records = _read()
+    with _locked() as state_path:
+        records = _read(state_path)
     # 兼容此前没有续跑记录的会议；只读扫描，不修改笔记库。
     root = Path(root)
     if root.is_dir():
@@ -124,8 +155,8 @@ def list_pending(root):
 def regroup(root, children, *, dry_run=False):
     """Carry requested work into its new physical folder, including unprocessed talks."""
     root = Path(root).resolve()
-    with _LOCK:
-        records = _read()
+    with _locked() as state_path:
+        records = _read(state_path)
         affected = {k:r for k,r in records.items() if Path(r['path']).resolve().is_relative_to(root)}
         if not affected:
             return
@@ -154,4 +185,4 @@ def regroup(root, children, *, dry_run=False):
         for k in affected:
             records.pop(k)
         records.update(rebuilt)
-        _write(records,STATE_PATH)
+        _write(records,state_path)

@@ -36,6 +36,7 @@ from core import clip_capture  # noqa: E402
 from core import tags as core_tags  # noqa: E402
 from core import github_sync  # noqa: E402
 from core import model_catalog  # noqa: E402
+from core import paths as core_paths  # noqa: E402
 from core import remote_tasks  # noqa: E402
 from core import review  # noqa: E402
 from core import related_store  # noqa: E402
@@ -196,8 +197,10 @@ def api_activity():
                  "at": checked["finished_at"], "ok": bool(checked.get("ok")), "error": checked.get("error") or "",
                  "saved": checked.get("saved") or 0, "tasks": checked.get("tasks_received") or 0,
                  "checking": bool(cable.get("running"))}
+    # spark_home：这个服务的运行状态放在哪（core/paths）。tools/migrate_state.py 用它认出服务跑的是 B9 以后的代码、
+    # 跟工具用的是同一个 SPARK_HOME；没有这个字段说明服务还是老代码，迁移工具不动手
     return jsonify({"jobs": jobs, "syncing": bool(syncs), "syncs": syncs, "phone": phone,
-                    "phone_tasks": bool(cable.get("tasks_running"))})
+                    "phone_tasks": bool(cable.get("tasks_running")), "spark_home": core_paths.spark_home()})
 
 
 @hub.route("/api/sync/stop", methods=["POST"])

@@ -15,6 +15,11 @@ import pytest
 _SESSION_SPARK_DIR = tempfile.mkdtemp(prefix="spark_test_settings_")
 os.environ["SPARK_SETTINGS_FILE"] = os.path.join(_SESSION_SPARK_DIR, "settings.json")
 atexit.register(shutil.rmtree, _SESSION_SPARK_DIR, ignore_errors=True)
+# 运行状态（core/paths：订阅列表、待续跑的会议计划、笔记洞察的缓存）同理：SPARK_HOME 指到临时目录，
+# 旧位置的根目录（本来是仓库根目录，里面有真实在用的 subscriptions.json 等）也指到临时目录。
+os.environ["SPARK_HOME"] = os.path.join(_SESSION_SPARK_DIR, "home")
+import core.paths as _core_paths  # noqa: E402
+_core_paths.REPO_DIR = os.path.join(_SESSION_SPARK_DIR, "repo")
 
 # ---- 整个测试进程：不许联网 ----
 # 连非本机地址、解析非本机域名一律抛错（点名主机）。回环地址和 unix socket 放行（测试会起本机 Flask/git 服务）。
@@ -94,6 +99,15 @@ def _isolate_spark_settings(tmp_path, monkeypatch):
     """全局设置默认在 ~/.spark/settings.json——那是真在用的设置。测试一律指到临时
     目录里一个还不存在的文件，既不读到真设置，也不会写坏它。"""
     monkeypatch.setenv("SPARK_SETTINGS_FILE", str(tmp_path / "_spark_settings" / "settings.json"))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_spark_home(tmp_path, monkeypatch):
+    """运行状态的新位置（$SPARK_HOME）和旧位置（仓库根目录下）都指到临时目录：
+    不碰真的 ~/.spark，也不碰仓库里真实的 subscriptions.json、.state/、.cache/。"""
+    from core import paths
+    monkeypatch.setenv("SPARK_HOME", str(tmp_path / "_spark_home"))
+    monkeypatch.setattr(paths, "REPO_DIR", str(tmp_path / "_legacy_repo"))
 
 
 @pytest.fixture(autouse=True)

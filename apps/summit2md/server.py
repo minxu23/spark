@@ -26,7 +26,7 @@ from concurrent.futures import ThreadPoolExecutor
 from flask import Flask, Response, jsonify, request, send_from_directory
 
 from . import pipeline  # noqa: F401  （同时负责把仓库根目录放进 import 路径）
-from . import subscriptions_store
+from core import subscriptions_store
 from . import tracking
 from . import pending_tasks
 from . import recording_guide
@@ -2086,7 +2086,8 @@ def _launch_run(data: dict) -> tuple[dict, int]:
         "output_key": output_key,
         "task_out_dir": task_out_dir,
         "config": _config_snapshot(params),
-        "pending_state_path": str(pending_tasks.STATE_PATH),
+        # 只有测试指定了 STATE_PATH 才记下来（任务跑完时测试可能已经换了路径）；平时是 None，收尾时按 core/paths 现定位置
+        "pending_state_path": str(pending_tasks.STATE_PATH) if pending_tasks.STATE_PATH else None,
     }
     with JOBS_LOCK:
         _prune_jobs_locked()

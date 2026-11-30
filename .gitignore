@@ -12,3 +12,8 @@ subscriptions.json
 
 apps/summit2md/.state/
 .build/
+
+# B9 迁移后改名保留的旧状态文件（tools/migrate_state.py）；也盖住 *.migrate-failed-*
+*.migrated
+*.migrated-*
+*.migrate-failed-*

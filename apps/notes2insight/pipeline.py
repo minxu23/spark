@@ -28,7 +28,12 @@ from core import search_index
 from . import vault
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
-DIGEST_CACHE_DIR = os.path.join(APP_DIR, ".cache", "digests")
+# 测试用：设成路径就只用它（conftest 指到临时目录）。平时是 None：缓存目录（vault.cache_dir()）下的 digests/
+DIGEST_CACHE_DIR: Optional[str] = None
+
+
+def digest_cache_dir() -> str:
+    return DIGEST_CACHE_DIR or os.path.join(vault.cache_dir(), "digests")
 
 PROMPT_VERSION = "v1"
 
@@ -352,11 +357,11 @@ def _cache_key(cfg: RunConfig, title: str, date: str, text: str) -> str:
 
 
 def _cache_get(key: str) -> Optional[str]:
-    return _digest.cache_get(key, DIGEST_CACHE_DIR)
+    return _digest.cache_get(key, digest_cache_dir())
 
 
 def _cache_put(key: str, value: str) -> None:
-    _digest.cache_put(key, value, DIGEST_CACHE_DIR)
+    _digest.cache_put(key, value, digest_cache_dir())
 
 
 def model_for(cfg: RunConfig, stage: str) -> str:

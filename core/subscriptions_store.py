@@ -1,0 +1,305 @@
+"""持久化订阅列表：一个 JSON 文件，记录长期跟踪的信息源和它们的类别。
+
+两种订阅放在同一个文件里，用 kind 区分，页面上各看各的：
+- "track"：「信息跟进」的信息源。新内容逐条出笔记 + 一份跨订阅的本批简报，
+  文件夹在 输出目录/信息跟进/订阅名/；
+- "podcast"：「Podcast 跟进」的节目。新单集走跟临时链接同一套逐期处理，刷新
+  节目总结，文件夹就是 输出目录/节目名/——跟手动处理同一个节目是同一个文件夹，
+  以前处理过的单集照样算已处理。
+
+跟每个订阅文件夹里的 .manifest.json 是两回事——manifest 记的是"这个源已经
+处理过哪些条目"，这个文件记的是"我在跟哪些源、分在什么类别、落到哪个文件夹、
+哪些条目被我明确忽略了"。"有没有新内容"每次现读 manifest 现算（见 apps/summit2md/tracking.py）。
+
+文件放在哪由 core/paths 定（名字 "subscriptions"）：迁移前是仓库里的 apps/summit2md/subscriptions.json，
+迁移后（tools/migrate_state.py）是 $SPARK_HOME/subscriptions.json。每次读改写开头定一次位置，
+拿着 paths.state_lock("subscriptions")，迁移工具搬家时就不会有人往旧位置写。
+以前这个模块在 apps/summit2md/subscriptions_store.py，那里留了一个别名，老的 import 照样能用。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+import uuid
+from contextlib import contextmanager
+from typing import Iterator
+
+from core import atomic, paths
+
+# 测试用：设成一个路径就只用它（不看 core/paths 的新旧位置，也不拿跨进程锁）。平时是 None。
+STORE_PATH: str | None = None
+
+# 信息跟进的产出统一放在输出根目录下的这个子目录里，跟会议/播客的目录分开。
+TRACK_DIRNAME = "信息跟进"
+BRIEF_DIRNAME = "简报"
+
+KINDS = ("track", "podcast")
+
+# 忽略列表只需要盖住 feed 里还会出现的条目；feed 一般只保留最近几十条，
+# 留个上限免得文件无限变大。
+MAX_IGNORED_IDS = 2000
+
+_LOCK = threading.Lock()
+
+# folder 可以改（比如想挪到别的位置），但不会因为改名字而自动变——订阅的历史
+# （manifest、已生成的笔记）跟着 folder 走，改名不该让它"失忆"。
+_EDITABLE_FIELDS = {"name", "category", "folder", "auto_check", "url", "source_type", "dialogue", "host_name",
+                    "skip_shorts"}
+
+
+def is_dialogue(sub: dict) -> bool:
+    """Podcast 订阅是不是对谈节目（主持人 + 嘉宾）。老订阅没有这个字段：按是算——
+    播客绝大多数是访谈，标题里又很少写「访谈/对话」，靠标题认会把整理稿全弄成不分人的。"""
+    return sub.get("dialogue") is not False
+
+
+def default_folder(output_dir: str, name: str, kind: str = "track") -> str:
+    # 还依赖 apps 里的这一个函数：节目文件夹名要跟 pipeline 的完全一样（搬进 core 要改 pipeline.py，留给以后）
+    from apps.summit2md.pipeline import sanitize_filename
+    if kind == "podcast":
+        # 跟 pipeline.process_job 的 输出目录/节目名 保持一致
+        return os.path.join(output_dir, sanitize_filename(name))
+    return os.path.join(output_dir, TRACK_DIRNAME, sanitize_filename(name))
+
+
+def normalize_kind(kind) -> str:
+    return kind if kind in KINDS else "track"
+
+
+def _migrate(item: dict) -> bool:
+    changed = False
+    if item.get("kind") not in KINDS:
+        # 有 podcast 订阅之前的都是信息跟进的
+        item["kind"] = "track"
+        changed = True
+    if not item.get("folder"):
+        item["folder"] = default_folder(item.get("output_dir") or "", item.get("name") or "untitled", item["kind"])
+        changed = True
+    if not isinstance(item.get("ignored_ids"), list):
+        item["ignored_ids"] = []
+        changed = True
+    if not isinstance(item.get("auto_check"), bool):
+        # 有这个开关之前的订阅都是每次自动检查的，保持原样
+        item["auto_check"] = True
+        changed = True
+    return changed
+
+
+class DuplicateSubscription(ValueError):
+    """这个链接已经订阅过了。放在锁里查：批量导入要探测好几分钟，开始时读的
+    那份清单早就不是最新的了。"""
+
+
+class StoreCorrupt(RuntimeError):
+    """subscriptions.json 读不出来。不能当成"没有订阅"——那样下一次添加就会把
+    原文件整个覆盖掉，所有订阅一起丢。"""
+
+
+def store_path() -> str:
+    """这一次该读写的订阅列表文件（只用来显示、排查；读改写走 _store）。"""
+    return STORE_PATH or paths.resolve("subscriptions")
+
+
+# 当前这次读改写用的文件：_store 里定好，_load_locked / _save_locked 用同一个，中途不换位置
+_CURRENT: list[str] = []
+
+
+@contextmanager
+def _store() -> Iterator[None]:
+    with _LOCK:
+        if STORE_PATH:
+            _CURRENT.append(STORE_PATH)
+            try:
+                yield
+            finally:
+                _CURRENT.pop()
+            return
+        with paths.state_lock("subscriptions"):
+            _CURRENT.append(paths.resolve("subscriptions"))
+            try:
+                yield
+            finally:
+                _CURRENT.pop()
+
+
+def _load_locked() -> list[dict]:
+    path = _CURRENT[-1]
+    if not os.path.exists(path):
+        return []
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as e:
+        raise StoreCorrupt(f"订阅列表文件读不出来（{e}），为免覆盖原有订阅，先不做任何修改。"
+                           f"请检查或移走 {path} 后再试") from e
+    if not isinstance(data, list):
+        raise StoreCorrupt(f"订阅列表文件格式不对（应该是一个列表），请检查 {path}")
+    # 手改进去的非对象条目没法当订阅用，跳过；保存时也就不再写回去
+    data = [item for item in data if isinstance(item, dict)]
+    if any([_migrate(item) for item in data]):
+        _save_locked(data)
+    return data
+
+
+def _save_locked(items: list[dict]) -> None:
+    path = _CURRENT[-1]
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    atomic.write_json(path, items, indent=2)
+
+
+def _now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def list_all(kind: str | None = None) -> list[dict]:
+    """kind 为 None 时返回全部；否则只返回这一种订阅。"""
+    with _store():
+        items = _load_locked()
+    return items if kind is None else [it for it in items if it.get("kind") == kind]
+
+
+def get(sub_id: str) -> dict | None:
+    with _store():
+        for item in _load_locked():
+            if item.get("id") == sub_id:
+                return item
+    return None
+
+
+def add(*, url: str, name: str, category: str, output_dir: str, source_type: str,
+        auto_check: bool = True, kind: str = "track", skip_shorts: bool = False) -> dict:
+    kind = normalize_kind(kind)
+    item = {
+        "id": uuid.uuid4().hex,
+        "kind": kind,
+        "url": url,
+        "name": name,
+        "category": category,
+        "output_dir": output_dir,
+        "folder": default_folder(output_dir, name, kind),
+        "source_type": source_type,
+        "ignored_ids": [],
+        # 打开页面 / 点「重新检查」时要不要检查它；关掉的只在手动点「检查」时才查
+        "auto_check": bool(auto_check),
+        "created_at": _now(),
+        # Podcast 订阅：频道里不到 3 分钟的短视频跳过（不勾就当简讯，只写整理稿；见 tracking.find_new）
+        "skip_shorts": bool(skip_shorts),
+        "last_checked_at": None,
+    }
+    with _store():
+        items = _load_locked()
+        # 同一个链接可以既在信息跟进里、又在 Podcast 跟进里，各订各的
+        if any(it.get("url") == url and it.get("kind") == kind for it in items):
+            raise DuplicateSubscription(url)
+        items.append(item)
+        _save_locked(items)
+    return item
+
+
+def update(sub_id: str, patch: dict) -> dict | None:
+    with _store():
+        items = _load_locked()
+        for item in items:
+            if item.get("id") == sub_id:
+                url = patch.get("url")
+                if url and any(it.get("url") == url and it.get("kind") == item.get("kind")
+                               and it.get("id") != sub_id for it in items):
+                    raise DuplicateSubscription(url)
+                for k, v in patch.items():
+                    if k in _EDITABLE_FIELDS and v is not None:
+                        item[k] = v
+                _save_locked(items)
+                return item
+    return None
+
+
+def delete(sub_id: str) -> bool:
+    with _store():
+        items = _load_locked()
+        kept = [it for it in items if it.get("id") != sub_id]
+        if len(kept) == len(items):
+            return False
+        _save_locked(kept)
+        return True
+
+
+def touch_checked(sub_id: str) -> None:
+    with _store():
+        items = _load_locked()
+        for item in items:
+            if item.get("id") == sub_id:
+                item["last_checked_at"] = _now()
+                _save_locked(items)
+                return
+
+
+def ignore(sub_id: str, entry_ids: list[str]) -> dict | None:
+    """把这些条目标成"不看了"：之后检查新内容时不再列出来。"""
+    with _store():
+        items = _load_locked()
+        for item in items:
+            if item.get("id") == sub_id:
+                new_ids = list(dict.fromkeys(i for i in entry_ids if i))
+                kept = [i for i in item["ignored_ids"] if i not in set(new_ids)]
+                item["ignored_ids"] = (kept + new_ids)[-MAX_IGNORED_IDS:]
+                _save_locked(items)
+                return item
+    return None
+
+
+MAX_PLAN_MESSAGES = 30
+
+
+def set_plan(sub_id: str, plan: dict, ignored_ids: list[str], messages: list | None = None) -> dict | None:
+    """保存 Podcast 订阅的输出计划（见 output_plan），同时换上按计划算好的忽略列表；
+    messages 是讨论记录，下次打开计划时接着看。"""
+    with _store():
+        items = _load_locked()
+        for item in items:
+            if item.get("id") == sub_id:
+                item["plan"] = dict(plan, updated_at=_now())
+                item["ignored_ids"] = list(dict.fromkeys(i for i in ignored_ids if i))[-MAX_IGNORED_IDS:]
+                if messages is not None:
+                    item["plan_messages"] = [
+                        {"role": "user" if m.get("role") == "user" else "assistant",
+                         "content": str(m.get("content") or "")[:4000]}
+                        for m in messages if isinstance(m, dict)][-MAX_PLAN_MESSAGES:]
+                _save_locked(items)
+                return item
+    return None
+
+
+def set_auto_check(sub_ids: list[str], value: bool) -> int:
+    """批量开关"自动检查"（比如整个类别一起改），返回改了几条。"""
+    wanted = set(sub_ids)
+    with _store():
+        items = _load_locked()
+        n = 0
+        for item in items:
+            if item.get("id") in wanted and item.get("auto_check") != bool(value):
+                item["auto_check"] = bool(value)
+                n += 1
+        if n:
+            _save_locked(items)
+        return n
+
+
+def rename_category(old: str, new: str, kind: str = "track") -> int:
+    """把这一种订阅里这个类别下所有订阅的 category 批量改成新值，返回改了几条。
+    两种订阅的类别各管各的：信息跟进里改名不动 Podcast 跟进里同名的类别。"""
+    old = (old or "").strip()
+    new = (new or "").strip()
+    kind = normalize_kind(kind)
+    with _store():
+        items = _load_locked()
+        n = 0
+        for item in items:
+            if item.get("category") == old and item.get("kind") == kind:
+                item["category"] = new
+                n += 1
+        if n:
+            _save_locked(items)
+        return n

@@ -5,7 +5,7 @@ Spark 的全局设置：存储位置和 AI 默认值，一份文件、所有 app
 Summit 的表单每次打开都从写死的默认值开始，信息跟进的小结篇幅又单独存了一份。
 这里统一成服务端一个文件，设置页（/settings）读写它，各 app 的表单从这里取默认值。
 
-文件位置：~/.spark/settings.json（跟 ~/.spark/keys 放在一起）。环境变量
+文件位置：~/.spark/settings.json（跟 ~/.spark/keys 放在一起；设了 SPARK_HOME 就在它下面）。环境变量
 SPARK_SETTINGS_FILE 可以指到别处——测试、临时起的第二个实例都靠它，免得碰到真设置。
 
 取值的先后：任务/表单上明确填的值 > 这里保存的默认值 > 代码里的内置默认值。
@@ -129,7 +129,12 @@ def builtin() -> dict:
 
 
 def settings_path() -> str:
-    return os.path.expanduser(os.environ.get(SETTINGS_ENV) or DEFAULT_PATH)
+    """SPARK_SETTINGS_FILE > $SPARK_HOME/settings.json > ~/.spark/settings.json（core/paths 说明了先后）。"""
+    env = os.environ.get(SETTINGS_ENV)
+    if env:
+        return os.path.expanduser(env)
+    from core import paths
+    return os.path.join(paths.spark_home(), "settings.json")
 
 
 # 浏览器导出的 YouTube cookies 文件（Netscape cookies.txt 格式），放在 settings.json 旁边。
