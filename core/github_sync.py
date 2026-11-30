@@ -288,7 +288,8 @@ def _batches(root: str) -> list[list[tuple[str, str, int]]]:
     for i in range(0, len(out) - 1, 2):
         st, rel = out[i][:1], out[i + 1]
         try:
-            size = 0 if st == "D" else os.path.getsize(os.path.join(root, rel))
+            # lstat，同 _skip_oversized：符号链接按链接本身算（git 存的是链接），不按它指向的大文件算
+            size = 0 if st == "D" else os.lstat(os.path.join(root, rel)).st_size
         except OSError:
             size = 0
         rows.append((st, rel, size))

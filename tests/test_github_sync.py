@@ -309,3 +309,20 @@ def test_image_sources_table_is_synced(env):
     files = _remote_files(remote)
     assert "Spark/信息跟进/订阅/.image-sources.json" in files
     assert "Spark/信息跟进/订阅/.image-sources.json.bad-20261130-120000" not in files
+
+
+def test_batches_count_symlink_by_link_size_not_target(tmp_path, monkeypatch):
+    """分批按 lstat 算大小，同 _skip_oversized：指到大文件的符号链接按链接本身算，不会被当成大文件单独成批。"""
+    root = tmp_path / "root"
+    os.makedirs(root / "Spark")
+    big = tmp_path / "big.bin"
+    big.write_bytes(b"x" * 5000)
+    os.symlink(big, root / "Spark" / "link.bin")
+    _write(str(root / "Spark" / "a.md"), "a")
+    out = "A\0Spark/link.bin\0A\0Spark/a.md\0"
+    monkeypatch.setattr(github_sync, "_git", lambda *a, **k: subprocess.CompletedProcess(a, 0, out, ""))
+    monkeypatch.setattr(github_sync, "BATCH_BYTES", 1000)
+    batches = github_sync._batches(str(root))
+    assert len(batches) == 1
+    sizes = {rel: size for _, rel, size in batches[0]}
+    assert sizes["Spark/link.bin"] == os.lstat(root / "Spark" / "link.bin").st_size < 1000

@@ -17,6 +17,7 @@ import re
 import shutil
 import subprocess
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 import uuid
@@ -424,14 +425,29 @@ def _mlx_submit_and_poll(
         _sleep_check(POLL_SECONDS, stop_flag)
 
 
+MODEL_NAME_MAX_CHARS = 80
+
+
+def clean_model_name(raw: object) -> str:
+    """服务报来的模型名要写进转写稿开头的「字幕来源」那一行，先洗一遍：
+    控制字符（含换行）换成空格、连续空白并成一个，成一行；去掉「，」「）」（那一行按它们切开，见 pipeline._ASR_NOTE_RE）；
+    以 / 或 ~ 开头的（模型目录的路径）只留最后一段；最长 MODEL_NAME_MAX_CHARS 个字。"""
+    text = "".join(" " if unicodedata.category(c).startswith("C") else c for c in str(raw if raw is not None else ""))
+    text = re.sub(r"\s+", " ", text.replace("，", "").replace("）", "")).strip()
+    if text.startswith(("/", "~")):
+        text = text.rstrip("/").rsplit("/", 1)[-1].strip()
+    return text[:MODEL_NAME_MAX_CHARS].strip()
+
+
 def _mlx_server_model(cfg: ASRConfig) -> str:
-    """尽力读 GET /health 里的 model（服务启动参数决定）；任何失败返回空串，不重试、不影响识别。"""
+    """尽力读 GET /health 里的 model（服务启动参数决定），洗过再用（clean_model_name）；
+    任何失败返回空串，不重试、不影响识别。"""
     req = urllib.request.Request(f"{cfg.api_base}/health", method="GET",
                                  headers={"Authorization": f"Bearer {cfg.api_key}", "Accept": "application/json"})
     try:
         with _NO_REDIRECT_OPENER.open(req, timeout=3.0) as resp:
             data = json.loads(resp.read().decode("utf-8", errors="replace"))
-        return str(data.get("model") or "").strip()[:120] if isinstance(data, dict) else ""
+        return clean_model_name(data.get("model")) if isinstance(data, dict) else ""
     except Exception:  # noqa: BLE001
         return ""
 

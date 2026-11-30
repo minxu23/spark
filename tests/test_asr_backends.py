@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import socket
@@ -642,3 +643,35 @@ class TestTranscriptSourceLabel:
         finally:
             srv.shutdown()
         assert got["asr_backend"] == "mlx_server" and got["asr_model"] == "Qwen/Qwen3-ASR-0.6B"
+
+
+
+def test_clean_model_name():
+    c = asr_backends.clean_model_name
+    assert c("Qwen/Qwen3-ASR-1.7B") == "Qwen/Qwen3-ASR-1.7B"
+    assert c("/Users/x/models/Qwen3-ASR-1.7B/") == "Qwen3-ASR-1.7B"
+    assert c("~/models/mlx-asr") == "mlx-asr"
+    assert c("Qwen3\nASR\x00x\x1b[31m") == "Qwen3 ASR x [31m"
+    assert c("模型（甲，乙）") == "模型（甲乙"
+    assert c("a" * 200) == "a" * asr_backends.MODEL_NAME_MAX_CHARS
+    assert c(None) == "" and c(123) == "123"
+
+
+def test_health_model_name_is_cleaned_before_it_reaches_the_note(monkeypatch):
+    class Resp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    body = json.dumps({"model": "/Users/me/models/Qwen3-ASR-1.7B，坏）\n第二行"}).encode()
+    monkeypatch.setattr(asr_backends._NO_REDIRECT_OPENER, "open", lambda req, timeout=None: Resp(body))
+    cfg = asr_backends.ASRConfig(backend="mlx_server", api_base="http://127.0.0.1:8765", model="", api_key="",
+                                 allow_cloud_upload=False)
+    name = asr_backends._mlx_server_model(cfg)
+    assert name == "Qwen3-ASR-1.7B坏 第二行"
+    line = _render_source_line({"asr_backend": "mlx_server", "asr_model": name})
+    entry = {}
+    pipeline._asr_source_from_note(entry, line)
+    assert entry == {"asr_backend": "mlx_server", "asr_model": name}

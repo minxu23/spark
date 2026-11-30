@@ -333,7 +333,12 @@ def released(stop_flag: StopFlag = None, on_wait: OnWait = None) -> Iterator[Non
 
 
 def carry(fn: Callable) -> Callable:
-    """把当前任务的持有者身份带进别的线程：ThreadPoolExecutor 不会自动带 contextvar。"""
+    """把当前任务的持有者身份带进别的线程：ThreadPoolExecutor 不会自动带 contextvar。
+
+    已知限制：带过去的是同一个令牌，令牌上的暂停状态（suspended）也是共用的。子任务暂停时
+    （wait_if_paused 里的 released）会让出持有者的闸门；持有者暂停时，子任务也跟着没了闸门。
+    现在只有 summit 的流水线会暂停，它不会从占着闸门的任务里起，所以碰不到。以后让别的任务暂停，
+    或者从持有者里起 summit，要先给子任务单独的令牌。"""
     token = _CURRENT.get()
 
     def run(*args, **kwargs):

@@ -719,7 +719,7 @@ def receive_pdfs(tr, book: TaskBook, root: str) -> tuple[int, int]:
     没收下的下次同步再来。列目录出错：这次一份都不拉，原因记进 pdf_error，同步照常往下走。
     拉某一份出错只记那一份。返回 (收下几份, 没收下几份)。
     分两步：_fetch_pdfs 从手机拉到临时目录（不拿同步锁），_apply_pdfs 写进笔记库（sync_device 拿着同步锁调）。
-    这里两步连着调、不拿锁，给单独收 PDF 的调用方和测试用。"""
+    这里两步连着调、不拿锁。只给测试用，生产代码别调：写笔记库不拿同步锁。"""
     with tempfile.TemporaryDirectory() as tmp:
         plan = _fetch_pdfs(tr, book, root, tmp)
         return _apply_pdfs(plan, book, root)
@@ -728,6 +728,8 @@ def receive_pdfs(tr, book: TaskBook, root: str) -> tuple[int, int]:
 def _fetch_pdfs(tr, book: TaskBook, root: str, tmp: str) -> Optional[list[tuple[str, str, str]]]:
     """receive_pdfs 的第一步：列手机上的 pdfs/、把要收的拉进 tmp。只读笔记库（看路径、看同名文件在不在），不写。
     在同步锁外调：拉文件是 USB / Wi-Fi 传输，可能很慢。
+    要收的全部先拉进 tmp，再一起交给 _apply_pdfs 写进笔记库：tmp 里会同时放着 N 份 PDF，大约 N × 50 MB。
+    50 MB 是 sources.PDF_MAX_BYTES，到 receive_pdf 才查；拉的时候不查大小，超过的也会先拉进来。
     返回 [(库内路径, 结果, 值)]，按文件名排好：结果是 have（电脑上已有）/ pulled（值是拉回来的临时文件）/
     failed（值是带回手机的说明）。返回 None：不碰 book.pdfs（传输层不支持），或者列目录出错（已记进 book）。"""
     if not (hasattr(tr, "list_group_files") and hasattr(tr, "pull_group_file")):

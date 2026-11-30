@@ -68,7 +68,8 @@ class JobSlots:
         通过 spark.local_call 在本线程里起的任务（复盘的主题检索走 /notes/api/search）算同一个
         任务，不会去等自己占着的闸门。普通 HTTP 请求的线程没有持有者，带过去的是空的，行为不变。
         只带闸门这一个 contextvar，不整份 copy_context：Flask 的请求上下文也在 contextvar 里，
-        带进后台线程会让任务读到已经结束的请求。"""
+        带进后台线程会让任务读到已经结束的请求。
+        共用令牌也共用暂停状态：子任务暂停会让出持有者的闸门，反过来也一样（见 llm_gate.carry 的已知限制）。"""
         from core import llm_gate
 
         def run() -> None:
