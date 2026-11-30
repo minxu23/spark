@@ -21,7 +21,6 @@ from __future__ import annotations
 import argparse
 import difflib
 import glob
-import json
 import os
 import re
 import shutil
@@ -33,6 +32,7 @@ from typing import Optional
 
 from . import pipeline
 from core import llm as core_llm
+from core import manifest as core_manifest
 from core import llm_config
 from core import annotations as core_notes
 from core import vault as core_vault
@@ -125,11 +125,11 @@ def _checked_complete(row: dict, cov: float) -> bool:
 
 def mark_complete(item: dict) -> None:
     """把这一篇记成「人工核对过是完整的」：写进节目 manifest 里这一集的记录。"""
-    manifest = pipeline._load_manifest(item["show_dir"])
+    manifest = core_manifest.load(item["show_dir"])
     for row in (manifest.get("entries") or {}).values():
         if row.get("speech_relative_path") == item["row"].get("speech_relative_path"):
             row[CHECKED_KEY] = round(item["coverage"], 4)
-            pipeline._save_manifest(item["show_dir"], manifest)
+            core_manifest.save(item["show_dir"], manifest)
             return
     raise KeyError("manifest 里找不到这一集")
 
@@ -148,12 +148,9 @@ def scan(spark_dir: str) -> list[dict]:
     for manifest_path in sorted(glob.glob(os.path.join(spark_dir, "*", ".manifest.json"))):
         show_dir = os.path.dirname(manifest_path)
         try:
-            with open(manifest_path, encoding="utf-8") as f:
-                manifest = json.load(f)
-        except (OSError, ValueError) as e:
+            manifest = core_manifest.load(show_dir)
+        except core_manifest.ManifestCorrupt as e:
             print(f"⚠️ 跳过 {os.path.basename(show_dir)}：manifest 读不出来（{e}）", file=sys.stderr, flush=True)
-            continue
-        if not isinstance(manifest, dict):
             continue
         for row in (manifest.get("entries") or {}).values():
             item = _load(show_dir, row)

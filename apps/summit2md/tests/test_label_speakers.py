@@ -294,5 +294,18 @@ class HostNamesTests(unittest.TestCase):
                                                   "api", "k", "m"), ["主持人", "嘉宾"])
 
 
+class HostNamesForTests(unittest.TestCase):
+    def test_订阅没记主持人就取节目文件夹处理记录里的(self):
+        import json
+        from core import manifest as core_manifest
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(ls.subscriptions_store, "list_all", return_value=[]):
+            with open(core_manifest.path(root), "w", encoding="utf-8") as f:
+                json.dump({"entries": {}, "host_name": "老主持"}, f)
+            self.assertEqual(ls.host_names_for(root), "老主持")
+            with open(core_manifest.path(root), "w", encoding="utf-8") as f:
+                f.write("{坏的")
+            self.assertEqual(ls.host_names_for(root), "")
+
+
 if __name__ == "__main__":
     unittest.main()

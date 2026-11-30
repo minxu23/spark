@@ -18,6 +18,7 @@ import threading
 import time
 from typing import Optional
 
+from core import manifest as core_manifest
 from . import pipeline
 from . import tracking
 
@@ -83,7 +84,7 @@ def episode_list(sub: dict, refresh: bool = False) -> list[dict]:
         with _CACHE_LOCK:
             _ENTRY_CACHE[key] = (now, sub.get("url") or "", entries)
     try:
-        done = {i for i, row in pipeline._load_manifest(sub["folder"])["entries"].items() if row.get("ok")}
+        done = {i for i, row in core_manifest.load(sub["folder"])["entries"].items() if row.get("ok")}
     except Exception:  # noqa: BLE001 —— 新订阅还没有文件夹
         done = set()
     ignored = set(sub.get("ignored_ids") or [])

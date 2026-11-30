@@ -685,3 +685,14 @@ def test_merge_rewritten_rerun_after_interrupt_keeps_before():
     assert rw["x"] == {"before": [sha("v0"), sha("v1"), sha("v2")], "after": sha("v3")}
     mt.merge_rewritten(rw, "x", "别处改过", "v4")   # 中间被别的改过：只认这次改之前那版
     assert rw["x"] == {"before": [sha("别处改过")], "after": sha("v4")}
+
+
+def test_manifest_deleted_after_listing_is_a_problem_and_missing_entries_is_not(tmp_path, monkeypatch):
+    spark = tmp_path / "Spark"
+    (spark / "甲").mkdir(parents=True)
+    (spark / "乙").mkdir(parents=True)
+    (spark / "乙" / ".manifest.json").write_text(json.dumps({"content_type": "series"}))   # 没有 entries：当没有行
+    monkeypatch.setattr(mt, "_show_folders", lambda root: ["Spark/甲", "Spark/乙"])      # 甲：列出之后文件被删了
+    plan = mt.Plan()
+    mt.plan_shows(str(tmp_path), plan)
+    assert plan.problems == ["Spark/甲/.manifest.json：读不出来，这个文件夹没改"]

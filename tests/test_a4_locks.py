@@ -18,6 +18,7 @@ from apps.summit2md import pipeline
 from apps.summit2md import tracking
 from core import atomic
 from core import cleanup
+from core import manifest as core_manifest
 from core import clips as core_clips
 from core import summit_dates
 from core import tags as core_tags
@@ -32,13 +33,13 @@ def test_save_episode_waits_for_manifest_lock(tmp_path: Path, monkeypatch):
     folder.mkdir()
 
     loaded = threading.Event()
-    real_load = pipeline._load_manifest
+    real_load = core_manifest.load
 
     def spy_load(f):
         loaded.set()
         return real_load(f)
 
-    monkeypatch.setattr(pipeline, "_load_manifest", spy_load)
+    monkeypatch.setattr(core_manifest, "load", spy_load)
 
     entry = {
         "id": "ep1",
@@ -58,7 +59,7 @@ def test_save_episode_waits_for_manifest_lock(tmp_path: Path, monkeypatch):
     with summit_dates.manifest_lock(str(folder)):
         t = threading.Thread(target=run_save)
         t.start()
-        # 持锁期间，save_episode 不能进入 _load_manifest
+        # 持锁期间，save_episode 不能进入 core.manifest.load
         assert not loaded.wait(timeout=0.25)
 
     t.join(timeout=5)

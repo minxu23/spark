@@ -80,6 +80,7 @@ def show(tmp_path, monkeypatch):
     v = tmp_path / "vault"
     folder = v / "Spark" / "Dwarkesh"
     folder.mkdir(parents=True)
+    # 故意不带 entries：_link 只读 content_type、source_url，合法 JSON 就认
     (folder / ".manifest.json").write_text(json.dumps({"content_type": "series", "source_url": "https://feed"}))
     monkeypatch.setenv("SPARK_VAULT", str(v))
     monkeypatch.setenv("SPARK_GITHUB_TOKEN", "test-token")

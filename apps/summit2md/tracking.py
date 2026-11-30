@@ -28,7 +28,6 @@ from core import feed_ledger
 from core import feed_migrate
 from core import manifest as core_manifest
 from core import sources
-from core import summit_dates
 from core import track_translate
 
 from . import pipeline
@@ -104,11 +103,11 @@ def podcast_entries(sub: dict) -> dict:
 
 
 def _manifest_entries(folder: str) -> dict:
-    return pipeline._load_manifest(folder)["entries"]
+    return core_manifest.load(folder)["entries"]
 
 
 def _queued_ids(folder: str) -> list:
-    return list(pipeline._load_manifest(folder).get(pipeline.QUEUED_KEY) or [])
+    return list(core_manifest.load(folder).get(pipeline.QUEUED_KEY) or [])
 
 
 _DATE_PREFIX_RE = re.compile(r"^(\d{8})_")
@@ -321,7 +320,7 @@ def _backfill_categories(sub: dict, entries: list[dict],
     """以前处理过、记录里还没有 categories 的条目：列表里这一条带着分类（列表页链到的）就补进处理记录。
     只补列表里有的，不为补分类去抓文章页。folder_busy(文件夹) 为真（这个文件夹正有任务在跑）时不写：
     任务手里那份处理记录是开始时读的，存的时候会整份盖掉这里补的，等下次检查再补。
-    写的时候拿着处理记录的锁重新读一遍再改（core/summit_dates.manifest_lock），不会盖掉别人刚存的。"""
+    写的时候拿着处理记录的锁重新读一遍再改（core/manifest.manifest_lock），不会盖掉别人刚存的。"""
     cats = {e["id"]: e["categories"] for e in entries if e.get("id") and e.get("categories")}
     if not cats:
         return
@@ -334,13 +333,13 @@ def _backfill_categories(sub: dict, entries: list[dict],
     if not missing(_manifest_entries(folder)) or (folder_busy and folder_busy(folder)):
         return
     try:
-        with summit_dates.manifest_lock(folder):
-            manifest = pipeline._load_manifest(folder)
+        with core_manifest.manifest_lock(folder):
+            manifest = core_manifest.load(folder)
             todo = missing(manifest["entries"])
             for eid in todo:
                 manifest["entries"][eid]["entry"]["categories"] = list(cats[eid])
             if todo:
-                pipeline._save_manifest(folder, manifest)
+                core_manifest.save(folder, manifest)
     except OSError:
         pass   # 写不进去：不影响这次检查，下次再补
 
@@ -484,8 +483,8 @@ def save_item(folder: str, entry: dict, summary: dict, rel: str, content: str, i
     os.makedirs(folder, exist_ok=True)
     # 读处理记录、写文件、记一行都拿着处理记录的锁：跟电脑上删除（remote_tasks._delete_file 拿着这把锁移文件、标记）排开，
     # 不会出现文件进了废纸篓、这一行却记成 ok
-    with summit_dates.manifest_lock(folder):
-        manifest = pipeline._load_manifest(folder)
+    with core_manifest.manifest_lock(folder):
+        manifest = core_manifest.load(folder)
         records = manifest["entries"]
         done = records.get(entry["id"])
         if done and done.get("ok"):
@@ -502,7 +501,7 @@ def save_item(folder: str, entry: dict, summary: dict, rel: str, content: str, i
             ok=True, error=None, relative_path=rel, speech_relative_path=None,
             summary=summary, truncated=False,
         )
-        pipeline._save_manifest(folder, manifest)
+        core_manifest.save(folder, manifest)
     if images:   # 手机带来的图片原地址（{文件名: 地址}）记进来源表，打开时才下（core/clips.ensure_images）
         from core import clips
         try:
@@ -524,8 +523,8 @@ def save_episode(folder: str, entry: dict, summary: dict, paragraphs: list[tuple
     speakers、speaker_mode：手机推测的发言人（每段一个，single / multi），旧版 App 不带；
     文字记录按发言人分段、文件头写发言人那一行，跟电脑自己推测的写法一样。"""
     os.makedirs(folder, exist_ok=True)
-    with summit_dates.manifest_lock(folder):
-        manifest = pipeline._load_manifest(folder)
+    with core_manifest.manifest_lock(folder):
+        manifest = core_manifest.load(folder)
         records = manifest["entries"]
         eid = entry["id"]
         done = records.get(eid)
@@ -552,7 +551,7 @@ def save_episode(folder: str, entry: dict, summary: dict, paragraphs: list[tuple
             _save_episode_speech(folder, manifest, row, speech, lang, speakers, speaker_mode)
             return f"存进了笔记库：`{os.path.basename(folder)}/{rel}`"
         pipeline.write_episode_notes(folder, [row], manifest=manifest)
-        pipeline._save_manifest(folder, manifest)
+        core_manifest.save(folder, manifest)
     return f"存进了笔记库：`{os.path.basename(folder)}/{rel}`"
 
 
@@ -565,7 +564,7 @@ def _save_episode_speech(folder: str, manifest: dict, row: dict, speech: dict, l
         folder, rel, speech["text"], speech["mode"], row["entry"], os.path.basename(folder), speaker_mode, speakers,
         row.get("summary"), row["relative_path"], "series", lang, "", row)
     pipeline.write_episode_notes(folder, [row], overwrite_ids={row["entry"]["id"]}, manifest=manifest)
-    pipeline._save_manifest(folder, manifest)
+    core_manifest.save(folder, manifest)
 
 
 class _Stop(Exception):
@@ -672,7 +671,7 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
     folder = sub["folder"]
     os.makedirs(folder, exist_ok=True)
     cache_dir = os.path.join(folder, ".cache", "sources")
-    manifest = pipeline._load_manifest(folder)
+    manifest = core_manifest.load(folder)
     records = manifest["entries"]
     eid = entry["id"]
 
@@ -684,7 +683,7 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
             # 改成失败、路径清空——那样原笔记成孤儿，下次成功还会另起一个 _2.md
             previous["last_error"] = error
             previous["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
-            pipeline._save_manifest(folder, manifest)
+            core_manifest.save(folder, manifest)
             return {"ok": False, "error": error, "relative_path": previous.get("relative_path"),
                     "summary": previous.get("summary"), "title": entry.get("title")}
         records[eid] = core_manifest.new_row(
@@ -701,7 +700,7 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
             summary=summary, truncated=False,
             **extra,   # blocked_count、no_content：只在被拦截时带；成功或别的失败重写这一行，自然清掉
         )
-        pipeline._save_manifest(folder, manifest)
+        core_manifest.save(folder, manifest)
         return {"ok": ok, "error": error, "relative_path": rel, "summary": summary,
                 "title": entry.get("title")}
 
@@ -813,7 +812,7 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
         content = clip_capture._keep_flags(old, content)
     # 写文件、记处理记录拿着处理记录的锁：处理这条的时候在阅读页上删掉了它（core/feed_ledger.mark_deleted），
     # 就不再写回来（删除也拿着这把锁移文件、标记，两边排开）
-    with summit_dates.manifest_lock(folder):
+    with core_manifest.manifest_lock(folder):
         if feed_ledger.is_deleted(folder, eid):
             return {"ok": False, "error": feed_ledger.DELETED_NOTE, "relative_path": None, "summary": None,
                     "title": entry.get("title")}
@@ -1004,13 +1003,13 @@ def _adopt_moved(folder: str, entries: list[dict]) -> dict[str, str]:
     try:
         if not pipeline.match_moved_entries(_manifest_entries(folder), entries):
             return {}
-        with summit_dates.manifest_lock(folder):
-            manifest = pipeline._load_manifest(folder)
+        with core_manifest.manifest_lock(folder):
+            manifest = core_manifest.load(folder)
             moves = pipeline.match_moved_entries(manifest["entries"], entries)
             if pipeline.adopt_moved_entries(manifest, entries):
-                pipeline._save_manifest(folder, manifest)
+                core_manifest.save(folder, manifest)
             return {old: new for new, old in moves.items()}
-    except (pipeline.ManifestCorrupt, OSError):
+    except (core_manifest.ManifestCorrupt, OSError):
         # 处理记录读不出来、锁或者写文件出错：这里不管，不让整批停下；下面逐条处理时各自报错
         return {}
 

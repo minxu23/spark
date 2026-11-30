@@ -25,6 +25,7 @@ import sys
 from typing import Optional
 
 from core import llm_config
+from core import manifest as core_manifest
 from core import vault as core_vault
 
 from . import pipeline
@@ -104,7 +105,7 @@ def host_names_for(show_dir: str) -> str:
         if os.path.normpath(sub.get("folder") or "") == folder and sub.get("host_name"):
             return sub["host_name"]
     try:
-        return pipeline._load_manifest(show_dir).get("host_name") or ""
+        return core_manifest.load(show_dir).get("host_name") or ""
     except Exception:  # noqa: BLE001
         return ""
 

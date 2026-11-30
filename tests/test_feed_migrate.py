@@ -481,3 +481,14 @@ def test_apply_refuses_write_outside_root(vault, tmp_path):
     mf.apply(str(vault), plan)
     assert outside.read_text(encoding="utf-8") == OLD
     assert any("符号链接" in p for p in plan.problems)
+
+
+def test_rows_read_the_subscription_manifest_and_report_a_corrupt_one(tmp_path):
+    folder = tmp_path / "Spark" / "信息跟进" / "订阅"
+    folder.mkdir(parents=True)
+    (folder / ".manifest.json").write_text(json.dumps({"entries": {"a": {"relative_path": "x.md", "ok": True}}}))
+    plan = mf.Plan()
+    assert mf._rows(str(tmp_path), "订阅", plan) == {"x.md": {"relative_path": "x.md", "ok": True}}
+    assert not plan.problems
+    (folder / ".manifest.json").write_text("{坏的")
+    assert mf._rows(str(tmp_path), "订阅", plan) == {} and plan.problems

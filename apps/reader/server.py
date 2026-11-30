@@ -63,6 +63,7 @@ from core import clips as core_clips
 from core import doctime
 from core import feed_ledger as core_feed_ledger
 from core import jottings as core_jottings
+from core import manifest as core_manifest
 from core import summit_dates
 from core import tags as core_tags
 from core import track_translate as core_track
@@ -1250,7 +1251,7 @@ def _event_info(path: str) -> dict | None:
     folder = _catalog(path)
     if folder is None or folder.kind != "summit":
         return None
-    manifest = summit_dates.manifest_path(path)
+    manifest = core_manifest.path(path)
     try:
         mtime = os.path.getmtime(manifest)
     except OSError:
@@ -1260,9 +1261,8 @@ def _event_info(path: str) -> dict | None:
     if hit and hit[0] == mtime:
         return hit[1]
     try:
-        with open(manifest, encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, ValueError):
+        data = core_manifest.load(path)
+    except core_manifest.ManifestCorrupt:
         data = None
     r = summit_dates.resolve(data)
     info = _event_json(r)
@@ -1289,7 +1289,7 @@ def _event_folder(rel: str) -> str | None:
     if not path or not os.path.isdir(path) or os.path.dirname(path) != os.path.realpath(_root()):
         return None
     folder = _catalog(path)
-    if not os.path.isfile(summit_dates.manifest_path(path)) or folder is None or folder.kind != "summit":
+    if not os.path.isfile(core_manifest.path(path)) or folder is None or folder.kind != "summit":
         return None
     return path
 
@@ -2253,12 +2253,10 @@ def _episode_note(path: str) -> tuple[str, str] | None:
     root = os.path.realpath(_root())
     d = os.path.dirname(real)
     while d.startswith(root + os.sep):
-        manifest = os.path.join(d, ".manifest.json")
-        if os.path.isfile(manifest):
+        if os.path.isfile(core_manifest.path(d)):
             try:
-                with open(manifest, encoding="utf-8") as f:
-                    rows = (json.load(f) or {}).get("entries") or {}
-            except (OSError, ValueError):
+                rows = core_manifest.load(d)["entries"]
+            except core_manifest.ManifestCorrupt:
                 return None
             for row in rows.values():
                 note = row.get("note_relative_path") if isinstance(row, dict) else None

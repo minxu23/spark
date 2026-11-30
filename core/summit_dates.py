@@ -31,7 +31,7 @@
 
 from __future__ import annotations
 
-import json
+import os
 import re
 from typing import Optional
 
@@ -265,15 +265,13 @@ _is_manual = _manifest._is_manual
 
 
 def read_manifest(out_dir: str) -> dict:
-    """读处理记录；文件不在、读不出来、不是 {"entries": {…}} 的抛 ValueError。"""
+    """读处理记录；文件不在、读不出来、不是 {"entries": {…}} 的抛 ValueError（读走 core/manifest.load）。"""
+    if not os.path.exists(manifest_path(out_dir)):
+        raise ValueError("处理记录读不出来：文件不在")
     try:
-        with open(manifest_path(out_dir), encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, ValueError) as e:
+        return _manifest.load(out_dir)
+    except _manifest.ManifestCorrupt as e:
         raise ValueError(f"处理记录读不出来：{e}") from e
-    if not isinstance(data, dict) or not isinstance(data.get("entries"), dict):
-        raise ValueError("处理记录格式不对")
-    return data
 
 
 def set_manual(out_dir: str, start: str, end: str = "") -> Optional[dict]:

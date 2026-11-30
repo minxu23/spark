@@ -27,7 +27,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import sys
 from typing import Optional
@@ -37,6 +36,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from core import atomic, clips, feed_migrate  # noqa: E402
+from core import manifest as core_manifest  # noqa: E402
 from tools import migrate_times as mt  # noqa: E402
 
 SPARK = mt.SPARK
@@ -118,14 +118,12 @@ def feed_files(root: str, plan: Optional[Plan] = None) -> list[str]:
 
 def _rows(root: str, src: str, plan: Plan) -> dict[str, dict]:
     """这个订阅的处理记录（只读）：文件名 -> 那一行。读不出来当没有（时间行认不出时就少一个来源）。"""
-    path = os.path.join(mt._full(root, TRACK), src, ".manifest.json")
-    if not os.path.isfile(path):
+    folder = os.path.join(mt._full(root, TRACK), src)
+    if not os.path.isfile(core_manifest.path(folder)):
         return {}
     try:
-        with open(path, encoding="utf-8") as f:
-            rows = (json.load(f) or {}).get("entries") or {}
-        assert isinstance(rows, dict)
-    except (OSError, ValueError, AssertionError, AttributeError):
+        rows = core_manifest.load(folder)["entries"]
+    except core_manifest.ManifestCorrupt:
         plan.problems.append(f"{TRACK}/{src}/.manifest.json：读不出来，这个订阅的文章只按文件里写着的时间")
         return {}
     out = {}

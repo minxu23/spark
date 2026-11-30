@@ -32,6 +32,7 @@ from core import annotations, atomic
 from core import clips
 from core import llm as core_llm
 from core import llm_config
+from core import manifest as core_manifest
 from core import readlog
 from core import remote_tasks
 from core import settings as core_settings
@@ -95,9 +96,8 @@ def build_index(root: str = "") -> dict:
         folder = os.path.dirname(mf)
         folder_rel = os.path.relpath(folder, root).replace(os.sep, "/")
         try:
-            with open(mf, encoding="utf-8") as f:
-                m = json.load(f)
-        except (OSError, ValueError):
+            m = core_manifest.load(folder)
+        except core_manifest.ManifestCorrupt:
             continue
         track = "/信息跟进/" in f"/{folder_rel}/"
         for key, row in (m.get("entries") or {}).items():

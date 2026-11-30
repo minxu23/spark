@@ -61,7 +61,7 @@ def finish(path, job, state_path=None):
 
 def describe(record):
     path = record['path']
-    manifest = pipeline._load_manifest(path)
+    manifest = core_manifest.load(path)
     saved = manifest.get('entries') or {}
     config = record.get('config')
     if manifest.get('content_type') == 'series':
@@ -114,7 +114,7 @@ def list_pending(root):
             continue
         try:
             item = describe(record)
-        except (OSError, ValueError, KeyError, TypeError, pipeline.ManifestCorrupt):
+        except (OSError, ValueError, KeyError, TypeError, core_manifest.ManifestCorrupt):
             continue
         if item:
             items.append(item)

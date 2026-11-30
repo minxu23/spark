@@ -192,7 +192,7 @@ def generate(*, data, output_dir, materials_roots=(), track_id='', track_ids=Non
     state_path = directory / '.recording-summaries.json'
     state = guide._json(state_path)
     records = state.setdefault('tracks', {})
-    local = guide.local_materials(output_dir, materials_roots)
+    local = guide.local_materials(output_dir, materials_roots, directory)
     all_tracks = recording_groups.groups(data['recorded_tracks'])
     overview_tracks = [t for t in all_tracks if t.get('summary_role') == 'overview']
     tracks = [t for t in all_tracks if t.get('summary_role') != 'overview']

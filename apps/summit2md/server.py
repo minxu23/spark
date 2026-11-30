@@ -45,6 +45,7 @@ from core import jobs as jobs_util
 from core import llm as core_llm
 from core import llm_config
 from core import llm_gate
+from core import manifest as core_manifest
 from core import model_catalog
 from core import settings as core_settings
 
@@ -385,7 +386,7 @@ def recordings_guide():
         data['summary_model'] = '' if backend == 'cli' else (
             core_settings.get(f'ai.overall_models.{backend}') or core_settings.model_for(backend) or '')
         return Response(recording_guide.render(data, request.script_root + '/static/recording-guide.js'), mimetype='text/html')
-    except (ValueError, OSError) as e:
+    except (ValueError, OSError, core_manifest.ManifestCorrupt) as e:
         return str(e), 400
 
 
@@ -433,7 +434,7 @@ def api_recording_groups():
         return jsonify(result)
     except _DirBusy:
         return jsonify({'error':'这个大会或其专题正在处理，请等待完成'}),409
-    except (ValueError, OSError, KeyError) as e:
+    except (ValueError, OSError, KeyError, core_manifest.ManifestCorrupt) as e:
         return jsonify({'error':str(e)}),400
 
 
@@ -464,7 +465,7 @@ def api_recording_layout():
         if job is None:
             return jsonify({'error':'这个大会或其专题正在处理，请等待完成'}),409
         return jsonify({'job_id':job})
-    except (ValueError,OSError) as e:
+    except (ValueError,OSError,core_manifest.ManifestCorrupt) as e:
         return jsonify({'error':str(e)}),400
 
 
@@ -483,7 +484,7 @@ def api_recording_summary():
         track_id = data.get('track_id') or ''
         if not isinstance(track_id, str) or (track_id and not recording_groups.resolve_group(snapshot['recorded_tracks'], track_id)):
             raise ValueError('专题不存在，请更新目录后重试')
-        local = recording_guide.local_materials(output_dir, (core_settings.output_dir('notes'),))
+        local = recording_guide.local_materials(output_dir, (core_settings.output_dir('notes'),), directory)
         selected = recording_groups.resolve_group(snapshot['recorded_tracks'], track_id) if track_id else None
         candidates = [selected] if selected else recording_groups.groups(snapshot['recorded_tracks'])
         if not any(recording_summaries.track_inputs(t, local) for t in candidates):
@@ -503,7 +504,7 @@ def api_recording_summary():
         if job_id is None:
             return jsonify({'error':'这个大会正在生成总结，请等待完成'}), 409
         return jsonify({'job_id':job_id, 'model':config['model']})
-    except (ValueError, OSError) as e:
+    except (ValueError, OSError, core_manifest.ManifestCorrupt) as e:
         return jsonify({'error':str(e)}), 400
 
 
@@ -572,7 +573,7 @@ def _sub_host_name(sub: dict) -> str:
     if sub.get("host_name"):
         return sub["host_name"]
     try:
-        return pipeline._load_manifest(sub.get("folder") or "").get("host_name") or ""
+        return core_manifest.load(sub.get("folder") or "").get("host_name") or ""
     except Exception:  # noqa: BLE001  文件夹还没有、记录坏了，都当没填
         return ""
 
@@ -833,7 +834,7 @@ def api_podcast_candidates():
         if not os.path.isfile(os.path.join(folder, ".manifest.json")):
             continue
         try:
-            manifest = pipeline._load_manifest(folder)
+            manifest = core_manifest.load(folder)
         except Exception:  # noqa: BLE001 —— 读不出来的跳过，不影响别的
             continue
         url = manifest.get("source_url") or ""
@@ -927,7 +928,7 @@ def _collect_update_items(kind: str, new_entries: list) -> list[dict]:
     items = []
     for sub in subs.values():
         try:
-            rows = pipeline._load_manifest(sub["folder"])["entries"]
+            rows = core_manifest.load(sub["folder"])["entries"]
         except Exception:  # noqa: BLE001 —— 文件夹还没有/记录坏了，就当没有处理过的
             continue
         for eid, r in rows.items():
@@ -1062,7 +1063,7 @@ def api_subscription_update(sub_id):
         return jsonify({"error": f"读取节目单集列表失败：{e}"}), 400
     try:
         new = tracking.find_new(sub, entries, only_newer=True)
-    except pipeline.ManifestCorrupt as e:
+    except core_manifest.ManifestCorrupt as e:
         return jsonify({"error": str(e)}), 400
     if wanted is not None:
         wanted = {str(i) for i in wanted}
@@ -1072,13 +1073,13 @@ def api_subscription_update(sub_id):
             try:
                 entries = tracking.list_entries(sub).get("entries") or []
                 new = [e for e in tracking.find_new(sub, entries) if e.get("id") in wanted]
-            except pipeline.ManifestCorrupt as e:
+            except core_manifest.ManifestCorrupt as e:
                 return jsonify({"error": str(e)}), 400
             except Exception as e:  # noqa: BLE001
                 return jsonify({"error": f"读取节目单集列表失败：{e}"}), 400
     if not new and data.get("refresh_summary") and (sub.get("plan") or {}).get("groups"):
         # 计划里的期数都做过了，只是主题改了：拿做过的那几期跑一遍（都会跳过），节目总结按新主题重写
-        done_rows = pipeline._load_manifest(folder)["entries"]
+        done_rows = core_manifest.load(folder)["entries"]
         keep = set(output_plan.planned_ids(sub["plan"]))
         new = [dict(r["entry"]) for i, r in done_rows.items()
                if i in keep and r.get("ok") and isinstance(r.get("entry"), dict)]
@@ -2107,7 +2108,7 @@ def _launch_run(data: dict) -> tuple[dict, int]:
             for batch in batch_groups:
                 os.makedirs(batch['output_dir'],exist_ok=True)
                 if not os.path.exists(os.path.join(batch['output_dir'],'.manifest.json')):
-                    pipeline._save_manifest(batch['output_dir'],{'entries':{},'content_type':'summit',
+                    core_manifest.save(batch['output_dir'],{'entries':{},'content_type':'summit',
                         'collection':batch['collection'],'source_url':batch['source_url'] or params['source_url']})
                 child_config = _config_snapshot({**params,'summit_title':recording_groups.canonical_title('',batch['collection']),
                     'collection':batch['collection'],'source_url':batch['source_url'] or params['source_url'],
@@ -2176,7 +2177,7 @@ def api_retry_pending_meeting(meeting_id):
         return jsonify({"error": "这场会议已有任务在运行"}), 409
     # 有保存配置的会议按原配置重试；旧会议用当前表单的模型设置。
     config = item["config"] or data
-    manifest = pipeline._load_manifest(item["path"])
+    manifest = core_manifest.load(item["path"])
     payload = {**config, "api_key": data.get("api_key") or "",
                "summit_title": item["title"], "content_type": "summit",
                "source_url": (item["config"] or {}).get("source_url") or manifest.get("source_url", ""),

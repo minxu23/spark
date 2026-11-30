@@ -63,6 +63,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from core import atomic, clips, doctime  # noqa: E402
+from core import manifest as core_manifest  # noqa: E402
 
 SPARK = "Spark"
 CLIPS = clips.CLIPS_DIR
@@ -446,11 +447,9 @@ def _rewrite_note(text: str, pub: Optional[str], cap: Optional[str], published, 
 
 def plan_shows(root: str, plan: Plan) -> None:
     for folder in _show_folders(root):
-        mpath = os.path.join(_full(root, folder), ".manifest.json")
-        try:
-            with open(mpath, encoding="utf-8") as f:
-                manifest = json.load(f)
-            rows = manifest.get("entries") or {}
+        try:   # 原样读：检查之后文件被删掉也记一条 problem；没有 entries 当没有行
+            with open(core_manifest.path(_full(root, folder)), encoding="utf-8") as f:
+                rows = json.load(f).get("entries") or {}
             assert isinstance(rows, dict)
         except (OSError, ValueError, AssertionError, AttributeError):
             plan.problems.append(f"{folder}/.manifest.json：读不出来，这个文件夹没改")

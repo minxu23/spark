@@ -371,3 +371,41 @@ def test_journal_unwritable_skips_files_and_exits_nonzero(tmp_path, monkeypatch,
     out = capsys.readouterr().out
     assert code != 0 and "有 1 个会议因为迁移记录写不上" in out and "Chain" in out
     assert path.read_text(encoding="utf-8") == original
+
+
+def test_apply_manifest_writes_while_holding_the_manifest_lock(vault, monkeypatch):
+    import contextlib
+    held = []
+    real_lock = bf.core_manifest.manifest_lock
+    real_write = bf.atomic.write_text
+    written = []
+
+    @contextlib.contextmanager
+    def spy_lock(folder):
+        with real_lock(folder):
+            held.append(folder)
+            try:
+                yield
+            finally:
+                held.remove(folder)
+
+    def spy_write(path, text):
+        if path.endswith(".manifest.json"):
+            assert held, "写处理记录时没拿着锁"
+            written.append(path)
+        return real_write(path, text)
+
+    monkeypatch.setattr(bf.core_manifest, "manifest_lock", spy_lock)
+    monkeypatch.setattr(bf.atomic, "write_text", spy_write)
+    s = bf.build(str(vault), fetch=None, log=lambda *_: None)
+    bf.apply(s, log=lambda *_: None)
+    assert written
+
+
+def test_series_manifest_without_entries_is_not_a_summit(tmp_path):
+    spark = tmp_path / "Spark"
+    for name, body in (("Pod", {"content_type": "series"}), ("Old", {"entries": {}}), ("Bad", "{坏的")):
+        (spark / name).mkdir(parents=True)
+        text = body if isinstance(body, str) else json.dumps(body)
+        (spark / name / ".manifest.json").write_text(text, encoding="utf-8")
+    assert [os.path.basename(f) for f in bf.summit_folders(str(tmp_path))] == ["Bad", "Old"]

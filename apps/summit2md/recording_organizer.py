@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.parse import quote, unquote, urlencode, urlsplit, urlunsplit, parse_qsl
 
 from core import atomic, summit_dates
+from core import manifest as core_manifest
 from . import recording_guide as guide, recording_groups, recording_documents as documents
 
 PATH_FIELDS = ('relative_path', 'speech_relative_path', 'speech_en_relative_path', 'note_relative_path')
@@ -41,11 +42,8 @@ def _manifest(path):
     if not path.exists():
         return {}
     try:
-        data = json.loads(path.read_text())
-        if not isinstance(data,dict) or not isinstance(data.get('entries'),dict):
-            raise ValueError()
-        return data
-    except (ValueError,UnicodeError) as e:
+        return core_manifest.load(str(path.parent))
+    except core_manifest.ManifestCorrupt as e:
         raise ValueError(f'处理记录损坏，未归档或覆盖：{path}') from e
 
 
@@ -317,7 +315,7 @@ def _write_metadata(plan):
             child['manifest']['overall_summary'] = documents.summary_part(index.read_text())
         # 专题文件夹不存会议时间（只有大会目录那份存），自动存过的去掉
         summit_dates.strip_event_dates(child['manifest'])
-        summit_dates.save_manifest(str(folder),child['manifest'])
+        core_manifest.save(str(folder),child['manifest'])
     conference = guide.index_filename(root)
     summary = documents.conference_summary(root, conference)
     if summary and (root/documents.LEGACY_CONF_SUMMARY).is_file() and conference != documents.LEGACY_CONF_SUMMARY:
@@ -327,7 +325,7 @@ def _write_metadata(plan):
         plan['aggregate']['overall_summary'] = summary
     # 会议时间：没手动填过的按议程日期更新、老的 sessions 删掉（大会目录这份是手机、阅读页书架读的那份）
     summit_dates.auto_event_dates(plan['aggregate'])
-    summit_dates.save_manifest(str(root),plan['aggregate'])
+    core_manifest.save(str(root),plan['aggregate'])
     state = guide._json(root/'.recording-summaries.json')
     changed = False
     overall = state.get('overall') or {}

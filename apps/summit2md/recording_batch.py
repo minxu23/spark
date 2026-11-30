@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 from core import atomic
+from core import manifest as core_manifest
 from . import pipeline, recording_groups as groups, recording_guide as guide
 
 
@@ -192,7 +193,7 @@ def process_job(*, batches, batch_root, **params):
                 time.sleep(.2)
             if params.get('do_overall_summary') and not stopped and not stop():
                 saved = guide._json(directory/'.recording-summaries.json').get('overall',{})
-                legacy = guide._json(directory/'.manifest.json').get('overall_summary')
+                legacy = core_manifest.load(str(directory)).get('overall_summary')
                 have_summary = (recording_summaries.valid_record(directory,saved) or
                                 isinstance(legacy,str) and bool(legacy.strip()) and not pipeline._is_failed_overall_summary(legacy))
                 reuse = not params.get('regenerate_summary',True) and have_summary

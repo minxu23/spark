@@ -108,6 +108,61 @@ def test_regroup_already_filed_partial_outputs_preserves_resume_and_links(tmp_pa
     assert g.local_materials(tmp_path)['z1xRELMKzrA']['summary_text'].endswith('Updated summary evidence')
 
 
+def _tree(base):
+    return {str(p.relative_to(base)): p.read_bytes() for p in sorted(Path(base).rglob('*')) if p.is_file()}
+
+
+def _payload(tmp_path):
+    return {'source':SOURCE,'output_dir':str(tmp_path),'assignments':{'networking':'Systems'}}
+
+
+def test_unrelated_corrupt_manifest_is_skipped_when_organizing(tmp_path,monkeypatch,capsys):
+    from apps.summit2md import server
+    monkeypatch.setattr(server.core_settings,'output_dir',lambda *a:str(tmp_path/'notes'))
+    root,data=fixture(tmp_path)
+    (tmp_path/'Podcast').mkdir();(tmp_path/'Podcast/.manifest.json').write_text('{坏的')
+    response=server.app.test_client().post('/api/recording_groups',json=_payload(tmp_path))
+    assert response.status_code==200,response.json
+    assert (root/'Systems/speech/001.md').is_file() and not (root/'speech').exists()
+    assert (tmp_path/'Podcast/.manifest.json').read_text()=='{坏的'
+    assert 'Podcast' in capsys.readouterr().err
+    assert 'Systems' in (root/'.recordings.json').read_text()
+
+
+def test_corrupt_manifest_of_this_conference_stops_before_any_move(tmp_path,monkeypatch):
+    from apps.summit2md import server
+    monkeypatch.setattr(server.core_settings,'output_dir',lambda *a:str(tmp_path/'notes'))
+    root,data=fixture(tmp_path)
+    (root/'Other').mkdir();(root/'Other/.manifest.json').write_text('{坏的')
+    before=_tree(tmp_path)
+    response=server.app.test_client().post('/api/recording_groups',json=_payload(tmp_path))
+    assert response.status_code==400 and '处理记录' in response.json['error']
+    assert _tree(tmp_path)==before
+    with pytest.raises(ValueError,match='处理记录损坏'):
+        o.organize(data=data,output_dir=tmp_path)
+    assert _tree(tmp_path)==before
+
+
+def test_manifest_corrupt_from_organize_is_a_400_not_a_500(tmp_path,monkeypatch):
+    from apps.summit2md import server
+    from core import manifest as core_manifest
+    monkeypatch.setattr(server.core_settings,'output_dir',lambda *a:str(tmp_path/'notes'))
+    fixture(tmp_path)
+    def boom(**kw):
+        raise core_manifest.ManifestCorrupt('处理记录文件读不出来：x')
+    monkeypatch.setattr(o,'organize',boom)
+    response=server.app.test_client().post('/api/recording_groups',json=_payload(tmp_path))
+    assert response.status_code==400 and '处理记录' in response.json['error']
+
+
+def test_local_materials_requires_conference_and_group_manifests(tmp_path):
+    from core import manifest as core_manifest
+    root,data=fixture(tmp_path)
+    (root/'Networking').mkdir();(root/'Networking/.manifest.json').write_text('{坏的')
+    with pytest.raises(core_manifest.ManifestCorrupt):
+        g.local_materials(tmp_path,(),root)
+
+
 def test_disjoint_partial_children_are_consolidated_without_root_manifest(tmp_path):
     root,data=fixture(tmp_path)
     o.organize(data=data,output_dir=tmp_path)

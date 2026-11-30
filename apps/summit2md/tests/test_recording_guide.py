@@ -85,3 +85,22 @@ def test_offline_links_follow_spark_port(monkeypatch, tmp_path):
     monkeypatch.setenv('SPARK_PORT', '9001')
     assert g.reader_url(tmp_path/'a.md', offline=True).startswith('http://127.0.0.1:9001/read/open?')
     assert g.reader_url(tmp_path/'a.md').startswith('/read/open?')
+
+
+def test_corrupt_manifest_is_not_treated_as_empty(tmp_path, monkeypatch):
+    from core import manifest as core_manifest
+    folder = g.guide_directory(str(tmp_path), SOURCE) / 'Track';folder.mkdir(parents=True)
+    for bad in ('{坏的', json.dumps({'no_entries': 1})):
+        (folder / '.manifest.json').write_text(bad)
+        with pytest.raises(core_manifest.ManifestCorrupt):
+            g.local_materials(str(tmp_path))
+        with pytest.raises(core_manifest.ManifestCorrupt):
+            g.save(directory(), str(tmp_path))
+        assert (folder / '.manifest.json').read_text() == bad
+    monkeypatch.setattr(server.core_settings, 'output_dir', lambda *args: str(tmp_path / 'notes'))
+    (folder / '.manifest.json').write_text('{坏的')
+    snapshot = g.guide_directory(str(tmp_path), SOURCE);snapshot.mkdir(exist_ok=True)
+    (snapshot / '.recordings.json').write_text(json.dumps(directory()))
+    page = server.app.test_client().get('/recordings', query_string={'source': SOURCE, 'output_dir': str(tmp_path)})
+    assert page.status_code == 400 and '处理记录' in page.get_data(as_text=True)
+    assert (folder / '.manifest.json').read_text() == '{坏的'

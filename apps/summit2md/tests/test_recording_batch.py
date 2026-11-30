@@ -461,3 +461,22 @@ def test_reuse_setting_keeps_existing_topic_summaries(tmp_path,monkeypatch):
                       progress_cb=lambda kw:logs.append(kw.get('log') or ''))
     assert sorted(s['track_id'] for s in summaries if s.get('track_id'))==sorted([ids['Theme 1'],ids['Theme 2']])
     assert any('沿用已有大专题总结：' in l for l in logs)
+
+
+def test_corrupt_root_manifest_is_not_taken_for_a_missing_summary(tmp_path,monkeypatch):
+    from apps.summit2md import recording_organizer,recording_summaries
+    data,entries=catalog(tmp_path,1);plan=batch.partition(tmp_path,'name',entries)
+    monkeypatch.setattr(pipeline,'process_job',processor([]))
+    monkeypatch.setattr(recording_organizer,'organize',lambda **kw:None)
+    overall=[]
+    monkeypatch.setattr(recording_summaries,'generate',lambda **kw:overall.append(kw) if 'track_ids' in kw else None)
+    root=Path(plan['root']);root.mkdir(parents=True,exist_ok=True)
+    (root/'.manifest.json').write_text('{坏的')
+    logs=[]
+    batch.process_job(batches=plan['batches'],batch_root=plan['root'],summit_title=plan['title'],
+        entries=[e for b in plan['batches'] for e in b['entries']],output_base_dir=str(tmp_path),source_url=URL,
+        do_overall_summary=True,regenerate_summary=False,backend='api',model='m',api_key='k',
+        progress_cb=lambda kw:logs.append(kw.get('log') or ''))
+    assert not overall
+    assert any('处理记录文件读不出来' in l for l in logs)
+    assert (root/'.manifest.json').read_text()=='{坏的'

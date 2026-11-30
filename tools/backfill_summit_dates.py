@@ -47,6 +47,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from core import atomic, clips, doctime, summit_dates  # noqa: E402
+from core import manifest as core_manifest  # noqa: E402
 from tools.migrate_times import SERVER_PORT, _shape_problem, _write_keep_times, merge_rewritten, server_running  # noqa: E402
 
 SPARK = "Spark"
@@ -155,11 +156,10 @@ def summit_folders(root: str, only: Optional[list[str]] = None) -> list[str]:
             continue
         if only and name not in only:
             continue
-        mf = os.path.join(full, ".manifest.json")
-        if not os.path.isfile(mf):
+        if not os.path.isfile(core_manifest.path(full)):
             continue
-        try:
-            with open(mf, encoding="utf-8") as f:
+        try:   # 原样读：不要求有 entries（core/manifest.load 要求）；有 content_type 就认
+            with open(core_manifest.path(full), encoding="utf-8") as f:
                 kind = (json.load(f) or {}).get("content_type")
         except (OSError, ValueError, AttributeError):
             kind = None
@@ -304,7 +304,7 @@ def _fill(entry: dict, fields: dict) -> None:
 
 def _read_manifest(folder: str) -> tuple[Optional[dict], Optional[str], str]:
     """(内容, 写回时的结尾, 不改的原因)。"""
-    raw = _read(summit_dates.manifest_path(folder))
+    raw = _read(core_manifest.path(folder))
     try:
         data = json.loads(raw) if raw is not None else None
     except ValueError:
@@ -442,7 +442,7 @@ def plan_summit(folder: str, root: str, *, fetch: Optional[Fetch], limit: list, 
     # 各份处理记录（会议目录 + 各专题文件夹）分别照补完的条目比，缺什么补什么
     for f in [folder] + s.children:
         d, tail, why_m = _read_manifest(f)
-        rel = os.path.relpath(summit_dates.manifest_path(f), root).replace(os.sep, "/")
+        rel = os.path.relpath(core_manifest.path(f), root).replace(os.sep, "/")
         if d is None or tail is None:
             s.skipped_manifests.append((rel, why_m))
             continue
@@ -522,13 +522,13 @@ def cache_note(summits: list[Summit]) -> list[str]:
 
 def _apply_manifest(folder: str, truth: dict[str, dict], *, summit_level: bool) -> int:
     """拿着锁重读一份处理记录、照补完的条目补（只补原来没有的），改了才写。格式跟流水线写的不一样的不改。"""
-    with summit_dates.manifest_lock(folder):
+    with core_manifest.manifest_lock(folder):
         data, tail, _why = _read_manifest(folder)
         if data is None or tail is None:
             return 0
         n = _patch(data, truth, summit_level=summit_level)
         if n:
-            atomic.write_text(summit_dates.manifest_path(folder), _dump(data) + tail)
+            atomic.write_text(core_manifest.path(folder), _dump(data) + tail)
     return n
 
 

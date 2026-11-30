@@ -5,10 +5,12 @@ import copy
 import html
 import json
 import os
+import sys
 from pathlib import Path
 from urllib.parse import quote, urlencode, urlsplit, urlunsplit, parse_qsl
 
 from core import atomic
+from core import manifest as core_manifest
 from . import recorded_content, recording_groups
 
 STATIC = Path(__file__).parent / 'static'
@@ -63,15 +65,29 @@ def _existing(root, relative):
     return None
 
 
-def local_materials(output_dir, materials_roots=()):
+def local_materials(output_dir, materials_roots=(), conference=None):
+    """已有的本地资料。conference 是这场会议自己的目录：它和它的直接子目录（分组/专题）的处理记录
+    必须读得出来，读不出来抛 core/manifest.ManifestCorrupt（当成空的会让资料「消失」，后面的写入照缺料重做）。
+    output_dir 下其它文件夹（别的会议、播客、信息跟进）的处理记录读不出来：跳过并在 stderr 记一行，不影响这场会议。
+    没给 conference 时，所有文件夹都必须读得出来。"""
     found = {}
     base = Path(output_dir)
+    if conference is not None:
+        conference = Path(conference).resolve()
     if base.is_dir():
         for manifest_path in sorted(recording_groups.manifest_paths(base)):
             folder = manifest_path.parent
             if not folder.is_dir() or folder.is_symlink() or folder.name.startswith('.'):
                 continue
-            for row in _json(folder / '.manifest.json').get('entries', {}).values():
+            try:
+                rows = core_manifest.load(str(folder)).get('entries', {})
+            except core_manifest.ManifestCorrupt as error:
+                resolved = folder.resolve()
+                if conference is None or resolved == conference or resolved.parent == conference:
+                    raise
+                print(f'警告：跳过处理记录读不出来的文件夹 {folder}：{error}', file=sys.stderr, flush=True)
+                continue
+            for row in rows.values():
                 entry = row.get('entry') or {}
                 paths = [(label, _existing(folder, row.get(key))) for key, label in
                          [('speech_relative_path', '整理稿'), ('relative_path', '文字记录')]]
@@ -98,8 +114,8 @@ def local_materials(output_dir, materials_roots=()):
 def with_local(data, output_dir, materials_roots=(), *, offline=False):
     from . import recording_summaries as summaries
     data = recorded_content.normalize_directory(data)
-    local = local_materials(output_dir, materials_roots)
     directory = guide_directory(output_dir, data['source_url'], data['summit_title'])
+    local = local_materials(output_dir, materials_roots, directory)
     unique = set()
     saved = set()
     state = _json(directory / '.recording-summaries.json')

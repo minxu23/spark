@@ -1619,8 +1619,8 @@ class Runner:
             payload["summary_length"] = task["summary_length"]
         if dest["kind"] == "show":
             folder = dest["folder"]
-            try:
-                with open(os.path.join(folder, ".manifest.json"), encoding="utf-8") as f:
+            try:   # 原样读：只要是合法 JSON 就取 content_type、source_url，不要求有 entries（core/manifest.load 要求）
+                with open(core_manifest.path(folder), encoding="utf-8") as f:
                     manifest = json.load(f)
             except (OSError, ValueError):
                 manifest = {}

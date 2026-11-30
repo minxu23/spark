@@ -58,7 +58,8 @@ def suggest(*, data, output_dir, config, materials_roots=(), stop_flag=None):
         raise pipeline.Stopped()
     total = len({e['id'] for t in tracks for e in t['entries']})
     target = target_count(total)
-    local = recording_guide.local_materials(output_dir, materials_roots)
+    local = recording_guide.local_materials(output_dir, materials_roots, recording_guide.guide_directory(
+        output_dir, data['source_url'], data['summit_title']))
     evidence = [{'id':t['id'], 'title':t['title'], 'count':t['count'],
                  'talks':[{'title':e['title'], 'summary':local.get(e['id'], {}).get('summary_text','')[:240]}
                           for e in t['entries'][:12]]} for t in tracks]
