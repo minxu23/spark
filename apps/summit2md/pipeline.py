@@ -3636,6 +3636,32 @@ def write_episode_notes(out_dir: str, rows: list[dict], *, overwrite_ids: Option
     return changed
 
 
+def _write_episode_notes_and_save(out_dir: str, manifest: dict, rows: list[dict], *,
+                                  overwrite_ids: Optional[set] = None) -> bool:
+    """write_episode_notes（写笔记文件，在事务外），再开一个短事务只写回变了的笔记路径，
+    和挪笔记时改过链接的总结；别的行、别的键用磁盘上的。rows 是 manifest["entries"] 里的行。
+    事务后 manifest 是磁盘上最新的（行对象换了，调用方要重新取）。写回了返回 True。"""
+    entries = manifest["entries"]
+    notes_before = {k: r.get("note_relative_path") for k, r in entries.items()}
+    summary_before = manifest.get("overall_summary")
+    write_episode_notes(out_dir, rows, overwrite_ids=overwrite_ids, manifest=manifest)
+    notes = {k: r["note_relative_path"] for k, r in entries.items()
+             if r.get("note_relative_path") and r.get("note_relative_path") != notes_before.get(k)}
+    new_summary = manifest.get("overall_summary")
+    if not notes and new_summary == summary_before:
+        return False
+
+    def write_notes(m: dict) -> None:
+        for k, note in notes.items():
+            if isinstance(m["entries"].get(k), dict):
+                m["entries"][k]["note_relative_path"] = note
+        if new_summary != summary_before:
+            m["overall_summary"] = new_summary
+
+    core_manifest.update(out_dir, write_notes, into=manifest)
+    return True
+
+
 SHORT_VIDEO_SECONDS = 180   # 同 tracking.SHORT_VIDEO_SECONDS、手机 EpisodeRunner.shortSeconds
 
 
@@ -3948,6 +3974,27 @@ def adopt_moved_entries(manifest: dict, entries: list[dict]) -> int:
     return len(moves)
 
 
+def _adopt_moved_in_transaction(out_dir: str, manifest: dict, entries: list[dict]) -> int:
+    """adopt_moved_entries 放进一个短事务：按磁盘上最新的各行对、挪，事务后 manifest 是磁盘上最新的。
+    内存副本里一条都对不上就不开事务。返回挪了几条。"""
+    if not match_moved_entries(manifest["entries"], entries):
+        return 0
+    return core_manifest.update(out_dir, lambda m: adopt_moved_entries(m, entries), into=manifest)
+
+
+def _repair_in_transaction(out_dir: str, manifest: dict, repair: Callable[[str, dict], object],
+                           changed: Callable[[object], object] = bool) -> object:
+    """旧格式修复（manifest_repair 里的三个函数，签名是 repair(out_dir, 记录)，原地改、返回有没有改）放进短事务：
+    先在内存副本的深拷贝上试一遍（不拿锁）；changed(结果) 为假就不开事务，返回试的结果。
+    要改的话，在 core.manifest.update 里按磁盘上最新的记录重做一遍：别人这期间加的行、改的键都在，
+    事务后 manifest 是磁盘上最新的。修复在锁里只读文件夹里的文件头、不改文件，不调模型、不联网。"""
+    probe = copy.deepcopy(manifest)
+    result = repair(out_dir, probe)
+    if not changed(result):
+        return result
+    return core_manifest.update(out_dir, lambda m: repair(out_dir, m), into=manifest)
+
+
 def find_new_entries(output_base_dir: str, summit_title: str, entries: list[dict]) -> list[dict]:
     """给「信息跟进」订阅列表的"检查更新"用：这个标题对应的输出目录下，manifest
     里已经有哪些 id，entries 里不在这份 id 集合里的就是新内容。跟 skip_existing
@@ -4072,8 +4119,13 @@ def _get_or_backfill_topic_groups(out_dir: str, manifest: dict) -> dict[str, lis
         return topic_groups
     topic_groups = _parse_topic_index_from_readme(out_dir, manifest)
     if topic_groups:
-        manifest["topic_groups"] = topic_groups
-        _save_manifest(out_dir, manifest)
+        # 读、解析总结文件在事务外；回填是一个短事务，只写 topic_groups，磁盘上这期间已经有了的不盖
+        def backfill(m: dict) -> dict[str, list[str]]:
+            if not m.get("topic_groups"):
+                m["topic_groups"] = topic_groups
+            return m["topic_groups"]
+
+        topic_groups = core_manifest.update(out_dir, backfill, into=manifest)
     return topic_groups
 
 
@@ -4106,8 +4158,7 @@ def import_output_directory(path: str) -> dict:
         raise RuntimeError(f"目录不存在：{path}")
 
     manifest = _load_manifest(path)
-    if _bootstrap_manifest_from_disk(path, manifest):
-        _save_manifest(path, manifest)
+    _repair_in_transaction(path, manifest, _bootstrap_manifest_from_disk)
     manifest_entries: dict[str, dict] = manifest.get("entries") or {}
     if not manifest_entries:
         raise RuntimeError(
@@ -4211,12 +4262,14 @@ def _remember_custom_label(out_dir: str, entry_ids: list[str], label: str) -> No
     key = _custom_selection_key(entry_ids)
     if not key or not label:
         return
-    manifest = _load_manifest(out_dir)
-    labels = manifest.setdefault("custom_topic_labels", {})
-    if labels.get(key) == label:
-        return
-    labels[key] = label
-    _save_manifest(out_dir, manifest)
+    # 短事务：只写 custom_topic_labels 里这一项；一样就不写（update 前后没变不写）
+    def remember(m: dict) -> None:
+        labels = m.get("custom_topic_labels")
+        if not isinstance(labels, dict):
+            labels = m["custom_topic_labels"] = {}
+        labels[key] = label
+
+    core_manifest.update(out_dir, remember)
 
 
 def probe_custom_topic_summary(out_dir: str, entry_ids: list[str], label: str) -> dict:
@@ -4422,113 +4475,156 @@ from .manifest_repair import (  # noqa: E402,F401
 _FNAME_RANK_PREFIX_RE = re.compile(r"^\d+_(.+)$")
 
 
-def _renumber_by_order(out_dir: str, manifest: dict, order_map: dict[str, float],
-                        report: Callable[..., None]) -> dict[str, int]:
-    """按 order_map（video_id -> 排序权重，通常来自"按议程重新排序"）统一重新编号：
-    manifest 里已经生成好的议题，如果编号变了就把 transcripts/speech 里对应的文件改名，
-    并同步修正这两个文件互相之间的相对链接；order_map 覆盖不到的议题保留原有相对顺序，
-    排在后面。返回 {video_id: 新编号}，供本次运行里"还没处理过的新议题"直接使用，
-    不用再各自去猜编号。
-    """
-    manifest_entries = manifest["entries"]
-    all_ids = set(manifest_entries.keys()) | set(order_map.keys())
+def _undo_renames(out_dir: str, done: list[tuple[str, str]]) -> None:
+    """把已经做了的改名（(原名, 新名)，相对 out_dir，按做的先后）倒着改回去。改不回去的跳过（尽力而为）。"""
+    for src, dst in reversed(done):
+        try:
+            os.rename(os.path.join(out_dir, dst), os.path.join(out_dir, src))
+        except OSError:
+            pass
 
-    def sort_key(vid: str):
-        if vid in order_map:
-            return (0, order_map[vid])
-        old_rank = manifest_entries.get(vid, {}).get("rank")
-        return (1, old_rank if old_rank is not None else float("inf"))
 
-    ordered_ids = sorted(all_ids, key=sort_key)
-    rank_map = {vid: i for i, vid in enumerate(ordered_ids, start=1)}
+def _rename_tracked(out_dir: str, src: str, dst: str, done: list[tuple[str, str]]) -> None:
+    os.rename(os.path.join(out_dir, src), os.path.join(out_dir, dst))
+    done.append((src, dst))
 
-    renamed = 0
-    path_changes: dict[str, str] = {}
-    planned: list[tuple[dict, str, str, str]] = []
-    for vid, new_rank in rank_map.items():
-        row = manifest_entries.get(vid)
-        if not row:
-            continue
-        if row.get("rank") == new_rank:
-            continue
-        for key, subdir in (("relative_path", "transcripts"), ("speech_relative_path", "speech"), ("speech_en_relative_path", "speech")):
-            old_rel = row.get(key)
-            if not old_rel:
+
+def _fix_cross_links(out_dir: str, rows, path_changes: dict[str, str], keys: tuple[str, ...],
+                     note_links: bool = False) -> None:
+    """改名之后，各文档里彼此的相对链接（"../speech/xxx.md" 这种）和方括号里显示的旧文件名跟着改。
+    只改文档正文，不碰处理记录；在事务外做（文件夹由占目录保护，见 docs/处理记录格式.md「重编号」）。"""
+    for row in rows:
+        for key in keys:
+            rel = row.get(key)
+            if not rel:
                 continue
-            if not os.path.exists(os.path.join(out_dir, old_rel)):
+            p = os.path.join(out_dir, rel)
+            if not os.path.exists(p):
                 continue
-            m = _FNAME_RANK_PREFIX_RE.match(os.path.basename(old_rel))
-            suffix = m.group(1) if m else os.path.basename(old_rel)
-            new_rel = os.path.join(subdir, f"{new_rank:03d}_{suffix}")
-            if new_rel != old_rel:
-                planned.append((row, key, old_rel, new_rel))
-        row["rank"] = new_rank
+            try:
+                with open(p, encoding="utf-8") as f:
+                    content = f.read()
+            except OSError:
+                continue
+            new_content = content
+            for old_rel, new_rel in path_changes.items():
+                new_content = new_content.replace(f"../{old_rel})", f"../{new_rel})")
+                if note_links:
+                    new_content = new_content.replace(f"(<{old_rel}>)", f"(<{new_rel}>)")  # 单集笔记里的链接
+                    new_content = new_content.replace(f"(<../{old_rel}>)", f"(<../{new_rel}>)")  # notes/ 里的笔记
+                # 链接的方括号显示文字用的是文件名本身（如 "[015_xxx.md](../speech/015_xxx.md)"），
+                # 光改 href 里的路径不够，显示文字里的旧文件名也要一并替换。
+                old_base, new_base = os.path.basename(old_rel), os.path.basename(new_rel)
+                if old_base != new_base:
+                    new_content = new_content.replace(f"[{old_base}]", f"[{new_base}]")
+            if new_content != content:
+                atomic.write_text(p, new_content)
 
-    # 两步改名：先全部挪到临时名，再挪到最终名。按议程重排常常是互相换位
-    # （001↔003），逐个直接改名时每一步的目标都被还没改名的文件占着，一个都改不成，
-    # rank 却已经改了，README 顺序和文件名前缀对不上。
-    moving = {old_rel for _, _, old_rel, _ in planned}
-    targets = {new_rel for _, _, _, new_rel in planned}
-    staged: list[tuple[dict, str, str, str, str]] = []
-    for i, (row, key, old_rel, new_rel) in enumerate(planned):
-        if os.path.exists(os.path.join(out_dir, new_rel)) and new_rel not in moving:
-            # 目标名被一个不参与这次重排的文件占着（多半是用户自己放进来的）：不动那个文件，
-            # 这一篇换个带 _2/_3 的名字。编号前缀照样是新编号，README 顺序和文件名对得上。
-            stem, ext = os.path.splitext(new_rel)
-            ending = "_EN" if key == "speech_en_relative_path" else ""
-            if ending and stem.endswith(ending):
-                stem = stem[:-len(ending)]
-            n = 2
-            while (os.path.exists(os.path.join(out_dir, f"{stem}_{n}{ending}{ext}")) and f"{stem}_{n}{ending}{ext}" not in moving) \
-                    or f"{stem}_{n}{ending}{ext}" in targets:
-                n += 1
-            alt = f"{stem}_{n}{ending}{ext}"
-            report(log=f"  ⚠️ 目标文件名已被别的文件占用（没动它）：{new_rel}，这一篇改名为 {os.path.basename(alt)}")
-            targets.add(alt)
-            new_rel = alt
-        tmp_rel = f"{new_rel}.renumbering-{i}"
-        os.rename(os.path.join(out_dir, old_rel), os.path.join(out_dir, tmp_rel))
-        staged.append((row, key, old_rel, tmp_rel, new_rel))
-    for row, key, old_rel, tmp_rel, new_rel in staged:
-        os.rename(os.path.join(out_dir, tmp_rel), os.path.join(out_dir, new_rel))
-        row[key] = new_rel
-        path_changes[old_rel] = new_rel
-        renamed += 1
 
+def _relink_summary(manifest: dict, path_changes: dict[str, str]) -> None:
+    """总结里主题索引的链接（(<speech/001_x.md>)）跟着改名。"""
     if path_changes and manifest.get("overall_summary"):
-        # 大会总结里主题索引的链接（(<speech/001_x.md>)）也指着旧文件名
         text = manifest["overall_summary"]
         for old_rel, new_rel in path_changes.items():
             text = text.replace(f"(<{old_rel}>)", f"(<{new_rel}>)").replace(f"({old_rel})", f"({new_rel})")
         manifest["overall_summary"] = text
 
-    if path_changes:
-        # 改名之后，transcripts 和 speech 两边文档里彼此的相对链接（"../speech/xxx.md"
-        # 这种）也要跟着修正，否则点进去会 404。
-        for row in manifest_entries.values():
-            for key in ("relative_path", "speech_relative_path", "speech_en_relative_path"):
-                rel = row.get(key)
-                if not rel:
-                    continue
-                path = os.path.join(out_dir, rel)
-                if not os.path.exists(path):
-                    continue
-                with open(path, encoding="utf-8") as f:
-                    content = f.read()
-                new_content = content
-                for old_rel, new_rel in path_changes.items():
-                    new_content = new_content.replace(f"../{old_rel})", f"../{new_rel})")
-                    # 链接的方括号显示文字用的是文件名本身（如 "[015_xxx.md](../speech/015_xxx.md)"），
-                    # 光改 href 里的路径不够，显示文字里的旧文件名也要一并替换。
-                    old_base, new_base = os.path.basename(old_rel), os.path.basename(new_rel)
-                    if old_base != new_base:
-                        new_content = new_content.replace(f"[{old_base}]", f"[{new_base}]")
-                if new_content != content:
-                    atomic.write_text(path, new_content)
 
-    if renamed:
-        report(log=f"已按新顺序把 {renamed} 个已生成的文件重新编号", stage="renumber")
-    _save_manifest(out_dir, manifest)
+def _renumber_by_order(out_dir: str, manifest: dict, order_map: dict[str, float],
+                        report: Callable[..., None]) -> dict[str, int]:
+    """按 order_map（video_id -> 排序权重，通常来自"按议程重新排序"）统一重新编号：
+    处理记录里已经生成好的议题，如果编号变了就把 transcripts/speech 里对应的文件改名，
+    并同步修正这两个文件互相之间的相对链接；order_map 覆盖不到的议题保留原有相对顺序，
+    排在后面。返回 {video_id: 新编号}，供本次运行里"还没处理过的新议题"直接使用，
+    不用再各自去猜编号。
+
+    一个短事务（core.manifest.update）：按磁盘上最新的各行算编号，改文件名，改行里的编号、路径和总结里的链接，存。
+    文件改名和记录写在同一把锁里，拿锁读记录的人看不到行指着不在的文件。事务出错（改名失败、存不进去）时
+    已经改的名字倒着改回去，记录不写。文档正文里彼此的链接在事务后改（只改正文，不碰记录）。
+    进程在事务中途被杀：见 docs/处理记录格式.md「重编号和按日期改名」。事务后 manifest 是磁盘上最新的。
+    """
+    logs: list[str] = []
+    done: list[tuple[str, str]] = []
+
+    def renumber(m: dict) -> tuple[dict[str, int], dict[str, str]]:
+        manifest_entries = m["entries"]
+        all_ids = set(manifest_entries.keys()) | set(order_map.keys())
+
+        def sort_key(vid: str):
+            if vid in order_map:
+                return (0, order_map[vid])
+            old_rank = manifest_entries.get(vid, {}).get("rank")
+            return (1, old_rank if old_rank is not None else float("inf"))
+
+        ordered_ids = sorted(all_ids, key=sort_key)
+        rank_map = {vid: i for i, vid in enumerate(ordered_ids, start=1)}
+
+        path_changes: dict[str, str] = {}
+        planned: list[tuple[dict, str, str, str]] = []
+        for vid, new_rank in rank_map.items():
+            row = manifest_entries.get(vid)
+            if not row:
+                continue
+            if row.get("rank") == new_rank:
+                continue
+            for key, subdir in (("relative_path", "transcripts"), ("speech_relative_path", "speech"), ("speech_en_relative_path", "speech")):
+                old_rel = row.get(key)
+                if not old_rel:
+                    continue
+                if not os.path.exists(os.path.join(out_dir, old_rel)):
+                    continue
+                mm = _FNAME_RANK_PREFIX_RE.match(os.path.basename(old_rel))
+                suffix = mm.group(1) if mm else os.path.basename(old_rel)
+                new_rel = os.path.join(subdir, f"{new_rank:03d}_{suffix}")
+                if new_rel != old_rel:
+                    planned.append((row, key, old_rel, new_rel))
+            row["rank"] = new_rank
+
+        # 两步改名：先全部挪到临时名，再挪到最终名。按议程重排常常是互相换位
+        # （001↔003），逐个直接改名时每一步的目标都被还没改名的文件占着，一个都改不成，
+        # rank 却已经改了，README 顺序和文件名前缀对不上。
+        moving = {old_rel for _, _, old_rel, _ in planned}
+        targets = {new_rel for _, _, _, new_rel in planned}
+        staged: list[tuple[dict, str, str, str, str]] = []
+        for i, (row, key, old_rel, new_rel) in enumerate(planned):
+            if os.path.exists(os.path.join(out_dir, new_rel)) and new_rel not in moving:
+                # 目标名被一个不参与这次重排的文件占着（多半是用户自己放进来的）：不动那个文件，
+                # 这一篇换个带 _2/_3 的名字。编号前缀照样是新编号，README 顺序和文件名对得上。
+                stem, ext = os.path.splitext(new_rel)
+                ending = "_EN" if key == "speech_en_relative_path" else ""
+                if ending and stem.endswith(ending):
+                    stem = stem[:-len(ending)]
+                n = 2
+                while (os.path.exists(os.path.join(out_dir, f"{stem}_{n}{ending}{ext}")) and f"{stem}_{n}{ending}{ext}" not in moving) \
+                        or f"{stem}_{n}{ending}{ext}" in targets:
+                    n += 1
+                alt = f"{stem}_{n}{ending}{ext}"
+                logs.append(f"  ⚠️ 目标文件名已被别的文件占用（没动它）：{new_rel}，这一篇改名为 {os.path.basename(alt)}")
+                targets.add(alt)
+                new_rel = alt
+            tmp_rel = f"{new_rel}.renumbering-{i}"
+            _rename_tracked(out_dir, old_rel, tmp_rel, done)
+            staged.append((row, key, old_rel, tmp_rel, new_rel))
+        for row, key, old_rel, tmp_rel, new_rel in staged:
+            _rename_tracked(out_dir, tmp_rel, new_rel, done)
+            row[key] = new_rel
+            path_changes[old_rel] = new_rel
+        # 大会总结里主题索引的链接也指着旧文件名
+        _relink_summary(m, path_changes)
+        return rank_map, path_changes
+
+    try:
+        rank_map, path_changes = core_manifest.update(out_dir, renumber, into=manifest)
+    except BaseException:
+        _undo_renames(out_dir, done)
+        raise
+    for line in logs:
+        report(log=line)
+    if path_changes:
+        # 改名之后，transcripts 和 speech 两边文档里彼此的相对链接也要跟着修正，否则点进去会 404。
+        _fix_cross_links(out_dir, list(manifest["entries"].values()), path_changes,
+                         ("relative_path", "speech_relative_path", "speech_en_relative_path"))
+        report(log=f"已按新顺序把 {len(path_changes)} 个已生成的文件重新编号", stage="renumber")
     return rank_map
 
 
@@ -4559,8 +4655,9 @@ def refresh_series_outputs(out_dir: str) -> dict:
     manifest_entries = manifest["entries"]
     full_rows = sorted(manifest_entries.values(), key=lambda r: r.get("rank", 0))
     before = sum(1 for r in full_rows if r.get("note_relative_path"))
-    if write_episode_notes(out_dir, full_rows, manifest=manifest):
-        _save_manifest(out_dir, manifest)
+    # 笔记文件在事务外写；写回只写变了的笔记路径（短事务），事务后按磁盘上最新的各行出主页
+    if _write_episode_notes_and_save(out_dir, manifest, full_rows):
+        full_rows = sorted(manifest_entries.values(), key=lambda r: r.get("rank", 0))
     logo = "../logo.svg" if os.path.exists(os.path.join(os.path.dirname(out_dir), "logo.svg")) else None
     _write_summary(out_dir, render_series_index_md(
         _read_summit_title_from_readme(out_dir), manifest.get("source_url") or "",
@@ -4591,141 +4688,153 @@ def rename_series_by_date(out_dir: str, content_type: Optional[str] = None,
     if not manifest_entries:
         raise RuntimeError("这个目录里没有找到任何已生成的议题")
 
-    effective_content_type = content_type or manifest.get("content_type") or "summit"
     # 顺手把这次确认过的节目类型存回 manifest——很多旧目录当初没存过这个字段，
     # 存一次以后重跑这个功能（或者以后导入这个目录）就不用每次都靠猜/靠调用方传参了。
-    manifest["content_type"] = effective_content_type
-    _save_manifest(out_dir, manifest)
+    # 短事务，只写这一个键（事务后 manifest 是磁盘上最新的）
+    def write_type(m: dict) -> str:
+        m["content_type"] = content_type or m.get("content_type") or "summit"
+        return m["content_type"]
+
+    effective_content_type = core_manifest.update(out_dir, write_type, into=manifest)
+    manifest_entries = manifest["entries"]
     if effective_content_type != "series":
         return {
             "renamed": 0, "dates_backfilled": 0, "skipped_no_date": 0, "already_dated": 0,
             "skipped_not_series": True,
         }
 
-    dates_backfilled = skipped_no_date = already_dated = renamed = 0
-    path_changes: dict[str, str] = {}
-    used_names: set[str] = set()
-
-    rows = sorted(
-        (r for r in manifest_entries.values() if r.get("ok")),
-        key=lambda r: r.get("rank") or 0,
-    )
-    for row in rows:
-        entry = row.get("entry") or {}
-        title = entry.get("title") or "untitled"
-        vid = entry.get("id")
+    def is_dated(row: dict) -> bool:
         rel = row.get("relative_path")
-        current_prefix = os.path.basename(rel).split("_", 1)[0] if rel else ""
-        if rel and _PUBLISH_DATE_RE.match(current_prefix):
-            # 已经是日期前缀命名了（比如之前点过这个功能，或者本来就是按新版本生成的）。
-            already_dated += 1
-            used_names.add(os.path.splitext(os.path.basename(rel))[0])
-            continue
+        return bool(rel and _PUBLISH_DATE_RE.match(os.path.basename(rel).split("_", 1)[0]))
 
-        publish_date = entry.get("publish_date")
+    # 联网补播出日期：在事务外做，只记下补到的日期字段 {条目 id: {字段: 值}}，改名的事务里再写进行
+    fetched: dict[str, dict] = {}
+    for row in sorted((r for r in manifest_entries.values() if r.get("ok")), key=lambda r: r.get("rank") or 0):
+        entry = row.get("entry") or {}
+        vid = entry.get("id")
         video_url = _safe_video_url(vid)
-        if not publish_date and entry.get("source_type") not in ("substack", "rss", "wechat", "article") and video_url:
-            _report(log=f"正在获取播出日期：{title}", stage="rename")
-            try:
-                ydl_opts = {"skip_download": True, "quiet": True, "no_warnings": True, "ignoreerrors": True}
-                with _youtube_dl(ydl_opts) as ydl:
-                    video_info = ydl.extract_info(video_url, download=False) or {}
-                publish_date = video_info.get("upload_date") or ""
-            except Exception:  # noqa: BLE001
-                video_info, publish_date = {}, ""
-            if publish_date:
-                stamp_video_publish(entry, video_info)
-                publish_date = entry["publish_date"]
-                row["entry"] = entry
-                dates_backfilled += 1
-
-        if not publish_date:
-            skipped_no_date += 1
-            _report(log=f"  ⚠️ 拿不到播出日期，跳过改名：{title}")
+        if is_dated(row) or entry.get("publish_date") or not video_url \
+                or entry.get("source_type") in ("substack", "rss", "wechat", "article"):
             continue
+        _report(log=f"正在获取播出日期：{entry.get('title') or 'untitled'}", stage="rename")
+        try:
+            ydl_opts = {"skip_download": True, "quiet": True, "no_warnings": True, "ignoreerrors": True}
+            with _youtube_dl(ydl_opts) as ydl:
+                video_info = ydl.extract_info(video_url, download=False) or {}
+            publish_date = video_info.get("upload_date") or ""
+        except Exception:  # noqa: BLE001
+            video_info, publish_date = {}, ""
+        if publish_date:
+            stamped = dict(entry)
+            stamp_video_publish(stamped, video_info)
+            fetched[vid] = {k: stamped.get(k, core_manifest.ABSENT) for k in set(stamped) | set(entry)
+                            if stamped.get(k, core_manifest.ABSENT) != entry.get(k, core_manifest.ABSENT)}
 
-        base_name = f"{publish_date}_{sanitize_filename(title, 80)}"
-        new_name = base_name
-        n = 2
-        while new_name in used_names:
-            new_name = f"{base_name}_{n}"
-            n += 1
-        used_names.add(new_name)
+    logs: list[str] = []
+    done: list[tuple[str, str]] = []
 
-        old_note = row.get("note_relative_path")
-        for key, subdir in (("relative_path", "transcripts"), ("speech_relative_path", "speech"), ("speech_en_relative_path", "speech")):
-            old_rel = row.get(key)
-            if not old_rel:
+    def rename(m: dict) -> tuple[dict, dict[str, str], list[tuple[str, str]]]:
+        """一个短事务：按磁盘上最新的各行补日期、定新名字、改文件名、写行里的路径和总结里的链接。
+        文件改名和记录写在同一把锁里；出错时改过的名字倒着改回去（见 _renumber_by_order）。"""
+        stats = {"renamed": 0, "dates_backfilled": 0, "skipped_no_date": 0, "already_dated": 0}
+        path_changes: dict[str, str] = {}
+        date_lines: list[tuple[str, str]] = []    # (改名后的文件, 播出日期)：事务后补「播出时间」那一行
+        used_names: set[str] = set()
+        rows = sorted((r for r in m["entries"].values() if isinstance(r, dict) and r.get("ok")),
+                      key=lambda r: r.get("rank") or 0)
+        for row in rows:
+            entry = row.get("entry") or {}
+            title = entry.get("title") or "untitled"
+            if is_dated(row):
+                # 已经是日期前缀命名了（比如之前点过这个功能，或者本来就是按新版本生成的）。
+                stats["already_dated"] += 1
+                used_names.add(os.path.splitext(os.path.basename(row["relative_path"]))[0])
                 continue
-            old_path = os.path.join(out_dir, old_rel)
-            if not os.path.exists(old_path):
+            publish_date = entry.get("publish_date")
+            if not publish_date and entry.get("id") in fetched:
+                entry = dict(entry)
+                for k, v in fetched[entry["id"]].items():
+                    if v is core_manifest.ABSENT:
+                        entry.pop(k, None)
+                    else:
+                        entry[k] = v
+                row["entry"] = entry
+                publish_date = entry.get("publish_date")
+                stats["dates_backfilled"] += 1
+            if not publish_date:
+                stats["skipped_no_date"] += 1
+                logs.append(f"  ⚠️ 拿不到播出日期，跳过改名：{title}")
                 continue
-            new_rel = os.path.join(subdir, new_name + ("_EN.md" if key == "speech_en_relative_path" else ".md"))
-            new_path = os.path.join(out_dir, new_rel)
-            if new_path != old_path:
-                if os.path.exists(new_path):
-                    continue  # 目标文件名已被占用，保守起见跳过这次改名
-                os.rename(old_path, new_path)
-                path_changes[old_rel] = new_rel
-                row[key] = new_rel
-                renamed += 1
-            # 顺带把「播出时间」补进文档正文——这个功能上线前生成的旧文件没有这行。
-            try:
-                with open(new_path, encoding="utf-8") as f:
-                    doc_content = f.read()
-                new_doc_content = _ensure_publish_date_line(doc_content, publish_date)
-                if new_doc_content != doc_content:
-                    atomic.write_text(new_path, new_doc_content)
-            except OSError:
-                pass
-        # 单集笔记跟着文字记录改名（用户可能在笔记上做过批注，挪过去而不是重写）
-        if old_note and row.get("relative_path"):
-            new_note = os.path.join(os.path.dirname(old_note), episode_note_name(row["relative_path"]))
-            old_path, new_path = os.path.join(out_dir, old_note), os.path.join(out_dir, new_note)
-            if new_note != old_note and os.path.exists(old_path) and not os.path.exists(new_path):
-                os.rename(old_path, new_path)
-                path_changes[old_note] = new_note
-                row["note_relative_path"] = new_note
 
-    if path_changes and manifest.get("overall_summary"):
+            base_name = f"{publish_date}_{sanitize_filename(title, 80)}"
+            new_name = base_name
+            n = 2
+            while new_name in used_names:
+                new_name = f"{base_name}_{n}"
+                n += 1
+            used_names.add(new_name)
+
+            old_note = row.get("note_relative_path")
+            for key, subdir in (("relative_path", "transcripts"), ("speech_relative_path", "speech"), ("speech_en_relative_path", "speech")):
+                old_rel = row.get(key)
+                if not old_rel:
+                    continue
+                old_path = os.path.join(out_dir, old_rel)
+                if not os.path.exists(old_path):
+                    continue
+                new_rel = os.path.join(subdir, new_name + ("_EN.md" if key == "speech_en_relative_path" else ".md"))
+                new_path = os.path.join(out_dir, new_rel)
+                if new_path != old_path:
+                    if os.path.exists(new_path):
+                        continue  # 目标文件名已被占用，保守起见跳过这次改名
+                    _rename_tracked(out_dir, old_rel, new_rel, done)
+                    path_changes[old_rel] = new_rel
+                    row[key] = new_rel
+                    stats["renamed"] += 1
+                date_lines.append((new_path, publish_date))
+            # 单集笔记跟着文字记录改名（用户可能在笔记上做过批注，挪过去而不是重写）
+            if old_note and row.get("relative_path"):
+                new_note = os.path.join(os.path.dirname(old_note), episode_note_name(row["relative_path"]))
+                old_path, new_path = os.path.join(out_dir, old_note), os.path.join(out_dir, new_note)
+                if new_note != old_note and os.path.exists(old_path) and not os.path.exists(new_path):
+                    _rename_tracked(out_dir, old_note, new_note, done)
+                    path_changes[old_note] = new_note
+                    row["note_relative_path"] = new_note
         # 节目总结里的主题索引是渲染好的链接，也得跟着改
-        text = manifest["overall_summary"]
-        for old_rel, new_rel in path_changes.items():
-            text = text.replace(f"(<{old_rel}>)", f"(<{new_rel}>)").replace(f"({old_rel})", f"({new_rel})")
-        manifest["overall_summary"] = text
+        _relink_summary(m, path_changes)
+        return stats, path_changes, date_lines
 
+    try:
+        stats, path_changes, date_lines = core_manifest.update(out_dir, rename, into=manifest)
+    except BaseException:
+        _undo_renames(out_dir, done)
+        raise
+    for line in logs:
+        _report(log=line)
+    renamed, dates_backfilled = stats["renamed"], stats["dates_backfilled"]
+    skipped_no_date, already_dated = stats["skipped_no_date"], stats["already_dated"]
+
+    # 以下只改文档正文，不碰处理记录，在事务外做
+    # 顺带把「播出时间」补进文档正文——这个功能上线前生成的旧文件没有这行。
+    for new_path, publish_date in date_lines:
+        try:
+            with open(new_path, encoding="utf-8") as f:
+                doc_content = f.read()
+            new_doc_content = _ensure_publish_date_line(doc_content, publish_date)
+            if new_doc_content != doc_content:
+                atomic.write_text(new_path, new_doc_content)
+        except OSError:
+            pass
     if path_changes:
         # 改名之后，transcripts 和 speech 两边文档彼此的相对链接也要跟着修正。
-        for row in manifest_entries.values():
-            for key in ("relative_path", "speech_relative_path", "speech_en_relative_path", "note_relative_path"):
-                rel = row.get(key)
-                if not rel:
-                    continue
-                p = os.path.join(out_dir, rel)
-                if not os.path.exists(p):
-                    continue
-                try:
-                    with open(p, encoding="utf-8") as f:
-                        link_content = f.read()
-                except OSError:
-                    continue
-                new_link_content = link_content
-                for old_rel, new_rel in path_changes.items():
-                    new_link_content = new_link_content.replace(f"../{old_rel})", f"../{new_rel})")
-                    new_link_content = new_link_content.replace(f"(<{old_rel}>)", f"(<{new_rel}>)")  # 单集笔记里的链接
-                    new_link_content = new_link_content.replace(f"(<../{old_rel}>)", f"(<../{new_rel}>)")  # notes/ 里的笔记
-                    old_base, new_base = os.path.basename(old_rel), os.path.basename(new_rel)
-                    if old_base != new_base:
-                        new_link_content = new_link_content.replace(f"[{old_base}]", f"[{new_base}]")
-                if new_link_content != link_content:
-                    atomic.write_text(p, new_link_content)
-
-    _save_manifest(out_dir, manifest)
+        _fix_cross_links(out_dir, list(manifest_entries.values()), path_changes,
+                         ("relative_path", "speech_relative_path", "speech_en_relative_path", "note_relative_path"),
+                         note_links=True)
 
     # 重命名会改变 README 里每条议题的链接，重新生成一份索引；大会/节目总结内容本身不变。
     full_rows = sorted(manifest_entries.values(), key=lambda r: r.get("rank", 0))
-    if effective_content_type == "series" and write_episode_notes(out_dir, full_rows, manifest=manifest):
-        _save_manifest(out_dir, manifest)
+    if _write_episode_notes_and_save(out_dir, manifest, full_rows):
+        full_rows = sorted(manifest_entries.values(), key=lambda r: r.get("rank", 0))
     logo_relative_path = (
         "../logo.svg" if os.path.exists(os.path.join(os.path.dirname(out_dir), "logo.svg")) else None
     )
@@ -5771,28 +5880,25 @@ def process_job(
         return host
 
     host_name = core_manifest.update(out_dir, write_top, into=manifest)
-    if _bootstrap_manifest_from_disk(out_dir, manifest):
-        _save_manifest(out_dir, manifest)
+    # 旧格式修复、换 id 挪行：各自一个短事务，按磁盘上最新的记录重算再写（_repair_in_transaction）
+    if _repair_in_transaction(out_dir, manifest, _bootstrap_manifest_from_disk):
         report(log=f"（已将输出目录里 {len(manifest_entries)} 个已存在的旧产物纳入续跑记录）", stage="bootstrap")
 
-    repaired, reset_count = _repair_manifest_paths(out_dir, manifest)
-    if repaired:
-        _save_manifest(out_dir, manifest)
-        if reset_count:
-            report(log=f"⚠️ 发现 {reset_count} 个议题的产物文件已丢失，已重置为待处理，会重新完整生成",
-                   stage="repair")
+    repaired, reset_count = _repair_in_transaction(out_dir, manifest, _repair_manifest_paths,
+                                                   changed=lambda r: r[0])
+    if repaired and reset_count:
+        report(log=f"⚠️ 发现 {reset_count} 个议题的产物文件已丢失，已重置为待处理，会重新完整生成",
+               stage="repair")
 
-    restored_paths = _prefer_original_manifest_paths(out_dir, manifest)
+    restored_paths = _repair_in_transaction(out_dir, manifest, _prefer_original_manifest_paths)
     if restored_paths:
-        _save_manifest(out_dir, manifest)
         report(
             log=f"（已把 {restored_paths} 个续跑产物路径恢复为原始文件名；后续会原位覆写，不再生成 _2 文件）",
             stage="repair",
         )
 
-    moved = adopt_moved_entries(manifest, entries)
+    moved = _adopt_moved_in_transaction(out_dir, manifest, entries)
     if moved:
-        _save_manifest(out_dir, manifest)
         report(log=f"（有 {moved} 条内容在源里换了 id 或链接，已按链接/标题对上原来的记录，不会重复处理）",
                stage="repair")
 
@@ -6070,23 +6176,7 @@ def process_job(
         # 只看这次任务写完的条目：别处这期间改了小结的，不替它整篇重写单集笔记
         changed_ids = {k for k, r in manifest_entries.items() if k in done_ids
                        and json.dumps(r.get("summary"), sort_keys=True, ensure_ascii=False) != prev_summaries.get(k)}
-        notes_before = {k: r.get("note_relative_path") for k, r in manifest_entries.items()}
-        summary_before = manifest.get("overall_summary")
-        write_episode_notes(out_dir, full_rows, overwrite_ids=changed_ids, manifest=manifest)
-        # 写回只写变了的笔记路径，和挪笔记时改过链接的总结（短事务，不带别的行）
-        notes = {k: r["note_relative_path"] for k, r in manifest_entries.items()
-                 if r.get("note_relative_path") and r.get("note_relative_path") != notes_before.get(k)}
-        new_summary = manifest.get("overall_summary")
-
-        def write_notes(m: dict) -> None:
-            for k, note in notes.items():
-                if isinstance(m["entries"].get(k), dict):
-                    m["entries"][k]["note_relative_path"] = note
-            if new_summary != summary_before:
-                m["overall_summary"] = new_summary
-
-        if notes or new_summary != summary_before:
-            core_manifest.update(out_dir, write_notes, into=manifest)
+        if _write_episode_notes_and_save(out_dir, manifest, full_rows, overwrite_ids=changed_ids):
             full_rows = sorted(manifest_entries.values(), key=lambda r: r.get("rank", 0))
 
     overall_summary, was_stopped = _refresh_overall_summary(

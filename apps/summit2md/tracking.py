@@ -321,7 +321,7 @@ def _backfill_categories(sub: dict, entries: list[dict],
     """以前处理过、记录里还没有 categories 的条目：列表里这一条带着分类（列表页链到的）就补进处理记录。
     只补列表里有的，不为补分类去抓文章页。folder_busy(文件夹) 为真（这个文件夹正有任务在跑）时不写：
     任务手里那份处理记录是开始时读的，存的时候会整份盖掉这里补的，等下次检查再补。
-    写的时候拿着处理记录的锁重新读一遍再改（core/manifest.manifest_lock），不会盖掉别人刚存的。"""
+    写的时候在短事务里重新读一遍再改（core/manifest.update），不会盖掉别人刚存的。"""
     cats = {e["id"]: e["categories"] for e in entries if e.get("id") and e.get("categories")}
     if not cats:
         return
@@ -333,14 +333,13 @@ def _backfill_categories(sub: dict, entries: list[dict],
 
     if not missing(_manifest_entries(folder)) or (folder_busy and folder_busy(folder)):
         return
+    def fill(manifest: dict) -> None:
+        for eid in missing(manifest["entries"]):
+            manifest["entries"][eid]["entry"]["categories"] = list(cats[eid])
+
     try:
-        with core_manifest.manifest_lock(folder):
-            manifest = core_manifest.load(folder)
-            todo = missing(manifest["entries"])
-            for eid in todo:
-                manifest["entries"][eid]["entry"]["categories"] = list(cats[eid])
-            if todo:
-                core_manifest.save(folder, manifest)
+        # 短事务：拿锁重读、只补缺的分类；没有要补的不写，没有处理记录不新建
+        core_manifest.update(folder, fill, create=False)
     except OSError:
         pass   # 写不进去：不影响这次检查，下次再补
 
@@ -482,37 +481,52 @@ def save_item(folder: str, entry: dict, summary: dict, rel: str, content: str, i
     """手机上写好的一条：笔记存进订阅文件夹、记进 manifest，跟 process_item 写的一样，电脑以后就不会再处理这条。
     这条已经处理过就什么都不动。返回给人看的一句话。"""
     os.makedirs(folder, exist_ok=True)
-    # 读处理记录、写文件、记一行都拿着处理记录的锁：跟电脑上删除（remote_tasks._delete_file 拿着这把锁移文件、标记）排开，
-    # 不会出现文件进了废纸篓、这一行却记成 ok
-    with core_manifest.manifest_lock(folder):
-        manifest = core_manifest.load(folder)
+
+    # 读处理记录、写文件、记一行在同一个短事务里（core/manifest.update，拿着处理记录的锁）：跟电脑上删除
+    # （remote_tasks._delete_file 拿着这把锁移文件、标记）排开，不会出现文件进了废纸篓、这一行却记成 ok。
+    # 写的是一个小文件，可以在事务里写
+    def record(manifest: dict) -> tuple[str, Optional[str]]:
         records = manifest["entries"]
         done = records.get(entry["id"])
         if done and done.get("ok"):
-            return f"已经有了：`{done.get('relative_path')}`"
+            return f"已经有了：`{done.get('relative_path')}`", None
         if done and done.get("deleted") is True:   # 电脑上删掉了（core/feed_ledger）：不再建回来
-            return f"这条在电脑上删掉了（移进了废纸篓），没再建：`{done.get('deleted_path')}`"
-        rel = _unique_relpath(folder, rel, {r.get("relative_path") for r in records.values() if r.get("relative_path")})
-        atomic.write_text(os.path.join(folder, rel), content)
+            return f"这条在电脑上删掉了（移进了废纸篓），没再建：`{done.get('deleted_path')}`", None
+        got = _unique_relpath(folder, rel, {r.get("relative_path") for r in records.values() if r.get("relative_path")})
+        atomic.write_text(os.path.join(folder, got), content)
         records[entry["id"]] = core_manifest.new_row(
             rank=(done or {}).get("rank") or core_manifest.next_rank(records.values()),
             entry={"id": entry["id"], "title": entry.get("title"), "url": entry.get("url"), "duration": 0,
                    "is_raw_session": False, "source_type": entry.get("source_type"),
                    "publish_date": entry.get("publish_date"), **time_fields(entry), **categories_field(entry, done)},
-            ok=True, error=None, relative_path=rel, speech_relative_path=None,
+            ok=True, error=None, relative_path=got, speech_relative_path=None,
             summary=summary, truncated=False,
         )
-        core_manifest.save(folder, manifest)
+        return "", got
+
+    note, got = core_manifest.update(folder, record)
+    if got is None:
+        return note
     if images:   # 手机带来的图片原地址（{文件名: 地址}）记进来源表，打开时才下（core/clips.ensure_images）
         from core import clips
         try:
             clips.add_image_sources(folder, images)
         except (OSError, clips.JournalError):   # 只是记账：没记上的图以后退回打开原文找
             pass
-    return f"存进了笔记库：`{os.path.basename(folder)}/{rel}`"
+    return f"存进了笔记库：`{os.path.basename(folder)}/{got}`"
 
 
 EPISODE_WAITING_NOTE = "这一期在电脑上等转写，转写完会同步到手机"
+
+
+def _free_relpath(rel: str, taken: set) -> str:
+    """rel 跟 taken（别的行记着的文件）重了就加 _2、_3。只看记录，不看磁盘上有没有这个文件。"""
+    stem, ext = os.path.splitext(rel)
+    candidate, n = rel, 2
+    while candidate in taken:
+        candidate = f"{stem}_{n}{ext}"
+        n += 1
+    return candidate
 
 
 def save_episode(folder: str, entry: dict, summary: dict, paragraphs: list[tuple[float, str]], lang: str,
@@ -522,12 +536,14 @@ def save_episode(folder: str, entry: dict, summary: dict, paragraphs: list[tuple
     旧版 App 不带），记进 manifest。这期已经处理过就不动，除非电脑上还没有整理稿、手机带来了。
     这期在电脑上等转写（core/manifest.awaiting_transcription）也不动，返回 EPISODE_WAITING_NOTE。
     speakers、speaker_mode：手机推测的发言人（每段一个，single / multi），旧版 App 不带；
-    文字记录按发言人分段、文件头写发言人那一行，跟电脑自己推测的写法一样。"""
+    文字记录按发言人分段、文件头写发言人那一行，跟电脑自己推测的写法一样。
+    文件名（发表日期_标题）跟别的行记着的文字记录重了（同一天同名的两期）就加 _2、_3，不盖掉别的一期。
+    读记录、写这一期的几个文件、记一行在同一个短事务里（core/manifest.update）；只写这一期的文件，不调模型。"""
     os.makedirs(folder, exist_ok=True)
-    with core_manifest.manifest_lock(folder):
-        manifest = core_manifest.load(folder)
+    eid = entry["id"]
+
+    def record(manifest: dict) -> str:
         records = manifest["entries"]
-        eid = entry["id"]
         done = records.get(eid)
         if core_manifest.awaiting_transcription(done):
             # 电脑上在等转写（没有字幕或字幕不完整）：不拿手机这一版换掉等转写的行和设置；转写批次做完会同步到手机
@@ -539,6 +555,9 @@ def save_episode(folder: str, entry: dict, summary: dict, paragraphs: list[tuple
             return f"已经有了：`{done.get('relative_path')}`"
         title = entry.get("title") or eid
         rel = f"transcripts/{entry['publish_date']}_{pipeline.sanitize_filename(title, 80)}.md"
+        if not (done and done.get("relative_path") == rel):
+            rel = _free_relpath(rel, {r.get("relative_path") for k, r in records.items()
+                                      if k != eid and isinstance(r, dict) and r.get("relative_path")})
         os.makedirs(os.path.join(folder, "transcripts"), exist_ok=True)
         atomic.write_text(os.path.join(folder, rel), pipeline.render_transcript_md(
             entry, os.path.basename(folder), paragraphs, summary, lang, speakers=speakers, speaker_mode=speaker_mode,
@@ -550,22 +569,22 @@ def save_episode(folder: str, entry: dict, summary: dict, paragraphs: list[tuple
         manifest.setdefault("content_type", "series")
         if speech:
             _save_episode_speech(folder, manifest, row, speech, lang, speakers, speaker_mode)
-            return f"存进了笔记库：`{os.path.basename(folder)}/{rel}`"
-        pipeline.write_episode_notes(folder, [row], manifest=manifest)
-        core_manifest.save(folder, manifest)
-    return f"存进了笔记库：`{os.path.basename(folder)}/{rel}`"
+        else:
+            pipeline.write_episode_notes(folder, [row], manifest=manifest)
+        return f"存进了笔记库：`{os.path.basename(folder)}/{rel}`"
+
+    return core_manifest.update(folder, record)
 
 
 def _save_episode_speech(folder: str, manifest: dict, row: dict, speech: dict, lang: str,
                          speakers: Optional[list[str]] = None, speaker_mode: Optional[str] = None) -> None:
-    """手机写的整理稿正文套上电脑的模板，笔记跟着带上整理稿的链接。"""
+    """手机写的整理稿正文套上电脑的模板，笔记跟着带上整理稿的链接。在 save_episode 的事务里调，存由事务做。"""
     rel = "speech/" + os.path.basename(row["relative_path"])
     os.makedirs(os.path.join(folder, "speech"), exist_ok=True)
     pipeline._write_speech_outputs(
         folder, rel, speech["text"], speech["mode"], row["entry"], os.path.basename(folder), speaker_mode, speakers,
         row.get("summary"), row["relative_path"], "series", lang, "", row)
     pipeline.write_episode_notes(folder, [row], overwrite_ids={row["entry"]["id"]}, manifest=manifest)
-    core_manifest.save(folder, manifest)
 
 
 class _Stop(Exception):
@@ -1030,12 +1049,12 @@ def _adopt_moved(folder: str, entries: list[dict]) -> dict[str, str]:
     try:
         if not pipeline.match_moved_entries(_manifest_entries(folder), entries):
             return {}
-        with core_manifest.manifest_lock(folder):
-            manifest = core_manifest.load(folder)
+        def adopt(manifest: dict) -> dict[str, str]:
             moves = pipeline.match_moved_entries(manifest["entries"], entries)
-            if pipeline.adopt_moved_entries(manifest, entries):
-                core_manifest.save(folder, manifest)
+            pipeline.adopt_moved_entries(manifest, entries)
             return {old: new for new, old in moves.items()}
+
+        return core_manifest.update(folder, adopt, create=False)
     except (core_manifest.ManifestCorrupt, OSError):
         # 处理记录读不出来、锁或者写文件出错：这里不管，不让整批停下；下面逐条处理时各自报错
         return {}

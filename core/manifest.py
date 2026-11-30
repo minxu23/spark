@@ -390,11 +390,13 @@ def _copy_into(dst: dict, src: dict) -> None:
         dst["entries"] = entries
 
 
-def update(folder: str, fn: Callable[[dict], Any], *, into: Optional[dict] = None, ledger: bool = False) -> Any:
+def update(folder: str, fn: Callable[[dict], Any], *, into: Optional[dict] = None, ledger: bool = False,
+           create: bool = True) -> Any:
     """短事务：拿锁、从磁盘重读、调 fn(记录) 原地改、存回，放锁。返回 fn 的返回值。
     - fn 只改自己要写的键。同一个键两个写入方都改了，后写的算数。
     - fn 里不调模型、不联网、不做长的文件操作：锁只包这一小段。写一个小文件可以。
     - fn 什么都没改（前后序列化一样）且文件已经在，就不写。fn 抛错就什么都不写，错照样抛出去。
+    - create=False：文件不在时照样调 fn（拿到空记录），但不写，不新建文件。
     - 存走 save：磁盘上手填的会议时间、删除标记照旧以磁盘为准（ledger 同 save）。
     - into：调用方手里的那份记录。事务后把存下的结果原地拷进去（_copy_into），调用方的内存副本就是最新的。
       没传 into 的调用方，要用新内容就自己再 load。"""
@@ -403,6 +405,8 @@ def update(folder: str, fn: Callable[[dict], Any], *, into: Optional[dict] = Non
         manifest = load(folder)
         before = json.dumps(manifest, ensure_ascii=False)
         result = fn(manifest)
+        if not existed and not create:
+            return result
         if not existed or json.dumps(manifest, ensure_ascii=False) != before:
             save(folder, manifest, ledger=ledger)
     if into is not None:

@@ -75,7 +75,10 @@ def test_renumber_preserves_english_suffix(tmp_path):
     row = {"rank": 2, "entry": ENTRY, "speech_relative_path": "speech/002_A talk.md", "speech_en_relative_path": "speech/002_A talk_EN.md"}
     for key in ("speech_relative_path", "speech_en_relative_path"):
         (tmp_path / row[key]).write_text("body")
-    p._renumber_by_order(str(tmp_path), {"entries": {ENTRY["id"]: row}}, {ENTRY["id"]: 1}, lambda **kw: None)
+    manifest = {"entries": {ENTRY["id"]: row}}
+    p._save_manifest(str(tmp_path), manifest)   # 重编号按磁盘上的记录算（B6 第 3 批）；事务后行对象换了，重新取
+    p._renumber_by_order(str(tmp_path), manifest, {ENTRY["id"]: 1}, lambda **kw: None)
+    row = manifest["entries"][ENTRY["id"]]
     assert row["speech_en_relative_path"] == "speech/001_A talk_EN.md"
     assert (tmp_path / row["speech_en_relative_path"]).read_text() == "body"
 

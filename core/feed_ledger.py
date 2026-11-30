@@ -5,7 +5,7 @@
 删除后的一行写成 ok: false、no_content: true、deleted: true（apps/summit2md/tracking.find_new 不再列出，
 手机只为 ok 的行建条目），entry、summary 留着，relative_path 挪到 deleted_path，放回原处时挪回来。
 
-每次写都拿着处理记录的锁（core/manifest.manifest_lock）重读一遍再改，存走 core/manifest.save(ledger=True)（原子写）。
+每次写都是一个短事务（core/manifest.update(ledger=True, create=False)）：拿锁重读一遍再改、原子写；没有处理记录就不新建。
 批量任务手里那份是任务开始时读的旧副本：别的写入方存之前以磁盘上的 deleted 行为准（core/manifest.adopt_disk_deleted），
 旧副本盖不回去。行的格式见 docs/处理记录格式.md。
 """
@@ -59,27 +59,21 @@ def is_deleted(folder: str, eid: str) -> bool:
 
 def mark_deleted(folder: str, name: str) -> bool:
     """文件已经移进废纸篓：这一行标成删掉了。处理记录里没有这篇（或已经标过）返回 False。"""
-    with core_manifest.manifest_lock(folder):
-        manifest = _load(folder)
-        if manifest is None:
-            return False
+    def fn(manifest: dict) -> bool:
         rows = manifest["entries"]
         eid = _find(rows, name)
         if eid is None:
             return False
-        row = rows[eid]
-        row.update(ok=False, no_content=True, deleted=True, deleted_path=name, relative_path=None,
-                   error=DELETED_NOTE, updated_at=time.strftime("%Y-%m-%dT%H:%M:%S"))
-        core_manifest.save(folder, manifest, ledger=True)
+        rows[eid].update(ok=False, no_content=True, deleted=True, deleted_path=name, relative_path=None,
+                         error=DELETED_NOTE, updated_at=time.strftime("%Y-%m-%dT%H:%M:%S"))
         return True
+
+    return bool(core_manifest.update(folder, fn, ledger=True, create=False))
 
 
 def revive(folder: str, name: str) -> bool:
     """放回原处（文件已经建回来）：标着删掉了、deleted_path 是 name 的那一行恢复成 ok。没有这样的行返回 False。"""
-    with core_manifest.manifest_lock(folder):
-        manifest = _load(folder)
-        if manifest is None:
-            return False
+    def fn(manifest: dict) -> bool:
         rows = manifest["entries"]
         eid = _find(rows, name, "deleted_path")
         if eid is None or rows[eid].get("deleted") is not True:
@@ -88,17 +82,15 @@ def revive(folder: str, name: str) -> bool:
         for key in ("no_content", "deleted", "deleted_path"):
             row.pop(key, None)
         row.update(ok=True, error=None, relative_path=name, updated_at=time.strftime("%Y-%m-%dT%H:%M:%S"))
-        core_manifest.save(folder, manifest, ledger=True)
         return True
+
+    return bool(core_manifest.update(folder, fn, ledger=True, create=False))
 
 
 def patch_cache(folder: str, name: str, title: Optional[str] = None, summary: Optional[dict] = None) -> bool:
     """改名、重写摘要以后跟上行里存的标题（entry.title）、摘要（summary 的 tldr、body，别的键不动）。
     没有这一行、或者什么都没变返回 False。"""
-    with core_manifest.manifest_lock(folder):
-        manifest = _load(folder)
-        if manifest is None:
-            return False
+    def fn(manifest: dict) -> bool:
         rows = manifest["entries"]
         eid = _find(rows, name)
         if eid is None:
@@ -113,10 +105,9 @@ def patch_cache(folder: str, name: str, title: Optional[str] = None, summary: Op
                 if isinstance(summary.get(key), str):
                     cached[key] = summary[key]
             row["summary"] = cached
-        if repr(row) == before:
-            return False
-        core_manifest.save(folder, manifest, ledger=True)
-        return True
+        return repr(row) != before
+
+    return bool(core_manifest.update(folder, fn, ledger=True, create=False))
 
 
 def patch_file(full: str, title: Optional[str] = None, summary: Optional[dict] = None) -> bool:

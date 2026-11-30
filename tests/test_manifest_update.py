@@ -73,6 +73,19 @@ def test_update_文件不在就写一份(tmp_path):
     assert manifest.load(folder) == {"entries": {}} and os.path.exists(manifest.path(folder))
 
 
+def test_update_create为假_文件不在时照样调fn_但不写(tmp_path):
+    folder = str(tmp_path / "new")
+    os.makedirs(folder)
+    seen = []
+    got = manifest.update(folder, lambda m: (seen.append(json.dumps(m)), m["entries"].update(x=_row("x")), "r")[2],
+                          create=False)
+    assert got == "r" and seen == [json.dumps({"entries": {}})]
+    assert not os.path.exists(manifest.path(folder))
+    _write(folder, {"entries": {}})                       # 文件在：照常写
+    manifest.update(folder, lambda m: m["entries"].update(x=_row("x")), create=False)
+    assert manifest.load(folder)["entries"] == {"x": _row("x")}
+
+
 def test_update_fn抛错什么都不写(tmp_path):
     folder = str(tmp_path)
     _write(folder, {"entries": {"a": _row("a")}})

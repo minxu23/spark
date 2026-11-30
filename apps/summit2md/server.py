@@ -1930,6 +1930,16 @@ def api_run():
     return jsonify(body), status
 
 
+def _init_manifest(folder: str, top: dict) -> None:
+    """目录里还没有处理记录时建一份空的（entries 空，加上 top 里的顶层键）。
+    短事务里（拿着锁）再看一次文件在不在：这期间别人已经建了就不动。"""
+    def init(m: dict) -> None:
+        if not os.path.exists(core_manifest.path(folder)):
+            m.update(top)
+
+    core_manifest.update(folder, init)
+
+
 def _launch_run(data: dict) -> tuple[dict, int]:
     """启动一个会议/节目处理任务（process_job），返回 (响应内容, 状态码)。
     /api/run 和 podcast 订阅的「更新」共用这一段。"""
@@ -2108,8 +2118,8 @@ def _launch_run(data: dict) -> tuple[dict, int]:
             for batch in batch_groups:
                 os.makedirs(batch['output_dir'],exist_ok=True)
                 if not os.path.exists(os.path.join(batch['output_dir'],'.manifest.json')):
-                    core_manifest.save(batch['output_dir'],{'entries':{},'content_type':'summit',
-                        'collection':batch['collection'],'source_url':batch['source_url'] or params['source_url']})
+                    _init_manifest(batch['output_dir'],{'content_type':'summit','collection':batch['collection'],
+                        'source_url':batch['source_url'] or params['source_url']})
                 child_config = _config_snapshot({**params,'summit_title':recording_groups.canonical_title('',batch['collection']),
                     'collection':batch['collection'],'source_url':batch['source_url'] or params['source_url'],
                     'do_overall_summary':False})

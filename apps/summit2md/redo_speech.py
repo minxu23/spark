@@ -124,14 +124,16 @@ def _checked_complete(row: dict, cov: float) -> bool:
 
 
 def mark_complete(item: dict) -> None:
-    """把这一篇记成「人工核对过是完整的」：写进节目 manifest 里这一集的记录。"""
-    manifest = core_manifest.load(item["show_dir"])
-    for row in (manifest.get("entries") or {}).values():
-        if row.get("speech_relative_path") == item["row"].get("speech_relative_path"):
-            row[CHECKED_KEY] = round(item["coverage"], 4)
-            core_manifest.save(item["show_dir"], manifest)
-            return
-    raise KeyError("manifest 里找不到这一集")
+    """把这一篇记成「人工核对过是完整的」：写进节目 manifest 里这一集的记录。
+    短事务（core/manifest.update）：拿锁重读、只写这一行的 CHECKED_KEY。找不到这一集抛 KeyError，什么都不写。"""
+    def mark(manifest: dict) -> None:
+        for row in (manifest.get("entries") or {}).values():
+            if row.get("speech_relative_path") == item["row"].get("speech_relative_path"):
+                row[CHECKED_KEY] = round(item["coverage"], 4)
+                return
+        raise KeyError("manifest 里找不到这一集")
+
+    core_manifest.update(item["show_dir"], mark, create=False)
 
 
 def episode_date(item: dict) -> str:

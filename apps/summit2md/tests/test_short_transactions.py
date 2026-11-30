@@ -7,7 +7,7 @@
 2. 别处改了同一行的另一个字段（同一个字段：后写的算数）；
 3. 别处加了一行；
 4. 两个写入方同时加行，编号和文件名不相撞；
-5. 换 id 挪行时别处在写：第 3 小批做，这里没有；
+5. 换 id 挪行、重编号、修路径、按日期改名时别处在写：都留下，没有行指着错的文件（第 3 小批）；
 6. 删除标记和手填会议时间的保护仍然有效。
 """
 
@@ -425,9 +425,307 @@ def test_信息跟进_6_处理时被删掉的不写回(tmp_path):
     assert [n for n in os.listdir(folder) if n.endswith(".md")] == []
 
 
-@pytest.mark.parametrize("pending", ["5_换id挪行时别处在写"])
-def test_5_换id挪行_第3小批再做(pending):
-    pytest.skip("第 3 小批（改行 id、rank、路径的维护动作）再做")
+# ---------------------------------------------------------------- 第 3 小批：改行 id、rank、路径的维护动作
+# 「别的写入方」插在这一步的事务开始之前（内存副本已经旧了）：打桩的函数第一次被调时先用 core.manifest.update 写磁盘，
+# 再照常往下。改回整份存旧副本的话，这里写的会被冲掉。
+
+YT = "https://www.youtube.com/watch?v="
+
+
+def _doc(folder, rel, eid, title=None, link=None):
+    """一篇产物文件：第一行标题是 title（默认 eid），带「视频链接」一行（修复按它认是哪一条；默认是 YouTube 链接）。"""
+    p = os.path.join(str(folder), rel)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(f"# {title or eid}\n\n- 视频链接：{link or YT + eid}\n")
+
+
+def _first_call(name, hook):
+    """打桩 pipeline.<name>：第一次被调时先跑 hook()，再调原函数。"""
+    real = getattr(pipeline, name)
+    state = {"n": 0}
+
+    def wrapper(*a, **k):
+        state["n"] += 1
+        if state["n"] == 1:
+            hook()
+        return real(*a, **k)
+
+    return mock.patch.object(pipeline, name, side_effect=wrapper)
+
+
+def _three_writes(out, same_row, other_row="other", new_rel=None):
+    """别处的三种写：另一行改字段（1）、同一行改流水线不管的字段（2）、加一行（3，文件也在）。"""
+    new_rel = new_rel or "transcripts/050_xxxxxxxxxxx.md"
+    _doc(out, new_rel, "xxxxxxxxxxx")
+
+    def hook():
+        def fn(m):
+            m["entries"][other_row]["summary"] = {"tldr": "别处刚改的", "body": ""}
+            m["entries"][same_row]["speech_checked_complete"] = 0.8
+            m["entries"]["xxxxxxxxxxx"] = _other_row("xxxxxxxxxxx", 50, new_rel)
+        core_manifest.update(str(out), fn)
+    return hook
+
+
+def _assert_three(rows, same_row, other_row="other"):
+    assert rows[other_row]["summary"]["tldr"] == "别处刚改的"
+    assert rows[same_row]["speech_checked_complete"] == 0.8
+    assert rows["xxxxxxxxxxx"]["entry"]["title"] == "xxxxxxxxxxx"
+
+
+def _assert_files_match(out, rows):
+    """没有一行指着错的文件：ok 的行写着的文件都在，文件里的视频链接是这一行的条目。"""
+    for eid, row in rows.items():
+        if not row.get("ok"):
+            continue
+        for key in core_manifest.PATH_KEYS:
+            rel = row.get(key)
+            if not rel or key == "note_relative_path":
+                continue
+            with open(os.path.join(str(out), rel), encoding="utf-8") as f:
+                text = f.read()
+            link = row["entry"].get("url") or ""
+            assert link in text or f"{YT}{eid}" in text, (eid, key, rel)
+
+
+def _base_rows(out):
+    """一行「other」（文件在），供各测试另加自己的行。"""
+    _doc(out, "transcripts/other.md", "other")
+    return {"other": _other_row("other", 40, "transcripts/other.md")}
+
+
+def _job(tmp_path, **kw):
+    with mock.patch.object(pipeline, "download_subtitle", return_value=None), \
+         mock.patch.object(pipeline, "summarize", return_value="TLDR: ok\n- point"):
+        return _job_inner(tmp_path, **kw)
+
+
+def _job_inner(tmp_path, **kw):
+    return pipeline.process_job(summit_title="Conf", source_url=URL, entries=kw.pop("entries", []),
+                                output_base_dir=str(tmp_path), backend="api", api_key="", model="m",
+                                lang_prefs=["en"], do_summary=False, do_overall_summary=False, **kw)
+
+
+def test_5_换id挪行时别处在写_都留下_挪过去的行带着别处的改动(tmp_path):
+    out = tmp_path / "Conf"
+    rows = _base_rows(out)
+    url = "https://o.test/moved-post"
+    _doc(out, "transcripts/001_A talk.md", "old", "A talk", link=url)
+    rows["old"] = {"rank": 1, "entry": {"id": "old", "title": "A talk", "url": url, "duration": 60,
+                                        "source_type": "rss"}, "ok": True,
+                   "relative_path": "transcripts/001_A talk.md", "summary": {"tldr": "t", "body": "b"}}
+    _write(out, {"entries": rows, "summary_merged_ids": ["old"]})
+    with _first_call("match_moved_entries", _three_writes(out, "old")):
+        _job(tmp_path, entries=[{"id": "new", "title": "A talk", "url": url, "duration": 60, "source_type": "rss"}])
+    disk = _disk(out)
+    rows = disk["entries"]
+    assert "old" not in rows and rows["new"]["entry"]["id"] == "new"
+    _assert_three(rows, "new")                                      # 挪到新 id 的那一行带着别处刚写的字段
+    assert rows["new"]["relative_path"] == "transcripts/001_A talk.md"
+    assert disk["summary_merged_ids"] == ["new"]
+    _assert_files_match(out, rows)
+
+
+def test_5_重编号时别处加了一行_那一行也按新顺序改名_没有行指着错的文件(tmp_path):
+    out = tmp_path / "Conf"
+    rows = _base_rows(out)
+    for rank, vid in ((1, "aaaaaaaaaaa"), (2, "bbbbbbbbbbb")):
+        _doc(out, f"transcripts/{rank:03d}_{vid}.md", vid)
+        rows[vid] = _other_row(vid, rank, f"transcripts/{rank:03d}_{vid}.md", entry={"id": vid, "title": vid,
+                               "url": f"{YT}{vid}", "duration": 0})
+    _write(out, {"entries": rows, "overall_summary": "索引：[a](<transcripts/001_aaaaaaaaaaa.md>)"})
+
+    def hook():
+        # 别处加的一行编号是 1、文件名 001_xxx：它不在议程顺序里，按新顺序排到最后，文件跟着改名
+        _doc(out, "transcripts/001_xxxxxxxxxxx.md", "xxxxxxxxxxx")
+        core_manifest.update(str(out), lambda m: (
+            m["entries"].__setitem__("xxxxxxxxxxx", _other_row(
+                "xxxxxxxxxxx", 1, "transcripts/001_xxxxxxxxxxx.md",
+                entry={"id": "xxxxxxxxxxx", "title": "x", "url": f"{YT}xxxxxxxxxxx", "duration": 0})),
+            m["entries"]["aaaaaaaaaaa"].update(speech_checked_complete=0.8),
+            m["entries"]["other"].update(summary={"tldr": "别处刚改的", "body": ""})))
+
+    with _first_call("_renumber_by_order", hook):
+        _job(tmp_path, agenda_order_map={"bbbbbbbbbbb": 1, "aaaaaaaaaaa": 2})
+    disk = _disk(out)
+    rows = disk["entries"]
+    assert (rows["bbbbbbbbbbb"]["rank"], rows["bbbbbbbbbbb"]["relative_path"]) == (1, "transcripts/001_bbbbbbbbbbb.md")
+    assert (rows["aaaaaaaaaaa"]["rank"], rows["aaaaaaaaaaa"]["relative_path"]) == (2, "transcripts/002_aaaaaaaaaaa.md")
+    assert rows["xxxxxxxxxxx"]["rank"] > 2
+    assert rows["xxxxxxxxxxx"]["relative_path"] == f"transcripts/{rows['xxxxxxxxxxx']['rank']:03d}_xxxxxxxxxxx.md"
+    assert rows["aaaaaaaaaaa"]["speech_checked_complete"] == 0.8
+    assert rows["other"]["summary"]["tldr"] == "别处刚改的"
+    assert "(<transcripts/002_aaaaaaaaaaa.md>)" in disk["overall_summary"]
+    _assert_files_match(out, rows)
+
+
+def test_重编号_改名出错时_已改的名字改回去_记录不写(tmp_path):
+    out = tmp_path / "Conf"
+    rows = {}
+    for rank, vid in ((1, "aaaaaaaaaaa"), (2, "bbbbbbbbbbb")):
+        _doc(out, f"transcripts/{rank:03d}_{vid}.md", vid)
+        rows[vid] = _other_row(vid, rank, f"transcripts/{rank:03d}_{vid}.md")
+    _write(out, {"entries": rows})
+    before = _disk(out)
+    real = pipeline._rename_tracked
+    calls = []
+
+    def flaky(*a):
+        calls.append(1)
+        if len(calls) == 3:                 # 第一步都挪到临时名了，第二步挪第一个时出错
+            raise OSError("改名失败")
+        return real(*a)
+
+    with mock.patch.object(pipeline, "_rename_tracked", side_effect=flaky), pytest.raises(OSError):
+        pipeline._renumber_by_order(str(out), pipeline._load_manifest(str(out)),
+                                    {"bbbbbbbbbbb": 1, "aaaaaaaaaaa": 2}, lambda **kw: None)
+    assert _disk(out) == before
+    assert sorted(os.listdir(out / "transcripts")) == ["001_aaaaaaaaaaa.md", "002_bbbbbbbbbbb.md"]
+
+
+def test_补登记时别处在写_都留下(tmp_path):
+    out = tmp_path / "Conf"
+    rows = _base_rows(out)
+    _doc(out, "transcripts/001_sssssssssss.md", "sssssssssss")
+    _doc(out, "speech/001_sssssssssss.md", "sssssssssss")          # 整理稿还没登记：补登记补上
+    rows["sssssssssss"] = _other_row("sssssssssss", 1, "transcripts/001_sssssssssss.md",
+                                     entry={"id": "sssssssssss", "title": "s", "url": f"{YT}sssssssssss",
+                                            "duration": 5})
+    _doc(out, "transcripts/002_bbbbbbbbbbb.md", "bbbbbbbbbbb")     # 没登记的旧产物
+    _write(out, {"entries": rows})
+    with _first_call("_bootstrap_manifest_from_disk", _three_writes(out, "sssssssssss")):
+        _job(tmp_path)
+    rows = _disk(out)["entries"]
+    _assert_three(rows, "sssssssssss")
+    assert rows["sssssssssss"]["speech_relative_path"] == "speech/001_sssssssssss.md"
+    assert rows["bbbbbbbbbbb"]["relative_path"] == "transcripts/002_bbbbbbbbbbb.md"
+    _assert_files_match(out, rows)
+
+
+def test_修路径时别处在写_都留下(tmp_path):
+    out = tmp_path / "Conf"
+    rows = _base_rows(out)
+    _doc(out, "transcripts/001_rrrrrrrrrrr.md", "rrrrrrrrrrr")     # 文件被手动改了名，记录里还是旧名
+    rows["rrrrrrrrrrr"] = _other_row("rrrrrrrrrrr", 1, "transcripts/旧名字.md",
+                                     entry={"id": "rrrrrrrrrrr", "title": "r", "url": f"{YT}rrrrrrrrrrr",
+                                            "duration": 5})
+    _write(out, {"entries": rows})
+    with _first_call("_repair_manifest_paths", _three_writes(out, "rrrrrrrrrrr")):
+        _job(tmp_path)
+    rows = _disk(out)["entries"]
+    _assert_three(rows, "rrrrrrrrrrr")
+    assert rows["rrrrrrrrrrr"]["relative_path"] == "transcripts/001_rrrrrrrrrrr.md"
+    _assert_files_match(out, rows)
+
+
+def test_恢复原名时别处在写_都留下(tmp_path):
+    out = tmp_path / "Conf"
+    rows = _base_rows(out)
+    _doc(out, "transcripts/001_P talk.md", "ppppppppppp")
+    _doc(out, "transcripts/001_P talk_2.md", "ppppppppppp")        # 旧版强制重跑生成的副本
+    rows["ppppppppppp"] = _other_row("ppppppppppp", 1, "transcripts/001_P talk_2.md",
+                                     entry={"id": "ppppppppppp", "title": "P talk", "url": f"{YT}ppppppppppp",
+                                            "duration": 5})
+    _write(out, {"entries": rows})
+    with _first_call("_prefer_original_manifest_paths", _three_writes(out, "ppppppppppp")):
+        _job(tmp_path)
+    rows = _disk(out)["entries"]
+    _assert_three(rows, "ppppppppppp")
+    assert rows["ppppppppppp"]["relative_path"] == "transcripts/001_P talk.md"
+    _assert_files_match(out, rows)
+
+
+def test_导入目录补登记时别处在写_都留下(tmp_path):
+    out = tmp_path / "Conf"
+    rows = _base_rows(out)
+    _doc(out, "transcripts/002_bbbbbbbbbbb.md", "bbbbbbbbbbb")
+    rows["sssssssssss"] = _other_row("sssssssssss", 1, "transcripts/s.md")
+    _doc(out, "transcripts/s.md", "sssssssssss")
+    _write(out, {"entries": rows})
+    with _first_call("_bootstrap_manifest_from_disk", _three_writes(out, "sssssssssss")):
+        got = pipeline.import_output_directory(str(out))
+    rows = _disk(out)["entries"]
+    _assert_three(rows, "sssssssssss")
+    assert "bbbbbbbbbbb" in rows
+    assert {"bbbbbbbbbbb", "xxxxxxxxxxx", "other"} <= {e["id"] for e in got["entries"]}
+
+
+class _FakeYDL:
+    def __init__(self, hook, date="20261020"):
+        self.hook, self.date = hook, date
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def extract_info(self, url, download=False):
+        self.hook()                       # 联网补日期的那一刻别处在写
+        return {"upload_date": self.date}
+
+
+def test_按日期改名_联网补日期时别处在写_都留下_改名和记录对得上(tmp_path):
+    out = tmp_path / "Show"
+    rows = _base_rows(out)
+    _doc(out, "transcripts/001_E one.md", "eeeeeeeeeee", "E one")
+    rows["eeeeeeeeeee"] = {"rank": 1, "entry": {"id": "eeeeeeeeeee", "title": "E one", "url": f"{YT}eeeeeeeeeee",
+                                                "duration": 600}, "ok": True,
+                           "relative_path": "transcripts/001_E one.md", "summary": {"tldr": "t", "body": "b"}}
+    rows["other"]["relative_path"] = "transcripts/20260101_other.md"
+    _doc(out, "transcripts/20260101_other.md", "other")
+    _write(out, {"content_type": "series", "entries": rows})
+    hook = _three_writes(out, "eeeeeeeeeee", new_rel="transcripts/20261102_x.md")
+    with mock.patch.object(pipeline, "_youtube_dl", side_effect=lambda opts: _FakeYDL(hook)):
+        res = pipeline.rename_series_by_date(str(out))
+    rows = _disk(out)["entries"]
+    _assert_three(rows, "eeeeeeeeeee")
+    row = rows["eeeeeeeeeee"]
+    assert row["entry"]["publish_date"] == "20261020" and res["dates_backfilled"] == 1
+    assert row["relative_path"] == "transcripts/20261020_E one.md"
+    assert os.path.isfile(out / "transcripts" / "20261020_E one.md")
+    assert not os.path.exists(out / "transcripts" / "001_E one.md")
+    _assert_files_match(out, rows)
+
+
+def test_按日期改名_改名出错时_已改的名字改回去_记录不写(tmp_path):
+    out = tmp_path / "Show"
+    rows = {}
+    for i, vid in enumerate(("aaaaaaaaaaa", "bbbbbbbbbbb"), start=1):
+        _doc(out, f"transcripts/{i:03d}_{vid}.md", vid)
+        rows[vid] = _other_row(vid, i, f"transcripts/{i:03d}_{vid}.md",
+                               entry={"id": vid, "title": vid, "url": f"{YT}{vid}", "publish_date": "20261001"})
+    _write(out, {"content_type": "series", "entries": rows})
+    before = _disk(out)
+    real = pipeline._rename_tracked
+    calls = []
+
+    def flaky(*a):
+        calls.append(1)
+        if len(calls) == 2:
+            raise OSError("改名失败")
+        return real(*a)
+
+    with mock.patch.object(pipeline, "_rename_tracked", side_effect=flaky), pytest.raises(OSError):
+        pipeline.rename_series_by_date(str(out))
+    assert _disk(out) == before
+    assert sorted(os.listdir(out / "transcripts")) == ["001_aaaaaaaaaaa.md", "002_bbbbbbbbbbb.md"]
+
+
+def test_补单集笔记时别处在写_都留下(tmp_path):
+    out = tmp_path / "Show"
+    rows = _base_rows(out)
+    _doc(out, "transcripts/20261001_E one.md", "eeeeeeeeeee", "E one")
+    rows["eeeeeeeeeee"] = _other_row("eeeeeeeeeee", 1, "transcripts/20261001_E one.md",
+                                     entry={"id": "eeeeeeeeeee", "title": "E one", "url": f"{YT}eeeeeeeeeee",
+                                            "publish_date": "20261001"})
+    _write(out, {"content_type": "series", "entries": rows})
+    with _first_call("render_episode_note", _three_writes(out, "eeeeeeeeeee")):
+        pipeline.refresh_series_outputs(str(out))
+    rows = _disk(out)["entries"]
+    _assert_three(rows, "eeeeeeeeeee")
+    assert rows["eeeeeeeeeee"]["note_relative_path"].startswith("notes/")
 
 
 # ---------------------------------------------------------------- 审查后补：旧占位行、放不掉的占位、只看本任务处理的行

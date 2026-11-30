@@ -112,6 +112,7 @@ def plan(data, output_dir):
             'spark-tracks':json.dumps([t['id'] for t in group['agenda_tracks']]),
             'spark-label':group['title']})
         child = copy.deepcopy(_manifest(folder / '.manifest.json'))
+        child_base = copy.deepcopy(child)   # 整理开头读到的样子：写的时候据此认出别人这期间改过的（_write_metadata）
         existing_context = child.get('collection') or {}
         if child and folder.name not in legacy_children and (existing_context.get('conference_title') != data['summit_title']
                       or existing_context.get('source_url') not in (None,data['source_url'])):
@@ -174,7 +175,7 @@ def plan(data, output_dir):
                                     '[阅读大会总结中的导读](../'+quote(conference)+documents.SUMMARY_ANCHOR+')'
                                     if group.get('summary_role') == 'overview' and conference_summary else '')
         child['topic_groups'] = {group['title']:list(rows)} if group.get('summary_role') != 'overview' else {}
-        children[group['folder']] = {'manifest':child, 'group':group, 'shared':shared}
+        children[group['folder']] = {'manifest':child, 'group':group, 'shared':shared, 'base':child_base}
     unknown = set(aggregate['entries']) - set(assigned)
     if unknown:
         raise ValueError(f'还有 {len(unknown)} 个已处理议题未归类，未移动任何文件')
@@ -185,7 +186,7 @@ def plan(data, output_dir):
                                 for c in children.values() if c['group'].get('summary_role') != 'overview'}
     if conference_summary:
         aggregate['overall_summary'] = conference_summary
-    return {'root':root, 'data':data, 'aggregate':aggregate, 'children':children, 'moves':moves,
+    return {'root':root, 'data':data, 'aggregate':aggregate, 'base':copy.deepcopy(original), 'children':children, 'moves':moves,
             'retired':retired, 'redirects':redirects, 'legacy_indexes':legacy_children}
 
 
@@ -305,7 +306,53 @@ def _all_moves(plan):
     return moves
 
 
+# 整理会议目录时，写处理记录这一方说了算的顶层键（专题文件夹那份、大会目录那份）；别的顶层键别人这期间改了就留下
+CHILD_OWNED_KEYS = ('content_type', 'source_url', 'collection', 'overall_summary', 'topic_groups')
+ROOT_OWNED_KEYS = ('content_type', 'source_url', 'topic_groups', 'overall_summary')
+
+
+def merge_planned(disk, planned, base, owned_top):
+    """整理会议目录算好的一份处理记录（planned，按整理开头读到的 base 算的）并进事务里刚读的 disk：
+    - 顶层：owned_top 里的键用 planned 的；别的键磁盘上和 base 不一样（别人这期间改的）用磁盘上的（core/manifest.keep_others）。
+    - planned 里的行：路径（PATH_FIELDS）和 entry 里 planned 写着的字段用 planned 的；别的字段同上，别人改了的留下。
+    - 磁盘上有、base 里没有、planned 里也没有的行（别人这期间加的）：留下。
+    - base 里有、planned 里没有的行（整理挪到别的文件夹了）：去掉。
+    base 是 None（不知道开头读到的样子）时当作和磁盘一样：整份用 planned，跟以前一样。返回合好的新记录。"""
+    disk = disk if isinstance(disk, dict) else {}
+    base = copy.deepcopy(disk) if base is None else base
+    merged = copy.deepcopy(planned)
+    core_manifest.keep_others(merged, disk, base, set(owned_top) | {'entries'})
+    disk_rows = disk.get('entries') if isinstance(disk.get('entries'), dict) else {}
+    base_rows = base.get('entries') if isinstance(base.get('entries'), dict) else {}
+    rows = {}
+    for eid, row in (planned.get('entries') or {}).items():
+        new = copy.deepcopy(row)
+        if isinstance(disk_rows.get(eid), dict) and isinstance(new, dict):
+            core_manifest.keep_others(new, disk_rows[eid], base_rows.get(eid), PATH_FIELDS,
+                                      owned_entry=set(new.get('entry') or {}))
+        rows[eid] = new
+    for eid, row in disk_rows.items():
+        if eid not in rows and eid not in base_rows:
+            rows[eid] = row
+    merged['entries'] = rows
+    return merged
+
+
+def _write_merged(folder, planned, base, owned_top, finish):
+    """一个短事务写一份处理记录：planned 按 merge_planned 并进磁盘上最新的，再 finish(合好的记录)（处理会议时间），存。
+    事务后 planned 是磁盘上最新的。"""
+    def write(m):
+        merged = merge_planned(m, planned, base, owned_top)
+        finish(merged)
+        m.clear()
+        m.update(merged)
+
+    core_manifest.update(str(folder), write, into=planned)
+
+
 def _write_metadata(plan):
+    """写各专题文件夹和大会目录的索引、处理记录。处理记录每份一个短事务，不嵌套：先写每个专题文件夹，最后写大会目录
+    （docs/处理记录格式.md「多份记录的锁顺序」）。整理挪文件（_apply 里长的拷贝、移动）不拿处理记录的锁，靠占目录。"""
     root = plan['root']
     for folder_name,child in plan['children'].items():
         folder = root/folder_name;folder.mkdir(exist_ok=True)
@@ -314,8 +361,7 @@ def _write_metadata(plan):
         if documents.SUMMARY_MARKER in index.read_text():
             child['manifest']['overall_summary'] = documents.summary_part(index.read_text())
         # 专题文件夹不存会议时间（只有大会目录那份存），自动存过的去掉
-        summit_dates.strip_event_dates(child['manifest'])
-        core_manifest.save(str(folder),child['manifest'])
+        _write_merged(folder, child['manifest'], child.get('base'), CHILD_OWNED_KEYS, summit_dates.strip_event_dates)
     conference = guide.index_filename(root)
     summary = documents.conference_summary(root, conference)
     if summary and (root/documents.LEGACY_CONF_SUMMARY).is_file() and conference != documents.LEGACY_CONF_SUMMARY:
@@ -324,8 +370,7 @@ def _write_metadata(plan):
     if summary:
         plan['aggregate']['overall_summary'] = summary
     # 会议时间：没手动填过的按议程日期更新、老的 sessions 删掉（大会目录这份是手机、阅读页书架读的那份）
-    summit_dates.auto_event_dates(plan['aggregate'])
-    core_manifest.save(str(root),plan['aggregate'])
+    _write_merged(root, plan['aggregate'], plan.get('base'), ROOT_OWNED_KEYS, summit_dates.auto_event_dates)
     state = guide._json(root/'.recording-summaries.json')
     changed = False
     overall = state.get('overall') or {}

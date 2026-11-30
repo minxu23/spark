@@ -328,6 +328,7 @@ class RenumberByOrderTests(unittest.TestCase):
                                             "relative_path": f"transcripts/{rank:03d}_{vid}.md",
                                             "speech_relative_path": f"speech/{rank:03d}_{vid}.md"}
             logs = []
+            pipeline._save_manifest(d, manifest)   # 重编号按磁盘上的记录算（B6 第 3 批）
             rank_map = pipeline._renumber_by_order(d, manifest, {"c": 1, "a": 2, "b": 3}, lambda **kw: logs.append(kw))
         self.assertEqual(rank_map, {"c": 1, "a": 2, "b": 3})
         rows = manifest["entries"]
@@ -353,6 +354,7 @@ class RenumberByOrderTests(unittest.TestCase):
                                           "relative_path": "transcripts/002_a.md",
                                           "speech_relative_path": "speech/002_a.md"}}}
             logs = []
+            pipeline._save_manifest(d, manifest)   # 重编号按磁盘上的记录算（B6 第 3 批）
             pipeline._renumber_by_order(d, manifest, {"a": 1}, lambda **kw: logs.append(kw))
             row = manifest["entries"]["a"]
             self.assertEqual(row["rank"], 1)

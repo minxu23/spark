@@ -1136,25 +1136,26 @@ def _revive_feed_row(full: str, task: dict) -> str:
     处理记录写不进去不算任务失败（文件已经建好了），返回一句说明"""
     folder, name = os.path.dirname(full), os.path.basename(full)
     old = os.path.basename(task["restored_from"]) if task.get("restored_from") else name
-    try:
-        with core_manifest.manifest_lock(folder):
-            if not os.path.exists(core_manifest.path(folder)):
-                return "（这个订阅没有处理记录，只建了文件）"
-            manifest = core_manifest.load(folder)
-            rows = manifest["entries"]
-            if any(isinstance(r, dict) and r.get("relative_path") == name and r.get("ok") is True for r in rows.values()):
-                return ""
-            deleted = {k: r for k, r in rows.items() if isinstance(r, dict) and r.get("deleted") is True}
-            eid = next((k for k, r in deleted.items() if r.get("deleted_path") == old), None) \
-                or next((k for k, r in deleted.items() if r.get("deleted_path") == name), None)
-            if eid is None:
-                return "（处理记录里没有这一篇的记录，只建了文件，没另造一条）"
-            row = rows[eid]
-            for key in ("no_content", "deleted", "deleted_path"):
-                row.pop(key, None)
-            row.update(ok=True, error=None, relative_path=name, updated_at=time.strftime("%Y-%m-%dT%H:%M:%S"))
-            core_manifest.save(folder, manifest, ledger=True)
+    def fn(manifest: dict) -> str:
+        # 短事务里（拿着锁）看文件在不在：不在的话 update(create=False) 不新建
+        if not os.path.exists(core_manifest.path(folder)):
+            return "（这个订阅没有处理记录，只建了文件）"
+        rows = manifest["entries"]
+        if any(isinstance(r, dict) and r.get("relative_path") == name and r.get("ok") is True for r in rows.values()):
             return ""
+        deleted = {k: r for k, r in rows.items() if isinstance(r, dict) and r.get("deleted") is True}
+        eid = next((k for k, r in deleted.items() if r.get("deleted_path") == old), None) \
+            or next((k for k, r in deleted.items() if r.get("deleted_path") == name), None)
+        if eid is None:
+            return "（处理记录里没有这一篇的记录，只建了文件，没另造一条）"
+        row = rows[eid]
+        for key in ("no_content", "deleted", "deleted_path"):
+            row.pop(key, None)
+        row.update(ok=True, error=None, relative_path=name, updated_at=time.strftime("%Y-%m-%dT%H:%M:%S"))
+        return ""
+
+    try:
+        return core_manifest.update(folder, fn, ledger=True, create=False)
     except (OSError, core_manifest.ManifestCorrupt) as e:
         print(f"警告：处理记录里没恢复这一条（{e}）", file=sys.stderr)
         return f"（处理记录里没恢复这一条：{e}）"
