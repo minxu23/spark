@@ -206,3 +206,75 @@ def test_论文重写摘要不顺带翻译(capture, monkeypatch):
     assert len(prompts) == 1, '只调一次模型写摘要'
     job = wait(clip_capture.start_fill({'paths': ['Spark/论文/20261109_旧.md'], 'mode': 'fill'}))
     assert '> 中文0' in paper.read_text()
+
+
+# ---------------------------------------------------------------- 信息文章（Spark/信息跟进/<订阅>/x.md）补摘要、补翻译
+
+ENGLISH = '\n\n'.join(f'English paragraph number {i} about memory stores and attention layers.' for i in range(4))
+
+
+def _feed(capture, monkeypatch, text, name='20261129_A.md'):
+    import json
+    from core import settings as core_settings
+    monkeypatch.setenv(core_settings.SETTINGS_ENV, str(capture / 'settings' / 'settings.json'))   # 锁不碰 ~/.spark
+    d = capture / 'Spark' / '信息跟进' / 'AI Insider'
+    d.mkdir(parents=True, exist_ok=True)
+    (d / name).write_text(text, encoding='utf-8')
+    (d / '.manifest.json').write_text(json.dumps({'entries': {'e1': {
+        'entry': {'id': 'e1', 'title': 'A'}, 'ok': True, 'relative_path': name,
+        'summary': {'tldr': '旧的', 'body': '', 'topics': []}}}}), encoding='utf-8')
+    return d / name
+
+
+def test_剪藏写法的信息文章补摘要和翻译_跟上处理记录(capture, monkeypatch):
+    import json
+    monkeypatch.setattr(clip_capture, '_ask', lambda: _fake_model([]))
+    f = _feed(capture, monkeypatch, '---\ntitle: "A"\nsource: "AI Insider"\nurl: "https://example.com/a"\n---\n\n# A\n\n'
+              f'## 正文\n\n{ENGLISH}\n\n[阅读原文](https://example.com/a)\n')
+    r = _client().post('/read/api/clips/fill', json={'paths': ['信息跟进/AI Insider/20261129_A.md']})
+    assert r.status_code == 202, r.json
+    job = wait(r.json)
+    assert not job['error'] and not job['warning'], job
+    text = f.read_text()
+    assert 'tldr: "新的一句话"' in text and '## 摘要\n\n新的一句话\n\n- 要点\n\n## 正文' in text and '> 中文3' in text
+    row = json.loads((f.parent / '.manifest.json').read_text())['entries']['e1']
+    assert row['summary'] == {'tldr': '新的一句话', 'body': '- 要点', 'topics': []}
+    assert not (f.parent / '索引.md').exists() and not (capture / 'Spark/剪藏/索引.md').exists()
+
+
+def test_旧写法的信息文章只补翻译_小结不动_不能重写摘要(capture, monkeypatch):
+    prompts = []
+    monkeypatch.setattr(clip_capture, '_ask', lambda: _fake_model(prompts))
+    old = f'# A\n\n- 原文链接：https://example.com/a\n\n## 小结\n\n**一句话**\n\n要点\n\n## 原文\n\n{ENGLISH}\n'
+    f = _feed(capture, monkeypatch, old)
+    with pytest.raises(remote_tasks.TaskError, match='旧写法'):
+        clip_capture.start_fill({'paths': ['Spark/信息跟进/AI Insider/20261129_A.md'], 'mode': 'resummarize'})
+    assert f.read_text() == old
+    job = wait(clip_capture.start_fill({'paths': ['Spark/信息跟进/AI Insider/20261129_A.md']}))
+    assert not job['error'] and not job['warning'], job
+    text = f.read_text()
+    assert text.startswith('# A\n\n- 原文链接：https://example.com/a\n\n## 小结\n\n**一句话**\n\n要点\n\n## 原文\n\n')
+    assert '> 中文0' in text and '> 中文3' in text and '## 摘要' not in text and not text.startswith('---')
+    assert all(p.startswith('把下面编号的英文段落') for p in prompts), '只翻译，不写摘要'
+
+
+def test_旧写法里有一行正文小标题_也按旧写法补(capture, monkeypatch):
+    monkeypatch.setattr(clip_capture, '_ask', lambda: _fake_model([]))
+    old = f'# A\n\n## 小结\n\n一句话\n\n## 原文\n\n{ENGLISH}\n\n## 读后感\n\n## 正文\n\n抄来的一行\n'
+    f = _feed(capture, monkeypatch, old)
+    job = wait(clip_capture.start_fill({'paths': ['Spark/信息跟进/AI Insider/20261129_A.md']}))
+    assert not job['error'], job
+    text = f.read_text()
+    assert '## 摘要' not in text and '> 中文0' in text and text.endswith('## 读后感\n\n## 正文\n\n抄来的一行\n')
+
+
+def test_信息里的简报和总览页不能补(capture, monkeypatch):
+    monkeypatch.setattr(clip_capture, '_ask', lambda: _fake_model([]))
+    d = capture / 'Spark' / '信息跟进'
+    (d / '简报').mkdir(parents=True)
+    (d / '简报' / '20261129_简报.md').write_text('# 简报\n', encoding='utf-8')
+    (d / 'AI Insider').mkdir()
+    (d / 'AI Insider' / 'AI Insider.md').write_text('# AI Insider\n', encoding='utf-8')
+    for p in ('Spark/信息跟进/简报/20261129_简报.md', 'Spark/信息跟进/AI Insider/AI Insider.md'):
+        with pytest.raises(remote_tasks.TaskError, match='只能补文章'):
+            clip_capture.start_fill({'paths': [p]})

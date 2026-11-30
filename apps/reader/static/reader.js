@@ -358,8 +358,8 @@ if (doc) {
     }
   }
 
-  // 剪藏里的图：没下下来的显示「重新下载 / 删除这张图」，下好的鼠标移上去能删（同手机）
-  const isClip = doc.dataset.path.startsWith('剪藏/');
+  // 文章里的图：没下下来的显示「重新下载 / 删除这张图」，下好的鼠标移上去能删（同手机）
+  const isClip = doc.dataset.article === 'true';   // 服务端按 core/clips.is_article_path 给的：剪藏、论文、信息文章
   const localSrc = img => {
     const src = img.getAttribute('src') || '';
     return /^attachments\/[0-9a-f]{16}\.(jpg|png|gif|webp)$/.test(src) ? src : '';
@@ -367,7 +367,7 @@ if (doc) {
 
   async function imageAction(src, action, button) {
     if (busy) return;
-    if (action === 'remove' && !confirm('从这篇剪藏里删掉这张图？')) return;
+    if (action === 'remove' && !confirm('从这篇文章里删掉这张图？')) return;
     if (button) { button.disabled = true; button.textContent = action === 'retry' ? '正在下载…' : '正在删除…'; }
     try {
       await post(`${api}/clip_image`, { src, action });

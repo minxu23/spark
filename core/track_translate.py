@@ -38,8 +38,13 @@ def wants_source(entry: dict) -> bool:
 # ---------------------------------------------------------------- 「## 原文」一节
 
 def is_clip_format(text: str) -> bool:
-    """文章是剪藏写法（有「## 正文」，转换后的信息文章）；否则是旧写法（「## 原文」）。"""
-    return "\n## 正文\n" in text
+    """文章是剪藏写法（有「## 正文」，转换后的信息文章）；否则是旧写法（「## 小结」「## 原文」）。
+    旧写法的原文、读后感里也可能有一行「## 正文」（文章自己的小标题）：只有「## 正文」排在「## 小结」「## 原文」
+    前面才算剪藏写法。"""
+    i = text.find("\n## 正文\n")
+    if i < 0:
+        return False
+    return all(j < 0 or j > i for j in (text.find("\n## 原文\n"), text.find("\n## 小结\n")))
 
 
 def original_section(text: str) -> str:

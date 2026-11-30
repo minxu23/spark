@@ -407,6 +407,167 @@ def test_refetch_rejects_non_stub(capture):
     assert _client().post("/read/api/clips/refetch", json={"path": "Show/a.md"}).status_code == 400
 
 
+# ---------------------------------------------------------------- force：已有正文的文章重新抓取（只换正文一节）
+
+EN = [f"English paragraph number {i} about memory stores and attention layers in models." for i in range(3)]
+NEW_PARA = "A brand new paragraph that the site added after publication, quite long."
+LINK = "\n\n[阅读原文]("
+
+
+def _full_doc(folder="剪藏", name="20261109_旧.md", head_extra="", tail_extra=""):
+    """用户写过各种东西的一篇：改过的标题、标签、一句话、备注、置顶、星标、稍后再读，摘要，正文里的划线和批注，
+    文末链接后面的「以前的划线」、读后感、批注定义（tail_extra：论文的追问之类）。"""
+    body = (f"=={EN[0][:20]}==[^note-1]{EN[0][20:]}\n\n> 旧译0\n\n{EN[1]}\n\n> 旧译1\n\n"
+            f"{EN[2]}\n\n> 旧译2\n\n==这一段原文会变==")
+    return ('---\ntitle: "我改的名字"\nsource: "S"\nurl: "https://example.com/a"\npublished: 2026-11-01\n'
+            f'clipped: 2026-11-09\nclipped_at: "{T1}"\ntags: ["我的标签"]\ntldr: "我改的一句话"\nnote: "备注"\n'
+            f"{head_extra}pinned: true\nstarred: true\nlater: {T1}\n---\n\n# 我改的名字\n\n- 来源：S\n"
+            "- 收录时间：2026年11月09日\n- 备注：备注\n\n## 摘要\n\n我改的一句话\n\n- 我留的要点\n\n"
+            f"## 正文\n\n{body}\n\n[阅读原文](https://example.com/a)\n\n## 以前的划线\n\n- ==早先的==[^note-2]\n\n"
+            f"## 读后感\n\n读完想到的\n{tail_extra}\n[^note-1]: 我的批注\n[^note-2]: 早先的批注\n")
+
+
+def _fresh(monkeypatch, markdown="\n\n".join([EN[0], EN[1], NEW_PARA]), during=None):
+    def fetch(url):
+        if during:
+            during()
+        return dict(url=url, title="网页标题", source="example.com", published="2020-01-01", publishedAt="",
+                    markdown=markdown, images={}, titleGuessed=False, imagesOnly=False)
+    monkeypatch.setattr(clip_capture, "fetch_article", fetch)
+
+
+def _write(root, rel, text):
+    f = root / rel
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(text, encoding="utf-8")
+    return f
+
+
+def test_force_refetch_replaces_only_body_everything_else_stays(capture, monkeypatch):
+    prompts = []
+    monkeypatch.setattr(clip_capture, "_ask", lambda: _fake_model(prompts))
+    before = _full_doc()
+    f = _write(capture, "Spark/剪藏/20261109_旧.md", before)
+    _fresh(monkeypatch)
+    r = _client().post("/read/api/clips/refetch", json={"path": "剪藏/" + f.name, "force": True})
+    assert r.status_code == 202, r.json
+    job = wait(r.json)
+    assert not job["error"], job
+    text = f.read_text()
+    head = before[:before.index("## 正文\n\n")]
+    assert text.startswith(head), "文件头（标题、出处、发表和收录时间、标签、一句话、备注、置顶、星标、稍后再读）、说明行、摘要都不动"
+    old_tail = before[before.index(LINK):]
+    new_tail = text[text.index(LINK):]
+    block = "\n\n## 以前的划线\n\n重新生成后原文里找不到这几处了，批注还在。\n\n- ==这一段原文会变==\n"
+    at = old_tail.index("\n\n## 读后感")
+    assert new_tail == old_tail[:at] + block + old_tail[at + 1:], \
+        "文末链接后面的以前的划线、读后感、批注定义一字不动；找不到原处的划线插在读后感前面（同重写摘要）"
+    body = clip_compose.body_of(text)
+    assert body == (f"=={EN[0][:20]}==[^note-1]{EN[0][20:]}\n\n> 旧译0\n\n{EN[1]}\n\n> 旧译1\n\n{NEW_PARA}\n\n> 中文2")
+    assert not any(p.startswith("TITLE") or "TAGS" in p for p in prompts) and len(prompts) == 1, "不重写摘要，只译新段落"
+    assert EN[0] not in prompts[0] and EN[1] not in prompts[0]
+    assert (capture / "Spark/剪藏/索引.md").exists()
+
+
+def test_force_refetch_paper_keeps_followup_byte_identical(capture, monkeypatch):
+    monkeypatch.setattr(clip_capture, "_ask", lambda: _fake_model())
+    followup = "\n## 追问\n\n**问：** 这篇用了什么数据？\n\n**答：** 用了 ==两个公开数据集==[^note-1]。\n"
+    before = _full_doc(head_extra='authors: ["A. Author"]\narxiv: "2611.00001"\npdf: "attachments/0123456789abcdef.pdf"\n',
+                       tail_extra=followup)
+    before = before.replace("==这一段原文会变==", "这一段原文会变")   # 没有找不到原处的划线：链接后面整段逐字相同
+    f = _write(capture, "Spark/论文/20261109_旧.md", before)
+    _fresh(monkeypatch)
+    job = wait(clip_capture.start_refetch({"path": "Spark/论文/20261109_旧.md", "force": True}))
+    assert not job["error"], job
+    text = f.read_text()
+    assert text[text.index(LINK):] == before[before.index(LINK):], "追问一节（连同读后感、批注定义）逐字不变"
+    assert text.startswith(before[:before.index("## 正文\n\n")]), "论文的作者、arXiv、PDF 那几行不动"
+    assert NEW_PARA in text and "> 中文" not in text, "论文不自动翻译"
+
+
+def test_force_refetch_uses_file_reread_at_save_time(capture, monkeypatch):
+    """抓取的时候用户取消了一处带批注的划线：写回时按最新的文件接，不把它和批注号接回来。"""
+    monkeypatch.setattr(clip_capture, "_ask", lambda: _fake_model())
+    before = _full_doc()
+    f = _write(capture, "Spark/剪藏/20261109_旧.md", before)
+
+    def user_edit():
+        t = f.read_text().replace(f"=={EN[0][:20]}==[^note-1]", EN[0][:20]).replace("[^note-1]: 我的批注\n", "")
+        f.write_text(t, encoding="utf-8")
+    _fresh(monkeypatch, during=user_edit)
+    job = wait(clip_capture.start_refetch({"path": "Spark/剪藏/20261109_旧.md", "force": True}))
+    assert not job["error"], job
+    text = f.read_text()
+    assert "[^note-1]" not in text and f"{EN[0]}\n\n> 旧译0" in text
+
+
+def test_force_refetch_feed_article_keeps_source_and_summary(capture, monkeypatch):
+    from core import settings as core_settings
+    monkeypatch.setenv(core_settings.SETTINGS_ENV, str(capture / "settings" / "settings.json"))
+    monkeypatch.setattr(clip_capture, "_ask", lambda: _fake_model())
+    d = capture / "Spark" / "信息跟进" / "AI Insider"
+    head = '---\ntitle: "A"\nsource: "AI Insider"\nurl: "https://example.com/a"\nclipped: 2026-11-29\n---\n\n# A\n\n- 来源：AI Insider\n\n'
+    with_summary = _write(capture, "Spark/信息跟进/AI Insider/20261129_A.md",
+                          head + "## 摘要\n\n旧的\n\n## 正文\n\n中文旧正文。\n\n[阅读原文](https://example.com/a)\n")
+    no_summary = _write(capture, "Spark/信息跟进/AI Insider/20261129_B.md",
+                        head + "## 正文\n\n中文旧正文。\n\n[阅读原文](https://example.com/a)\n")
+    (d / ".manifest.json").write_text(json.dumps({"entries": {
+        "e1": {"entry": {"id": "e1", "title": "A"}, "ok": True, "relative_path": "20261129_A.md",
+               "summary": {"tldr": "旧的", "body": ""}},
+        "e2": {"entry": {"id": "e2", "title": "B"}, "ok": True, "relative_path": "20261129_B.md",
+               "summary": {"tldr": "旧的", "body": ""}}}}), encoding="utf-8")
+    _fresh(monkeypatch, markdown="中文新正文。")
+    r = _client().post("/read/api/clips/refetch", json={"path": "信息跟进/AI Insider/20261129_A.md"})
+    assert r.status_code == 400 and "不用补抓" in r.json["error"], "不带 force 照旧只收占位"
+    job = wait(_client().post("/read/api/clips/refetch", json={"path": "信息跟进/AI Insider/20261129_A.md",
+                                                                "force": True}).json)
+    assert not job["error"], job
+    assert with_summary.read_text() == head + "## 摘要\n\n旧的\n\n## 正文\n\n中文新正文。\n\n[阅读原文](https://example.com/a)\n"
+    rows = json.loads((d / ".manifest.json").read_text())["entries"]
+    assert rows["e1"]["summary"]["tldr"] == "旧的", "摘要没重写，缓存不动"
+    job = wait(clip_capture.start_refetch({"path": "Spark/信息跟进/AI Insider/20261129_B.md", "force": True}))
+    assert not job["error"], job
+    text = no_summary.read_text()
+    assert 'source: "AI Insider"' in text and "## 摘要\n\n新的一句话" in text and "中文新正文。" in text
+    assert json.loads((d / ".manifest.json").read_text())["entries"]["e2"]["summary"]["tldr"] == "新的一句话"
+    assert not (d / "索引.md").exists()
+
+
+def test_stub_paper_refetch_keeps_followup(capture, monkeypatch):
+    """占位的论文补抓正文（整篇照新的写）：存进来的「## 追问」一节原样接回。"""
+    followup = "## 追问\n\n**问：** 先问一句\n\n**答：** 先答一句\n"
+    f = _stub(capture)
+    paper = capture / "Spark" / "论文" / f.name
+    paper.parent.mkdir(parents=True)
+    paper.write_text(f.read_text().replace("\n\n## 读后感\n\n先记一句\n", "\n\n" + followup), encoding="utf-8")
+    f.unlink()
+    _fresh(monkeypatch, markdown="补抓到的正文。")
+    job = wait(clip_capture.start_refetch({"path": "Spark/论文/" + paper.name}))
+    assert not job["error"], job
+    text = paper.read_text()
+    assert "补抓到的正文。" in text and text.endswith("[阅读原文](https://example.com/p)\n\n" + followup)
+
+
+def test_force_refetch_refuses_without_original_link(capture, monkeypatch):
+    """没有文末「阅读原文」那一行：分不清正文到哪为止，不换（免得把读后感一起换掉）。"""
+    before = _full_doc().replace("[阅读原文](https://example.com/a)\n\n", "")
+    f = _write(capture, "Spark/剪藏/20261109_旧.md", before)
+    _fresh(monkeypatch)
+    job = wait(clip_capture.start_refetch({"path": "Spark/剪藏/20261109_旧.md", "force": True}))
+    assert "没覆盖" in job["phase"] and f.read_text() == before
+
+
+def test_force_refetch_refuses_old_format_feed_article(capture):
+    d = capture / "Spark" / "信息跟进" / "AI Insider"
+    d.mkdir(parents=True)
+    f = d / "20261129_A.md"
+    before = "# A\n\n- 原文链接：https://example.com/a\n\n## 小结\n\n一句话\n\n## 原文\n\n正文\n\n## 正文\n\n文章自己的小标题\n"
+    f.write_text(before, encoding="utf-8")
+    r = _client().post("/read/api/clips/refetch", json={"path": "信息跟进/AI Insider/20261129_A.md", "force": True})
+    assert r.status_code == 400 and "旧写法" in r.json["error"]
+    assert f.read_text() == before
+
+
 # ---------------------------------------------------------------- 手机交来的新剪藏带 later
 
 def _phone_clip():

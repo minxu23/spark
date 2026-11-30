@@ -100,6 +100,49 @@ def test_save_磁盘上读不出来时按内存写(tmp_path):
     assert manifest.load(str(tmp_path)) == mem
 
 
+def _deleted(vid="a", name="a.md"):
+    return _row(vid, ok=False, no_content=True, deleted=True, deleted_path=name, relative_path=None,
+                error="删掉了")
+
+
+def test_save_磁盘上删掉的行盖过内存里旧副本的那行(tmp_path):
+    _write(tmp_path, {"entries": {"a": _deleted(), "b": _row("b")}})
+    mem = {"entries": {"a": _row("a", relative_path="a.md"), "b": _row("b", error="任务改的"), "c": _row("c")}}
+    manifest.save(str(tmp_path), mem)
+    rows = manifest.load(str(tmp_path))["entries"]
+    assert rows["a"] == _deleted() and rows["b"]["error"] == "任务改的" and "c" in rows
+    assert mem["entries"]["a"] == _deleted(), "内存里那份也跟上"
+
+
+def test_save_内存里删掉的行磁盘上已经恢复就用磁盘的(tmp_path):
+    _write(tmp_path, {"entries": {"a": _row("a", relative_path="a.md")}})
+    manifest.save(str(tmp_path), {"entries": {"a": _deleted()}})
+    assert manifest.load(str(tmp_path))["entries"]["a"]["ok"] is True
+
+
+def test_save_删掉的行在内存里挪到了新id_不留旧id(tmp_path):
+    _write(tmp_path, {"entries": {"a": _deleted()}})
+    moved = _row("a2", relative_path="a.md")
+    moved["entry"]["url"] = "https://x.test/new"
+    manifest.save(str(tmp_path), {"entries": {"a2": moved}})
+    rows = manifest.load(str(tmp_path))["entries"]
+    assert list(rows) == ["a2"] and rows["a2"]["deleted"] is True
+    assert rows["a2"]["entry"]["id"] == "a2" and rows["a2"]["entry"]["url"] == "https://x.test/new"
+
+
+def test_save_ledger自己写删除标记时不接磁盘上的(tmp_path):
+    _write(tmp_path, {"entries": {"a": _row("a", relative_path="a.md")}})
+    manifest.save(str(tmp_path), {"entries": {"a": _deleted()}}, ledger=True)
+    assert manifest.load(str(tmp_path))["entries"]["a"]["deleted"] is True
+
+
+def test_save_没有删除标记时不改内存里的(tmp_path):
+    _write(tmp_path, {"entries": {"a": _row("a")}})
+    mem = {"entries": {"a": _row("a", error="新的")}}
+    manifest.save(str(tmp_path), mem)
+    assert manifest.load(str(tmp_path))["entries"]["a"]["error"] == "新的"
+
+
 # ---------------------------------------------------------------- 锁
 
 def test_manifest_lock_同一线程可以嵌套(tmp_path):
@@ -178,6 +221,10 @@ def test_problems_干净的记录没有问题():
     data = {"entries": {"a": _row(), "b": _row("b", ok=False, relative_path=None, error="x")},
             "content_type": "series"}
     assert manifest.problems(data) == []
+
+
+def test_problems_删掉的信息文章那行合定义(tmp_path):
+    assert manifest.problems({"entries": {"a": _deleted()}}, folder=str(tmp_path)) == []
 
 
 def test_problems_整份不是对象():

@@ -68,11 +68,16 @@ def is_feed_article(path: str) -> bool:
     path 相对笔记库根目录（同手机 PathRules.isFeedArticle）。"""
     rel = str(path or "").replace("\\", "/").strip("/")
     parts = rel.split("/")
-    if len(parts) != 4 or "/".join(parts[:2]) != FEED_DIR or not parts[3].endswith(".md"):
+    if len(parts) != 4 or not _is_feed_folder("/".join(parts[:3])) or not parts[3].endswith(".md"):
         return False
-    if parts[2] == FEED_BRIEF_DIRNAME or any(not p or p.startswith(".") for p in parts):
-        return False
-    return parts[3] != parts[2] + ".md"
+    return not parts[3].startswith(".") and parts[3] != parts[2] + ".md"
+
+
+def _is_feed_folder(folder: str) -> bool:
+    """一个订阅的文件夹：Spark/信息跟进/<订阅>（不是简报、不点开头）。"""
+    parts = folder.split("/")
+    return (len(parts) == 3 and "/".join(parts[:2]) == FEED_DIR and bool(parts[2])
+            and parts[2] != FEED_BRIEF_DIRNAME and not parts[2].startswith("."))
 
 
 def article_folder(path: str) -> str:
@@ -94,9 +99,9 @@ def image_key_ok_for(folder: str, key: str, url: str = "") -> bool:
     url 给了的话得是 http(s) 地址。"""
     if not isinstance(folder, str) or not isinstance(key, str) or not folder:
         return False
-    if not (folder in CLIP_DIRS or (folder.count("/") == 2 and is_feed_article(folder + "/x.md"))):
+    if not (folder in CLIP_DIRS or _is_feed_folder(folder)):
         return False
-    if url and not (isinstance(url, str) and url.startswith(("http://", "https://"))):
+    if url and not (isinstance(url, str) and re.match(r"^https?://[^\s/]+\S*$", url) and len(url) <= 2000):
         return False
     return key.startswith(folder + "/") and bool(_RE_IMAGE_NAME.match(key[len(folder) + 1:]))
 

@@ -413,6 +413,39 @@ def test_delete_clip_moves_to_trash_and_rewrites_index(show, tmp_path, monkeypat
     assert "乙" in index and "甲" not in index
 
 
+@pytest.mark.parametrize("path", ["Spark/信息跟进/简报/20261101_简报.md", "Spark/信息跟进/AI Insider/AI Insider.md",
+                                  "Spark/信息跟进/AI Insider/sub/a.md", "Spark/信息跟进/AI Insider/.a.md",
+                                  "Spark/信息跟进/a.md", "Spark/信息跟进/AI Insider/../x/a.md"])
+def test_delete_feed_rejects_brief_overview_and_nested(show, path):
+    with pytest.raises(rt.TaskError):
+        rt.parse_task({"type": "delete", "path": path})
+
+
+def test_delete_feed_article_moves_to_trash_and_marks_ledger(show, tmp_path, monkeypatch):
+    """信息文章删掉：文件进（测试的）废纸篓，墓碑照旧记在剪藏的 .edits.json，处理记录里标成删掉了。"""
+    from core import clips
+    monkeypatch.setenv(settings.SETTINGS_ENV, str(tmp_path / "settings" / "settings.json"))
+    v = os.environ["SPARK_VAULT"]
+    trash = tmp_path / "Trash"
+    monkeypatch.setattr(rt, "trash_dir", lambda: str(trash))
+    d = os.path.join(v, "Spark", "信息跟进", "AI Insider")
+    os.makedirs(d)
+    with open(os.path.join(d, "20261101_A.md"), "w", encoding="utf-8") as f:
+        f.write("# A\n\n## 小结\n\n一句话\n\n## 原文\n\n正文\n")
+    with open(os.path.join(d, ".manifest.json"), "w", encoding="utf-8") as f:
+        json.dump({"entries": {"e1": {"entry": {"id": "e1", "title": "A"}, "ok": True, "error": None,
+                                      "relative_path": "20261101_A.md", "summary": {"tldr": "一句话", "body": ""}}}}, f)
+    rel = "Spark/信息跟进/AI Insider/20261101_A.md"
+    t = rt.parse(_body({"type": "delete", "path": rel}))
+    assert "废纸篓" in rt.Runner(lambda *a: (500, None), None).run(t)
+    assert os.listdir(trash) == ["20261101_A.md"] and not os.path.exists(os.path.join(d, "20261101_A.md"))
+    row = json.load(open(os.path.join(d, ".manifest.json"), encoding="utf-8"))["entries"]["e1"]
+    assert row["deleted"] is True and row["ok"] is False and row["deleted_path"] == "20261101_A.md"
+    assert clips.deleted_shas(os.path.realpath(v), rel), "墓碑记下了"
+    assert not os.path.exists(os.path.join(v, "Spark", "信息跟进", "AI Insider", "索引.md")), "信息文章没有索引"
+    assert "已经没有了" in rt.delete_file(t)
+
+
 def test_noted_doc_from_phone_overwrites_only_the_version_it_started_from(show, tmp_path, monkeypatch):
     """手机上划线、批注过的整理稿：电脑上还是手机改之前那一版才覆盖；变过就不覆盖，手机版存进 note-conflicts/。"""
     import hashlib

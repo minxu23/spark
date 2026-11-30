@@ -508,3 +508,16 @@ def test_剪藏写法的文章_原文一节取正文():
         assert tt.carry_paragraphs(done, EN).count("> 译") == 4
     assert tt.original_only(new.replace("\n\n[阅读原文]", "\n\n> 译\n\n[阅读原文]")) == new
     assert tt.replacing_original(new, "X").endswith("X\n\n[阅读原文](https://example.com/a)\n")
+
+
+def test_旧写法里有一行正文小标题_不当成剪藏写法():
+    en = "\n\n".join(EN)
+    in_original = f"# T\n\n## 小结\n\n摘要。\n\n## 原文\n\n{en}\n\n## 正文\n\nMore text after a heading.\n"
+    in_reflection = f"# T\n\n## 小结\n\n摘要。\n\n## 原文\n\n{en}\n\n## 读后感\n\n## 正文\n\n抄的\n"
+    in_summary = f"# T\n\n## 小结\n\n## 正文\n\n摘要里的小标题\n\n## 原文\n\n{en}\n"
+    for text in (in_original, in_reflection, in_summary):
+        assert not tt.is_clip_format(text), text
+        assert tt.original_section(text) == en
+    new = f"---\ntitle: T\n---\n\n# T\n\n## 摘要\n\n摘要。\n\n## 正文\n\n{en}\n\n## 原文\n\n正文里叫原文的小标题\n"
+    assert tt.is_clip_format(new) and tt.is_clip_format("# T\n\n## 正文\n\nx\n")
+    assert not tt.is_clip_format("# T\n\n## 原文\n\nx\n")

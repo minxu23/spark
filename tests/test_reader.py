@@ -1055,3 +1055,123 @@ def test_剪藏写法的信息文章和剪藏排得一样(vault):
     feed = _get(c, "/read/f/信息跟进/短新闻/20261129_clip.md").get_data(as_text=True)
     clip = _get(c, "/read/f/剪藏/20261129_clip.md").get_data(as_text=True)
     assert feed.count('class="pair"') == clip.count('class="pair"') == 2
+
+
+# ---- 信息文章（Spark/信息跟进/<订阅>/x.md）跟剪藏走同一套操作：改名、删除、置顶、图片
+
+_FEED_CLIP = ('---\ntitle: "旧名"\nsource: "AI Insider"\nurl: "https://example.com/post"\nclipped: 2026-11-29\n---\n\n'
+              '# 旧名\n\n## 摘要\n\n一句话\n\n## 正文\n\n第一段\n\n![图二](attachments/0123456789abcdef.jpg)\n\n第二段\n\n'
+              '[阅读原文](https://example.com/post)\n')
+
+
+def _feed(vault, monkeypatch, text=_FEED_CLIP):
+    from core import settings as core_settings
+    monkeypatch.setenv(core_settings.SETTINGS_ENV, str(vault / "settings" / "settings.json"))   # 处理记录的锁不碰 ~/.spark
+    d = vault / "Spark" / "信息跟进" / "AI Insider"
+    d.mkdir(parents=True)
+    (d / "20261129_A.md").write_text(text, encoding="utf-8")
+    (d / "20261128_B.md").write_text("# B\n\n## 小结\n\n别的\n\n## 原文\n\n正文\n", encoding="utf-8")
+    (d / ".manifest.json").write_text(json.dumps({"entries": {
+        "e1": {"rank": 1, "entry": {"id": "e1", "title": "旧名", "url": "https://example.com/post", "publish_date": "20261129"},
+               "ok": True, "error": None, "relative_path": "20261129_A.md", "summary": {"tldr": "一句话", "body": ""}},
+        "e2": {"rank": 2, "entry": {"id": "e2", "title": "B", "url": "https://example.com/b", "publish_date": "20261128"},
+               "ok": True, "error": None, "relative_path": "20261128_B.md", "summary": {"tldr": "别的", "body": ""}},
+    }}), encoding="utf-8")
+    return d
+
+
+def _rows(d):
+    return json.loads((d / ".manifest.json").read_text(encoding="utf-8"))["entries"]
+
+
+def test_信息文章的阅读页标着是文章_节目稿子不是(vault, monkeypatch):
+    _feed(vault, monkeypatch)
+    c = _client()
+    assert 'data-article="true"' in _get(c, "/read/f/信息跟进/AI Insider/20261129_A.md").get_data(as_text=True)
+    assert 'data-article="true"' in _get(c, "/read/f/信息跟进/AI Insider/20261128_B.md").get_data(as_text=True)
+    assert 'data-article="false"' in _get(c, "/read/f/Show/notes/20260110 第一期.md").get_data(as_text=True)
+
+
+def test_信息文章改名_跟上处理记录里的标题(vault, monkeypatch):
+    d = _feed(vault, monkeypatch)
+    c = _client()
+    page = _get(c, "/read/f/信息跟进/AI Insider/20261129_A.md").get_data(as_text=True)
+    mtime = re.search(r'data-mtime="([^"]+)"', page).group(1)
+    r = c.post("/read/api/retitle", json={"path": "信息跟进/AI Insider/20261129_A.md", "title": "新名", "mtime": mtime})
+    assert r.status_code == 200, r.json
+    text = (d / "20261129_A.md").read_text(encoding="utf-8")
+    assert 'title: "新名"' in text and "\n# 新名\n" in text and (d / "20261129_A.md").exists(), "文件名不动"
+    assert _rows(d)["e1"]["entry"]["title"] == "新名" and _rows(d)["e2"]["entry"]["title"] == "B"
+    assert not (d / "索引.md").exists()
+    # 旧写法（没有文件头）也能改：只改「# 标题」那一行
+    page = _get(c, "/read/f/信息跟进/AI Insider/20261128_B.md").get_data(as_text=True)
+    mtime = re.search(r'data-mtime="([^"]+)"', page).group(1)
+    assert c.post("/read/api/retitle", json={"path": "信息跟进/AI Insider/20261128_B.md", "title": "B2",
+                                              "mtime": mtime}).status_code == 200
+    assert (d / "20261128_B.md").read_text(encoding="utf-8").startswith("# B2\n\n## 小结\n")
+    assert _rows(d)["e2"]["entry"]["title"] == "B2"
+
+
+def test_信息文章删除_进废纸篓_不再列出也不显示(vault, tmp_path, monkeypatch):
+    from apps.summit2md import tracking
+    from core import remote_tasks
+    trash = tmp_path / "Trash"
+    monkeypatch.setattr(remote_tasks, "trash_dir", lambda: str(trash))
+    d = _feed(vault, monkeypatch)
+    assert {e["title"] for e in reader._episodes(str(d))} == {"旧名", "B"}
+    c = _client()
+    r = c.post("/read/api/delete", json={"path": "信息跟进/AI Insider/20261129_A.md"})
+    assert r.status_code == 200 and r.json["ok"], r.json
+    assert not (d / "20261129_A.md").exists() and (trash / "20261129_A.md").read_text(encoding="utf-8") == _FEED_CLIP
+    assert _rows(d)["e1"]["deleted"] is True and _rows(d)["e2"]["ok"] is True
+    assert [e["title"] for e in reader._episodes(str(d))] == ["B"]
+    sub = {"folder": str(d), "kind": "rss"}
+    assert tracking.find_new(sub, [{"id": "e1", "title": "旧名", "url": "https://example.com/post"}]) == []
+    # 简报文件夹、总览页不能删
+    brief = vault / "Spark" / "信息跟进" / "简报"
+    brief.mkdir()
+    (brief / "20261129_简报.md").write_text("# 简报\n", encoding="utf-8")
+    (d / "AI Insider.md").write_text("# AI Insider\n", encoding="utf-8")
+    assert c.post("/read/api/delete", json={"path": "信息跟进/简报/20261129_简报.md"}).status_code == 400
+    assert c.post("/read/api/delete", json={"path": "信息跟进/AI Insider/AI Insider.md"}).status_code == 400
+    assert (brief / "20261129_简报.md").exists() and (d / "AI Insider.md").exists()
+
+
+def test_信息文章置顶和删图(vault, monkeypatch):
+    d = _feed(vault, monkeypatch)
+    c = _client()
+    path = "信息跟进/AI Insider/20261129_A.md"
+    assert c.post("/read/api/flag", json={"path": path, "key": "pinned", "on": True}).status_code == 200
+    assert "\npinned: true\n" in (d / "20261129_A.md").read_text(encoding="utf-8")
+    page = _get(c, "/read/f/" + path).get_data(as_text=True)
+    mtime = re.search(r'data-mtime="([^"]+)"', page).group(1)
+    r = c.post("/read/api/clip_image", json={"path": path, "src": "attachments/0123456789abcdef.jpg",
+                                             "action": "remove", "mtime": mtime})
+    assert r.status_code == 200 and "图二" not in r.json["html"]
+    assert "第一段\n\n第二段\n" in (d / "20261129_A.md").read_text(encoding="utf-8")
+    # 旧写法没有文件头：置顶加不了，文件不动
+    before = (d / "20261128_B.md").read_text(encoding="utf-8")
+    r = c.post("/read/api/flag", json={"path": "信息跟进/AI Insider/20261128_B.md", "key": "pinned", "on": True})
+    assert r.status_code == 400 and (d / "20261128_B.md").read_text(encoding="utf-8") == before
+
+
+def test_信息文章重下图片_下到订阅自己的_attachments(vault, monkeypatch):
+    from core import clips as core_clips, sources
+    d = _feed(vault, monkeypatch)
+    remote = "https://img.example.com/p/1.png"
+    src = core_clips.local_name(remote)
+    f = d / "20261129_A.md"
+    f.write_text(_FEED_CLIP.replace("![图二](attachments/0123456789abcdef.jpg)", f"![]({src})"), encoding="utf-8")
+    monkeypatch.setattr(sources, "http_get", lambda url, **kw: f'<p><img src="{remote}"></p>'.encode())
+    got = {}
+
+    def download(images, root=""):
+        got.update(images)
+        return len(images), 0
+    monkeypatch.setattr(core_clips, "download_images", download)
+    c = _client()
+    path = "信息跟进/AI Insider/20261129_A.md"
+    mtime = re.search(r'data-mtime="([^"]+)"', _get(c, "/read/f/" + path).get_data(as_text=True)).group(1)
+    r = c.post("/read/api/clip_image", json={"path": path, "src": src, "action": "retry", "mtime": mtime})
+    assert r.status_code == 200, r.json
+    assert got == {f"Spark/信息跟进/AI Insider/{src}": remote}

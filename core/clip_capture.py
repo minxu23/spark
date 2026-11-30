@@ -40,7 +40,7 @@ def _text(raw, key, limit, required=False):
 
 def parse(raw, folder=clips.CLIPS_DIR):
     """Mac 应用交来的：{article: {url, title, source, published, publishedAt, markdown, images, titleGuessed, imagesOnly}, note}
-    folder：存到哪个剪藏式文件夹（默认剪藏，论文是 clips.PAPERS_DIR），图片键按它拼。"""
+    folder：存到哪个文章文件夹（默认剪藏，论文是 clips.PAPERS_DIR，补抓信息文章时是那个订阅的文件夹），图片键按它拼。"""
     a = raw.get('article') if isinstance(raw, dict) else None
     if not isinstance(a, dict):
         raise remote_tasks.TaskError('剪藏内容格式不对')
@@ -68,7 +68,7 @@ def parse(raw, folder=clips.CLIPS_DIR):
     article['images'] = {}
     for local, url in images.items():
         key = f'{folder}/{local}'
-        if not clips.image_key_ok(key, url):
+        if not (isinstance(url, str) and url and clips.image_key_ok_for(folder, key, url)):
             raise remote_tasks.TaskError('剪藏的图片不对')
         article['images'][key] = url
     return article, _text(raw, 'note', 2000).strip()
@@ -218,31 +218,40 @@ def _save_stub(job_id, url, title, note, root, later, why='', folder=clips.CLIPS
 # ---------------------------------------------------------------- 占位剪藏补抓正文
 
 def start_refetch(raw):
-    """{path: Spark/剪藏/…md（占位剪藏）, article?: 跟 start 一样的 article（Mac 应用抓好的；不给就电脑这边抓）}。
-    抓到了：照新剪藏的做法写摘要、翻译，换掉占位的正文，去掉 stub；星标、置顶、稍后再读、划线、批注、读后感、
-    备注、收录时间、文件名都留着。抓不到：任务报错，文件不动。"""
+    """{path: 文章的路径（Spark/剪藏/…md 这样的）, article?: 跟 start 一样的 article（Mac 应用抓好的；不给就电脑这边抓）,
+    force?: true}。
+    不带 force：只收占位剪藏。带 force：已有正文的文章（剪藏、论文、剪藏写法的信息文章）也重新抓，正文换成抓到的。
+    抓到了：照新剪藏的做法写摘要、翻译，换掉原来的正文，去掉 stub；星标、置顶、稍后再读、划线、批注、读后感、
+    备注、收录时间、文件名都留着；没变的段落连译文一起留着（track_translate.carry_paragraphs），
+    找不到原处的划线放进「以前的划线」（annotations.with_carried）。抓不到：任务报错，文件不动。
+    旧写法的信息文章（「## 小结」「## 原文」）不收：换成剪藏写法要等迁移工具，这里不顺手改格式。"""
     rel = raw.get('path') if isinstance(raw, dict) else None
-    if not isinstance(rel, str) or not clips.is_clip_path(rel):
-        raise remote_tasks.TaskError('只能补抓剪藏')
+    force = isinstance(raw, dict) and raw.get('force') is True
+    if not isinstance(rel, str) or not clips.is_article_path(rel):
+        raise remote_tasks.TaskError('只能补抓文章（剪藏、论文、信息）')
     root = vault.vault_root()
     full = os.path.join(root, *rel.split('/'))
     if not os.path.isfile(full):
-        raise remote_tasks.TaskError('找不到这篇剪藏')
+        raise remote_tasks.TaskError('找不到这篇文章')
     from core import annotations
-    if not annotations.is_stub(_read(full)):
+    text = _read(full)
+    if not force and not annotations.is_stub(text):
         raise remote_tasks.TaskError('这篇的正文已经有了，不用补抓')
+    if _old_feed(rel, text):
+        raise remote_tasks.TaskError('这篇是旧写法的信息文章（「小结」「原文」），还不能重新抓取正文')
     article = None
     if raw.get('article') is not None:
-        article, _ = parse({'article': raw['article'], 'note': ''}, clips.clip_folder(rel))
+        article, _ = parse({'article': raw['article'], 'note': ''}, clips.article_folder(rel))
     job_id = _new_job('正在抓取正文')
     _update(job_id, path=rel)
-    threading.Thread(target=_refetch_run, args=(job_id, rel, article, root), daemon=True).start()
+    threading.Thread(target=_refetch_run, args=(job_id, rel, article, root, force), daemon=True).start()
     return status(job_id)
 
 
-def _refetch_run(job_id, rel, article, root):
-    from core import annotations, atomic
+def _refetch_run(job_id, rel, article, root, force=False):
+    from core import annotations, atomic, feed_ledger, track_translate
     full = os.path.join(root, *rel.split('/'))
+    folder = clips.article_folder(rel)
     try:
         old = _read(full)
         fm = clips.frontmatter(old)
@@ -260,24 +269,98 @@ def _refetch_run(job_id, rel, article, root):
         elif not article['title']:
             article['title'], article['titleGuessed'] = clip_compose.stub_title(url), True
         _update(job_id, title=article['title'])
-        notes = []
-        summary = _process(job_id, article, root, notes, clips.clip_folder(rel))
-        _update(job_id, phase='正在保存')
-        latest = _read(full)
-        if not annotations.is_stub(latest):
-            _update(job_id, done=True, error='这篇在补抓时已经有正文了，没覆盖', phase='没覆盖')
+        paper = folder == clips.PAPERS_DIR
+        body_only = force and not annotations.is_stub(old)   # 已有正文的重新抓：只换正文一节
+        if body_only and not _body_slot(old, paper):
+            _update(job_id, done=True, error='这篇的「## 正文」或文末「阅读原文」那一行找不到，没覆盖', phase='没覆盖')
             return
-        fm = clips.frontmatter(latest)
-        clipped = doctime.parse(fm.get('clipped_at')) or doctime.parse(fm.get('clipped')) or doctime.now()
-        new = clip_compose.render(article, fm.get('note') or '', summary, clipped)
-        new, _ = annotations.carry_over(latest, new)   # 划线、批注、读后感
-        new = _keep_flags(latest, new)                  # 星标、置顶、稍后再读：原样、原来的先后
-        atomic.write_text(full, new)
-        clips.rebuild_index(root, clips.clip_folder(rel))
+        fetched = [b.strip() for b in article['markdown'].split('\n\n') if b.strip()]
+        if body_only:
+            # 跟旧正文里一样的段落先接上旧的译文，免得再送去翻译（写回时还会按最新的文件再接一遍，见下面）
+            article['markdown'] = track_translate.carry_paragraphs(old, fetched)
+        notes = []
+        # 只换正文时摘要是用户这篇原来的：已经有了就不重写（要重写用「重写摘要」）
+        summary = _process(job_id, article, root, notes, folder,
+                           summarize=not body_only or clip_compose.needs_summary(old))
+        _update(job_id, phase='正在保存')
+        with clips.DOC_LOCK:   # 重读到写回之间不让别的写（手机交来的存、阅读页的划线）插进来
+            latest = _read(full)   # 抓取、写摘要的时候文件可能被改过：在最新的这份上接笔记和标记
+            if not force and not annotations.is_stub(latest):
+                _update(job_id, done=True, error='这篇在补抓时已经有正文了，没覆盖', phase='没覆盖')
+                return
+            if _old_feed(rel, latest):
+                _update(job_id, done=True, error='这篇在重新抓取时被改成了旧写法，没覆盖', phase='没覆盖')
+                return
+            if not annotations.is_stub(latest):
+                if not _body_slot(latest, paper):
+                    _update(job_id, done=True, error='这篇的「## 正文」或文末「阅读原文」那一行找不到，没覆盖', phase='没覆盖')
+                    return
+                new = _with_new_body(latest, fetched, article['markdown'], paper, summary)
+                summary = summary if clip_compose.needs_summary(latest) else None
+            else:
+                fm = clips.frontmatter(latest)
+                clipped = doctime.parse(fm.get('clipped_at')) or doctime.parse(fm.get('clipped')) or doctime.now()
+                new = clip_compose.render(article, fm.get('note') or '', summary, clipped)
+                new = _with_followup(latest, new)               # 论文存进来的「## 追问」原样接回
+                new, _ = annotations.carry_over(latest, new)   # 划线、批注、读后感
+                new = _keep_flags(latest, new)                  # 星标、置顶、稍后再读：原样、原来的先后
+            atomic.write_text(full, new)
+        if folder in clips.CLIP_DIRS:
+            clips.rebuild_index(root, folder)
+        elif summary:
+            feed_ledger.patch_file(full, summary=summary)
         _update(job_id, done=True, path=rel, phase='已补抓', warning='；'.join(notes))
         github_sync.after_task()
     except Exception as e:  # noqa: BLE001
         _update(job_id, done=True, error=str(e), phase='补抓失败')
+
+
+_READ_ORIGINAL_LINE = '\n\n[阅读原文]('
+
+
+def _body_slot(text, paper=False):
+    """只换正文时要的两个边界都在：「## 正文」一行和它后面文末的「[阅读原文](」一行（clip_compose.replacing_body 按这两处换）。
+    没有原文链接的文章换正文会把后面的读后感、追问一起换掉，不做。"""
+    start = text.find('## 正文\n\n')
+    return start >= 0 and text.rfind(_READ_ORIGINAL_LINE, start) >= 0
+
+
+def _with_followup(old, new):
+    """old 里有「## 追问」一节（论文存进来的问答）、new 里没有：整节原样接在 new 末尾。"""
+    from core import paper_read
+    r = paper_read.followup_range(old)
+    if not r or paper_read.followup_range(new):
+        return new
+    return new.rstrip('\n') + '\n\n' + old[r[0]:r[1]].rstrip('\n') + '\n'
+
+
+def _with_new_body(latest, fetched, translated, paper, summary):
+    """已有正文的文章重新抓取后的整篇：在最新的文件上只换「## 正文」到「[阅读原文]」之间这一段，
+    文件头、标题、说明行（来源、时间、备注）、摘要、文末链接后面的一切（以前的划线、读后感、追问、批注定义）一字不动。
+    新正文：跟最新文件里一样的段落用文件里那段（带着划线、批注号和译文，track_translate.carry_paragraphs）；
+    别的段落用抓到的，译文取这次译好的（translated 里同一段的译文，去掉划线和批注号）。
+    原来划在变了的段落上的划线：新正文里还有同样的字就划回去，没有的放进「以前的划线」
+    （annotations.carry_summary_marks、with_carried，跟重写摘要同一套）。
+    文件没有摘要、这次写了的（summary）才加上摘要。"""
+    from core import annotations, track_translate
+    done = {}
+    for p in clip_compose._pieces(translated):
+        if not p['plain'] and p.get('translated'):
+            done.setdefault(track_translate._plain(p['original']), track_translate._plain(p['translated']))
+    out = []
+    for p in clip_compose._pieces(track_translate.carry_paragraphs(latest, fetched)):
+        block = p['original']
+        if not p['plain'] and p.get('translated'):
+            block += f"\n\n> {p['marker']}{p['translated']}"
+        elif not p['plain'] and track_translate._plain(block) in done:
+            block += f"\n\n> {p['marker']}{done[track_translate._plain(block)]}"
+        out.append(block)
+    # 旧正文里的划线只在新正文里找（摘要、文末这些不动的地方不往里划）；已经跟着段落接上的只补批注号，不重复
+    body, missed = annotations.carry_summary_marks(clip_compose.body_of(latest, paper), '\n\n'.join(out))
+    new = clip_compose.replacing_body(latest, body, paper)
+    if summary and clip_compose.needs_summary(new):
+        new = clip_compose.with_summary(new, summary)
+    return annotations.with_carried(new, missed)   # 找不到的放进「以前的划线」（读后感、批注脚注前面），批注号跟着
 
 
 # ---------------------------------------------------------------- 已存的剪藏补摘要、补翻译
@@ -303,20 +386,31 @@ def ollama_backend() -> bool:
         return False
 
 
+def _old_feed(rel, text):
+    """旧写法的信息文章（「## 小结」「## 原文」，没有「## 正文」）：只能补翻译（track_translate 那套），不写摘要、不重新抓。"""
+    from core import track_translate
+    return clips.is_feed_article(rel) and not track_translate.is_clip_format(text)
+
+
 def start_fill(raw):
-    """{paths: [Spark/剪藏/…md], mode: fill（缺什么补什么）或 resummarize（摘要重写，缺的翻译也补）}"""
+    """{paths: [文章的路径（Spark/剪藏/…md、Spark/论文/…md、Spark/信息跟进/<订阅>/…md）],
+    mode: fill（缺什么补什么）或 resummarize（摘要重写，缺的翻译也补）}。
+    旧写法的信息文章只补翻译（小结原来就有）；对它重写摘要直接拒绝，文件不动。"""
     paths = raw.get('paths') if isinstance(raw, dict) else None
     mode = raw.get('mode', 'fill') if isinstance(raw, dict) else ''
     if not isinstance(paths, list) or not paths or len(paths) > 200 or mode not in ('fill', 'resummarize'):
-        raise remote_tasks.TaskError('要补的剪藏不对')
-    if not all(isinstance(p, str) and clips.is_clip_path(p) for p in paths):
-        raise remote_tasks.TaskError('只能补剪藏')
+        raise remote_tasks.TaskError('要补的文章不对')
+    if not all(isinstance(p, str) and clips.is_article_path(p) for p in paths):
+        raise remote_tasks.TaskError('只能补文章（剪藏、论文、信息）')
     root = vault.vault_root()
     if not all(os.path.isfile(os.path.join(root, *p.split('/'))) for p in paths):
-        raise remote_tasks.TaskError('找不到这篇剪藏')
+        raise remote_tasks.TaskError('找不到这篇文章')
     from core import annotations
-    if any(annotations.is_stub(_read(os.path.join(root, *p.split('/')))) for p in paths):
+    texts = {p: _read(os.path.join(root, *p.split('/'))) for p in paths}
+    if any(annotations.is_stub(t) for t in texts.values()):
         raise remote_tasks.TaskError('正文还没抓到的剪藏先补抓正文，再写摘要')
+    if mode == 'resummarize' and any(_old_feed(p, t) for p, t in texts.items()):
+        raise remote_tasks.TaskError('旧写法的信息文章（「小结」「原文」）还不能重写摘要，只能补翻译')
     if _ask() is None:
         raise remote_tasks.TaskError('没配好模型，去设置里填好再补')
     if ollama_backend() and review_jobs():
@@ -334,14 +428,16 @@ def _read(full):
 def _fill_one(job_id, rel, mode, root, ask, label):
     """补一篇。模型跑的时候文件可能被改（比如划了重点），写之前重读，在最新的内容上改；
     正文变了的话译文不写，免得盖掉新改的。返回这一篇的提示（没有就空）。"""
-    from core import atomic
+    from core import atomic, feed_ledger
     full = os.path.join(root, *rel.split('/'))
     text = _read(full)
+    if _old_feed(rel, text):
+        return _fill_old_feed(job_id, full, ask, label)
     paper = clips.is_paper_path(rel)   # 论文：末尾存进来的「## 追问」不当正文，翻译写回时留着
     summary = None
     if mode == 'resummarize' or clip_compose.needs_summary(text):
         _update(job_id, phase=f'{label}正在写摘要')
-        used = sorted({t for c in clips.load_clips(root, clips.clip_folder(rel)) for t in c['tags']})
+        used = _used_tags(root, clips.article_folder(rel))
         summary = clip_compose.summarize(clip_compose.article_of(text, paper), used, ask,
                                          paper=clips.clip_folder(rel) == clips.PAPERS_DIR)
     body = translated = None
@@ -364,7 +460,36 @@ def _fill_one(job_id, rel, mode, root, ask, label):
         if summary:
             latest = clip_compose.with_summary(latest, summary)
         atomic.write_text(full, latest)
+    if summary and clips.is_feed_article(rel):
+        feed_ledger.patch_file(full, summary=summary)   # 处理记录里存的摘要跟上（简报、复盘、手机书架在读）
     return note
+
+
+def _fill_old_feed(job_id, full, ask, label):
+    """旧写法的信息文章补翻译：只动「## 原文」一节（track_translate 的规则），小结不动、不写摘要。
+    写之前重读，原文一节变了就不写。"""
+    from core import atomic, track_translate
+    text = _read(full)
+    if not track_translate.wants_translation(text):
+        return ''
+    body = track_translate.original_section(text)
+
+    def progress(n, total):
+        _update(job_id, phase=f'{label}正在翻译（{n}/{total}）')
+    translated, missed = track_translate.translate(body, ask, progress)
+    with clips.DOC_LOCK:
+        latest = _read(full)
+        if track_translate.original_section(latest) != body:
+            return '翻译时原文被改过，译文没写进去，再补一次'
+        if translated != body:
+            atomic.write_text(full, track_translate.replacing_original(latest, translated))
+    return f'有 {missed} 段没译成' if missed else ''
+
+
+def _used_tags(root, folder):
+    """写摘要时给模型看的已有标签：剪藏式文件夹用自己的；信息文章用剪藏的（订阅文件夹里没有索引）。"""
+    rel_dir = folder if folder in clips.CLIP_DIRS else clips.CLIPS_DIR
+    return sorted({t for c in clips.load_clips(root, rel_dir) for t in c['tags']})
 
 
 def _fill_run(job_id, paths, mode, root):
@@ -381,7 +506,8 @@ def _fill_run(job_id, paths, mode, root):
             notes.append(f'{os.path.basename(rel)[:-3]}：{e}')
     try:
         for folder in dict.fromkeys(clips.clip_folder(p) for p in paths):   # 补了哪几个文件夹的就重写哪几个的索引
-            clips.rebuild_index(root, folder)
+            if folder in clips.CLIP_DIRS:   # 信息文章没有索引（clip_folder 是空串）
+                clips.rebuild_index(root, folder)
         github_sync.after_task()
     except Exception as e:  # noqa: BLE001
         notes.append(f'索引没更新：{e}')
@@ -476,8 +602,9 @@ def _keep_flags(old, new):
     return '---\n' + '\n'.join(kept + flags) + new[ne:]
 
 
-def _process(job_id, article, root, notes, folder=clips.CLIPS_DIR):
-    """下图片、写摘要、翻译（新剪藏和补抓共用）。改 article 的正文、图片、标题，返回摘要（没写成是 None），提示加进 notes。"""
+def _process(job_id, article, root, notes, folder=clips.CLIPS_DIR, summarize=True):
+    """下图片、写摘要、翻译（新剪藏和补抓共用）。改 article 的正文、图片、标题，返回摘要（没写成是 None），提示加进 notes。
+    summarize=False：不写摘要（重新抓已有摘要的文章），只下图片、翻译。"""
     # 同一张图只存一份：地址不同的几个版本先合并，下载以后字节一样的再合并（纯图片的文章重复的那行也去掉）
     article['markdown'], article['images'] = clips.merge_variants(article['markdown'], article['images'], article['imagesOnly'])
     images = list(article['images'].items())
@@ -492,13 +619,13 @@ def _process(job_id, article, root, notes, folder=clips.CLIPS_DIR):
     summary = None
     ask = _ask()
     if ask is None:
-        notes.append('没配好模型，没写摘要')
+        notes.append('没配好模型，没写摘要' if summarize else '没配好模型，新段落没翻译')
     else:
-        _update(job_id, phase='正在写摘要')
-        used = sorted({t for c in clips.load_clips(root, folder) for t in c['tags']})
-        shots = _shots(article, root) if article['imagesOnly'] else []
+        _update(job_id, phase='正在写摘要' if summarize else '正在准备翻译')
+        used = _used_tags(root, folder) if summarize else []
+        shots = _shots(article, root) if summarize and article['imagesOnly'] else []
         why = ''
-        for _ in range(2):   # 模型偶尔不按格式写或者超时，再试一次
+        for _ in range(2 if summarize else 0):   # 模型偶尔不按格式写或者超时，再试一次
             try:
                 summary = clip_compose.summarize(article, used, ask, images=shots, paper=folder == clips.PAPERS_DIR,
                                                       ask_meta=folder == clips.PAPERS_DIR)
@@ -506,7 +633,8 @@ def _process(job_id, article, root, notes, folder=clips.CLIPS_DIR):
             except Exception as e:  # noqa: BLE001
                 why = str(e)
         if summary is None:
-            notes.append(f'摘要没写成（{why}），正文已经存了')
+            if summarize:
+                notes.append(f'摘要没写成（{why}），正文已经存了')
         elif summary['title'] and article['titleGuessed']:
             article['title'] = summary['title']
             _update(job_id, title=article['title'])

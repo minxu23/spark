@@ -33,3 +33,9 @@ def test_图片写法按文章文件夹认():
     assert not clips.image_key_ok_for("Spark/剪藏", f"Spark/剪藏/attachments/{k}", "ftp://x/a.png")
     assert not clips.image_key_ok_for("Spark/剪藏", "Spark/剪藏/attachments/short.png", "")
     assert not clips.image_key_ok_for("Spark/剪藏", f"Spark/剪藏/attachments/{k}.exe", "")
+    # 订阅名正好跟以前拿来试的文件名一样（x），不能被当成总览页挡掉
+    for name in ("x", "x.md", "attachments"):
+        folder = f"Spark/信息跟进/{name}"
+        assert clips.image_key_ok_for(folder, f"{folder}/attachments/{k}", "https://x.com/a.png"), name
+    for bad in ("Spark/信息跟进/.hidden", "Spark/信息跟进/", "Spark/信息跟进/a/b", "Spark/剪藏/sub"):
+        assert not clips.image_key_ok_for(bad, f"{bad}/attachments/{k}", ""), bad

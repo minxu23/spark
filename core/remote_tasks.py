@@ -49,9 +49,11 @@ from typing import Any, Callable, Optional
 from core import annotations, atomic
 from core import clips
 from core import doctime
+from core import feed_ledger
 from core import jottings
 from core import keys
 from core import settings as core_settings
+from core import manifest as core_manifest
 from core import vault
 
 TASK_LABEL = "spark-task"
@@ -379,7 +381,7 @@ def parse_task(raw: dict) -> dict:
     if kind == "delete":
         path = raw.get("path")
         if not isinstance(path, str) or not _delete_path_ok(path):
-            raise TaskError("只能删 output/复盘/ 下的 .md、剪藏和随手记")
+            raise TaskError("只能删 output/复盘/ 下的 .md、文章（剪藏、论文、信息）和随手记")
         out = {"type": "delete", "path": path}
         _parse_edit_fields(raw, out)
         out.pop("bases", None)
@@ -842,8 +844,8 @@ REVIEW_DIR = f"{vault.REPORTS_DIRNAME}/复盘"
 
 
 def _delete_path_ok(path: str) -> bool:
-    """手机上能删的：output/复盘/ 下直接的一篇 .md，一篇剪藏（Spark/剪藏/ 下直接的 .md，不含索引），一条随手记。"""
-    if clips.is_clip_path(path):
+    """手机上能删的：output/复盘/ 下直接的一篇 .md，一篇文章（剪藏、论文、信息文章，见 clips.is_article_path），一条随手记。"""
+    if clips.is_article_path(path):
         return ".." not in path.split("/")
     if jottings.is_path(path):
         return True
@@ -870,7 +872,7 @@ def _delete_file(task: dict) -> str:
         rel = clips.renamed(root, rel)   # 剪藏改过名：删的是新名字那篇
     full = os.path.realpath(os.path.join(root, *rel.split("/")))
     if os.path.commonpath([full, root]) != root or not _delete_path_ok(rel):
-        raise TaskError("路径不在笔记库的复盘、剪藏或随手记文件夹里")
+        raise TaskError("路径不在笔记库的复盘、文章或随手记文件夹里")
     if task.get("key") and task["key"] in clips.cancelled_keys(root, rel):
         return f"这次删除在手机上撤回了（放回原处），没删：`{rel}`"
     tomb = set(task.get("shas") or []) | clips.known_versions(root, rel)
@@ -891,7 +893,17 @@ def _delete_file(task: dict) -> str:
         images = cleanup.doc_images(root, rel, data)
     except OSError:
         images = []
-    _to_trash(full)
+    if clips.is_feed_article(rel):
+        # 信息文章：移进废纸篓和处理记录里标上删掉了，拿着处理记录的锁一起做（批量抓取写文件时也拿这把，见 tracking.process_item）
+        folder = os.path.dirname(full)
+        with core_manifest.manifest_lock(folder):
+            _to_trash(full)
+            try:
+                feed_ledger.mark_deleted(folder, os.path.basename(full))
+            except (OSError, core_manifest.ManifestCorrupt) as e:
+                print(f"警告：处理记录没标上删除（{e}），这条以后可能又列进新内容", file=sys.stderr)
+    else:
+        _to_trash(full)
     _record_deleted(root, rel, tomb, keys, images, "mac" if task.get("source") == "mac" else "phone")
     if clips.is_clip_path(rel):
         clips.rebuild_index(root, clips.clip_folder(rel))

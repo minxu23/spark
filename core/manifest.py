@@ -6,7 +6,7 @@
 
 这个模块只管格式和读写：不调模型、不联网、不导入 apps/ 下的东西。
 - load：读。文件不在是空记录；读不出来抛 ManifestCorrupt（当成空记录的话，已经处理过的会全部重做一遍）。
-- save：写。拿着这个文件夹的锁，接上磁盘上手动填的会议时间，再原子写。
+- save：写。拿着这个文件夹的锁，接上磁盘上手动填的会议时间和删除标记（deleted 行），再原子写。
 - manifest_lock：读改写一份处理记录时拿着。同一进程里的线程用 RLock，不同进程（补日期的工具）用 Spark 设置目录
   （core/settings.settings_path() 所在目录，一般是 ~/.spark）下 locks/ 里的 flock 文件——不放进笔记库，免得被同步到手机；
   不放系统临时目录，Mac App、终端、沙盒里的终端拿到的临时目录可能不一样，系统还会清掉旧文件。
@@ -95,6 +95,8 @@ class Row(TypedDict, total=False):
     blocked_count: int                      # 信息：被网站拦了几次
     speech_checked_complete: float  # 播客：人工核对过整理稿完整时记下的覆盖率，以后不再算截断（apps/summit2md/redo_speech.py）
     no_content: bool                        # 没有可处理的内容，以后不再列出来
+    deleted: bool                           # 信息：文章被删掉了（移进了废纸篓）；这时 ok 是假、no_content 是真（core/feed_ledger.py）
+    deleted_path: str                       # 信息：删掉的文章原来的 relative_path，放回原处时挪回去
 
 
 class Manifest(TypedDict, total=False):
@@ -248,12 +250,61 @@ def adopt_disk_event_dates(folder: str, manifest: dict) -> None:
             manifest["event_dates"] = disk
 
 
-def save(folder: str, manifest: dict) -> None:
-    """存处理记录（流水线、整理会议目录都走这里）：拿着锁，先接上磁盘上手动填的会议时间，再原子写。
+def adopt_disk_deleted(folder: str, manifest: dict) -> None:
+    """存之前（拿着锁）：信息文章的删除标记（行里的 deleted，只由 core/feed_ledger 写）以磁盘上的为准，改进内存里这份。
+    - 磁盘上标着删掉的行：整行用磁盘上的。内存里这一行已经挪到了新 id 下（源里换了 id，pipeline.adopt_moved_entries）的，
+      按文件名（deleted_path）认出来，删除标记跟到新 id 那行上（entry 的 id、url 用内存里的），旧 id 不再加回来；
+    - 内存里标着删掉、磁盘上已经恢复（放回原处）的：用磁盘上的。
+    批量任务手里是开始时读的旧副本，不这样的话存的时候会把刚删掉的一篇整行盖回 ok。磁盘上读不出来时按内存写。"""
+    try:
+        with open(path(folder), "rb") as f:
+            raw = f.read()
+    except OSError:
+        return
+    entries = manifest.get("entries")
+    if not isinstance(entries, dict):
+        return
+    mem_deleted = [eid for eid, row in entries.items() if isinstance(row, dict) and row.get("deleted") is True]
+    if b'"deleted"' not in raw and not mem_deleted:
+        return
+    try:
+        disk = json.loads(raw.decode("utf-8")).get("entries")
+    except (UnicodeDecodeError, ValueError, AttributeError):
+        return
+    if not isinstance(disk, dict):
+        return
+    for eid, row in disk.items():
+        if not (isinstance(row, dict) and row.get("deleted") is True):
+            continue
+        if eid in entries:
+            entries[eid] = row
+            continue
+        name = row.get("deleted_path")
+        moved = next((k for k, r in entries.items() if name and isinstance(r, dict)
+                      and name in (r.get("relative_path"), r.get("deleted_path"))), None)
+        if moved is None:
+            entries[eid] = row
+            continue
+        mem_entry = entries[moved].get("entry") if isinstance(entries[moved].get("entry"), dict) else {}
+        merged = dict(row)
+        merged["entry"] = dict(row.get("entry") or {}, **{k: mem_entry[k] for k in ("id", "url") if k in mem_entry})
+        entries[moved] = merged
+    for eid in mem_deleted:
+        row = disk.get(eid)
+        if isinstance(row, dict) and row.get("deleted") is not True:
+            entries[eid] = row
+
+
+def save(folder: str, manifest: dict, *, ledger: bool = False) -> None:
+    """存处理记录（流水线、整理会议目录都走这里）：拿着锁，先接上磁盘上手动填的会议时间和删除标记，再原子写。
     有意这样：内存里是 manual、磁盘上没有（或已不是 manual）的，丢掉内存里的，用磁盘上的——那是任务开始时读的旧副本，
-    磁盘上的才是阅读页上最新改的。手动填的会议时间只由 core/summit_dates.set_manual 写，这里永远不会写进新的 manual。"""
+    磁盘上的才是阅读页上最新改的。手动填的会议时间只由 core/summit_dates.set_manual 写，这里永远不会写进新的 manual。
+    删除标记同理（adopt_disk_deleted）。ledger=True 只由 core/feed_ledger 传：它就是改删除标记的那一方，
+    手里是拿着锁刚读的，不再接磁盘上的。"""
     with manifest_lock(folder):
         adopt_disk_event_dates(folder, manifest)
+        if not ledger:
+            adopt_disk_deleted(folder, manifest)
         atomic.write_json(path(folder), manifest, indent=2)
 
 

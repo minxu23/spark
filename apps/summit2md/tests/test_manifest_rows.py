@@ -78,6 +78,32 @@ def test_save_item_row(tmp_path):
     _same(_disk(folder), SAVE_ITEM)
 
 
+# ---------------------------------------------------------------- 删掉的信息文章（core/feed_ledger.mark_deleted 改上面那一行）
+
+DELETED_ITEM = SAVE_ITEM.replace('''      "ok": true,
+      "error": null,
+      "relative_path": "20261101_文章一.md",''', '''      "ok": false,
+      "error": "删掉了（移进了废纸篓），不再列进新内容",
+      "relative_path": null,''').replace('''      "updated_at": "T"
+    }''', '''      "updated_at": "T",
+      "no_content": true,
+      "deleted": true,
+      "deleted_path": "20261101_文章一.md"
+    }''')
+
+
+def test_mark_deleted_row(tmp_path):
+    from core import feed_ledger
+    folder = str(tmp_path / "信息跟进" / "甲")
+    entry = {"id": "a1", "title": "文章一", "url": "https://x.test/a1", "source_type": "rss",
+             "publish_date": "20261101", "publish_at": "2026-11-01T08:00:00+00:00",
+             "captured_at": "2026-11-02T09:00:00+00:00", "categories": ["研究"]}
+    tracking.save_item(folder, entry, dict(SUMMARY), "20261101_文章一.md", "# 文章一\n")
+    assert feed_ledger.mark_deleted(folder, "20261101_文章一.md")
+    assert DELETED_ITEM != SAVE_ITEM
+    _same(_disk(folder), DELETED_ITEM)
+
+
 # ---------------------------------------------------------------- 手机存的一期节目（tracking.save_episode）
 
 SAVE_EPISODE = """

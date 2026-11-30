@@ -23,6 +23,7 @@ from core import annotations as core_notes
 from core import atomic
 from core import clip_compose
 from core import doctime
+from core import feed_ledger
 from core import sources
 from core import summit_dates
 from core import track_translate
@@ -453,22 +454,27 @@ def save_item(folder: str, entry: dict, summary: dict, rel: str, content: str) -
     """手机上写好的一条：笔记存进订阅文件夹、记进 manifest，跟 process_item 写的一样，电脑以后就不会再处理这条。
     这条已经处理过就什么都不动。返回给人看的一句话。"""
     os.makedirs(folder, exist_ok=True)
-    manifest = pipeline._load_manifest(folder)
-    records = manifest["entries"]
-    done = records.get(entry["id"])
-    if done and done.get("ok"):
-        return f"已经有了：`{done.get('relative_path')}`"
-    rel = _unique_relpath(folder, rel, {r.get("relative_path") for r in records.values() if r.get("relative_path")})
-    atomic.write_text(os.path.join(folder, rel), content)
-    records[entry["id"]] = {
-        "rank": (done or {}).get("rank") or max([r.get("rank", 0) for r in records.values()], default=0) + 1,
-        "entry": {"id": entry["id"], "title": entry.get("title"), "url": entry.get("url"), "duration": 0,
-                  "is_raw_session": False, "source_type": entry.get("source_type"),
-                  "publish_date": entry.get("publish_date"), **time_fields(entry), **categories_field(entry, done)},
-        "ok": True, "error": None, "relative_path": rel, "speech_relative_path": None,
-        "summary": summary, "truncated": False, "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
-    }
-    pipeline._save_manifest(folder, manifest)
+    # 读处理记录、写文件、记一行都拿着处理记录的锁：跟电脑上删除（remote_tasks._delete_file 拿着这把锁移文件、标记）排开，
+    # 不会出现文件进了废纸篓、这一行却记成 ok
+    with summit_dates.manifest_lock(folder):
+        manifest = pipeline._load_manifest(folder)
+        records = manifest["entries"]
+        done = records.get(entry["id"])
+        if done and done.get("ok"):
+            return f"已经有了：`{done.get('relative_path')}`"
+        if done and done.get("deleted") is True:   # 电脑上删掉了（core/feed_ledger）：不再建回来
+            return f"这条在电脑上删掉了（移进了废纸篓），没再建：`{done.get('deleted_path')}`"
+        rel = _unique_relpath(folder, rel, {r.get("relative_path") for r in records.values() if r.get("relative_path")})
+        atomic.write_text(os.path.join(folder, rel), content)
+        records[entry["id"]] = {
+            "rank": (done or {}).get("rank") or max([r.get("rank", 0) for r in records.values()], default=0) + 1,
+            "entry": {"id": entry["id"], "title": entry.get("title"), "url": entry.get("url"), "duration": 0,
+                      "is_raw_session": False, "source_type": entry.get("source_type"),
+                      "publish_date": entry.get("publish_date"), **time_fields(entry), **categories_field(entry, done)},
+            "ok": True, "error": None, "relative_path": rel, "speech_relative_path": None,
+            "summary": summary, "truncated": False, "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        }
+        pipeline._save_manifest(folder, manifest)
     return f"存进了笔记库：`{os.path.basename(folder)}/{rel}`"
 
 
@@ -702,8 +708,14 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
         # （原文没变的段落上的划线已经跟着段落接上了，carry_over 只补别处的，找不到的放进文末「以前的划线」）
         content = doctime.keep_time_lines(old, content)
         content = core_notes.carry_over(old, content)[0]
-    atomic.write_text(os.path.join(folder, rel), content)
-    return dict(record(True, None, rel, summary), translate_note=translate_note)
+    # 写文件、记处理记录拿着处理记录的锁：处理这条的时候在阅读页上删掉了它（core/feed_ledger.mark_deleted），
+    # 就不再写回来（删除也拿着这把锁移文件、标记，两边排开）
+    with summit_dates.manifest_lock(folder):
+        if feed_ledger.is_deleted(folder, eid):
+            return {"ok": False, "error": feed_ledger.DELETED_NOTE, "relative_path": None, "summary": None,
+                    "title": entry.get("title")}
+        atomic.write_text(os.path.join(folder, rel), content)
+        return dict(record(True, None, rel, summary), translate_note=translate_note)
 
 
 # ---------------------------------------------------------------------------

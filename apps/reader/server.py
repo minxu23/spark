@@ -59,6 +59,7 @@ from core import remote_tasks
 from core import search_index as core_search
 from core import clips as core_clips
 from core import doctime
+from core import feed_ledger as core_feed_ledger
 from core import jottings as core_jottings
 from core import summit_dates
 from core import tags as core_tags
@@ -1419,7 +1420,7 @@ def _later_button(path: str) -> str:
 
 def _stub_note(path: str) -> str:
     """占位剪藏（存了链接、正文还没抓到）：正文上面一句说明和「补抓正文」。"""
-    if not core_clips.is_clip_path(_vault_rel(path)) or not core_notes.is_stub(_file_head(path)):
+    if not core_clips.is_article_path(_vault_rel(path)) or not core_notes.is_stub(_file_head(path)):
         return ""
     return (f'<div class="stub-note" data-api="{html.escape(request.script_root)}/api" data-path="{html.escape(_rel(path))}">'
             '<p>这篇存的时候正文没抓到，现在只有标题和原文链接。</p>'
@@ -1613,9 +1614,11 @@ def _article(path: str, body: str, *, view: str = "") -> str:
     view_attr = f' data-view="{view}"' if view else ""
     # 能不能批注、撤销、写读后感由服务端定（core/annotations.annotatable），脚本不按路径猜
     notes = "true" if view != "home" and core_notes.annotatable(_vault_rel(path)) else "false"
+    # 文章（剪藏、论文、信息文章）：图片能重下、删除（core/clips.is_article_path），脚本不按路径猜
+    article = "true" if core_clips.is_article_path(_vault_rel(path)) else "false"
     lang_attr = ' lang="en"' if body_language(body) == "en" else ""   # 页面还是 zh-CN，只有这篇正文标英文（行距收紧用）
     return (f'<article class="doc"{lang_attr} data-path="{html.escape(rel)}" data-mtime="{_mtime(path)}" '
-            f'data-api="{request.script_root}/api" data-excerptable="{excerptable}" data-notes="{notes}"{view_attr}>{body}</article>')
+            f'data-api="{request.script_root}/api" data-excerptable="{excerptable}" data-notes="{notes}" data-article="{article}"{view_attr}>{body}</article>')
 
 
 def _render_body(path: str, view: str = "") -> str:
@@ -2308,9 +2311,9 @@ def _retitled(text: str, title: str) -> str:
 
 
 def _retitle_ok(path: str) -> bool:
-    """能改名、能删的：剪藏和复盘（同手机 DocEdit.editable）。"""
+    """能改名、能删的：文章（剪藏、论文、信息文章）和复盘（同手机 DocEdit.editable）。"""
     rel = _vault_rel(path)
-    return core_clips.is_clip_path(rel) or (rel.startswith(f"{core_vault.REPORTS_DIRNAME}/复盘/") and rel.endswith(".md"))
+    return core_clips.is_article_path(rel) or (rel.startswith(f"{core_vault.REPORTS_DIRNAME}/复盘/") and rel.endswith(".md"))
 
 
 # ---- 读后感、批注、星标置顶、撤销：都改剪藏自己的文件，写法跟手机 DocEdit 一样，两边看到的是同一份
@@ -2455,8 +2458,8 @@ def _remember_edit(path: str, before: str) -> None:
 
 def _clip_target(data: dict) -> str:
     path = _annotate_target(data)
-    if not core_clips.is_clip_path(_vault_rel(path)):
-        raise AnnotateError("只有剪藏能这样改")
+    if not core_clips.is_article_path(_vault_rel(path)):
+        raise AnnotateError("只有文章（剪藏、论文、信息）能这样改")
     return path
 
 
@@ -2608,7 +2611,7 @@ def _episode_target(path: str) -> str:
 @app.route("/api/flag", methods=["POST"])
 def api_flag():
     """星标、置顶、稍后再读：文件头里的 starred: true / pinned: true / later: <加入的时刻>（同手机）。
-    星标、稍后再读能做笔记的文件都能加（没有文件头的补一段）；置顶只有剪藏有。
+    星标、稍后再读能做笔记的文件都能加（没有文件头的补一段）；置顶只有文章（剪藏、论文、信息文章）有。
     稍后再读交来一期节目里的哪份稿子都行，写在这一期该记的那份上（_episode_target），返回里的 path 是实际写的那份。"""
     data = request.get_json(silent=True) or {}
     key = str(data.get("key") or "")
@@ -2673,8 +2676,8 @@ def _note_origin(rel: str, text: str) -> tuple[str, str, str]:
     title = str(fm.get("title") or (h1.group(1).strip() if h1 else "") or os.path.basename(rel)[:-3])
     url = str(fm.get("url") or fm.get("source_url") or "")
     parts = rel.split("/")
-    if core_clips.is_clip_path(rel):   # 剪藏、论文
-        return title, str(fm.get("source") or core_clips.kind_name(core_clips.clip_folder(rel))), url
+    if core_clips.is_article_path(rel):   # 剪藏、论文、信息文章（出处没写就用文件夹名：剪藏、论文、订阅名）
+        return title, str(fm.get("source") or core_clips.kind_name(core_clips.article_folder(rel))), url
     if core_jottings.is_path(rel):
         return title, "随手记", url
     if parts[0] == core_vault.REPORTS_DIRNAME:
@@ -2885,19 +2888,22 @@ def api_jottings_save():
 
 @app.route("/api/retitle", methods=["POST"])
 def api_retitle():
-    """Mac App 里改剪藏、复盘的名称。"""
+    """Mac App 里改文章（剪藏、论文、信息文章）、复盘的名称。信息文章顺手跟上处理记录里存的标题（core/feed_ledger）。"""
     data = request.get_json(silent=True) or {}
     title = str(data.get("title") or "").strip()
     try:
         path = _annotate_target(data)
         if not _retitle_ok(path):
-            raise AnnotateError("只有剪藏和复盘能改名称")
+            raise AnnotateError("只有文章和复盘能改名称")
         if not title or len(title) > 200 or "\n" in title:
             raise AnnotateError("名称不能是空的，也不能太长")
         full, _, _ = _read_checked(path, str(data.get("mtime") or ""))
         atomic.write_text(path, _retitled(full, title))
-        if core_clips.is_clip_path(_vault_rel(path)):
-            core_clips.rebuild_index("", core_clips.clip_folder(_vault_rel(path)))
+        rel = _vault_rel(path)
+        if core_clips.is_clip_path(rel):
+            core_clips.rebuild_index("", core_clips.clip_folder(rel))
+        elif core_clips.is_feed_article(rel):
+            core_feed_ledger.patch_file(path, title=title)
     except AnnotateError as e:
         return jsonify({"error": str(e)}), 409 if "改过了" in str(e) else 400
     except OSError as e:
@@ -2928,12 +2934,13 @@ def api_event_dates():
 
 @app.route("/api/delete", methods=["POST"])
 def api_delete():
-    """Mac App 里删一篇剪藏或复盘：移进废纸篓，跟手机删了交给电脑的做法一样（remote_tasks.delete_file）。"""
+    """Mac App 里删一篇文章（剪藏、论文、信息文章）或复盘：移进废纸篓，跟手机删了交给电脑的做法一样（remote_tasks.delete_file）。
+    信息文章另在处理记录里标上删掉了（core/feed_ledger.mark_deleted），以后不再列进新内容。"""
     data = request.get_json(silent=True) or {}
     try:
         path = _annotate_target(data)
         if not _retitle_ok(path):
-            raise AnnotateError("只有剪藏和复盘能删")
+            raise AnnotateError("只有文章和复盘能删")
         # source=mac：没有手机废纸篓，不会有「彻底删除」来释放图片，清理工具把它用过的图按拿不准算
         message = remote_tasks.delete_file({"path": _vault_rel(path), "source": "mac"})
     except (AnnotateError, remote_tasks.TaskError) as e:
@@ -2945,8 +2952,8 @@ def api_delete():
 
 def _clip_image_target(data: dict) -> tuple[str, str]:
     path = _annotate_target(data)
-    if not core_clips.is_clip_path(_vault_rel(path)):
-        raise AnnotateError("只有剪藏里的图能重下、删除")
+    if not core_clips.is_article_path(_vault_rel(path)):
+        raise AnnotateError("只有文章里的图能重下、删除")
     src = str(data.get("src") or "")
     if not core_clips.local_src_ok(src):
         raise AnnotateError("这张图不是剪藏存下的")
@@ -2966,7 +2973,7 @@ def api_clip_image():
                 raise AnnotateError("文章里没有这张图")
             atomic.write_text(path, new)
         elif data.get("action") == "retry":
-            why = core_clips.redownload_image(full, src, "", core_clips.clip_folder(_vault_rel(path)))
+            why = core_clips.redownload_image(full, src, "", core_clips.article_folder(_vault_rel(path)))
             if why:
                 raise AnnotateError(why)
         else:
@@ -3233,11 +3240,11 @@ def api_upload_paper():
 
 @app.route("/api/clips/fill", methods=["POST"])
 def api_fill_clips():
-    """已存的剪藏补摘要、补翻译（Mac App）：缺什么补什么，或者摘要重写。"""
+    """已存的文章（剪藏、论文、信息文章）补摘要、补翻译（Mac App）：缺什么补什么，或者摘要重写。"""
     data = request.get_json(silent=True)
     if isinstance(data, dict) and isinstance(data.get("paths"), list):
-        # Mac 那边给的是阅读页的路径（剪藏/…），换成笔记库里的
-        data = dict(data, paths=[p if not isinstance(p, str) or core_clips.is_clip_path(p)
+        # Mac 那边给的是阅读页的路径（剪藏/…、信息跟进/…），换成笔记库里的
+        data = dict(data, paths=[p if not isinstance(p, str) or core_clips.is_article_path(p)
                                  else f"{core_vault.SPARK_DIRNAME}/{p}" for p in data["paths"]])
     try:
         return jsonify(clip_capture.start_fill(data)), 202
@@ -3248,12 +3255,13 @@ def api_fill_clips():
 @app.route("/api/clips/refetch", methods=["POST"])
 def api_refetch_clip():
     """占位剪藏补抓正文：{path: 阅读页的路径（剪藏/…）或笔记库里的（Spark/剪藏/…）, article?: Mac App 抓好的}。
+    带 force: true 时已有正文的文章（剪藏、论文、剪藏写法的信息文章）也重新抓（clip_capture.start_refetch）。
     跟添加剪藏共用一个任务位，进度用 /api/clips/<id> 查。"""
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return jsonify(error="要补抓的剪藏不对"), 400
     p = data.get("path")
-    if isinstance(p, str) and not core_clips.is_clip_path(p):
+    if isinstance(p, str) and not core_clips.is_article_path(p):
         data = dict(data, path=f"{core_vault.SPARK_DIRNAME}/{p}")
     try:
         return jsonify(clip_capture.start_refetch(data)), 202
