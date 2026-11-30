@@ -140,7 +140,7 @@ def prepare(entry: dict, check_stop=lambda: None) -> tuple[dict, str]:
         saved_entry['sub_kind'] = sub.get('kind', 'auto')
         if sub.get('upload_date'):
             saved_entry['publish_date'] = sub['upload_date']
-        body = summit.render_transcript_md(saved_entry, 'Notes2Insight YouTube 资料', paragraphs,
+        body = summit.render_transcript_md(saved_entry, '出报告 YouTube 资料', paragraphs,
                                           None, sub['lang'], include_summary=False)
         check_stop()
         os.makedirs(directory, exist_ok=True)

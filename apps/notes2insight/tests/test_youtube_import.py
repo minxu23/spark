@@ -150,3 +150,18 @@ def test_title_path_separators_stay_within_topic_directory(tmp_path):
     with patch.object(yt.summit, 'download_subtitle', return_value=subtitle(tmp_path)):
         yt.prepare(entry)
     assert (Path(yt.current_root()) / '_AI_算力_现状' / 'transcript.md').exists()
+
+
+def test_new_note_uses_new_title_and_old_title_material_is_still_reused(tmp_path):
+    with patch.object(yt.summit, 'download_subtitle', return_value=subtitle(tmp_path)) as download:
+        _, body = yt.prepare(ENTRY)
+        assert '所属会议：出报告 YouTube 资料' in body
+        assert 'Notes2Insight YouTube 资料' not in body
+        # A material saved earlier with the old title is still recognised and reused as is.
+        transcript = Path(yt._locate(VID)) / 'transcript.md'
+        old_body = body.replace('出报告 YouTube 资料', 'Notes2Insight YouTube 资料')
+        transcript.write_text(old_body, encoding='utf-8')
+        hit = yt.cached(VID)
+        assert hit and hit[1] == old_body
+        assert yt.prepare(ENTRY)[1] == old_body
+        assert download.call_count == 1
