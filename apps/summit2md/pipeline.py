@@ -1568,7 +1568,7 @@ def transcribe_without_captions(entry: dict, cache_dir: str, report: Optional[Ca
     if problem:
         return None, problem
     if report:
-        report(log=f"  {why}，改用本地语音识别（{local_asr.ASR_LABEL}，几分钟）："
+        report(log=f"  {why}，改用本地语音识别（{local_asr.active_label()}，几分钟）："
                    f"{entry.get('title') or video_id}")
     try:
         got = local_asr.transcribe(video_id, url, cache_dir, youtube_dl=_youtube_dl,
@@ -3293,7 +3293,7 @@ def render_transcript_md(entry: dict, summit_title: str, paragraphs: list[tuple[
         if entry.get("sub_kind") == "manual":
             lines.append(f"- 字幕来源：YouTube 上传者提供的字幕（{sub_lang}），已去重整理")
         elif entry.get("sub_kind") == "asr":
-            lines.append(f"- 字幕来源：YouTube 上没有字幕，下载音频后本地语音识别（{local_asr.ASR_LABEL}，"
+            lines.append(f"- 字幕来源：YouTube 上没有字幕，下载音频后本地语音识别（{local_asr.active_label()}，"
                          f"{sub_lang}），可能存在识别误差")
         else:
             lines.append(f"- 字幕来源：YouTube 自动生成字幕（{sub_lang}），已去重整理，可能存在识别误差")

@@ -237,6 +237,17 @@
       </div>
     </section>
 
+    <section aria-labelledby="h-asr">
+      <h2 id="h-asr">语音识别</h2>
+      <p class="desc">视频没有字幕时，把音频转成带时间戳的文字。默认沿用现有内置子进程；可切到独立启动的 <code>mlx-qwen3-asr serve</code> 或云端 <code>/v1/audio/transcriptions</code> 接口。音频外发默认关闭，勾选允许后才会把音频发往非本机地址。</p>
+      <div id="asrFields"></div>
+      <div class="field">
+        <div style="font-weight:600;font-size:14px">识别服务 API Key</div>
+        <div class="hint">与 AI 后端一样，这里只显示状态，不保存 key 本身。</div>
+        <ul class="keys" id="asrKeys"></ul>
+      </div>
+    </section>
+
     <section aria-labelledby="h-youtube">
       <h2 id="h-youtube">YouTube</h2>
       <p class="desc">YouTube 对没登录的批量请求越来越容易要求"验证不是机器人"，整个网络被临时拦下，字幕和节目列表都拿不到。借用浏览器里 YouTube 的登录状态（cookies）能少被拦很多。第一次用 Chrome 时 macOS 会弹窗问是否允许读取「Chrome Safe Storage」，点允许；用 Safari 需要给运行这个程序的终端「完全磁盘访问权限」。</p>

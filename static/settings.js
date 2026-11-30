@@ -83,6 +83,12 @@
       input = node("select", { id, name: spec.key });
       spec.options.forEach(([v, t]) => input.append(node("option", { value: v }, t)));
       input.value = info.saved || "";
+    } else if (spec.type === "checkbox") {
+      const boxWrap = node("label", { style: "display:flex;align-items:center;gap:8px;font-size:14px;cursor:pointer" });
+      input = node("input", { id, name: spec.key, type: "checkbox" });
+      input.checked = Boolean(info.saved);
+      boxWrap.append(input, node("span", {}, spec.checkboxLabel || spec.label));
+      wrap.append(boxWrap);
     } else {
       input = node("input", {
         id, name: spec.key, type: spec.type === "number" ? "number" : "text",
@@ -93,7 +99,7 @@
       });
       input.value = info.saved === null || info.saved === undefined ? "" : String(info.saved);
     }
-    wrap.append(input);
+    if (spec.type !== "checkbox") wrap.append(input);
 
     if (spec.key.startsWith("storage.")) {
       const eff = node("div", { className: "hint effective", id: id + "-eff" });
@@ -150,6 +156,36 @@
     }));
     attachModelCatalog();
 
+    const asrSpecs = [
+      { key: "asr.backend", label: "识别后端", type: "select",
+        options: [["", "默认（内置 mlx-qwen3-asr 子进程）"]]
+          .concat((d.asr_backends || []).map((b) => [b.key, b.label])) },
+      { key: "asr.api_base", label: "识别服务地址",
+        placeholder: "http://127.0.0.1:8765 或 https://api.groq.com/openai/v1",
+        hint: "mlx-qwen3-asr serve 留空默认用 http://127.0.0.1:8765；通用音频转写 API 填服务商的基础地址（如 Groq / OpenAI）。" },
+      { key: "asr.model", label: "识别模型名",
+        placeholder: "例如 whisper-large-v3-turbo（mlx-qwen3-asr serve 可留空）",
+        hint: "通用 /v1/audio/transcriptions 接口必填；mlx-qwen3-asr serve 由服务端启动参数决定，可留空。" },
+      { key: "asr.allow_cloud_upload", label: "音频外发确认", type: "checkbox",
+        checkboxLabel: "允许把音频发送到非本机的识别服务（上方填写的地址）",
+        hint: "默认关闭。目标地址不是 localhost / 127.0.0.1 时，必须勾选此项才会把音频文件发出去。" },
+    ];
+    asrSpecs.forEach((s) => fieldKeys.push(s));
+    if ($("asrFields")) $("asrFields").replaceChildren(...asrSpecs.map((s) => renderField(s, d)));
+    if ($("asrKeys")) {
+      const ak = d.asr_keys || {};
+      const rows = [
+        ["mlx_server", "mlx-qwen3-asr serve"],
+        ["openai_audio", "通用音频转写 API"],
+      ];
+      $("asrKeys").replaceChildren(...rows.map(([k, label]) => {
+        const info = ak[k] || {};
+        const li = node("li");
+        li.append(node("b", {}, label), node("span", { className: info.set ? "on" : "off" }, info.label || ""));
+        return li;
+      }));
+    }
+
     const BROWSER_TEXT = { chrome: "Chrome", safari: "Safari", firefox: "Firefox", edge: "Edge",
                            brave: "Brave", chromium: "Chromium" };
     const yt = { key: "youtube.cookies_browser", label: "借用哪个浏览器里 YouTube 的登录状态", type: "select",
@@ -199,8 +235,13 @@
     const out = {};
     fieldKeys.forEach((s) => {
       const el = $(idOf(s.key));
-      let v = el.value.trim();
-      if (s.type === "number") v = v === "" ? null : v;
+      let v;
+      if (s.type === "checkbox") {
+        v = Boolean(el.checked);
+      } else {
+        v = el.value.trim();
+        if (s.type === "number") v = v === "" ? null : v;
+      }
       setPath(out, s.key, v);
     });
     return out;

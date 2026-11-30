@@ -21,6 +21,9 @@ ENV_VARS = {
     "openrouter": "OPENROUTER_API_KEY",
     # 接手机上添加的任务（core/remote_tasks.py）：读写同步仓库 Issue 的令牌
     "github": "SPARK_GITHUB_TOKEN",
+    # 语音识别 API（见 apps/summit2md/asr_backends.py）
+    "mlx_asr": "MLX_ASR_API_KEY",
+    "asr": "SPARK_ASR_API_KEY",
 }
 
 

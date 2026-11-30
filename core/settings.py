@@ -53,6 +53,15 @@ REMOTE_TASKS_MINUTES = ("5", "15", "30", "60")
 _GIT_URL_RE = re.compile(r"^(?:git@[\w.-]+:[\w.-]+/[\w.-]+|ssh://git@[\w.-]+(?::\d+)?/[\w.-]+/[\w.-]+"
                          r"|https://[\w.-]+/[\w.-]+/[\w.-]+)/?$")
 SPEECH_LANG_MODES = ("bilingual", "zh", "original", "separate")
+# 语音识别后端：空或 local_cli = 现有 mlx-qwen3-asr 子进程（过渡期默认）；
+# mlx_server = 独立运行的 mlx-qwen3-asr serve；openai_audio = 通用 /v1/audio/transcriptions
+ASR_BACKENDS = ("local_cli", "mlx_server", "openai_audio")
+ASR_BACKEND_LABELS = {
+    "local_cli": "内置 mlx-qwen3-asr 子进程（过渡期默认）",
+    "mlx_server": "mlx-qwen3-asr serve（独立 HTTP 服务）",
+    "openai_audio": "通用音频转写 API（/v1/audio/transcriptions）",
+}
+DEFAULT_MLX_ASR_BASE = "http://127.0.0.1:8765"
 # 这几个后端的 API Base 可以有默认值；OpenRouter 用官方地址就好，不单独存
 API_BASE_BACKENDS = ("openai_compatible", "ollama")
 # 各模块的输出目录
@@ -97,6 +106,13 @@ def builtin() -> dict:
         },
         "youtube": {
             "cookies_browser": "",
+        },
+        # 语音识别（没有字幕时转写音频；API Key 存 ~/.spark/keys/，不写进本文件）
+        "asr": {
+            "backend": "",
+            "api_base": "",
+            "model": "",
+            "allow_cloud_upload": False,
         },
         # 把笔记库里 Spark 的产物推到 GitHub（core/github_sync.py）
         "sync": {
@@ -249,6 +265,15 @@ def _clean_int(value, field: str, errors: dict):
     return n
 
 
+def _clean_bool(value, field: str, errors: dict) -> bool:
+    if value in (None, ""):
+        return False
+    if isinstance(value, bool):
+        return value
+    errors[field] = "应该是布尔值（true 或 false）"
+    return False
+
+
 def _check_keys(section: dict, allowed, prefix: str, errors: dict) -> None:
     for k in section:
         if k not in allowed:
@@ -261,7 +286,7 @@ def _normalize(data: dict, errors: dict) -> dict:
     if not isinstance(data, dict):
         errors["settings"] = "应该是一个对象"
         return out
-    _check_keys(data, ("version", "storage", "ai", "youtube", "sync"), "", errors)
+    _check_keys(data, ("version", "storage", "ai", "youtube", "asr", "sync"), "", errors)
 
     storage = data.get("storage") or {}
     if not isinstance(storage, dict):
@@ -319,6 +344,16 @@ def _normalize(data: dict, errors: dict) -> dict:
     out["youtube"]["cookies_browser"] = _clean_choice(yt.get("cookies_browser"), COOKIE_BROWSERS,
                                                       "youtube.cookies_browser", errors)
 
+    asr = data.get("asr") or {}
+    if not isinstance(asr, dict):
+        errors["asr"] = "应该是一个对象"
+        asr = {}
+    _check_keys(asr, out["asr"].keys(), "asr.", errors)
+    out["asr"]["backend"] = _clean_choice(asr.get("backend"), ASR_BACKENDS, "asr.backend", errors)
+    out["asr"]["api_base"] = _clean_url(asr.get("api_base"), "asr.api_base", errors)
+    out["asr"]["model"] = _clean_text(asr.get("model"), "asr.model", errors)
+    out["asr"]["allow_cloud_upload"] = _clean_bool(asr.get("allow_cloud_upload"), "asr.allow_cloud_upload", errors)
+
     sync = data.get("sync") or {}
     if not isinstance(sync, dict):
         errors["sync"] = "应该是一个对象"
@@ -374,7 +409,7 @@ def migrate(data) -> tuple[dict, list[str]]:
         version = 0
     if version > CURRENT_VERSION:
         notes.append(f"设置文件是更新版本（v{version}）写的，只读出了认识的部分；在这里保存会按 v{CURRENT_VERSION} 写回")
-        data = {k: data[k] for k in ("storage", "ai", "youtube", "sync") if k in data}
+        data = {k: data[k] for k in ("storage", "ai", "youtube", "asr", "sync") if k in data}
         version = CURRENT_VERSION
     while version < CURRENT_VERSION:
         data = MIGRATIONS[version](data)
@@ -539,6 +574,24 @@ def _key_status() -> dict:
     return out
 
 
+def _asr_key_status() -> dict:
+    """语音识别 API 的 key 状态和来源，不带内容。"""
+    from core import keys
+    out = {}
+    for b, provider in (("mlx_server", "mlx_asr"), ("openai_audio", "asr")):
+        src = keys.source_of(provider)
+        env_name = keys.ENV_VARS.get(provider, "")
+        if src == "env":
+            out[b] = {"set": True, "source": "env", "label": f"已设置（环境变量 {env_name}）"}
+        elif src:
+            out[b] = {"set": True, "source": "file", "label": f"已设置（本机 key 文件 {src}）"}
+        else:
+            out[b] = {"set": False, "source": "", "label":
+                      f"未设置（可设环境变量 {env_name}，或把 key 存成 "
+                      f"{keys.display_dir(provider)}/{provider}.key）"}
+    return out
+
+
 def describe() -> dict:
     """设置页用：保存的值、实际生效的值、来源（settings / env / default），以及 key 状态。"""
     from core import vault
@@ -594,6 +647,21 @@ def describe() -> dict:
                                          "source": "settings" if cb else "default", "env_var": ""}
     cookie_path, cookie_problem = youtube_cookies_file()
 
+    asr = saved["asr"]
+    ab = asr["backend"]
+    fields["asr.backend"] = {"saved": ab, "value": ab or "local_cli", "default": "local_cli",
+                             "source": "settings" if ab else "default", "env_var": ""}
+    au = asr["api_base"]
+    au_default = DEFAULT_MLX_ASR_BASE if ab == "mlx_server" else ""
+    fields["asr.api_base"] = {"saved": au, "value": au or au_default, "default": au_default,
+                              "source": "settings" if au else "default", "env_var": ""}
+    am = asr["model"]
+    fields["asr.model"] = {"saved": am, "value": am, "default": "",
+                           "source": "settings" if am else "default", "env_var": ""}
+    ac = bool(asr["allow_cloud_upload"])
+    fields["asr.allow_cloud_upload"] = {"saved": ac, "value": ac, "default": False,
+                                        "source": "settings" if ac else "default", "env_var": ""}
+
     sr = saved["sync"]["github_repo"]
     fields["sync.github_repo"] = {"saved": sr, "value": sr, "default": "", "source": "settings" if sr else "default",
                                   "env_var": ""}
@@ -621,6 +689,8 @@ def describe() -> dict:
         "youtube_cookies_file": {"path": youtube_cookies_path(), "usable": bool(cookie_path),
                                  "problem": cookie_problem},
         "speech_lang_modes": list(SPEECH_LANG_MODES),
+        "asr_backends": [{"key": b, "label": ASR_BACKEND_LABELS[b]} for b in ASR_BACKENDS],
+        "asr_keys": _asr_key_status(),
     }
 
 

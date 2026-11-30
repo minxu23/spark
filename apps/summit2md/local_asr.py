@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import os
@@ -79,8 +80,21 @@ def ffmpeg_path() -> str:
         return ""
 
 
-def unavailable_reason() -> str:
-    """本机能不能做语音识别；能返回空串，不能返回原因（给日志和报错用）。"""
+def active_label() -> str:
+    """当前生效识别后端的展示标签（默认 local_cli 时沿用 ASR_LABEL）。"""
+    from . import asr_backends
+    cfg = asr_backends.current_config()
+    if cfg.backend == "local_cli":
+        return ASR_LABEL
+    return asr_backends.label(cfg)
+
+
+def unavailable_reason(cfg=None) -> str:
+    """当前配置的语音识别能不能用；能返回空串，不能返回原因（给日志和报错用）。"""
+    from . import asr_backends
+    cfg = cfg if cfg is not None else asr_backends.current_config()
+    if cfg.backend != "local_cli":
+        return asr_backends.unavailable_reason(cfg, ffmpeg=ffmpeg_path())
     if sys.platform != "darwin" or platform.machine() != "arm64":
         return "本地语音识别只支持 Apple Silicon 的 Mac"
     if importlib.util.find_spec("mlx_qwen3_asr") is None:
@@ -317,17 +331,21 @@ def _download_audio(url: str, tmp: str, youtube_dl, stop_flag) -> dict:
 
 def transcribe(video_id: str, url: str, cache_dir: str, *, youtube_dl, title: str = "",
                stop_flag: Optional[Callable[[], bool]] = None) -> dict:
-    """下载音频 → 转 16 kHz 单声道 WAV → Qwen3-ASR 识别 → 去掉念上下文的片段 → 存 {id}.asr.vtt。
+    """下载音频 → 转 16 kHz 单声道 WAV → 按设置调用语音识别后端 → 去掉念上下文的片段 → 存 {id}.asr.vtt。
     返回和 download_subtitle 一样的 dict（kind="asr"）；失败抛 RuntimeError（原因可直接展示）。
     youtube_dl 是 pipeline._youtube_dl：走同一个排队/限流/登录状态逻辑。"""
+    from . import asr_backends
     hit = cached(video_id, cache_dir)
     if hit:
         return hit
-    problem = unavailable_reason()
+    cfg = asr_backends.current_config()
+    problem = unavailable_reason(cfg)
     if problem:
         raise RuntimeError(problem)
     os.makedirs(cache_dir, exist_ok=True)
-    with _ASR_LOCK, tempfile.TemporaryDirectory(prefix="spark-asr-") as tmp:
+    # 本机子进程或本机识别服务一次只跑一个；远端云 API 不占本地识别锁
+    lock_ctx = _ASR_LOCK if (cfg.backend == "local_cli" or asr_backends.is_local_url(cfg.api_base)) else contextlib.nullcontext()
+    with lock_ctx, tempfile.TemporaryDirectory(prefix="spark-asr-") as tmp:
         info = _download_audio(url, tmp, youtube_dl, stop_flag)
         audio = next((os.path.join(tmp, f) for f in os.listdir(tmp) if f.startswith("audio.")), "")
         if not audio:
@@ -341,31 +359,50 @@ def transcribe(video_id: str, url: str, cache_dir: str, *, youtube_dl, title: st
             raise RuntimeError(f"音频转换失败：{(conv.stdout or '').strip()[-200:]}")
 
         description = info.get("description") or ""
-        terms = context_terms(title or info.get("title") or "", description)
-        out_dir = os.path.join(tmp, "out")
-        cmd = [sys.executable, "-m", "mlx_qwen3_asr", wav, "--model", ASR_MODEL, "-f", "all",
-               "--timestamps", "-o", out_dir, "--no-progress"]
-        if terms:
-            cmd += ["--context", " ".join(terms)]
+        effective_title = title or info.get("title") or ""
+        terms = context_terms(effective_title, description)
         duration = float(info.get("duration") or 3600)
-        res = _run(cmd, stop_flag, timeout=1800 + duration)
-        vtt_src = os.path.join(out_dir, "audio.vtt")
-        if (res.returncode != 0 or not os.path.isfile(vtt_src)) and is_mostly_chinese(title or info.get("title") or ""):
-            # 语言是模型自己判断的，判错了也会失败：2026-11 一期中文展会节目被判成韩语，韩语分词要装额外的依赖，
-            # 直接报错。中文标题的先让它自己判（也有中文标题的英文节目），判不成再指定中文
-            res = _run(cmd + ["--language", "Chinese"], stop_flag, timeout=1800 + duration)
-        if res.returncode != 0 or not os.path.isfile(vtt_src):
-            raise RuntimeError(f"语音识别失败：{(res.stdout or '').strip()[-300:]}")
-        language, full_text = "", ""
-        try:
-            with open(os.path.join(out_dir, "audio.json"), encoding="utf-8") as f:
-                result = json.load(f)
-            language = (result.get("language") or "").strip()
-            full_text = result.get("text") or ""
-        except (OSError, ValueError):
-            pass
-        with open(vtt_src, encoding="utf-8") as f:
-            cues = punctuate_cues(parse_vtt(f.read()), full_text)
+
+        if cfg.backend == "local_cli":
+            out_dir = os.path.join(tmp, "out")
+            cmd = [sys.executable, "-m", "mlx_qwen3_asr", wav, "--model", ASR_MODEL, "-f", "all",
+                   "--timestamps", "-o", out_dir, "--no-progress"]
+            if terms:
+                cmd += ["--context", " ".join(terms)]
+            res = _run(cmd, stop_flag, timeout=1800 + duration)
+            vtt_src = os.path.join(out_dir, "audio.vtt")
+            if (res.returncode != 0 or not os.path.isfile(vtt_src)) and is_mostly_chinese(effective_title):
+                # 语言是模型自己判断的，判错了也会失败：2026-11 一期中文展会节目被判成韩语，韩语分词要装额外的依赖，
+                # 直接报错。中文标题的先让它自己判（也有中文标题的英文节目），判不成再指定中文
+                res = _run(cmd + ["--language", "Chinese"], stop_flag, timeout=1800 + duration)
+            if res.returncode != 0 or not os.path.isfile(vtt_src):
+                raise RuntimeError(f"语音识别失败：{(res.stdout or '').strip()[-300:]}")
+            language, full_text = "", ""
+            try:
+                with open(os.path.join(out_dir, "audio.json"), encoding="utf-8") as f:
+                    result = json.load(f)
+                language = (result.get("language") or "").strip()
+                full_text = result.get("text") or ""
+            except (OSError, ValueError):
+                pass
+            with open(vtt_src, encoding="utf-8") as f:
+                cues = punctuate_cues(parse_vtt(f.read()), full_text)
+            model_meta = ASR_MODEL
+        elif cfg.backend == "mlx_server":
+            cues, language, full_text, model_meta, needs_punct = asr_backends.transcribe_mlx_server(
+                cfg, wav, terms=terms, title_is_chinese=is_mostly_chinese(effective_title),
+                duration=duration, stop_flag=stop_flag,
+            )
+            if needs_punct and full_text:
+                cues = punctuate_cues(cues, full_text)
+        elif cfg.backend == "openai_audio":
+            cues, language, full_text, model_meta, _ = asr_backends.transcribe_openai_audio(
+                cfg, wav, video_id=video_id, cache_dir=cache_dir, tmp_dir=tmp,
+                ffmpeg=ffmpeg_path(), terms=terms, duration=duration, stop_flag=stop_flag,
+            )
+        else:
+            raise RuntimeError(f"不支持的语音识别后端：{cfg.backend}")
+
         cues, dropped = drop_context_echo(cues, terms)
         if not any(text.strip() for _, text in cues):
             raise RuntimeError(NO_SPEECH)
@@ -377,9 +414,11 @@ def transcribe(video_id: str, url: str, cache_dir: str, *, youtube_dl, title: st
         lang = "zh"
     vtt = os.path.join(cache_dir, f"{video_id}.asr.vtt")
     write_vtt(vtt, cues)
-    atomic.write_json(os.path.join(cache_dir, f"{video_id}.asr.json"),
-                      {"lang": lang, "language": language, "model": ASR_MODEL, "context": terms,
-                       "dropped_echo_cues": dropped, "description": description,
-                       "upload_date": info.get("upload_date") or ""})
+    meta = {"lang": lang, "language": language, "model": model_meta, "context": terms,
+            "dropped_echo_cues": dropped, "description": description,
+            "upload_date": info.get("upload_date") or ""}
+    if cfg.backend != "local_cli":
+        meta["backend"] = cfg.backend
+    atomic.write_json(os.path.join(cache_dir, f"{video_id}.asr.json"), meta)
     return {"lang": lang, "path": vtt, "description": description,
             "upload_date": info.get("upload_date") or "", "kind": "asr", "dropped_echo_cues": dropped}
