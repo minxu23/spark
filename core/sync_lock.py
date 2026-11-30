@@ -24,7 +24,7 @@ class _VaultSyncLock:
 
 
 def vault_key(root: str) -> str:
-    """把笔记库根路径规范化为锁键（解析符号链接与大小写等价路径）。"""
+    """把笔记库根路径规范化为锁键（取绝对路径并解析符号链接）。"""
     path = os.path.realpath(os.path.abspath(root))
     return os.path.normcase(path)
 

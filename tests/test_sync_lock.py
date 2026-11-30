@@ -281,3 +281,26 @@ def test_github_multibatch_releases_lock_between_batches(tmp_path: Path, monkeyp
     assert len(push_lock_states) == res["batches"]
     assert all(state is False for state in push_lock_states)
     assert not sync_lock.is_locked(str(root))
+
+
+def test_taihe_sync_runs_under_vault_lock(tmp_path, monkeypatch):
+    """鸿蒙设备的 sync_device 调太和同步时持有笔记库锁，别的同步在这期间拿不到锁。"""
+    root = tmp_path / "vault"
+    root.mkdir()
+    monkeypatch.setenv("SPARK_VAULT", str(root))
+    from core import taihe_sync
+
+    seen = {}
+
+    def fake_taihe(device, *, transport=None):
+        seen["owner"] = sync_lock.current_owner(str(root))
+        with sync_lock.try_hold(str(root), "github") as got:
+            seen["other_got_lock"] = got
+        return {"ok": True}
+
+    monkeypatch.setattr(taihe_sync, "sync_device", fake_taihe)
+    device = {"id": "h1", "name": "鸿蒙", "platform": "HarmonyOS", "transport": "wired"}
+    assert cable_sync.sync_device(device) == {"ok": True}
+    assert seen["owner"] == "taihe"
+    assert seen["other_got_lock"] is False
+    assert not sync_lock.is_locked(str(root))

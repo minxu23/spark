@@ -834,7 +834,8 @@ def sync_device(device: dict, *, transport: Optional[Transport] = None) -> dict:
     if device.get("platform") == "HarmonyOS":
         from core import taihe_sync
         try:
-            return taihe_sync.sync_device(device, transport=transport)
+            with sync_lock.hold(vault.vault_root(), "taihe"):
+                return taihe_sync.sync_device(device, transport=transport)
         except taihe_sync.SyncError as error:
             raise CableError(str(error)) from error
     tr = transport or Transport(device)
