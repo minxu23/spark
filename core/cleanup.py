@@ -75,6 +75,7 @@ MODEL_KINDS = ("code", "text")   # 只有这两种交给模型
 
 _STATE_LOCK = threading.RLock()
 _RUN_LOCK = threading.Lock()
+_JOB_LOCK = threading.Lock()
 _HOOKS: dict = {"busy_jobs": lambda: 0, "syncing": lambda: False}
 _JOB: dict = {"running": False, "kind": "", "phase": "", "error": "", "result": ""}
 _AUTO: dict = {"thread": None}
@@ -1141,37 +1142,47 @@ def _after() -> None:
 # ---------------------------------------------------------------- 设置页的后台任务
 
 def job() -> dict:
-    return dict(_JOB)
+    with _JOB_LOCK:
+        return dict(_JOB)
+
+
+def _set_job(**fields) -> None:
+    with _JOB_LOCK:
+        _JOB.update(fields)
 
 
 def start_job(kind: str, choices: dict | None = None) -> None:
     """设置页点的扫描、清理放到后台跑：kind = scan / apply / regular。"""
-    if _JOB["running"] or _RUN_LOCK.locked():
-        raise CleanupError("清理工具正在跑，等它跑完")
-    if kind != "scan" and _HOOKS["busy_jobs"]():
-        raise CleanupError("有任务在跑，等跑完再清理")
-    _JOB.update(running=True, kind=kind, phase="开始", error="", result="")
+    with _JOB_LOCK:
+        if _JOB["running"] or _RUN_LOCK.locked():
+            raise CleanupError("清理工具正在跑，等它跑完")
+        if kind != "scan" and _HOOKS["busy_jobs"]():
+            raise CleanupError("有任务在跑，等跑完再清理")
+        _JOB.update(running=True, kind=kind, phase="开始", error="", result="")
 
     def run():
         try:
             if kind == "scan":
                 s = scan("电脑")
-                _JOB["result"] = f"扫描完了：确定没人用 {len(s['certain'])} 张，拿不准 {len(s['unsure'])} 张，重复 {len(s['dups'])} 组"
+                _set_job(result=f"扫描完了：确定没人用 {len(s['certain'])} 张，拿不准 {len(s['unsure'])} 张，重复 {len(s['dups'])} 组")
             elif kind == "regular":
                 rep = run_regular(force=True)
-                _JOB["result"] = summary(rep) if rep else (
+                _set_job(result=summary(rep) if rep else (
                     "清理工具的记录坏过，先在上面确认再做定期清理" if _state().get("kept_lost")
-                    else "这会儿有任务在跑或正在同步，没做")
+                    else "这会儿有任务在跑或正在同步，没做"))
             else:
-                _JOB["result"] = summary(apply(choices or {}, "电脑", lambda p: _JOB.__setitem__("phase", p)))
+                _set_job(result=summary(apply(choices or {}, "电脑", lambda p: _set_job(phase=p))))
         except (CleanupError, OSError, clips.JournalError) as e:
-            _JOB["error"] = str(e)
+            _set_job(error=str(e))
         except Exception as e:  # noqa: BLE001
-            _JOB["error"] = f"意外错误：{e}"
+            _set_job(error=f"意外错误：{e}")
         finally:
-            _JOB["running"] = False
-            _JOB["phase"] = ""
-    threading.Thread(target=run, daemon=True, name="cleanup-job").start()
+            _set_job(running=False, phase="")
+    try:
+        threading.Thread(target=run, daemon=True, name="cleanup-job").start()
+    except BaseException:
+        _set_job(running=False, phase="")
+        raise
 
 
 def summary(rep: dict) -> str:

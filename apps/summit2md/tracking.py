@@ -490,31 +490,32 @@ def save_episode(folder: str, entry: dict, summary: dict, paragraphs: list[tuple
     speakers、speaker_mode：手机推测的发言人（每段一个，single / multi），旧版 App 不带；
     文字记录按发言人分段、文件头写发言人那一行，跟电脑自己推测的写法一样。"""
     os.makedirs(folder, exist_ok=True)
-    manifest = pipeline._load_manifest(folder)
-    records = manifest["entries"]
-    eid = entry["id"]
-    done = records.get(eid)
-    if done and done.get("ok"):
-        if speech and not done.get("speech_relative_path") and done.get("relative_path"):
-            _save_episode_speech(folder, manifest, done, speech, lang)
-            return f"补上了整理稿：`{os.path.basename(folder)}/{done['speech_relative_path']}`"
-        return f"已经有了：`{done.get('relative_path')}`"
-    title = entry.get("title") or eid
-    rel = f"transcripts/{entry['publish_date']}_{pipeline.sanitize_filename(title, 80)}.md"
-    os.makedirs(os.path.join(folder, "transcripts"), exist_ok=True)
-    atomic.write_text(os.path.join(folder, rel), pipeline.render_transcript_md(
-        entry, os.path.basename(folder), paragraphs, summary, lang, speakers=speakers, speaker_mode=speaker_mode,
-        include_summary=False, content_type="series"))
-    row = core_manifest.new_row(rank=(done or {}).get("rank") or core_manifest.next_rank(records.values()),
-                                entry=entry, ok=True, error=None, relative_path=rel, speech_relative_path=None,
-                                speech_en_relative_path=None, summary=summary, truncated=False)
-    records[eid] = row
-    manifest.setdefault("content_type", "series")
-    if speech:
-        _save_episode_speech(folder, manifest, row, speech, lang, speakers, speaker_mode)
-        return f"存进了笔记库：`{os.path.basename(folder)}/{rel}`"
-    pipeline.write_episode_notes(folder, [row], manifest=manifest)
-    pipeline._save_manifest(folder, manifest)
+    with summit_dates.manifest_lock(folder):
+        manifest = pipeline._load_manifest(folder)
+        records = manifest["entries"]
+        eid = entry["id"]
+        done = records.get(eid)
+        if done and done.get("ok"):
+            if speech and not done.get("speech_relative_path") and done.get("relative_path"):
+                _save_episode_speech(folder, manifest, done, speech, lang)
+                return f"补上了整理稿：`{os.path.basename(folder)}/{done['speech_relative_path']}`"
+            return f"已经有了：`{done.get('relative_path')}`"
+        title = entry.get("title") or eid
+        rel = f"transcripts/{entry['publish_date']}_{pipeline.sanitize_filename(title, 80)}.md"
+        os.makedirs(os.path.join(folder, "transcripts"), exist_ok=True)
+        atomic.write_text(os.path.join(folder, rel), pipeline.render_transcript_md(
+            entry, os.path.basename(folder), paragraphs, summary, lang, speakers=speakers, speaker_mode=speaker_mode,
+            include_summary=False, content_type="series"))
+        row = core_manifest.new_row(rank=(done or {}).get("rank") or core_manifest.next_rank(records.values()),
+                                    entry=entry, ok=True, error=None, relative_path=rel, speech_relative_path=None,
+                                    speech_en_relative_path=None, summary=summary, truncated=False)
+        records[eid] = row
+        manifest.setdefault("content_type", "series")
+        if speech:
+            _save_episode_speech(folder, manifest, row, speech, lang, speakers, speaker_mode)
+            return f"存进了笔记库：`{os.path.basename(folder)}/{rel}`"
+        pipeline.write_episode_notes(folder, [row], manifest=manifest)
+        pipeline._save_manifest(folder, manifest)
     return f"存进了笔记库：`{os.path.basename(folder)}/{rel}`"
 
 

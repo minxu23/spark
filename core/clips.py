@@ -760,6 +760,7 @@ def _later_on(v) -> bool:
 
 
 _FEED_LOAD_CACHE: dict[str, tuple[tuple, Optional[dict]]] = {}   # 信息文章的列表项缓存：文件路径 → ((修改时间, 大小, 处理记录修改时间), 项；不列的是 None)
+_FEED_LOAD_CACHE_LOCK = threading.Lock()
 _RE_H1 = re.compile(r"^# (.+?)\s*$", re.M)
 _RE_SOURCE_LINE = re.compile(r"^- 来源：(.+?)\s*$", re.M)
 _RE_URL_LINE = re.compile(r"^- 原文链接：(\S+)\s*$", re.M)
@@ -856,7 +857,11 @@ def load_clips(root: str = "", rel_dir: str = CLIPS_DIR) -> list[dict]:
         try:
             st = os.stat(full)
             key = (st.st_mtime_ns, st.st_size, m_mtime)
-            hit = _FEED_LOAD_CACHE.get(full) if feed else None
+            if feed:
+                with _FEED_LOAD_CACHE_LOCK:
+                    hit = _FEED_LOAD_CACHE.get(full)
+            else:
+                hit = None
             if hit and hit[0] == key:
                 if hit[1]:
                     out.append(dict(hit[1], tags=list(hit[1]["tags"])))
@@ -876,7 +881,8 @@ def load_clips(root: str = "", rel_dir: str = CLIPS_DIR) -> list[dict]:
                 item = _clip_item(name, fm)
             else:
                 item = _old_feed_item(name, head, rows.get(name) or {})
-            _FEED_LOAD_CACHE[full] = (key, item)
+            with _FEED_LOAD_CACHE_LOCK:
+                _FEED_LOAD_CACHE[full] = (key, item)
         else:
             item = _clip_item(name, frontmatter(head))
         if item:

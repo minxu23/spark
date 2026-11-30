@@ -806,6 +806,7 @@ def _feed_has_articles(path: str) -> bool:
 
 
 _SHOW_COUNT_CACHE: dict[str, tuple[float, str]] = {}
+_SHOW_COUNT_CACHE_LOCK = threading.Lock()
 
 
 def _show_count_label(path: str, n_md: int) -> str:
@@ -817,7 +818,8 @@ def _show_count_label(path: str, n_md: int) -> str:
         mtime = os.path.getmtime(manifest)
     except OSError:
         return f"{n_md} 篇"
-    hit = _SHOW_COUNT_CACHE.get(path)
+    with _SHOW_COUNT_CACHE_LOCK:
+        hit = _SHOW_COUNT_CACHE.get(path)
     if hit and hit[0] == mtime:
         return hit[1]
     try:
@@ -833,7 +835,8 @@ def _show_count_label(path: str, n_md: int) -> str:
         label = f"{na} 篇" + (f" · {n - na} 期" if n > na else "")
     else:
         label = (f"{n} 期" if m.get("content_type") == "series" else f"{n} 个议题") if n else f"{n_md} 篇"
-    _SHOW_COUNT_CACHE[path] = (mtime, label)
+    with _SHOW_COUNT_CACHE_LOCK:
+        _SHOW_COUNT_CACHE[path] = (mtime, label)
     return label
 
 
@@ -1213,6 +1216,7 @@ def _clips_page(name: str = CLIPS_NAME) -> str:
 # ---------------------------------------------------------------- 会议时间（core/summit_dates.py）
 
 _EVENT_CACHE: dict[str, tuple[float, dict | None]] = {}
+_EVENT_CACHE_LOCK = threading.Lock()
 
 
 def _event_info(path: str) -> dict | None:
@@ -1225,7 +1229,8 @@ def _event_info(path: str) -> dict | None:
         mtime = os.path.getmtime(manifest)
     except OSError:
         return None
-    hit = _EVENT_CACHE.get(path)
+    with _EVENT_CACHE_LOCK:
+        hit = _EVENT_CACHE.get(path)
     if hit and hit[0] == mtime:
         return hit[1]
     try:
@@ -1235,7 +1240,8 @@ def _event_info(path: str) -> dict | None:
         data = None
     r = summit_dates.resolve(data)
     info = _event_json(r)
-    _EVENT_CACHE[path] = (mtime, info)
+    with _EVENT_CACHE_LOCK:
+        _EVENT_CACHE[path] = (mtime, info)
     return info
 
 
@@ -1677,6 +1683,7 @@ def _render_body(path: str, view: str = "") -> str:
 # ---- Mac App 的书架：节目、单集和搜索的 JSON，认法和上面的网页一样，页面还是这个阅读页
 
 _SHOW_TYPE_CACHE: dict[str, tuple[float, str]] = {}
+_SHOW_TYPE_CACHE_LOCK = threading.Lock()
 _TRACK_NAME = "信息跟进"
 SEARCH_LIMIT = 60
 
@@ -1687,7 +1694,8 @@ def _show_type(path: str) -> str:
         mtime = os.path.getmtime(manifest)
     except OSError:
         return "other"
-    hit = _SHOW_TYPE_CACHE.get(path)
+    with _SHOW_TYPE_CACHE_LOCK:
+        hit = _SHOW_TYPE_CACHE.get(path)
     if hit and hit[0] == mtime:
         return hit[1]
     try:
@@ -1695,7 +1703,8 @@ def _show_type(path: str) -> str:
             kind = "series" if json.load(f).get("content_type") == "series" else "summit"
     except (OSError, ValueError, AttributeError):
         kind = "other"
-    _SHOW_TYPE_CACHE[path] = (mtime, kind)
+    with _SHOW_TYPE_CACHE_LOCK:
+        _SHOW_TYPE_CACHE[path] = (mtime, kind)
     return kind
 
 
@@ -1797,6 +1806,7 @@ def _report_items(read: set[str]) -> list[dict]:
 
 
 _CLIP_TEXT_CACHE: dict[str, tuple[tuple, tuple]] = {}   # 文件路径 → ((修改时间, 大小, 是论文), (占位, 缺补, 星标, 置顶))
+_CLIP_TEXT_CACHE_LOCK = threading.Lock()
 
 
 def _clip_text_flags(full: str, rel: str, paper: bool) -> tuple[bool, bool, bool, bool, bool]:
@@ -1807,7 +1817,8 @@ def _clip_text_flags(full: str, rel: str, paper: bool) -> tuple[bool, bool, bool
     except OSError:
         return (False, False, False, False, False)
     key = (st.st_mtime_ns, st.st_size, paper)
-    hit = _CLIP_TEXT_CACHE.get(full)
+    with _CLIP_TEXT_CACHE_LOCK:
+        hit = _CLIP_TEXT_CACHE.get(full)
     if hit and hit[0] == key:
         return hit[1]
     try:
@@ -1822,7 +1833,8 @@ def _clip_text_flags(full: str, rel: str, paper: bool) -> tuple[bool, bool, bool
         needs = bool(text) and clip_capture.needs_fill(text, paper=paper)
     flags = (core_notes.is_stub(text), needs, _front_flag(text, "starred"), _front_flag(text, "pinned"),
              legacy and not text.startswith("---\n"))
-    _CLIP_TEXT_CACHE[full] = (key, flags)
+    with _CLIP_TEXT_CACHE_LOCK:
+        _CLIP_TEXT_CACHE[full] = (key, flags)
     return flags
 
 
@@ -2534,6 +2546,7 @@ def _front_flag(text: str, key: str) -> bool:
 # 最近一次改动前的全文，「撤销」用（同手机划线后底下留几秒的撤销）。只记剪藏，只认改完后没再动过的
 _LAST_EDIT: dict[str, tuple[str, str]] = {}
 _LAST_EDIT_LOCK = threading.Lock()
+_LAST_EDIT_MAX = 64
 
 
 def _write_edit(path: str, before: str, after: str) -> None:
@@ -2544,7 +2557,10 @@ def _write_edit(path: str, before: str, after: str) -> None:
 def _remember_edit(path: str, before: str) -> None:
     if core_notes.annotatable(_vault_rel(path)):
         with _LAST_EDIT_LOCK:
+            _LAST_EDIT.pop(path, None)
             _LAST_EDIT[path] = (before, _mtime(path))
+            while len(_LAST_EDIT) > _LAST_EDIT_MAX:
+                _LAST_EDIT.pop(next(iter(_LAST_EDIT)))
 
 
 def _clip_target(data: dict) -> str:
@@ -2720,15 +2736,16 @@ def api_flag():
         path = _clip_target(data) if key == "pinned" else _note_target(data)
         if key == "later":
             path = _episode_target(path)
-        full = _read_utf8(path)
-        if key == "starred":
-            atomic.write_text(path, core_notes.with_star(full, on))
-        elif key == "later":
-            changed = core_notes.with_later(full, on)
-            if changed != full:   # 已经在稍后再读里再加一次、本来就不在的移出：文件不动
-                atomic.write_text(path, changed)
-        else:
-            atomic.write_text(path, _set_front(full, key, "true" if on else None))
+        with core_clips.DOC_LOCK:
+            full = _read_utf8(path)
+            if key == "starred":
+                atomic.write_text(path, core_notes.with_star(full, on))
+            elif key == "later":
+                changed = core_notes.with_later(full, on)
+                if changed != full:   # 已经在稍后再读里再加一次、本来就不在的移出：文件不动
+                    atomic.write_text(path, changed)
+            else:
+                atomic.write_text(path, _set_front(full, key, "true" if on else None))
     except AnnotateError as e:
         return jsonify({"error": str(e)}), 400
     except OSError as e:
@@ -2745,12 +2762,13 @@ def api_undo():
     data = request.get_json(silent=True) or {}
     try:
         path = _note_target(data)
-        with _LAST_EDIT_LOCK:
-            before, mtime = _LAST_EDIT.get(path, ("", ""))
-            if not mtime or _mtime(path) != mtime:
-                raise AnnotateError("没有能撤销的改动（或者这篇后来又改过了）")
-            atomic.write_text(path, before)
-            del _LAST_EDIT[path]
+        with core_clips.DOC_LOCK:   # 锁序与 _write_edit / api_highlight 一致：先 DOC_LOCK 再 _LAST_EDIT_LOCK
+            with _LAST_EDIT_LOCK:
+                before, mtime = _LAST_EDIT.get(path, ("", ""))
+                if not mtime or _mtime(path) != mtime:
+                    raise AnnotateError("没有能撤销的改动（或者这篇后来又改过了）")
+                atomic.write_text(path, before)
+                del _LAST_EDIT[path]
     except AnnotateError as e:
         return jsonify({"error": str(e)}), 400
     except OSError as e:
@@ -2995,13 +3013,14 @@ def api_retitle():
             raise AnnotateError("只有文章和复盘能改名称")
         if not title or len(title) > 200 or "\n" in title:
             raise AnnotateError("名称不能是空的，也不能太长")
-        full, _, _ = _read_checked(path, str(data.get("mtime") or ""))
-        atomic.write_text(path, _retitled(full, title))
-        rel = _vault_rel(path)
-        if core_clips.is_clip_path(rel):
-            core_clips.rebuild_index("", core_clips.clip_folder(rel))
-        elif core_clips.is_feed_article(rel):
-            core_feed_ledger.patch_file(path, title=title)
+        with core_clips.DOC_LOCK:
+            full, _, _ = _read_checked(path, str(data.get("mtime") or ""))
+            atomic.write_text(path, _retitled(full, title))
+            rel = _vault_rel(path)
+            if core_clips.is_clip_path(rel):
+                core_clips.rebuild_index("", core_clips.clip_folder(rel))
+            elif core_clips.is_feed_article(rel):
+                core_feed_ledger.patch_file(path, title=title)
     except AnnotateError as e:
         return jsonify({"error": str(e)}), 409 if "改过了" in str(e) else 400
     except OSError as e:
@@ -3026,7 +3045,8 @@ def api_event_dates():
         return jsonify({"error": str(e)}), 400
     except OSError as e:
         return jsonify({"error": f"写处理记录失败：{e}"}), 500
-    _EVENT_CACHE.pop(folder, None)
+    with _EVENT_CACHE_LOCK:
+        _EVENT_CACHE.pop(folder, None)
     return jsonify({"ok": True, "eventDates": _event_json(r)})
 
 
@@ -3064,13 +3084,16 @@ def api_clip_image():
     data = request.get_json(silent=True) or {}
     try:
         path, src = _clip_image_target(data)
-        full, _, _ = _read_checked(path, str(data.get("mtime") or ""))
+        mtime = str(data.get("mtime") or "")
         if data.get("action") == "remove":
-            new = core_clips.without_image(full, src)
-            if new == full:
-                raise AnnotateError("文章里没有这张图")
-            atomic.write_text(path, new)
+            with core_clips.DOC_LOCK:
+                full, _, _ = _read_checked(path, mtime)
+                new = core_clips.without_image(full, src)
+                if new == full:
+                    raise AnnotateError("文章里没有这张图")
+                atomic.write_text(path, new)
         elif data.get("action") == "retry":
+            full, _, _ = _read_checked(path, mtime)
             why = core_clips.redownload_image(full, src, "", core_clips.article_folder(_vault_rel(path)))
             if why:
                 raise AnnotateError(why)
@@ -3211,13 +3234,14 @@ def api_deck_highlight():
         deck, report = _deck_report(str(data.get("deck") or ""))
         if not text or len(text) > MAX_SELECTION_CHARS or slide < 1:
             raise AnnotateError("选中的文字是空的，或者太长了")
-        if data.get("remove"):
-            want = _norm(text)
-            _remove_summary_line(report, lambda ln: bool((m := _DECK_LINE_RE.match(ln)))
-                                 and int(m.group(2)) == slide and _norm(m.group(1)) == want)
-        else:
-            link = f"{os.path.basename(deck)}#{slide}"
-            _add_summary_line(report, f"- {text}（[演示第 {slide} 页](<{link}>)）")
+        with core_clips.DOC_LOCK:
+            if data.get("remove"):
+                want = _norm(text)
+                _remove_summary_line(report, lambda ln: bool((m := _DECK_LINE_RE.match(ln)))
+                                     and int(m.group(2)) == slide and _norm(m.group(1)) == want)
+            else:
+                link = f"{os.path.basename(deck)}#{slide}"
+                _add_summary_line(report, f"- {text}（[演示第 {slide} 页](<{link}>)）")
     except AnnotateError as e:
         return jsonify({"error": str(e)}), 400
     except OSError as e:
@@ -3238,14 +3262,15 @@ def api_excerpt():
         if not text.strip() or len(text) > MAX_SELECTION_CHARS:
             raise AnnotateError("选中的文字是空的，或者太长了")
         quote, note = text, ""
-        try:
-            quote = _highlight(path, str(data.get("mtime") or ""), text, str(data.get("before") or ""))
-        except AnnotateError as e:
-            if "改过了" in str(e):
-                raise
-            if "已经高亮过了" not in str(e):
-                note = f"摘录存好了，但没加高亮：{e}"
-        saved = _add_excerpt(path, quote, thought)
+        with core_clips.DOC_LOCK:
+            try:
+                quote = _highlight(path, str(data.get("mtime") or ""), text, str(data.get("before") or ""))
+            except AnnotateError as e:
+                if "改过了" in str(e):
+                    raise
+                if "已经高亮过了" not in str(e):
+                    note = f"摘录存好了，但没加高亮：{e}"
+            saved = _add_excerpt(path, quote, thought)
     except AnnotateError as e:
         return jsonify({"error": str(e)}), 409 if "改过了" in str(e) else 400
     except OSError as e:

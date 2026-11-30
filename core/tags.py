@@ -383,6 +383,7 @@ def _group_item(root: str, g: dict, index: dict) -> dict:
 
 
 _FRONT_TAGS_CACHE: dict[str, tuple[tuple, Optional[list]]] = {}   # 文件路径 → ((修改时间, 大小), 文件头的标签；没有 tags 行是 None)
+_FRONT_TAGS_CACHE_LOCK = threading.Lock()
 
 
 def _front_tags(root: str, rel: str) -> Optional[list[str]]:
@@ -392,7 +393,8 @@ def _front_tags(root: str, rel: str) -> Optional[list[str]]:
     try:
         st = os.stat(full)
         key = (st.st_mtime_ns, st.st_size)
-        hit = _FRONT_TAGS_CACHE.get(full)
+        with _FRONT_TAGS_CACHE_LOCK:
+            hit = _FRONT_TAGS_CACHE.get(full)
         if hit and hit[0] == key:
             return list(hit[1]) if hit[1] is not None else None
         with open(full, encoding="utf-8", errors="replace") as f:
@@ -400,7 +402,8 @@ def _front_tags(root: str, rel: str) -> Optional[list[str]]:
     except OSError:
         return None
     got = clips._tags(fm["tags"]) if "tags" in fm else None
-    _FRONT_TAGS_CACHE[full] = (key, got)
+    with _FRONT_TAGS_CACHE_LOCK:
+        _FRONT_TAGS_CACHE[full] = (key, got)
     return list(got) if got is not None else None
 
 
