@@ -370,7 +370,9 @@ class PodcastRecentEntriesTests(unittest.TestCase):
                 return {"id": "x", "title": "T", "entries": [{"id": "abcdefghijk", "title": "a"}]}
 
         import contextlib
-        with mock.patch.object(pipeline, "_youtube_dl", lambda opts: contextlib.nullcontext(FakeDL(opts))):
+        # _rss_original_titles 会真去连 YouTube 的 RSS，替身掉
+        with mock.patch.object(pipeline, "_youtube_dl", lambda opts: contextlib.nullcontext(FakeDL(opts))), \
+                mock.patch.object(pipeline, "_rss_original_titles", lambda feed_url: {}):
             r1 = pipeline.fetch_playlist("https://www.youtube.com/@big/videos", recent=100)
             r2 = pipeline.fetch_playlist("https://www.youtube.com/playlist?list=PLabcdefghijklmnop", recent=100)
         self.assertEqual(seen, [100, None])

@@ -1,6 +1,80 @@
 """放在仓库根目录，pytest 会把这个目录加进 sys.path，测试里就能直接 import core。"""
 
+import atexit
+import os
+import shutil
+import socket
+import tempfile
+
 import pytest
+
+# ---- 整个测试进程：设置/锁目录指到临时目录 ----
+# 下面按用例换的 _isolate_spark_settings 只在用例期间有效；用例之间、后台线程、模块导入时
+# 若读到 SPARK_SETTINGS_FILE，就会落到真的 ~/.spark（manifest 的 locks/ 也跟着去）。
+# 所以进程一开始就设一个会话级默认值；用例自己再设的照旧覆盖它。
+_SESSION_SPARK_DIR = tempfile.mkdtemp(prefix="spark_test_settings_")
+os.environ["SPARK_SETTINGS_FILE"] = os.path.join(_SESSION_SPARK_DIR, "settings.json")
+atexit.register(shutil.rmtree, _SESSION_SPARK_DIR, ignore_errors=True)
+
+# ---- 整个测试进程：不许联网 ----
+# 连非本机地址、解析非本机域名一律抛错（点名主机）。回环地址和 unix socket 放行（测试会起本机 Flask/git 服务）。
+# 只录不拦：SPARK_NONET_RECORD=<文件> 时把每次尝试追加写进该文件，用来找出哪些用例想联网。
+# 子进程（git、swiftc、python -m …）不在这里管。
+_NONET_RECORD = os.environ.get("SPARK_NONET_RECORD")
+_LOCAL_NAMES = ("localhost", "0.0.0.0", "::1", "")
+_real_connect = socket.socket.connect
+_real_connect_ex = socket.socket.connect_ex
+_real_getaddrinfo = socket.getaddrinfo
+
+
+def _is_local_host(host) -> bool:
+    if isinstance(host, bytes):
+        host = host.decode("ascii", "ignore")
+    if not isinstance(host, str):
+        return True
+    return host in _LOCAL_NAMES or host.startswith("127.") or host.startswith("::ffff:127.")
+
+
+def _nonet_hit(host) -> None:
+    if _NONET_RECORD:
+        who = os.environ.get("PYTEST_CURRENT_TEST", "?")
+        with open(_NONET_RECORD, "a", encoding="utf-8") as f:
+            f.write(f"{host}\t{who}\n")
+        return
+    raise OSError(f"测试里不许联网：{host}")
+
+
+def _nonet_connect(self, address, *a, **k):
+    if isinstance(address, tuple) and address and not _is_local_host(address[0]):
+        _nonet_hit(address[0])
+    return _real_connect(self, address, *a, **k)
+
+
+def _nonet_connect_ex(self, address, *a, **k):
+    if isinstance(address, tuple) and address and not _is_local_host(address[0]):
+        _nonet_hit(address[0])
+    return _real_connect_ex(self, address, *a, **k)
+
+
+def _is_ip_literal(host) -> bool:
+    """IP 字面量（含 169.254.169.254）解析不走 DNS、不出网：放行，真连接时由 connect 那一层拦。"""
+    import ipaddress
+    try:
+        ipaddress.ip_address(host.split("%", 1)[0] if isinstance(host, str) else host)
+        return True
+    except (ValueError, AttributeError):
+        return False
+
+
+def _nonet_getaddrinfo(host, *a, **k):
+    if not _is_local_host(host) and not _is_ip_literal(host):
+        _nonet_hit(host)
+    return _real_getaddrinfo(host, *a, **k)
+
+
+socket.socket.connect = _nonet_connect
+socket.socket.connect_ex = _nonet_connect_ex
+socket.getaddrinfo = _nonet_getaddrinfo
 
 
 @pytest.fixture(autouse=True)

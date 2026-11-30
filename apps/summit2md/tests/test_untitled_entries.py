@@ -32,6 +32,18 @@ CASES = [
 NOTE = "跳过了 2 个没有标题的条目（可能是私享、已删除或还没公开的视频）"
 
 
+_rss_patch = mock.patch.object(pipeline, "_rss_original_titles", lambda feed_url: {})
+
+
+def setUpModule():
+    # 列表整理会去 YouTube 的 RSS 取原标题（真联网，失败才静默）；这里整个模块都不联网
+    _rss_patch.start()
+
+
+def tearDownModule():
+    _rss_patch.stop()
+
+
 def _fake_dl(info):
     class FakeDL:
         def __init__(self, opts):

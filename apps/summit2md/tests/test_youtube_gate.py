@@ -107,7 +107,9 @@ class YouTubeGateTests(unittest.TestCase):
             def extract_info(self, *args, **kwargs):
                 return {"id": "list", "title": "Summit", "entries": entries()}
 
-        with mock.patch.object(pipeline.yt_dlp, "YoutubeDL", FakeYDL):
+        # _rss_original_titles 会真去连 YouTube 的 RSS，替身掉
+        with mock.patch.object(pipeline.yt_dlp, "YoutubeDL", FakeYDL), \
+                mock.patch.object(pipeline, "_rss_original_titles", lambda feed_url: {}):
             result = pipeline._fetch_youtube_playlist("https://www.youtube.com/playlist?list=PLtest")
         self.assertEqual(len(result["entries"]), 1)
 
