@@ -470,3 +470,129 @@ def test_论文送模型的正文上限放宽_剪藏不变():
     assert f"static let maxChars = {cc.PAPER_MAX_CHARS} " in (root / "Shared/Paper.swift").read_text()
     assert "let limit = paper ? Paper.maxChars : 30000" in (root / "Spark/Clips.swift").read_text()
     assert "static let maxPaperChars = Paper.maxChars" in (root / "Spark/PaperRead.swift").read_text()
+
+
+# ---- 重写摘要时旧摘要里的划线不丢（with_summary；手机 DocEdit.withSummary 跑同一张表）
+
+_HEAD = '---\ntitle: "x"\ntags: ["旧"]\ntldr: "旧的一句"\n---\n\n# x\n\n'
+_TAIL = "## 正文\n\n正文里==正文划的==[^note-2]。\n\n[阅读原文](https://e.com/a)\n"
+# (名字, 原文件, 新摘要)
+SUMMARY_CASES = [
+    ("摘要里没划线", _HEAD + "## 摘要\n\n旧的一句\n\n- 要点\n\n" + _TAIL + "\n[^note-2]: 正文批注\n",
+     {"tldr": "新的一句", "tags": ["新"], "body": "- 新要点"}),
+    ("带批注的划线新摘要里没有：进以前的划线，在读后感和脚注前面",
+     _HEAD + "## 摘要\n\n旧的一句，==旧摘要划的==[^note-1]\n\n- ==另一处==\n\n" + _TAIL
+     + "\n## 读后感\n\n想法\n\n[^note-1]: 摘要批注\n[^note-2]: 正文批注\n",
+     {"tldr": "新的一句", "tags": ["新"], "body": "- 新要点"}),
+    ("新摘要里还有同样的字：原处划上，批注跟着",
+     _HEAD + "## 摘要\n\n旧的一句，==算力涨价==[^note-1]\n\n" + _TAIL + "\n[^note-1]: 摘要批注\n[^note-2]: 正文批注\n",
+     {"tldr": "算力涨价了", "tags": ["新"], "body": "- 算力涨价的原因"}),
+    ("没有读后感和脚注：放在最后", _HEAD + "## 摘要\n\n==旧==\n\n" + _TAIL,
+     {"tldr": "新", "tags": [], "body": ""}),
+    ("以前没有摘要", _HEAD + _TAIL, {"tldr": "新", "tags": ["新"], "body": ""}),
+    ("已经有以前的划线一节", _HEAD + "## 摘要\n\n==旧==\n\n" + _TAIL
+     + "\n## 以前的划线\n\n重新生成后原文里找不到这几处了，批注还在。\n\n- ==更早的==\n",
+     {"tldr": "新", "tags": [], "body": ""}),
+    # 下面几条：挨着的两处、同样的字划了两次、字在链接地址里、已经划着的不重复补批注号、前一处在已有划线里的跳过
+    ("挨着的两处划线：后一处挨着前一处的等号，放进以前的划线", _HEAD + "## 摘要\n\n==机器==和==学习==\n\n" + _TAIL,
+     {"tldr": "机器学习很强", "tags": [], "body": ""}),
+    ("同样的字划了两次各带批注：批注号接在一处后面", _HEAD + "## 摘要\n\n==算力==[^note-1]，又==算力==[^note-2]\n\n" + _TAIL
+     + "\n[^note-1]: 一\n[^note-2]: 二\n", {"tldr": "算力涨了", "tags": [], "body": ""}),
+    ("字只在链接地址、行内代码、批注号里：不往里划", _HEAD + "## 摘要\n\n==example==、==note==\n\n" + _TAIL,
+     {"tldr": "看[链接](https://example.com)和`example`", "tags": [], "body": "![图](attachments/example.png)[^note-2]"}),
+    ("链接地址里的跳过，后面正文字里的划上", _HEAD + "## 摘要\n\n==example==\n\n" + _TAIL,
+     {"tldr": "[链接](https://example.com) 是 example", "tags": [], "body": ""}),
+    ("同一批注号划了两次：不重复补", _HEAD + "## 摘要\n\n==算力==[^note-1]，又==算力==[^note-1]\n\n" + _TAIL
+     + "\n[^note-1]: 一\n", {"tldr": "算力涨了", "tags": [], "body": ""}),
+    ("第一处落在已有划线里：跳过，划后面那处", _HEAD + "## 摘要\n\n==甲乙==\n\n==乙==\n\n" + _TAIL,
+     {"tldr": "甲乙，还有乙", "tags": [], "body": ""}),
+    ("正文里有一行像批注脚注：以前的划线放在文末脚注前面", _HEAD + "## 摘要\n\n==旧==\n\n"
+     + _TAIL.replace("。\n\n[阅读原文]", "。\n\n[^note-9]: 正文里碰巧这样写\n\n[阅读原文]") + "\n[^note-2]: 正文批注\n",
+     {"tldr": "新", "tags": [], "body": ""}),
+]
+
+
+def _refs_and_marks(an, text):
+    """划过的字的集合、挂在划线上的批注号的集合。"""
+    ms = list(an.MARK_RE.finditer(text))
+    return {m.group(1) for m in ms}, {r for m in ms for r in re.findall(r"\[\^note-\d+\]", m.group(2))}
+
+
+def test_重写摘要_旧摘要里的划线和批注不丢():
+    from core import annotations as an
+    for name, text, s in SUMMARY_CASES:
+        out = cc.with_summary(text, s)
+        assert _refs_and_marks(an, out) == _refs_and_marks(an, text), name   # 每处划的字、每个批注号都还挂在划线上
+        assert "===" not in out, name
+        assert an.note_defs(out) == an.note_defs(text), name            # 脚注不动
+        assert an.reflection(out) == an.reflection(text), name
+        assert cc.body_of(out) == cc.body_of(text), name                # 正文不动
+        assert f"\n## 摘要\n\n{s['tldr']}\n" in out or "==" in out.split("## 正文")[0], name
+    text, s = SUMMARY_CASES[1][1:]
+    out = cc.with_summary(text, s)
+    assert out.endswith("[阅读原文](https://e.com/a)\n\n## 以前的划线\n\n重新生成后原文里找不到这几处了，批注还在。\n\n"
+                        "- ==旧摘要划的==[^note-1]\n- ==另一处==\n\n## 读后感\n\n想法\n\n[^note-1]: 摘要批注\n[^note-2]: 正文批注\n")
+    assert "## 摘要\n\n新的一句\n\n- 新要点\n\n## 正文" in out
+    n = an.reading_note(out)
+    assert [(it["section"], it["mark"], it["notes"]) for it in n["items"]] == [
+        ("", "正文划的", ["正文批注"]), ("以前的划线", "旧摘要划的", ["摘要批注"]), ("以前的划线", "另一处", [])]
+    text, s = SUMMARY_CASES[2][1:]
+    assert "## 摘要\n\n==算力涨价==[^note-1]了\n\n- 算力涨价的原因\n\n## 正文" in cc.with_summary(text, s)
+    text, s = SUMMARY_CASES[0][1:]   # 没划线的：和以前一样
+    assert cc.with_summary(text, s) == (text.replace('tags: ["旧"]\ntldr: "旧的一句"', 'tags: ["新"]\ntldr: "新的一句"')
+                                        .replace("旧的一句\n\n- 要点", "新的一句\n\n- 新要点"))
+    got = {name: cc.with_summary(text, s) for name, text, s in SUMMARY_CASES}
+    carried = "## 以前的划线\n\n重新生成后原文里找不到这几处了，批注还在。\n\n"
+    out = got["挨着的两处划线：后一处挨着前一处的等号，放进以前的划线"]
+    assert "## 摘要\n\n==机器==学习很强\n\n" in out and out.endswith(carried + "- ==学习==\n")
+    assert "## 摘要\n\n==算力==[^note-1][^note-2]涨了\n\n" in got["同样的字划了两次各带批注：批注号接在一处后面"]
+    out = got["字只在链接地址、行内代码、批注号里：不往里划"]
+    assert "看[链接](https://example.com)和`example`\n\n![图](attachments/example.png)[^note-2]\n\n" in out
+    assert out.endswith(carried + "- ==example==\n- ==note==\n")
+    assert "[链接](https://example.com) 是 ==example==\n" in got["链接地址里的跳过，后面正文字里的划上"]
+    assert "## 摘要\n\n==算力==[^note-1]涨了\n\n" in got["同一批注号划了两次：不重复补"]
+    assert "## 摘要\n\n==甲乙==，还有==乙==\n\n" in got["第一处落在已有划线里：跳过，划后面那处"]
+    assert got["正文里有一行像批注脚注：以前的划线放在文末脚注前面"].endswith(
+        "[^note-9]: 正文里碰巧这样写\n\n[阅读原文](https://e.com/a)\n\n" + carried + "- ==旧==\n\n[^note-2]: 正文批注\n")
+
+
+def test_重写摘要_手机和电脑一字不差(tmp_path):
+    """DocEdit.withSummary 连同它后面的 carrySummaryMarks、withCarried 原样抽出来，和 MarkRule.swift、
+    DocEdit.reflectionRange 一起用 swiftc 编出来，跑同一张表。"""
+    if not shutil.which("swiftc"):
+        pytest.skip("没有 swiftc")
+    src = _swift("DocEdits.swift")
+
+    def fn(name, nxt):
+        a = src.index(name)
+        return src[a:src.index(nxt, a)]
+    main = r'''
+import Foundation
+enum RX { static func re(_ p: String) -> NSRegularExpression { try! NSRegularExpression(pattern: p) } }
+enum Clips {
+    struct Summary { var tldr: String; var tags: [String]; var body: String; var title = "" }
+    static func yaml(_ s: String) -> String {
+        let data = (try? JSONSerialization.data(withJSONObject: s, options: [.fragmentsAllowed, .withoutEscapingSlashes])) ?? Data("\"\"".utf8)
+        return String(decoding: data, as: UTF8.self)
+    }
+}
+enum DocEdit {
+''' + fn("    static func withSummary", "    /// 复盘末尾接一段追问") + fn("    static func reflectionRange", "    /// 改一条批注") + r'''
+}
+let input = try! JSONSerialization.jsonObject(with: FileHandle.standardInput.readDataToEndOfFile()) as! [[String: Any]]
+let out = input.map { c -> String in
+    let s = c["s"] as! [String: Any]
+    return DocEdit.withSummary(c["text"] as! String, Clips.Summary(tldr: s["tldr"] as! String, tags: s["tags"] as! [String], body: s["body"] as! String))
+}
+print(String(data: try! JSONSerialization.data(withJSONObject: out), encoding: .utf8)!)
+'''
+    (tmp_path / "main.swift").write_text(main, encoding="utf-8")
+    exe = tmp_path / "probe"
+    r = subprocess.run(["swiftc", "-o", str(exe), os.path.join(IOS, "MarkRule.swift"), str(tmp_path / "main.swift")],
+                       capture_output=True, text=True, timeout=300)
+    assert r.returncode == 0, r.stderr
+    run = subprocess.run([str(exe)], input=json.dumps([{"text": t, "s": s} for _, t, s in SUMMARY_CASES]),
+                         capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stderr
+    for (name, text, s), got in zip(SUMMARY_CASES, json.loads(run.stdout)):
+        assert got == cc.with_summary(text, s), name

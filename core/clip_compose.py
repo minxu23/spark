@@ -663,7 +663,10 @@ def with_summary(text: str, s: dict) -> str:
     section = f"## 摘要\n\n{s['tldr']}\n\n" + (s["body"] + "\n\n" if s["body"] else "")
     m = re.search(r"## 摘要\n.*?(?=## 正文)", out, re.S)
     if m:
-        return out[:m.start()] + section + out[m.end():]
+        # 旧摘要里的划线：新摘要里找得到的原处划上，找不到的放进「以前的划线」，批注号跟着走、脚注不动（同手机 DocEdit.withSummary）
+        from core import annotations
+        section, missed = annotations.carry_summary_marks(m.group(0), section)
+        return annotations.with_carried(out[:m.start()] + section + out[m.end():], missed)
     i = out.find("## 正文")
     return out[:i] + section + out[i:] if i >= 0 else out
 

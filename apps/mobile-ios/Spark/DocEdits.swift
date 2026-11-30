@@ -207,11 +207,99 @@ enum DocEdit {
         var out = lines.joined(separator: "\n")
         let section = "## 摘要\n\n\(s.tldr)\n\n" + (s.body.isEmpty ? "" : s.body + "\n\n")
         if let r = out.range(of: #"(?s)## 摘要\n.*?(?=## 正文)"#, options: .regularExpression) {
-            out.replaceSubrange(r, with: section)
+            // 旧摘要里的划线：新摘要里找得到的原处划上，找不到的放进「以前的划线」，批注号跟着走、脚注不动（同电脑 clip_compose.with_summary）
+            let (kept, missed) = carrySummaryMarks(String(out[r]), section)
+            out.replaceSubrange(r, with: kept)
+            return withCarried(out, missed)
         } else if let r = out.range(of: "## 正文") {
             out.insert(contentsOf: section, at: r.lowerBound)
         }
         return out
+    }
+
+    /// 重写摘要时旧「## 摘要」一节里的划线接到新的一节上（同电脑 annotations.carry_summary_marks）：
+    /// 新摘要里找得到同样的字就原处划上（placeMark）；找不到的返回成「- ==字==[^note-N]」行，交给 withCarried
+    static func carrySummaryMarks(_ old: String, _ new: String) -> (String, [String]) {
+        var out = new, missed: [String] = []
+        let ns = old as NSString
+        for m in RX.re(MarkRule.withNotes).matches(in: old, range: NSRange(location: 0, length: ns.length)) {
+            let text = ns.substring(with: m.range(at: 1)), refs = ns.substring(with: m.range(at: 2))
+            let from = out.hasPrefix("## 摘要\n") ? out.index(out.startIndex, offsetBy: "## 摘要\n".count) : out.startIndex
+            if !placeMark(&out, text, refs, from: from) { missed.append("- ==\(text)==\(refs)") }
+        }
+        return (out, missed)
+    }
+
+    /// 在 out 的 from 后面找 text（同电脑 annotations._place）：已经划着的只补上它还没有的批注号；
+    /// 没划的找第一处能划的（canMark）原处划上。都找不到返回 false，调用方放进「以前的划线」。批注号不会丢、不会重复
+    static func placeMark(_ out: inout String, _ text: String, _ refs: String, from: String.Index) -> Bool {
+        let pat = "==\(text)=="
+        var at = from
+        while at < out.endIndex, let r = out.range(of: pat, options: .literal, range: at..<out.endIndex) {
+            // 「===字===」这种不是划线
+            if (r.lowerBound > out.startIndex && out[out.index(before: r.lowerBound)] == "=") || out[r.upperBound...].hasPrefix("=") {
+                at = out.index(after: r.lowerBound); continue
+            }
+            let k = NSRange(r.upperBound..<out.endIndex, in: out)
+            let got = RX.re(#"(?:\[\^note-\d+\])*"#).firstMatch(in: out, options: .anchored, range: k)
+            let end = got.flatMap { Range($0.range, in: out) }?.upperBound ?? r.upperBound
+            let have = Set(refList(String(out[r.upperBound..<end])))
+            out.insert(contentsOf: refList(refs).filter { !have.contains($0) }.joined(), at: end)
+            return true
+        }
+        at = from
+        while at < out.endIndex, let r = out.range(of: text, options: .literal, range: at..<out.endIndex) {
+            if !canMark(out, r) { at = out.index(after: r.lowerBound); continue }
+            out.replaceSubrange(r, with: "==\(text)==\(refs)")
+            return true
+        }
+        return false
+    }
+
+    /// 「[^note-1][^note-2]」拆成一个个批注号
+    static func refList(_ s: String) -> [String] {
+        let ns = s as NSString
+        return RX.re(#"\[\^note-\d+\]"#).matches(in: s, range: NSRange(location: 0, length: ns.length)).map { ns.substring(with: $0.range) }
+    }
+
+    /// s 里 r 这一段能不能划上（同电脑 annotations._can_mark）：不在已有划线里；两头不挨着「=」（挨着会写出「====」）；
+    /// 不在链接、图片的地址「](…)」、行内代码、批注号里
+    static func canMark(_ s: String, _ r: Range<String.Index>) -> Bool {
+        if r.lowerBound > s.startIndex, s[s.index(before: r.lowerBound)] == "=" { return false }
+        if s[r.upperBound...].hasPrefix("=") { return false }
+        let line = s.lineRange(for: r), l = String(s[line])
+        let a = s[line.lowerBound..<r.lowerBound].utf16.count, b = a + s[r].utf16.count
+        if MarkRule.spans(l).contains(where: { $0.whole.location <= a && a < NSMaxRange($0.whole) }) { return false }
+        let ns = l as NSString
+        return !RX.re(#"\]\([^)\n]*\)|`[^`\n]*`|\[\^[^\]\n]*\]"#).matches(in: l, range: NSRange(location: 0, length: ns.length))
+            .contains { $0.range.location < b && a < NSMaxRange($0.range) }
+    }
+
+    /// 文末批注脚注那一块从哪儿开始（同电脑 annotations._defs_start）：只认文件末尾连着的脚注行（中间可以有空行），
+    /// 正文里碰巧以「[^note-N]:」开头的行不算
+    static func defsStart(_ text: String) -> String.Index? {
+        var start: String.Index?
+        var end = text.endIndex
+        while true {
+            let lineStart = text[..<end].lastIndex(of: "\n").map { text.index(after: $0) } ?? text.startIndex
+            let line = text[lineStart..<end]
+            if line.range(of: #"^\[\^note-\d+\]:"#, options: .regularExpression) != nil { start = lineStart }
+            else if !line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { break }
+            if lineStart == text.startIndex { break }
+            end = text.index(before: lineStart)
+        }
+        return start
+    }
+
+    /// 找不到原处的划线放进「以前的划线」（同电脑 annotations.with_carried）：在读后感、文末批注脚注前面；都没有就放在最后
+    static func withCarried(_ text: String, _ missed: [String]) -> String {
+        guard !missed.isEmpty else { return text }
+        let block = "\n\n## 以前的划线\n\n重新生成后原文里找不到这几处了，批注还在。\n\n" + missed.joined(separator: "\n") + "\n"
+        guard let at = [defsStart(text), reflectionRange(text)?.lowerBound].compactMap({ $0 }).min() else {
+            return String(text.reversed().drop(while: { $0 == "\n" }).reversed()) + block
+        }
+        let head = String(text[..<at].reversed().drop(while: { $0 == "\n" }).reversed())
+        return head + block + "\n" + text[at...]
     }
 
     /// 复盘末尾接一段追问

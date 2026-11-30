@@ -153,11 +153,23 @@ struct ReadingNote: Identifiable {
         mark.components(separatedBy: "**").count % 2 == 0 ? mark.replacingOccurrences(of: "**", with: "") : mark
     }
 
+    /// 找划线的范围（同电脑 core/annotations._scope）：剪藏是「## 正文」后面；「## 正文」前面有「## 摘要」的
+    /// （剪藏、论文、剪藏格式的信息文章），从「## 摘要」后面算起，summary 为 true。只认正文前面的那个「## 摘要」
+    static func scope(_ text: String) -> (body: String, summary: Bool) {
+        guard let b = text.range(of: "\n## 正文\n") else { return (text, false) }
+        // 摘要标题末尾的换行可以就是正文标题开头的那个
+        if let s = text.range(of: "\n## 摘要\n", range: text.startIndex..<text.index(after: b.lowerBound)) {
+            return (String(text[s.upperBound...]), true)
+        }
+        return (String(text[b.upperBound...]), false)
+    }
+
     static func load(_ meta: ClipMeta, text: String, edited: Date) -> ReadingNote {
         let defs = DocEdit.noteDefs(text)
-        var body = RX.first(#"(?s)\n## 正文\n(.*)"#, text) ?? text
+        var (body, inSummary) = scope(text)
         if let r = DocEdit.reflectionRange(body) { body.removeSubrange(r) }
-        var section = "", used = Set<Int>()
+        // 摘要里的划线都归在「摘要」名下（摘要自己的小标题不算）；到了「## 正文」照旧从空的小节名开始
+        var section = inSummary ? "摘要" : "", used = Set<Int>()
         // 先逐处记下：在第几行、是不是从段首开始、是不是一直划到段尾——好把跨段划的接回一段
         struct Raw { var section: String; var mark: String; var anchor = ""; var notes: [DocEdit.Note]; let line: Int; let atStart: Bool; let atEnd: Bool
                      var start = 0; var end = 0 }
@@ -167,7 +179,9 @@ struct ReadingNote: Identifiable {
         for (li, line) in lines.enumerated() {
             let t = line.trimmingCharacters(in: .whitespaces)
             if t.hasPrefix("[^note-") { continue }
+            if inSummary, line == "## 正文" { inSummary = false; section = ""; continue }
             if t.hasPrefix("#"), let m = t.range(of: #"^#{1,6}\s+"#, options: .regularExpression) {
+                if inSummary { continue }
                 section = String(Markdown.inline(String(t[m.upperBound...])).characters)
                 continue
             }

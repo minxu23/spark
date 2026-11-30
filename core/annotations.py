@@ -272,26 +272,34 @@ def is_stub(text: str) -> bool:
 
 
 def _body(text: str) -> str:
-    """找划线的范围：文件头不算；剪藏只看「## 正文」后面；读后感、脚注定义去掉。"""
-    if text.startswith("---\n"):
-        end = text.find("\n---", 4)
-        if end >= 0:
-            text = text[end + 4:]
-    m = re.search(r"\n## 正文\n", text)
-    if m:
-        text = text[m.end():]
-    return NOTE_DEF_RE.sub("", without_reflection(text))
+    """找划线的范围：文件头不算；剪藏从「## 摘要」（有的话）或「## 正文」后面看起；读后感、脚注定义去掉。"""
+    return NOTE_DEF_RE.sub("", without_reflection(text[_body_start(text):]))
 
 
-def _body_start(text: str) -> int:
-    """正文从哪儿开始（同 _body）：文件头后面；剪藏是「## 正文」后面。"""
+_BODY_HEAD = "\n## 正文\n"
+_BODY_HEAD_RE = re.compile(re.escape(_BODY_HEAD))
+_SUMMARY_HEAD_RE = re.compile(r"\n## 摘要\n")
+
+
+def _scope(text: str) -> tuple[int, int]:
+    """(划线范围的起点, 正文的起点)。文件头后面；剪藏的正文是「## 正文」后面。
+    「## 正文」前面有「## 摘要」的（剪藏、论文、剪藏格式的信息文章），摘要里的划线也算：起点是「## 摘要」后面。
+    只认正文前面的那个「## 摘要」：文章自己正文里叫「摘要」的小标题不算。同手机 ReadingNote.scope。"""
     start = 0
     if text.startswith("---\n"):
         end = text.find("\n---", 4)
         if end >= 0:
             start = end + 4
-    m = re.compile(r"\n## 正文\n").search(text, start)
-    return m.end() if m else start
+    m = _BODY_HEAD_RE.search(text, start)
+    if not m:
+        return start, start
+    s = _SUMMARY_HEAD_RE.search(text, start, m.start() + 1)
+    return (s.end() if s else m.end()), m.end()
+
+
+def _body_start(text: str) -> int:
+    """划线范围从哪儿开始（同 _body）：文件头后面；剪藏是「## 摘要」或「## 正文」后面。"""
+    return _scope(text)[0]
 
 
 def _inside_mark(text: str, i: int) -> bool:
@@ -303,6 +311,95 @@ def _inside_mark(text: str, i: int) -> bool:
 
 
 CARRIED_HEADING = "## 以前的划线"
+
+
+def _carried_block(missed: list[str]) -> str:
+    """接在文末的「以前的划线」一节（同手机 StubClip.carryNotes、DocEdit.withCarried）。missed 是「- ==字==[^note-N]」这样的行。"""
+    return f"\n\n{CARRIED_HEADING}\n\n重新生成后原文里找不到这几处了，批注还在。\n\n" + "\n".join(missed) + "\n"
+
+
+def _defs_start(text: str) -> int | None:
+    """文末批注脚注那一块从哪儿开始：只认文件末尾连着的脚注行（中间可以有空行），
+    正文里碰巧以「[^note-N]:」开头的行不算。没有返回 None（同手机 DocEdit.defsStart）。"""
+    start, pos = None, len(text)
+    for ln in reversed(text.split("\n")):
+        pos -= len(ln)
+        if NOTE_DEF_RE.match(ln):
+            start = pos
+        elif ln.strip():
+            break
+        pos -= 1
+    return start
+
+
+def with_carried(text: str, missed: list[str]) -> str:
+    """把找不到原处的划线放进「以前的划线」：在读后感、文末批注脚注前面；都没有就放在最后。批注号原样跟着，脚注不动。"""
+    if not missed:
+        return text
+    ends = [d for d in (_defs_start(text),) if d is not None]
+    r = reflection_range(text)
+    if r:
+        ends.append(r[0])
+    if not ends:
+        return text.rstrip("\n") + _carried_block(missed)
+    at = min(ends)
+    return text[:at].rstrip("\n") + _carried_block(missed) + "\n" + text[at:]
+
+
+# 不能往里划的：链接、图片的地址「](…)」，行内代码「`…`」，批注号「[^note-3]」
+_NO_MARK_RE = re.compile(r"\]\([^)\n]*\)|`[^`\n]*`|\[\^[^\]\n]*\]")
+_REFS_RE = re.compile(r"(?:\[\^note-\d+\])*")
+_REF_RE = re.compile(r"\[\^note-\d+\]")
+
+
+def _can_mark(text: str, i: int, n: int) -> bool:
+    """text[i:i+n] 能不能划上：不在已有划线里；两头不挨着「=」（挨着会写出「====」，两处都认不出来）；
+    不在链接地址、行内代码、批注号里（同手机 DocEdit.canMark）。"""
+    if _inside_mark(text, i) or text[i - 1:i] == "=" or text[i + n:i + n + 1] == "=":
+        return False
+    lo = text.rfind("\n", 0, i) + 1
+    hi = text.find("\n", i)
+    line = text[lo:len(text) if hi < 0 else hi]
+    a, b = i - lo, i - lo + n
+    return not any(m.start() < b and a < m.end() for m in _NO_MARK_RE.finditer(line))
+
+
+def _place(out: str, want: str, refs: str, regions: list[tuple[int, int]]) -> str | None:
+    """按先后在 regions（[(起, 止)]）里找 want：已经划着的（调用方先标过了，或同样的字前面一处刚划上）只补上它还没有的批注号；
+    没划的找第一处能划的（_can_mark）原处划上。都找不到返回 None，调用方放进「以前的划线」。批注号不会丢、不会重复。"""
+    pat = f"=={want}=="
+    for a, b in regions:
+        j = out.find(pat, a, b)
+        while j >= 0 and (out[j - 1:j] == "=" or out[j + len(pat):j + len(pat) + 1] == "="):
+            j = out.find(pat, j + 1, b)
+        if j >= 0:
+            k = _REFS_RE.match(out, j + len(pat)).end()
+            have = set(_REF_RE.findall(out, j + len(pat), k))
+            add = "".join(r for r in _REF_RE.findall(refs) if r not in have)
+            return out[:k] + add + out[k:]
+        i = out.find(want, a, b)
+        while i >= 0 and not _can_mark(out, i, len(want)):
+            i = out.find(want, i + 1, b)
+        if i >= 0:
+            return f"{out[:i]}=={want}=={refs}{out[i + len(want):]}"
+    return None
+
+
+def carry_summary_marks(old: str, new: str) -> tuple[str, list[str]]:
+    """重写摘要时旧「## 摘要」一节里的划线接到新的一节上（同手机 DocEdit.carrySummaryMarks）：
+    新摘要里找得到同样的字就原处划上，批注号跟着；找不到的返回成「- ==字==[^note-N]」行，交给 with_carried。
+    返回 (新的一节, 找不到的行)。每个批注号只落在一处，不会重复。"""
+    out, missed = new, []
+    head = "## 摘要\n"
+    start = len(head) if new.startswith(head) else 0
+    for mk in MARK_RE.finditer(old):
+        text, refs = mk.group(1), mk.group(2)
+        placed = _place(out, text, refs, [(start, len(out))])
+        if placed is None:
+            missed.append(f"- =={text}=={refs}")
+        else:
+            out = placed
+    return out, missed
 
 
 def carry_over(old: str, new: str, locate=None, renamed: dict[str, str] | None = None) -> tuple[str, dict[str, str]]:
@@ -326,22 +423,21 @@ def _carry_notes(old: str, new: str, locate=None, renamed: dict[str, str] | None
     renamed = renamed or {}
     defs = note_defs(old)
     out, moved, missed = new, {}, []
-    for mk in MARK_RE.finditer(_body(old)):
+    scope = _body(old)
+    # 旧文件摘要里的划线（正文标题前面的）：先在新摘要里找，找不到再到正文里找；正文里的划线照旧只在正文里找
+    s_old, b_old = _scope(old)
+    cut = _BODY_HEAD_RE.search(scope) if s_old < b_old else None
+    for mk in MARK_RE.finditer(scope):
         text, refs = mk.group(1), mk.group(2)
         want = renamed.get(text, text)
-        start = _body_start(out)
-        # 新内容里已经划着（调用方先标过了）：只补上批注号
-        j = out.find(f"=={want}==", start)
-        if j >= 0:
-            k = j + len(want) + 4
-            if refs and not out.startswith("[^note-", k):
-                out = out[:k] + refs + out[k:]
-            continue
-        i = out.find(want, start)
-        while i >= 0 and _inside_mark(out, i):
-            i = out.find(want, i + 1)
-        if i >= 0:
-            out = f"{out[:i]}=={want}=={refs}{out[i + len(want):]}"
+        s_start, start = _scope(out)
+        regions = [(start, len(out))]
+        if cut and mk.start() < cut.start() and s_start < start:
+            regions.insert(0, (s_start, start - len(_BODY_HEAD)))
+            start = s_start
+        placed = _place(out, want, refs, regions)
+        if placed is not None:
+            out = placed
             continue
         span = locate(out, text) if locate else None
         if span and span[0] >= start and "==" not in out[span[0]:span[1]] and not _inside_mark(out, span[0]):
@@ -351,7 +447,7 @@ def _carry_notes(old: str, new: str, locate=None, renamed: dict[str, str] | None
             continue
         missed.append(f"- =={text}=={refs}")
     if missed:
-        out = out.rstrip("\n") + f"\n\n{CARRIED_HEADING}\n\n重新生成后原文里找不到这几处了，批注还在。\n\n" + "\n".join(missed) + "\n"
+        out = out.rstrip("\n") + _carried_block(missed)
     old_reflection = reflection(old)
     if old_reflection and not reflection(out):
         out = with_reflection(out, old_reflection)
@@ -366,8 +462,18 @@ def reading_note(text: str) -> dict:
     """一篇的笔记：{reflection, items: [{section, mark, notes}], loose: [没挂在划线上的批注]}。"""
     defs = note_defs(text)
     section, items, used = "", [], set()
+    # 摘要里的划线都归在「摘要」名下（摘要自己的小标题不算）；到了「## 正文」照旧从空的小节名开始
+    s_start, b_start = _scope(text)
+    in_summary = s_start < b_start
+    if in_summary:
+        section = "摘要"
     for line in _body(text).split("\n"):
+        if in_summary and line == "## 正文":
+            in_summary, section = False, ""
+            continue
         h = re.match(r"#{2,4} +(.+)$", line)
+        if h and in_summary:
+            continue
         if h:
             section = h.group(1).strip()
             continue

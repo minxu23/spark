@@ -283,9 +283,11 @@ def test_改文件头的函数在假文件头上留着_later_行(tmp_path):
         fn("    static func setting", "    /// 移到别的主题"),
         fn("    static func retagged", "    /// 删掉一张图"),
         fn("    static func withSummary", "    /// 复盘末尾接一段追问"),
+        fn("    static func reflectionRange", "    /// 改一条批注"),   # withSummary 把找不到原处的划线放在读后感前面
     ])
     shim = r'''
 import Foundation
+enum RX { static func re(_ p: String) -> NSRegularExpression { try! NSRegularExpression(pattern: p) } }
 enum Clips {
     struct Summary { var tldr: String; var tags: [String]; var body: String; var title = "" }
     static func yaml(_ s: String) -> String {
@@ -312,7 +314,8 @@ print(String(data: try! JSONSerialization.data(withJSONObject: out), encoding: .
 '''
     (tmp_path / "main.swift").write_text(shim, encoding="utf-8")
     exe = tmp_path / "probe"
-    r = subprocess.run(["swiftc", "-o", str(exe), str(tmp_path / "main.swift")], capture_output=True, text=True, timeout=300)
+    r = subprocess.run(["swiftc", "-o", str(exe), os.path.join(ROOT, "Spark", "MarkRule.swift"), str(tmp_path / "main.swift")],
+                       capture_output=True, text=True, timeout=300)
     assert r.returncode == 0, r.stderr
     heads = [
         f'---\ntitle: "a"\nsource: "s"\nstarred: true\nlater: {T1}\npinned: true\n---\n\n# a\n\n## 摘要\n\nx\n\n## 正文\n\n正文\n',
