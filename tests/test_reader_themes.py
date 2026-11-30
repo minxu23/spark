@@ -323,7 +323,8 @@ def test_阅读页CSP不变_主题样式表在head里由theme_js挂上(client):
     page = r.get_data(as_text=True)
     csp = r.headers["Content-Security-Policy"]
     assert csp == ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-                   "img-src 'self' data: https:; connect-src 'self'; object-src 'none'; base-uri 'none'")
+                   "img-src 'self' data: https:; connect-src 'self'; object-src 'none'; base-uri 'none'; "
+                   "frame-ancestors 'none'")   # 统一安全头以后补上了 frame-ancestors，只会更严
     head = page.split("</head>")[0]
     # theme.js 在 head 里同步跑，SparkRead.apply 在首屏前加 theme-custom 和 <link>
     assert head.index("/static/common/read-prefs.js") < head.index("/read/static/theme.js")

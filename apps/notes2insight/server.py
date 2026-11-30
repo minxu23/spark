@@ -56,7 +56,18 @@ def _default_output_dir() -> str:
 PORT = int(os.environ.get("NOTES2INSIGHT_PORT", "8766"))
 
 app = Flask(__name__, static_folder=None)
-web_guard.install(app)
+
+
+def _deck_csp(path: str):
+    """演示页是刻意做成自包含的单文件（拷到哪都能开），它的脚本只能内联；
+    只在这一种页面放宽 script-src，并且比主界面更窄（默认全禁，不许发请求），不影响主界面。"""
+    if path.startswith("/deck/"):
+        return {"default-src": "'none'", "script-src": "'unsafe-inline'",
+                "style-src": "'unsafe-inline'", "connect-src": None}
+    return None
+
+
+web_guard.install(app, csp_for_path=_deck_csp)
 common_static.register(app)
 # 每个文件已经在 uploads.py 里限了 30MB，但那道检查是读完整个文件之后才做的；
 # 这里在请求层再挡一道，防止有人一次拖几百 MB 进来把内存吃满才发现超限。
@@ -79,25 +90,6 @@ MAX_COMPLETED_JOBS = 20
 # 模型，不占名额。
 MAX_RUNNING_JOBS = 3
 HEAVY_JOBS = jobs_util.JobSlots(MAX_RUNNING_JOBS)
-
-
-@app.after_request
-def add_security_headers(response):
-    if request.path.startswith("/deck/"):
-        # 演示页是刻意做成自包含的单文件（拷到哪都能开），它的脚本只能内联；
-        # 这里单独放宽 script-src，其余限制照旧，不影响主界面。
-        response.headers["Content-Security-Policy"] = (
-            "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-            "img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
-        )
-        return response
-    response.headers["Content-Security-Policy"] = (
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-        "img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
-    )
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["Referrer-Policy"] = "no-referrer"
-    return response
 
 
 def _prune_jobs_locked(now: float | None = None) -> None:

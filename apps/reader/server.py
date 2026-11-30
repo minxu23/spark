@@ -74,23 +74,23 @@ EXCERPTS_NAME = "摘录.md"
 MAX_SELECTION_CHARS = 4000
 
 app = Flask(__name__, static_folder=None)
-web_guard.install(app)
+
+
+def _csp_for_path(path: str):
+    # 演示是笔记洞察自己生成的单文件 HTML，翻页靠它内嵌的脚本，只有这一种页面放开内联脚本
+    if path.endswith(".deck.html"):
+        return {"script-src": "'self' 'unsafe-inline'"}
+    # 论文的 PDF 原件是阅读页自己用 iframe 嵌进来的，只有它允许被同源页面嵌入
+    if path == "/api/paper_pdf":
+        return {"frame-ancestors": "'self'"}
+    return None
+
+
+web_guard.install(app, csp={"img-src": "'self' data: https:"}, csp_for_path=_csp_for_path)
 
 
 def _root() -> str:
     return core_vault.spark_dir()
-
-
-@app.after_request
-def security_headers(resp):
-    # 演示是笔记洞察自己生成的单文件 HTML，翻页靠它内嵌的脚本，只有这一种页面放开内联脚本
-    inline = " 'unsafe-inline'" if request.path.endswith(".deck.html") else ""
-    resp.headers["Content-Security-Policy"] = (
-        f"default-src 'self'; script-src 'self'{inline}; style-src 'self' 'unsafe-inline'; "
-        "img-src 'self' data: https:; connect-src 'self'; object-src 'none'; base-uri 'none'")
-    resp.headers["X-Content-Type-Options"] = "nosniff"
-    resp.headers["Referrer-Policy"] = "no-referrer"
-    return resp
 
 
 # ---------------------------------------------------------------- 路径

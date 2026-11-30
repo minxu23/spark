@@ -103,16 +103,6 @@ hub = Flask(__name__, static_folder=None)
 web_guard.install(hub)
 
 
-@hub.after_request
-def security_headers(resp):
-    resp.headers["Content-Security-Policy"] = (
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-        "img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'")
-    resp.headers["X-Content-Type-Options"] = "nosniff"
-    resp.headers["Referrer-Policy"] = "no-referrer"
-    return resp
-
-
 @hub.route("/")
 def index():
     return send_from_directory(os.path.join(ROOT, "static"), "index.html")

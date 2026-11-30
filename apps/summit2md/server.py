@@ -115,17 +115,6 @@ def _store_corrupt(e):
     return jsonify({"error": str(e)}), 500
 
 
-@app.after_request
-def add_security_headers(response):
-    response.headers["Content-Security-Policy"] = (
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-        "img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
-    )
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["Referrer-Policy"] = "no-referrer"
-    return response
-
-
 def _prune_jobs_locked(now: float | None = None) -> None:
     """限制内存中的历史任务数量；调用方必须持有 JOBS_LOCK。"""
     jobs_util.prune_finished(JOBS, retention_seconds=JOB_RETENTION_SECONDS,
