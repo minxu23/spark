@@ -3076,6 +3076,23 @@ def api_clip_image():
     return jsonify({"ok": True, "mtime": _mtime(path), "html": _render_body(path, str(data.get("view") or ""))})
 
 
+@app.route("/api/article/images", methods=["POST"])
+def api_article_images():
+    """打开文章时本地图片没有：按来源表补下（core/clips.ensure_images）。不改文章。
+    返回 {downloaded, failed, missing_source}，都是正文里的写法 attachments/<名>。"""
+    data = request.get_json(silent=True) or {}
+    try:
+        rel = _vault_rel(_annotate_target(data))
+        if not core_clips.is_article_path(rel):
+            raise AnnotateError("只有文章里的图能补下")
+        result = core_clips.ensure_images(core_vault.vault_root(), rel)
+    except (AnnotateError, ValueError) as e:
+        return jsonify({"error": str(e)}), 400
+    except OSError as e:
+        return jsonify({"error": f"补图失败：{e}"}), 500
+    return jsonify({"ok": True, **result})
+
+
 @app.route("/api/followup", methods=["POST"])
 def api_followup():
     """复盘继续追问（同手机）：答案接在复盘末尾，返回重新排好的正文。"""

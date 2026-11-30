@@ -615,6 +615,8 @@ def _process(job_id, article, root, notes, folder=clips.CLIPS_DIR, summarize=Tru
     if failed:
         notes.append(f'{failed} 张图片没下载，可以看原文')
     article['markdown'], article['images'] = clips.merge_identical(article['markdown'], article['images'], root, article['imagesOnly'])
+    # 原地址记进这个文件夹的图片来源表：以后图丢了先按表重下（同信息文章，clips.ensure_images、redownload_image）
+    clips.record_image_sources(root, article['images'])
 
     summary = None
     ask = _ask()

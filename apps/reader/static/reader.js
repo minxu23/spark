@@ -378,8 +378,7 @@ if (doc) {
     }
   }
 
-  function failed(img) {
-    const src = localSrc(img);
+  function failed(img, src = localSrc(img)) {
     const box = document.createElement('div');
     box.className = 'imgfail';
     const label = document.createElement('span');
@@ -397,13 +396,32 @@ if (doc) {
     (img.closest('.imgbox') || img).replaceWith(box);
   }
 
+  // 本地没有的图：整篇只问一次服务端（POST /api/article/images，按来源表补下），补到的加个参数重新加载；
+  // 补不到、重新加载还是失败的，才显示「重新下载 / 删除这张图」
+  let ensured = null;
+  function missing(img, src) {
+    if (img.dataset.reloaded) { failed(img, src); return; }
+    if (!ensured) ensured = fetch(`${api}/article/images`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: doc.dataset.path }),
+    }).then(r => (r.ok ? r.json() : {})).catch(() => ({}));
+    ensured.then(d => {
+      if (!img.isConnected) return;
+      if (!(d.downloaded || []).includes(src)) { failed(img, src); return; }
+      img.dataset.reloaded = '1';
+      img.addEventListener('error', () => failed(img, src), { once: true });
+      img.src = `${src}?t=${Date.now()}`;
+    });
+  }
+
   function setupImages() {
     if (!isClip) return;
     for (const img of doc.querySelectorAll('img')) {
       const src = localSrc(img);
       if (!src || img.closest('.imgbox')) continue;
-      if (img.complete && img.naturalWidth === 0) { failed(img); continue; }
-      img.addEventListener('error', () => failed(img), { once: true });
+      if (img.complete && img.naturalWidth === 0) { missing(img, src); continue; }
+      img.addEventListener('error', () => missing(img, src), { once: true });
       const box = document.createElement('span');
       box.className = 'imgbox';
       img.replaceWith(box);

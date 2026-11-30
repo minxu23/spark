@@ -298,3 +298,14 @@ def test_paper_pdf_pushed_before_rule_is_removed_from_repo_only(env, monkeypatch
     github_sync.sync_now()
     assert pdf not in _remote_files(remote)
     assert os.path.exists(os.path.join(v, *pdf.split("/")))
+
+
+def test_image_sources_table_is_synced(env):
+    """文章文件夹的图片来源表（.image-sources.json）跟 .manifest.json 一样同步；挪开的坏文件不同步。"""
+    v, remote = env
+    _write(os.path.join(v, "Spark", "信息跟进", "订阅", ".image-sources.json"), '{"version": 1, "images": {}}')
+    _write(os.path.join(v, "Spark", "信息跟进", "订阅", ".image-sources.json.bad-20261130-120000"), "{坏的")
+    github_sync.sync_now()
+    files = _remote_files(remote)
+    assert "Spark/信息跟进/订阅/.image-sources.json" in files
+    assert "Spark/信息跟进/订阅/.image-sources.json.bad-20261130-120000" not in files

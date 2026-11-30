@@ -1745,3 +1745,49 @@ print(PDFOutbox.sha256File(URL(fileURLWithPath: CommandLine.arguments[1] + ".non
         _hashlib.sha256(b"%PDF-1.7\npaper").hexdigest(),
         "nil",
     ]
+
+
+# ---------------------------------------------------------------- 信息文章的图：来源表、手机交来的 images 任务
+
+def test_phone_track_item_images_only_recorded_not_downloaded(env, monkeypatch):
+    """新版手机的 track_item 带 images：电脑记进订阅文件夹的来源表，不下图（打开时才下）。旧形状照收。"""
+    from core import clips, sources
+    monkeypatch.setattr(sources, "http_get", lambda *a, **kw: pytest.fail("不该联网"))
+    v = cs.vault.vault_root()
+    key = "Spark/信息跟进/AI Insider/attachments/0123456789abcdef.png"
+    t = cs.remote_tasks.parse_task(dict(_track_task(), images={key: "https://img.example.com/1.png"}))
+    assert t["images"] == {key: "https://img.example.com/1.png"}
+    assert cs.remote_tasks.save_track_item(t).startswith("存进了笔记库")
+    folder = os.path.join(v, "Spark", "信息跟进", "AI Insider")
+    assert clips.load_image_sources(folder) == {"0123456789abcdef.png": "https://img.example.com/1.png"}
+    assert not os.path.exists(os.path.join(folder, "attachments"))
+    assert "images" not in cs.remote_tasks.parse_task(_track_task(eid="1111111111111111"))
+    for bad in ({"Spark/信息跟进/别的订阅/attachments/0123456789abcdef.png": "https://a/b"},
+                {"Spark/剪藏/attachments/0123456789abcdef.png": "https://a/b"},
+                {key: "file:///etc/passwd"}, {"Spark/信息跟进/AI Insider/attachments/../x.png": "https://a/b"}):
+        with pytest.raises(cs.remote_tasks.TaskError, match="images"):
+            cs.remote_tasks.parse_task(dict(_track_task(), images=bad))
+
+
+def test_phone_images_task_done_during_sync(env, monkeypatch):
+    """手机打开文章时下好的图交一个 images 任务：同步时就地下进这篇文章文件夹、记进来源表，文章不动。"""
+    from core import clips, sources
+    v, tr, phone, outbox = env
+    folder = v / "Spark" / "信息跟进" / "AI Insider"
+    _write(str(folder / "20261101_A.md"), "# A\n\n![](attachments/0123456789abcdef.png)\n")
+    before = (folder / "20261101_A.md").read_bytes()
+    got = []
+    monkeypatch.setattr(sources, "http_get", lambda url, **kw: got.append(url) or b"PNG")
+    key = "Spark/信息跟进/AI Insider/attachments/0123456789abcdef.png"
+    _write(str(outbox / "i1.json"), json.dumps({"id": "i1", "title": "图片", "task": {
+        "type": "images", "path": "Spark/信息跟进/AI Insider/20261101_A.md", "images": {key: "https://img.example.com/1.png"}}},
+        ensure_ascii=False))
+    r = cs.sync_device(_device(), transport=tr)
+    assert r["saved"] == 1 and got == ["https://img.example.com/1.png"]
+    assert (folder / "attachments" / "0123456789abcdef.png").read_bytes() == b"PNG"
+    assert (folder / "20261101_A.md").read_bytes() == before
+    assert clips.load_image_sources(str(folder)) == {"0123456789abcdef.png": "https://img.example.com/1.png"}
+    assert json.loads((phone / cs.DEST / cs.RESULTS).read_text())["tasks"]["i1"]["state"] == "done"
+    # 下好的图同一趟带回手机，来源表也带
+    files = json.loads((phone / cs.DEST / cs.MANIFEST).read_text())["files"]
+    assert key in files and "Spark/信息跟进/AI Insider/.image-sources.json" in files

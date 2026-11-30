@@ -510,3 +510,151 @@ def test_clip_edit_from_phone_keeps_marks_made_on_the_mac(show, tmp_path, monkey
     # 旧版 App 不带指纹：手机说了算
     rt.save_file(rt.parse_task({"type": "save", "path": rel, "content": "旧版 App\n", "replace": True}))
     assert open(full, encoding="utf-8").read() == "旧版 App\n"
+
+
+# ---------------------------------------------------------------- 信息文章：手机交来的图、存、删、放回原处
+
+FEED_DIR = "Spark/信息跟进/AI Insider"
+FEED_REL = f"{FEED_DIR}/20261101_A.md"
+FEED_KEY = f"{FEED_DIR}/attachments/0123456789abcdef.png"
+
+
+def _feed_article(content="# A\n\n## 小结\n\n一句话\n\n## 原文\n\n正文\n", ledger=True):
+    import hashlib
+    from core import vault
+    folder = os.path.join(vault.vault_root(), *FEED_DIR.split("/"))
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, "20261101_A.md"), "w", encoding="utf-8") as f:
+        f.write(content)
+    if ledger:
+        with open(os.path.join(folder, ".manifest.json"), "w", encoding="utf-8") as f:
+            json.dump({"entries": {"e1": {"entry": {"id": "e1", "title": "A"}, "ok": True, "error": None,
+                                          "relative_path": "20261101_A.md", "summary": {"tldr": "一句话", "body": ""}}}}, f)
+    return folder, hashlib.sha256(content.encode()).hexdigest()
+
+
+def test_parse_images_task_only_inside_the_articles_own_folder(show):
+    t = rt.parse_task({"type": "images", "path": FEED_REL, "images": {FEED_KEY: "https://img.example.com/1.png"}})
+    assert t == {"type": "images", "path": FEED_REL, "images": {FEED_KEY: "https://img.example.com/1.png"}}
+    clip = "Spark/剪藏/20261101_甲.md"
+    assert rt.parse_task({"type": "images", "path": clip,
+                          "images": {"Spark/剪藏/attachments/0123456789abcdef.png": "https://a/b"}})["path"] == clip
+    for bad in ({"Spark/信息跟进/别的订阅/attachments/0123456789abcdef.png": "https://a/b"},
+                {"Spark/剪藏/attachments/0123456789abcdef.png": "https://a/b"},
+                {f"{FEED_DIR}/attachments/0123456789abcdef.svg": "https://a/b"},
+                {f"{FEED_DIR}/attachments/../0123456789abcdef.png": "https://a/b"},
+                {FEED_KEY: "http://"}, {FEED_KEY: "javascript:alert(1)"}, {FEED_KEY: 3}, ["x"], {}):
+        with pytest.raises(rt.TaskError, match="images"):
+            rt.parse_task({"type": "images", "path": FEED_REL, "images": bad})
+    for path in ("Spark/信息跟进/简报/20261101_简报.md", "Spark/信息跟进/AI Insider/AI Insider.md", "output/a.md",
+                 "Spark/信息跟进/AI Insider/../x/a.md", 3):
+        with pytest.raises(rt.TaskError, match="path"):
+            rt.parse_task({"type": "images", "path": path, "images": {FEED_KEY: "https://a/b"}})
+
+
+def test_images_task_downloads_and_records_without_touching_article(show, monkeypatch):
+    from core import clips, sources
+    folder, _ = _feed_article("# A\n\n![](attachments/0123456789abcdef.png)\n")
+    before = open(os.path.join(folder, "20261101_A.md"), "rb").read()
+    got = []
+    monkeypatch.setattr(sources, "http_get", lambda url, **kw: got.append(url) or b"PNG")
+    t = rt.parse(_body({"type": "images", "path": FEED_REL, "images": {FEED_KEY: "https://img.example.com/1.png"}}))
+    assert "图片下了 1 张" in rt.Runner(lambda *a: (500, None), None).run(t)
+    assert open(os.path.join(folder, "attachments", "0123456789abcdef.png"), "rb").read() == b"PNG"
+    assert open(os.path.join(folder, "20261101_A.md"), "rb").read() == before
+    assert clips.load_image_sources(folder) == {"0123456789abcdef.png": "https://img.example.com/1.png"}
+    assert "图片下了 0 张" in rt.save_images(t) and got == ["https://img.example.com/1.png"]   # 已经有的不重下
+    gone = rt.parse_task({"type": "images", "path": f"{FEED_DIR}/20261102_B.md",
+                          "images": {f"{FEED_DIR}/attachments/1111111111111111.jpg": "https://img.example.com/2.jpg"}})
+    assert "已经没有这篇" in rt.save_images(gone) and len(got) == 1   # 电脑上没有这篇：不下
+    assert not os.path.exists(os.path.join(folder, "attachments", "1111111111111111.jpg"))
+
+
+def test_feed_save_needs_base_and_accepts_own_images(show, monkeypatch):
+    """信息文章的存：照旧要 replace + base（不沿用剪藏「不带 base 直接覆盖」）；可以带这篇文件夹下的 images，写好后下图、记表。"""
+    from core import clips, sources
+    folder, base = _feed_article()
+    got = []
+    monkeypatch.setattr(sources, "http_get", lambda url, **kw: got.append(url) or b"PNG")
+    img = {FEED_KEY: "https://img.example.com/1.png"}
+    with pytest.raises(rt.TaskError, match="base"):
+        rt.parse_task({"type": "save", "path": FEED_REL, "content": "x", "replace": True, "images": img})
+    with pytest.raises(rt.TaskError, match="path"):
+        rt.parse_task({"type": "save", "path": FEED_REL, "content": "x", "images": img})
+    with pytest.raises(rt.TaskError, match="images"):
+        rt.parse_task({"type": "save", "path": FEED_REL, "content": "x", "replace": True, "base": base,
+                       "images": {"Spark/剪藏/attachments/0123456789abcdef.png": "https://a/b"}})
+    old = rt.parse_task({"type": "save", "path": FEED_REL, "content": "==划线==\n", "replace": True, "base": base})
+    assert "images" not in old   # 旧版手机的形状照收
+    t = rt.parse_task({"type": "save", "path": FEED_REL, "content": "==划线==\n\n![](attachments/0123456789abcdef.png)\n",
+                       "replace": True, "base": base, "images": img})
+    out = rt.save_file(t)
+    assert "存进了" in out and "图片下了 1 张" in out and got == ["https://img.example.com/1.png"]
+    assert clips.load_image_sources(folder) == {"0123456789abcdef.png": "https://img.example.com/1.png"}
+    # 电脑上又改过：不覆盖，也不下图
+    got.clear()
+    with open(os.path.join(folder, "20261101_A.md"), "w", encoding="utf-8") as f:
+        f.write("电脑上又改了\n")
+    monkeypatch.setattr(rt, "note_conflicts_dir", lambda: os.path.join(os.path.dirname(folder), ".conflicts"))
+    other = {f"{FEED_DIR}/attachments/1111111111111111.jpg": "https://img.example.com/2.jpg"}
+    with pytest.raises(rt.TaskError, match="没覆盖"):
+        rt.save_file(dict(t, content="手机又改\n", images=other))
+    assert got == [] and "1111111111111111.jpg" not in clips.load_image_sources(folder)
+
+
+def test_purge_images_follows_delete_rules_for_feed(show):
+    t = rt.parse_task({"type": "purge_images", "path": FEED_REL, "images": [FEED_KEY]})
+    assert t["images"] == [FEED_KEY]
+    for bad in (["Spark/信息跟进/别的订阅/attachments/0123456789abcdef.png"], ["Spark/剪藏/attachments/0123456789abcdef.png"]):
+        with pytest.raises(rt.TaskError, match="images"):
+            rt.parse_task({"type": "purge_images", "path": FEED_REL, "images": bad})
+    with pytest.raises(rt.TaskError, match="path"):
+        rt.parse_task({"type": "purge_images", "path": "Spark/信息跟进/简报/20261101_简报.md", "images": []})
+
+
+def _replay(rel, original, edited, restored, base_save):
+    """删 → 晚到的存（删之前改的）→ 放回原处。返回每一步的结果和文件内容。"""
+    import hashlib
+    from core import vault
+    full = os.path.join(vault.vault_root(), *rel.split("/"))
+    base = hashlib.sha256(original.encode()).hexdigest()
+    steps = []
+    steps.append("废纸篓" in rt.delete_file(rt.parse_task({"type": "delete", "path": rel, "shas": [base]})))
+    late = rt.parse_task(dict(base_save, type="save", path=rel, content=edited, replace=True, base=base, bases=[base]))
+    try:
+        steps.append(rt.save_file(late))
+    except rt.TaskError as e:
+        steps.append(e.kind)
+    steps.append(os.path.exists(full))
+    back = rt.parse_task(dict(base_save, type="save", path=rel, content=restored, replace=True, base=base, bases=[base],
+                              restore=True))
+    rt.save_file(back)
+    steps.append(open(full, encoding="utf-8").read())
+    return steps
+
+
+def test_tombstone_replay_feed_same_as_clip(show, tmp_path, monkeypatch):
+    """验收：删 → 晚到的存 → 放回原处，信息文章和剪藏结果一样；信息文章的处理记录跟着删掉、恢复。"""
+    from core import feed_ledger, vault
+    monkeypatch.setattr(rt, "trash_dir", lambda: str(tmp_path / "Trash"))
+    original = "# A\n\n## 小结\n\n一句话\n\n## 原文\n\n正文\n"
+    folder, _ = _feed_article(original)
+    clip = "Spark/剪藏/20261101_A.md"
+    os.makedirs(os.path.join(vault.vault_root(), "Spark", "剪藏"), exist_ok=True)
+    with open(os.path.join(vault.vault_root(), *clip.split("/")), "w", encoding="utf-8") as f:
+        f.write(original)
+    edited, restored = original + "\n==晚到的划线==\n", original + "\n> 放回来的\n"
+    feed = _replay(FEED_REL, original, edited, restored, {})
+    assert feed_ledger.row_for(folder, "20261101_A.md")["ok"] is True, "放回原处后处理记录恢复"
+    assert not feed_ledger.row_for(folder, "20261101_A.md").get("deleted")
+    assert feed == _replay(clip, original, edited, restored, {}) == [True, "gone", False, restored]
+
+
+def test_feed_restore_without_ledger_row_still_creates(show, tmp_path, monkeypatch):
+    """处理记录里没有这一行（或者没有处理记录）：放回原处照样建文件，不报错。"""
+    monkeypatch.setattr(rt, "trash_dir", lambda: str(tmp_path / "Trash"))
+    folder, base = _feed_article(ledger=False)
+    rt.delete_file(rt.parse_task({"type": "delete", "path": FEED_REL}))
+    t = rt.parse_task({"type": "save", "path": FEED_REL, "content": "放回\n", "replace": True, "base": base, "restore": True})
+    assert "存进了笔记库" in rt.save_file(t)
+    assert open(os.path.join(folder, "20261101_A.md"), encoding="utf-8").read() == "放回\n"

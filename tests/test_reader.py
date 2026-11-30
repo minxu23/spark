@@ -843,6 +843,32 @@ def test_clip_image_remove_and_retry(vault, monkeypatch):
     assert c.post("/read/api/clip_image", json={"path": "Show/Show.md", "src": src, "action": "remove"}).status_code == 400
 
 
+def test_article_images_fills_missing_from_sources_table(vault, monkeypatch):
+    """打开文章时本地没有的图：POST /api/article/images 按来源表补下，文章文件不动。"""
+    from core import clips as core_clips, sources
+    folder = vault / "Spark" / "信息跟进" / "AI Insider"
+    folder.mkdir(parents=True)
+    names = ["0123456789abcdef.png", "1111111111111111.jpg", "2222222222222222.webp"]
+    f = folder / "20261101_A.md"
+    f.write_text('---\ntitle: "A"\n---\n\n# A\n\n' + "\n\n".join(f"![](attachments/{n})" for n in names) + "\n",
+                 encoding="utf-8")
+    before = f.read_bytes()
+    core_clips.add_image_sources(str(folder), {n: f"https://img.example.com/{n}" for n in names[:2]})
+    got = []
+    monkeypatch.setattr(sources, "http_get", lambda url, **kw: got.append(url) or b"img")
+    c = _client()
+    r = c.post("/read/api/article/images", json={"path": "信息跟进/AI Insider/20261101_A.md"})
+    assert r.status_code == 200, r.json
+    assert sorted(r.json["downloaded"]) == [f"attachments/{n}" for n in names[:2]]
+    assert r.json["failed"] == [] and r.json["missing_source"] == [f"attachments/{names[2]}"]
+    assert sorted(got) == [f"https://img.example.com/{n}" for n in names[:2]]
+    assert (folder / "attachments" / names[0]).read_bytes() == b"img" and f.read_bytes() == before
+    assert c.post("/read/api/article/images", json={"path": "Show/Show.md"}).status_code == 400
+    assert c.post("/read/api/article/images", json={"path": "../x.md"}).status_code == 400
+    js = (Path(__file__).resolve().parent.parent / "apps" / "reader" / "static" / "reader.js").read_text(encoding="utf-8")
+    assert "/article/images" in js and "dataset.reloaded" in js   # 阅读页先补图，补不到才显示重新下载
+
+
 def test_quoted_original_pairs_with_quoted_translation():
     md = "\n\n".join(f"Para {i} in English.\n\n> 第{i}段" for i in range(3)) + \
         "\n\n> A famous quote.\n\n> 一句名言。\n\n> Another quote.\n\n> still english"

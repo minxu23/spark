@@ -542,6 +542,20 @@ def pdf_key_ok(key: str, url: str) -> bool:
                 and isinstance(url, str) and re.match(r"^https?://[^\s/]+\S*$", url) and len(url) <= 2000)
 
 
+_DOWNLOAD_LOCKS: dict[str, threading.Lock] = {}
+_PATH_LOCKS_GUARD = threading.Lock()
+
+
+@contextlib.contextmanager
+def _path_lock(table: dict, path: str):
+    """进程内按路径排队的锁（table 是哪一类锁）。"""
+    key = os.path.realpath(path)
+    with _PATH_LOCKS_GUARD:
+        lock = table.setdefault(key, threading.Lock())
+    with lock:
+        yield
+
+
 def download_images(images: dict, root: str = "") -> tuple[int, int]:
     """把还没有的图片按原地址下下来。返回 (下好的, 没下成的)。
     论文的 PDF 原件（.pdf 键，pdf_key_ok）也走这里：上限 50MB，下到的不是 PDF 算没下成。"""
@@ -550,33 +564,148 @@ def download_images(images: dict, root: str = "") -> tuple[int, int]:
     ok = bad = 0
     for key, url in list(images.items())[:MAX_IMAGES]:
         full = os.path.join(root, *key.split("/"))
-        if os.path.exists(full):
-            continue
-        data = b""
-        is_pdf = key.endswith(".pdf")
-        # 公众号原图下不来、太大时退回去下 /640（同手机 Clipper.fallbackURL），文件名不变
-        for candidate in (url,) if is_pdf else (url, fallback_url(url)):
-            if not candidate:
+        # 同一张图同时只有一处在下（阅读页补图、手机任务、剪藏保存可能撞上）：不会两边写同一个 .partial
+        with _path_lock(_DOWNLOAD_LOCKS, full):
+            if os.path.exists(full):
                 continue
-            try:
-                data = sources.http_get(candidate, timeout=60 if is_pdf else 20,
-                                        max_bytes=sources.PDF_MAX_BYTES if is_pdf else MAX_IMAGE_BYTES)
-            except Exception:  # noqa: BLE001  一张图下不来不影响文章
-                data = b""
-            if is_pdf and not data.startswith(b"%PDF-"):
-                data = b""
-            if data:
-                break
-        if not data:
-            bad += 1
-            continue
-        os.makedirs(os.path.dirname(full), exist_ok=True)
-        tmp = full + ".partial"
-        with open(tmp, "wb") as f:
-            f.write(data)
-        os.replace(tmp, full)
-        ok += 1
+            data = b""
+            is_pdf = key.endswith(".pdf")
+            # 公众号原图下不来、太大时退回去下 /640（同手机 Clipper.fallbackURL），文件名不变
+            for candidate in (url,) if is_pdf else (url, fallback_url(url)):
+                if not candidate:
+                    continue
+                try:
+                    data = sources.http_get(candidate, timeout=60 if is_pdf else 20,
+                                            max_bytes=sources.PDF_MAX_BYTES if is_pdf else MAX_IMAGE_BYTES)
+                except Exception:  # noqa: BLE001  一张图下不来不影响文章
+                    data = b""
+                if is_pdf and not data.startswith(b"%PDF-"):
+                    data = b""
+                if data:
+                    break
+            if not data:
+                bad += 1
+                continue
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            tmp = full + ".partial"
+            with open(tmp, "wb") as f:
+                f.write(data)
+            os.replace(tmp, full)
+            ok += 1
     return ok, bad
+
+
+# ---------------------------------------------------------------- 图片来源表：图片先不下，打开时按表补下
+
+# 每个文章文件夹一份 <文件夹>/.image-sources.json：{"version": 1, "images": {"<16 位十六进制>.<扩展名>": "https://…"}}。
+# 文章正文里一开始就写最终的 ![](attachments/<名>)，原地址记在这里，文章文件不因为图片再改写。
+# 只增不改：同一个名字再来时留着原来的地址，两份合并就是并集。点开头的文件照常同步到手机（同 .manifest.json）。
+IMAGE_SOURCES_NAME = ".image-sources.json"
+_RE_SOURCE_NAME = re.compile(r"^[0-9a-f]{16}\.(?:jpg|png|gif|webp)\Z")
+# 正文里引用的本地图：attachments/<名>（![](…) 和 <img src="…"> 都算；前面紧挨着路径字符的不算）
+_RE_ATTACHMENT_REF = re.compile(r"(?<![\w./-])attachments/[0-9a-f]{16}\.(?:jpg|png|gif|webp)(?![\w.])")
+_ENSURE_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _source_ok(name, url) -> bool:
+    return bool(isinstance(name, str) and _RE_SOURCE_NAME.match(name) and isinstance(url, str)
+                and re.match(r"^https?://[^\s/]+\S*$", url) and len(url) <= 2000)
+
+
+def image_sources_path(folder: str) -> str:
+    """folder：文章文件夹（剪藏、论文、某个订阅）的绝对路径。"""
+    return os.path.join(folder, IMAGE_SOURCES_NAME)
+
+
+def load_image_sources(folder: str) -> dict:
+    """来源表：{名字: 地址}，只留写法对的。没有、读不出来都当空的；坏了的挪到一边（.bad-时间）并记日志。"""
+    raw = _read_json(image_sources_path(folder), writer=False)
+    images = raw.get("images") if isinstance(raw, dict) else None
+    return {k: v for k, v in (images if isinstance(images, dict) else {}).items() if _source_ok(k, v)}
+
+
+def add_image_sources(folder: str, images: dict) -> int:
+    """把 {名字: 地址} 并进来源表（已有的名字不动）。返回新记上的个数。
+    拿着锁重读、合并、原子写。文件坏了：照 _read_json 挪到 .bad-时间，再从这次的开始记（坏的那份留着）；
+    文件在、只是读不出来：报 JournalError，不写，不拿空表盖掉。"""
+    new = {k: v for k, v in (images or {}).items() if _source_ok(k, v)}
+    if not new:
+        return 0
+    path = image_sources_path(folder)
+    # 锁：进程内线程和别的进程之间都排开。借处理记录那套按路径的锁（锁文件在设置目录下，不在笔记库里），钥匙是这个文件的路径
+    from core import manifest as core_manifest
+    with core_manifest.manifest_lock(path):
+        try:
+            raw = _read_json(path, writer=True)
+        except JournalError:
+            if os.path.exists(path):
+                raise
+            raw = None   # 坏的已经挪开了
+        raw = raw if isinstance(raw, dict) else {}
+        table = raw.get("images") if isinstance(raw.get("images"), dict) else {}
+        added = {k: v for k, v in new.items() if k not in table}
+        if not added:
+            return 0
+        os.makedirs(folder, exist_ok=True)
+        atomic.write_json(path, {**raw, "version": raw.get("version") or 1, "images": {**table, **added}}, indent=1)
+        return len(added)
+
+
+def record_image_sources(root: str, images: dict) -> int:
+    """images：{笔记库里的路径 <文章文件夹>/attachments/<名>: 地址}，按文件夹并进各自的来源表。
+    只是记账：写不进去记日志、不算失败（没记上的图以后退回打开原文找）。返回新记上的个数。"""
+    root = root or vault.vault_root()
+    groups: dict[str, dict] = {}
+    for key, url in (images or {}).items():
+        if not isinstance(key, str) or "/attachments/" not in key:
+            continue
+        folder, name = key.rsplit("/attachments/", 1)
+        if image_key_ok_for(folder, key, url):
+            groups.setdefault(folder, {})[name] = url
+    n = 0
+    for folder, names in groups.items():
+        try:
+            n += add_image_sources(os.path.join(root, *folder.split("/")), names)
+        except (OSError, JournalError) as e:
+            log.warning("图片来源表没记上（%s）：%s", folder, e)
+    return n
+
+
+def ensure_images(root: str, rel: str) -> dict:
+    """打开一篇文章时补下还没有的图：正文里引用的 attachments/<名> 本地没有的，按来源表里的地址下（走 sources.http_get，
+    带防内网地址的检查）。不改文章、不删文件。rel：文章在笔记库里的路径。
+    返回 {"downloaded": [...], "failed": [...], "missing_source": [...]}，里面是正文里的写法 attachments/<名>。
+    同一篇同时只补一次：后来的等前一次做完，前一次下好的也算在它的 downloaded 里。"""
+    root = os.path.realpath(root or vault.vault_root())
+    folder = article_folder(rel)
+    if not folder or ".." in rel.split("/"):
+        raise ValueError("不是一篇文章")
+    full = os.path.realpath(os.path.join(root, *rel.split("/")))
+    if os.path.commonpath([full, root]) != root:
+        raise ValueError("路径不在笔记库里")
+    with open(full, encoding="utf-8", errors="replace") as f:
+        text = f.read()
+    folder_full = os.path.join(root, *folder.split("/"))
+    refs = list(dict.fromkeys(_RE_ATTACHMENT_REF.findall(text)))
+    missing = [src for src in refs if not os.path.exists(os.path.join(folder_full, *src.split("/")))][:MAX_IMAGES]
+    out: dict[str, list] = {"downloaded": [], "failed": [], "missing_source": []}
+    if not missing:
+        return out
+    with _path_lock(_ENSURE_LOCKS, full):
+        table = load_image_sources(folder_full)
+        todo = {}
+        for src in missing:
+            url = table.get(src.split("/", 1)[1])
+            if url:
+                todo[f"{folder}/{src}"] = url
+            else:
+                out["missing_source"].append(src)
+        if todo:
+            download_images(todo, root)
+        for key in todo:
+            src = key[len(folder) + 1:]
+            out["downloaded" if os.path.exists(os.path.join(root, *key.split("/"))) else "failed"].append(src)
+    return out
 
 
 # ---------------------------------------------------------------- 索引
@@ -801,17 +930,32 @@ def local_src_ok(src: str) -> bool:
     return bool(isinstance(src, str) and _RE_LOCAL_SRC.match(src))
 
 
+def _image_ext(ext: str) -> str:
+    ext = ext.lower()
+    if ext == "jpeg":
+        ext = "jpg"
+    return ext if ext in ("jpg", "png", "gif", "webp") else "jpg"
+
+
 def local_name(url: str) -> str:
-    """图片的本地文件名：attachments/<原地址的 sha1 前 16 位>.<扩展名>（同手机 Clipper.localName）。"""
+    """图片的本地文件名：attachments/<原地址的 sha1 前 16 位>.<扩展名>（同手机 Clipper.localName）。
+    扩展名：查询参数里第一个 wx_fmt 有「=」就用它的值（「wx_fmt=」是空的，算 jpg），没有才看路径的扩展名
+    （末尾的「/」不算，a.webp/ 是 webp）。两端对照的用例在 tests/fixtures/image_local_names.json。"""
+    import hashlib
+    from core import html_markdown   # 照 Swift 取查询参数、路径扩展名的两个小函数在那边（它导入本模块，这里用到时再导入）
+    fmt = html_markdown._query_item(url, "wx_fmt")
+    ext = _image_ext(fmt if fmt is not None else html_markdown._path_extension(url))
+    return f"attachments/{hashlib.sha1(url.encode('utf-8')).hexdigest()[:16]}.{ext}"
+
+
+def _legacy_local_name(url: str) -> str:
+    """改成跟手机一样以前电脑算的文件名（wx_fmt= 空的看路径、a.webp/ 算 jpg）。电脑以前存的剪藏里是这个名字，
+    重新下载时在原文里找图两种名字都认（remote_images）。"""
     import hashlib
     from urllib.parse import parse_qs, urlsplit
     parts = urlsplit(url)
     fmt = parse_qs(parts.query).get("wx_fmt")
-    ext = (fmt[0] if fmt else os.path.splitext(parts.path)[1][1:]).lower()
-    if ext == "jpeg":
-        ext = "jpg"
-    if ext not in ("jpg", "png", "gif", "webp"):
-        ext = "jpg"
+    ext = _image_ext(fmt[0] if fmt else os.path.splitext(parts.path)[1][1:])
     return f"attachments/{hashlib.sha1(url.encode('utf-8')).hexdigest()[:16]}.{ext}"
 
 
@@ -832,6 +976,7 @@ def page_images(page_html: str, base: str) -> dict:
         url = urljoin(base, html_lib.unescape(m.group(1)))
         if url.startswith(("http://", "https://")):
             out.setdefault(local_name(url), url)
+            out.setdefault(_legacy_local_name(url), url)   # 电脑以前按旧规则起的名字也认
     return out
 
 
@@ -842,8 +987,18 @@ def without_image(text: str, src: str) -> str:
 
 
 def redownload_image(clip_text: str, src: str, root: str = "", rel_dir: str = CLIPS_DIR) -> str:
-    """打开原文找到这张图的地址再下。成功返回空串，不成返回原因。"""
+    """重下一张图：先按这个文件夹来源表里记的地址下；表里没有、或者下不下来，再打开原文找到这张图的地址下。
+    成功返回空串，不成返回原因。"""
     from core import sources
+    root = root or vault.vault_root()
+    full = os.path.join(root, *rel_dir.split("/"), *src.split("/"))
+    if os.path.exists(full) and os.path.getsize(full) == 0:
+        os.remove(full)   # 上次没下完留下的空文件
+    remote = load_image_sources(os.path.join(root, *rel_dir.split("/"))).get(src.split("/", 1)[-1])
+    if remote:
+        ok, _ = download_images({f"{rel_dir}/{src}": remote}, root)
+        if ok or os.path.exists(full):
+            return ""
     url = frontmatter(clip_text).get("url") or ""
     if not url.startswith(("http://", "https://")):
         return "这篇没有记原文地址"
@@ -856,10 +1011,6 @@ def redownload_image(clip_text: str, src: str, root: str = "", rel_dir: str = CL
     remote = remote_images(page, url).get(src)
     if not remote:
         return "原文里找不到这张图"
-    root = root or vault.vault_root()
-    full = os.path.join(root, *rel_dir.split("/"), *src.split("/"))
-    if os.path.exists(full) and os.path.getsize(full) == 0:
-        os.remove(full)   # 上次没下完留下的空文件
     ok, _ = download_images({f"{rel_dir}/{src}": remote}, root)
     return "" if ok or os.path.exists(full) else "图片还是下不下来"
 
@@ -929,6 +1080,11 @@ def stable_name(url: str) -> str:
     import hashlib
     ext = local_name(url).rsplit(".", 1)[1]
     return f"attachments/{hashlib.sha1(image_key(url).encode('utf-8')).hexdigest()[:16]}.{ext}"
+
+
+def _legacy_stable_name(url: str) -> str:
+    """同 stable_name，扩展名按电脑以前的规则（_legacy_local_name）。"""
+    return stable_name(url).rsplit(".", 1)[0] + "." + _legacy_local_name(url).rsplit(".", 1)[1]
 
 
 def image_score(url: str) -> int:
@@ -1193,11 +1349,13 @@ def remote_images(page_html: str, base: str) -> dict:
     if is_xhs_page(base):
         for u in xhs_page_images(page_html):
             out.setdefault(stable_name(u), u)
+            out.setdefault(_legacy_stable_name(u), u)
     for m in re.finditer(r"""cdn_url["']?\s*[:=]\s*["']([^"']+)["']""", page_html, re.I):
         u = clean_image_url(m.group(1))
         u = "https:" + u if u.startswith("//") else u
         if u.startswith(("http://", "https://")):
             out.setdefault(stable_name(u), u)
+            out.setdefault(_legacy_stable_name(u), u)
     return out
 
 

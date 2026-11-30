@@ -362,12 +362,19 @@ def parse_task(raw: dict) -> dict:
             if not raw.get("replace") or not isinstance(base, str) or not re.fullmatch(r"[0-9a-f]{64}", base):
                 raise TaskError("改笔记库里已有的文章要带 replace 和 base（改之前那一版的 SHA-256）")
             out["replace"], out["base"] = True, base
+            if clips.is_feed_article(path):
+                # 信息文章还可以带 images（这篇所在订阅文件夹 attachments/ 下的图片名 → 原图地址）：写好后下图、记进来源表
+                images = _article_images(raw, path)
+                if images:
+                    out["images"] = images
         else:
             out.pop("bases", None)
         return out
 
     if kind == "purge_images":
         return _parse_purge_images(raw)
+    if kind == "images":
+        return _parse_images(raw)
     if kind == "cleanup":   # 清理工具（core/cleanup.py）：手机发起扫描、交来人的选择
         from core import cleanup
         return cleanup.parse_task(raw)
@@ -398,7 +405,50 @@ def parse_task(raw: dict) -> dict:
         out.pop("cancels", None)
         return out
 
-    raise TaskError("type 只能是 link / check / report / review / save / delete / purge_images / cleanup / track_item / episode_item")
+    raise TaskError("type 只能是 link / check / report / review / save / delete / purge_images / images / cleanup / "
+                    "track_item / episode_item")
+
+
+def _article_images(raw: dict, path: str) -> dict:
+    """任务里的 images：{<这篇文章所在文件夹>/attachments/<名>: 原图地址}，键只能在这篇自己的文件夹下（clips.image_key_ok_for）。
+    没带是空的。"""
+    folder = clips.article_folder(path)
+    images = raw.get("images") or {}
+    if not isinstance(images, dict) or len(images) > clips.MAX_IMAGES \
+            or not all(clips.image_key_ok_for(folder, k, v) and isinstance(v, str) and v for k, v in images.items()):
+        raise TaskError(f"images 应该是 {folder}/attachments/ 下的图片名 → 原图地址")
+    return dict(images)
+
+
+def _parse_images(raw: dict) -> dict:
+    """手机打开文章时下好的图，让电脑也下一份：{"type": "images", "path": 文章, "images": {库内路径: 地址}}。
+    不带正文、不改文章；电脑按地址下（clips.download_images），记进来源表。"""
+    path = raw.get("path")
+    if not isinstance(path, str) or len(path) > MAX_SAVE_PATH or ".." in path.split("/") \
+            or any(ord(ch) < 32 for ch in path) or not clips.is_article_path(path):
+        raise TaskError("path 应该是一篇文章（剪藏、论文、信息）")
+    images = _article_images(raw, path)
+    if not images:
+        raise TaskError("images 不能是空的")
+    return {"type": "images", "path": path, "images": images}
+
+
+def save_images(task: dict) -> str:
+    """手机交来的图：按地址下进这篇文章文件夹的 attachments/，地址记进来源表。文章文件不动，已经有的图不重下。
+    电脑上已经没有这篇（删了）：什么都不做，算完成。"""
+    root = os.path.realpath(vault.vault_root())
+    rel = clips.renamed(root, task["path"])
+    if not os.path.isfile(os.path.join(root, *rel.split("/"))):
+        return f"电脑上已经没有这篇了，图片没下：`{rel}`"
+    images = task.get("images") or {}
+    for key in images:
+        full = os.path.realpath(os.path.join(root, *key.split("/")))
+        if os.path.commonpath([full, root]) != root:
+            raise TaskError("路径不在笔记库里")
+    clips.record_image_sources(root, images)
+    got, failed = clips.download_images(images, root)
+    tail = f"（{failed} 张没下成）" if failed else ""
+    return f"图片下了 {got} 张：`{task['path']}`{tail}"
 
 
 MAX_PURGE_IMAGES = 300
@@ -710,8 +760,13 @@ def _parse_track_item(raw: dict) -> dict:
     if date:
         clean["publish_date"] = date
     clean.update(_time_fields(entry))
-    return {"type": "track_item", "folder": folder, "name": name, "content": content, "entry": clean,
-            "summary": {"tldr": str(summary.get("tldr") or ""), "body": str(summary.get("body") or "")}}
+    out = {"type": "track_item", "folder": folder, "name": name, "content": content, "entry": clean,
+           "summary": {"tldr": str(summary.get("tldr") or ""), "body": str(summary.get("body") or "")}}
+    # 可选的 images（新版手机）：{<订阅文件夹>/attachments/<名>: 地址}，电脑只记进来源表，打开时才下（clips.ensure_images）
+    images = _article_images(raw, f"{folder}/{name}")
+    if images:
+        out["images"] = images
+    return out
 
 
 MAX_BASES = 32   # 同手机 PendingEdits.maxBases：最早的 8 个加最近的
@@ -995,7 +1050,8 @@ def save_track_item(task: dict) -> str:
     folder = os.path.realpath(os.path.join(root, *task["folder"].split("/")))
     if os.path.commonpath([folder, root]) != root:
         raise TaskError("路径不在笔记库里")
-    return tracking.save_item(folder, task["entry"], task["summary"], task["name"], task["content"])
+    images = {k.rsplit("/", 1)[1]: v for k, v in (task.get("images") or {}).items()}   # 来源表里的写法：只要文件名
+    return tracking.save_item(folder, task["entry"], task["summary"], task["name"], task["content"], images=images)
 
 
 def _save_path_ok(path: str) -> bool:
@@ -1023,14 +1079,33 @@ def note_conflicts_dir() -> str:
 
 def _save_noted(task: dict, root: str) -> str:
     """手机上划线、批注过的一篇：电脑上那篇还是手机改之前那一版（或者已经一样）才覆盖。
-    电脑上后来又改过（重新生成、在 Mac 上也划了线）就不覆盖，手机这一版存进 note-conflicts/，不在笔记库里另生一份。"""
+    电脑上后来又改过（重新生成、在 Mac 上也划了线）就不覆盖，手机这一版存进 note-conflicts/，不在笔记库里另生一份。
+    信息文章带的 images：收下以后（写了、或者已经是这一版）按地址下图、记进来源表；没收下（冲突、没有了）不下。"""
+    text = _write_noted(task, root)
+    images = task.get("images") or {}
+    if images and clips.is_feed_article(task["path"]):
+        clips.record_image_sources(root, images)
+        got, failed = clips.download_images(images, root)
+        text += f"，图片下了 {got} 张" if got else ""
+        text += f"（{failed} 张没下成）" if failed else ""
+    return text
+
+
+def _write_noted(task: dict, root: str) -> str:
     rel = task["path"]
     full = os.path.realpath(os.path.join(root, *rel.split("/")))
     if os.path.commonpath([full, root]) != root:
         raise TaskError("路径不在笔记库里")
     if not os.path.isfile(full):
         if task.get("new") or task.get("restore"):   # 手机上新建的、放回原处的：照建
-            return _create_new(task, root, rel, full)
+            text = _create_new(task, root, rel, full)
+            if task.get("restore") and clips.is_feed_article(rel):
+                # 信息文章放回原处：处理记录里标着删掉了的那一行恢复（core/feed_ledger），书架、简报又看得到
+                try:
+                    feed_ledger.revive(os.path.dirname(full), os.path.basename(full))
+                except (OSError, core_manifest.ManifestCorrupt) as e:
+                    print(f"警告：处理记录里没恢复这一条（{e}）", file=sys.stderr)
+            return text
         raise TaskError(f"电脑上已经没有这篇了：`{rel}`", kind="gone")
     with open(full, "rb") as f:
         current = f.read()
@@ -1218,6 +1293,7 @@ def _save_clip(task: dict, root: str) -> str:
     atomic.write_text(full, content)
     _record_edit(task, root, rel, content, _bases(task) + before)
     _applied(task, full)
+    clips.record_image_sources(root, task.get("images") or {})   # 原地址记进来源表：图丢了先按表重下
     got, failed = clips.download_images(task.get("images") or {}, root)
     if failed:   # 小红书的签名地址过期了：重新打开笔记拿新地址补下
         more = clips.refresh_signed_images(task.get("images") or {}, clips.frontmatter(task["content"]).get("url") or "", root)
@@ -1357,8 +1433,12 @@ class Runner:
     def run(self, task: dict) -> str:
         return {"link": self._link, "check": self._check, "report": self._report,
                 "review": self._review, "save": self._save, "delete": self._delete,
-                "purge_images": self._purge_images, "cleanup": self._cleanup,
+                "purge_images": self._purge_images, "images": self._images, "cleanup": self._cleanup,
                 "track_item": self._track_item, "episode_item": self._track_item}[task["type"]](task)
+
+    # -- 手机打开文章时下好的图：电脑也下一份
+    def _images(self, task: dict) -> str:
+        return save_images(task)
 
     # -- 手机废纸篓里彻底删除了一篇：只有它用的图片移进废纸篓
     def _purge_images(self, task: dict) -> str:

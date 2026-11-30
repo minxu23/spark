@@ -1,0 +1,122 @@
+[
+ {
+  "url": "https://a.com/x/a.webp/",
+  "name": "attachments/50098714af746665.webp"
+ },
+ {
+  "url": "https://a.com/a.png?wx_fmt=",
+  "name": "attachments/d0ebfca66c952862.jpg"
+ },
+ {
+  "url": "https://a.com/a.png?wx_fmt",
+  "name": "attachments/7f25a5074b1a318e.png"
+ },
+ {
+  "url": "https://a.com/a?wx_fmt=PNG&wx_fmt=gif",
+  "name": "attachments/8cd142ad52f61608.png"
+ },
+ {
+  "url": "https://a.com/.png",
+  "name": "attachments/806aab4cca67b84f.jpg"
+ },
+ {
+  "url": "https://a.com/a.JPEG",
+  "name": "attachments/e27abe36d3f7438f.jpg"
+ },
+ {
+  "url": "https://a.com/a.tar.gif",
+  "name": "attachments/e18b71a76f2d5b7e.gif"
+ },
+ {
+  "url": "https://a.com/",
+  "name": "attachments/fc1ec089fbc2ce47.jpg"
+ },
+ {
+  "url": "https://a.com",
+  "name": "attachments/e5c1f0f86ea666d8.jpg"
+ },
+ {
+  "url": "https://a.com/a.p%6Eg",
+  "name": "attachments/b4952939be04a9e3.png"
+ },
+ {
+  "url": "https://a.com/a?x=1&wx%5Ffmt=gif",
+  "name": "attachments/b47ca4e82d41aa25.gif"
+ },
+ {
+  "url": "https://a.com/a?wx_fmt=we%62p",
+  "name": "attachments/5a0dfe15a2676030.webp"
+ },
+ {
+  "url": "https://a.com/a?wx_fmt=gif+x",
+  "name": "attachments/8012f69895db3c25.jpg"
+ },
+ {
+  "url": "https://a.com/a.png//",
+  "name": "attachments/8eaaa528baa3573e.png"
+ },
+ {
+  "url": "https://a.com/a.png;x=1",
+  "name": "attachments/3349592b40616ac6.jpg"
+ },
+ {
+  "url": "https://a.com/a.png#f.gif",
+  "name": "attachments/f69db9b555f6e01a.png"
+ },
+ {
+  "url": "https://a.com/a.b/c",
+  "name": "attachments/360bfea25a9cc7ad.jpg"
+ },
+ {
+  "url": "https://a.com/a.png/.",
+  "name": "attachments/6d07338c60add76d.jpg"
+ },
+ {
+  "url": "https://a.com/dir.gif/..",
+  "name": "attachments/e9b43b0fb85c937e.jpg"
+ },
+ {
+  "url": "https://a.com/a.",
+  "name": "attachments/2de02051f0234168.jpg"
+ },
+ {
+  "url": "https://a.com/a.png?wx_fmt=%20gif",
+  "name": "attachments/96278e737b4627a6.jpg"
+ },
+ {
+  "url": "https://a.com/a.png?a=1&&wx_fmt=gif",
+  "name": "attachments/cffa3ef6b719a782.gif"
+ },
+ {
+  "url": "https://a.com/a.png?=x&wx_fmt",
+  "name": "attachments/aa993b7d4d50a979.png"
+ },
+ {
+  "url": "https://mmbiz.qpic.cn/mmbiz_png/abc/640?wx_fmt=png&from=appmsg",
+  "name": "attachments/c889ce7a188d61b6.png"
+ },
+ {
+  "url": "https://mmbiz.qpic.cn/mmbiz_jpg/abc/0?wx_fmt=jpeg",
+  "name": "attachments/b1b0fabcaf18de9a.jpg"
+ },
+ {
+  "url": "https://mmbiz.qpic.cn/sz_mmbiz_gif/abc/640?wx_fmt=gif&tp=webp",
+  "name": "attachments/edc05a2b67084ee9.gif"
+ },
+ {
+  "url": "https://sns-webpic-qc.xhscdn.com/202401/abc!nd_dft_wlteh_webp_3",
+  "name": "attachments/355a65e5e24066f0.jpg"
+ },
+ {
+  "url": "http://example.com/img/photo.PNG?size=large",
+  "name": "attachments/0a56bceefc798086.png"
+ },
+ {
+  "url": "https://example.com/a.svg",
+  "name": "attachments/eaaf519c6bc7a638.jpg"
+ },
+ {
+  "url": "https://example.com/a.webp?x=1",
+  "name": "attachments/11b74cb44f4ad107.webp"
+ }
+]

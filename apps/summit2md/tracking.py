@@ -450,7 +450,7 @@ def render_note(entry: dict, source_name: str, summary: dict, paragraphs: list[s
     return "\n".join(lines).rstrip() + "\n"
 
 
-def save_item(folder: str, entry: dict, summary: dict, rel: str, content: str) -> str:
+def save_item(folder: str, entry: dict, summary: dict, rel: str, content: str, images: Optional[dict] = None) -> str:
     """手机上写好的一条：笔记存进订阅文件夹、记进 manifest，跟 process_item 写的一样，电脑以后就不会再处理这条。
     这条已经处理过就什么都不动。返回给人看的一句话。"""
     os.makedirs(folder, exist_ok=True)
@@ -475,6 +475,12 @@ def save_item(folder: str, entry: dict, summary: dict, rel: str, content: str) -
             "summary": summary, "truncated": False, "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         }
         pipeline._save_manifest(folder, manifest)
+    if images:   # 手机带来的图片原地址（{文件名: 地址}）记进来源表，打开时才下（core/clips.ensure_images）
+        from core import clips
+        try:
+            clips.add_image_sources(folder, images)
+        except (OSError, clips.JournalError):   # 只是记账：没记上的图以后退回打开原文找
+            pass
     return f"存进了笔记库：`{os.path.basename(folder)}/{rel}`"
 
 
