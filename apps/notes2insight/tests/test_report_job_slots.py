@@ -1,6 +1,8 @@
 """重任务名额：生成报告、检索、导入链接同时最多跑 MAX_RUNNING_JOBS 个，满了直接拒绝。
 名额要在任务跑完、出错、被停止后都还回来。pipeline 用假的替换，不调模型。"""
 
+import os
+import tempfile
 import threading
 import time
 import unittest
@@ -10,8 +12,13 @@ from apps.notes2insight import llm, pipeline, search, server
 from core import jobs as jobs_util
 
 
+# 占位用的笔记库：一个真实存在的临时目录（不依赖仓库放在哪里）
+_ROOT_TMP = tempfile.TemporaryDirectory()
+_ROOT = _ROOT_TMP.name
+
+
 def _payload(**kw):
-    data = {"notes": ["a.md"], "root": "/tmp", "backend": "api", "api_key": "k"}
+    data = {"notes": ["a.md"], "root": _ROOT, "backend": "api", "api_key": "k"}
     data.update(kw)
     return data
 

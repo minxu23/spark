@@ -81,7 +81,7 @@ class JobMaterialsTests(unittest.TestCase):
         self.assertEqual(d["materials"]["source"], "")
 
     def test_笔记库读不到时标题退回文件名_任务照常结束(self):
-        _, d = self.start(root=os.path.join(self.root, "不存在"))
+        _, d = self.start(root=os.path.join(self.root, "sub"))
         self.assertEqual(d["materials"]["sample"][0]["title"], "a")
         self.assertIn("模型挂了", d["error"])
 

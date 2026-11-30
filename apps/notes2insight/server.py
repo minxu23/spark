@@ -12,8 +12,10 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import tempfile
 import threading
 import time
+import unicodedata
 import urllib.parse
 import uuid
 
@@ -185,14 +187,14 @@ def api_dir_plausible():
 
 @app.route("/api/notes")
 def api_notes():
-    root = request.args.get("root") or _default_root()
     refresh = request.args.get("refresh") == "1"
     try:
+        root = _root_dir(request.args)
         notes = vault.scan(root, use_cache=not refresh)
-    except FileNotFoundError as e:
+    except (FileNotFoundError, ValueError) as e:
         return jsonify({"error": str(e)}), 400
     return jsonify({
-        "root": os.path.abspath(os.path.expanduser(root)),
+        "root": root,
         "count": len(notes),
         "folders": vault.folder_tree(notes),
         "notes": notes,
@@ -260,7 +262,7 @@ def api_import_links():
     if any((urllib.parse.urlsplit(u).hostname or "").lower() in hosts for u in urls):
         try:
             youtube_root = link_import.youtube_import.materials_directory(
-                (data.get("output_dir") or "").strip() or _default_output_dir(),
+                _out_dir(data),
                 (data.get("topic") or "").strip())
         except ValueError as e:
             return jsonify({"error": str(e)}), 400
@@ -299,9 +301,9 @@ def api_import_links():
 @app.route("/api/preview")
 def api_preview():
     """预览一篇笔记的开头，方便勾选前确认内容。"""
-    root = request.args.get("root") or _default_root()
     rel = request.args.get("path", "")
     try:
+        root = _root_dir(request.args)
         text = vault.read_note(root, rel, max_chars=3000)
     except (OSError, ValueError) as e:
         return jsonify({"error": str(e)}), 400
@@ -375,12 +377,14 @@ def api_focus_from_topic():
         contexts = f"用户确认这个主题指的是：{meaning}。就按这个含义写，不要改成别的意思。\n"
     else:
         try:
-            root = os.path.abspath(os.path.expanduser(data.get("root") or _default_root()))
-            out = os.path.abspath(os.path.expanduser(_out_dir(data)))
+            root = _root_dir(data)
+            out = _out_dir(data)
             exclude = os.path.relpath(out, root) if out.startswith(root + os.sep) else ""
             notes = [n for n in vault.scan(root)
                      if not (exclude and (n["folder"] == exclude or n["folder"].startswith(exclude + "/")))]
             snippets = search.topic_contexts(root, topic, notes)
+        except BadDir as e:
+            return jsonify({"error": str(e)}), 400
         except (OSError, ValueError):
             snippets = []
         if snippets:
@@ -426,10 +430,88 @@ def _int_param(data: dict, key: str, default: int, lo: int, hi: int) -> int:
     return min(max(value, lo), hi)
 
 
+def _norm(path: str) -> str:
+    """路径比较用的键：realpath，再 NFC，再 casefold。macOS 的文件系统不分大小写，
+    realpath 只改写软链那几段，/Private/etc 和 /private/etc 要当成同一个。
+    只用来比较；要返回、要打开的路径保持请求里原来的写法。"""
+    return unicodedata.normalize("NFC", os.path.realpath(os.path.expanduser(path))).casefold()
+
+
+def _within(path: str, base: str) -> bool:
+    """path 等于 base 或在 base 里面。比较前都先 _norm，且按目录边界比：
+    /vault-evil 不算在 /vault 里面。"""
+    p, b = _norm(path), _norm(base)
+    return p == b or p.startswith(b.rstrip(os.sep) + os.sep)
+
+
+# 请求里的笔记库 / 输出目录不能落在这些系统目录里（含目录本身）。
+# 按 realpath 比较，所以 /etc、/var、/tmp 这些指向 /private 的软链也被挡住。
+_SYSTEM_DIRS = ("/etc", "/private", "/var", "/usr", "/bin", "/sbin", "/System",
+                "/Library", "/dev")
+# 外置盘挂载点：/Volumes 本身和它下面第一层（盘的根目录）不行，盘里更深的目录可以
+_VOLUMES = "/Volumes"
+
+
+class BadDir(ValueError):
+    """请求里的笔记库 / 输出目录没通过底线检查。"""
+
+
+def _check_dir(raw: str, *, create: bool = False) -> str:
+    """请求里传来的笔记库（root）或输出目录（output_dir）的底线检查，返回 realpath。
+    不通过抛 ValueError，信息是一句中文加完整路径。规则按顺序：
+    1. expanduser 后取 realpath（软链接先解开再判断）。
+    2. 不能是文件系统根目录 "/"，不能是用户主目录本身（主目录下面的子目录可以）。
+    3. 不能是 _VOLUMES 本身或它下面第一层（盘的根目录），盘里更深的目录可以。
+       不能是 _SYSTEM_DIRS 里的目录或它们下面的路径。后者的例外只有两处，都是可核对的：
+       服务自己建的上传目录 uploads.UPLOADS_ROOT 之下，和 tempfile.gettempdir() 之下
+       （本机当前用户的临时目录，macOS 上在 /private/var/folders 里，测试的 tmp_path 也在这）。
+    4. 必须是已存在的目录。create=True（会新建输出目录的场景：生成报告、检索、演示）
+       时目录可以还不存在，但它的上一级必须是已存在的目录。"""
+    real = os.path.realpath(os.path.expanduser((raw or "").strip()))
+    shown = real
+    if real == os.sep or _norm(real) == _norm("~"):
+        raise BadDir(f"不能把根目录或用户主目录本身当作目录：{shown}")
+    volumes = _norm(_VOLUMES)
+    if _norm(real) == volumes or _norm(os.path.dirname(real)) == volumes:
+        raise BadDir(f"不能使用系统目录（{_VOLUMES} 本身或盘的根目录）：{shown}")
+    exempt = (_strictly_within(real, uploads.UPLOADS_ROOT)
+              or _strictly_within(real, tempfile.gettempdir()))
+    if not exempt and any(_within(real, d) for d in _SYSTEM_DIRS):
+        raise BadDir(f"不能使用系统目录：{shown}")
+    if os.path.isdir(real):
+        return real
+    if create and os.path.isdir(os.path.dirname(real)):
+        return real
+    raise BadDir(f"目录不存在：{shown}")
+
+
+def _check_request_dir(raw: str, configured: str, *, create: bool = False) -> str:
+    """请求里的目录等于设置里配好的那个（_norm 后相同）就放行：那是用户自己在设置页
+    定的，不是请求参数新开的口子，目录还没建出来也照常。其余的走 _check_dir。
+    返回 realpath（保持请求里的大小写）。"""
+    if _norm(raw) == _norm(configured):
+        return os.path.realpath(os.path.expanduser(raw))
+    return _check_dir(raw, create=create)
+
+
+def _strictly_within(path: str, base: str) -> bool:
+    """path 在 base 里面且不等于 base。"""
+    return _norm(path) != _norm(base) and _within(path, base)
+
+
 def _out_dir(data: dict) -> str:
     # 展开 ~：不然 "~/报告" 会在服务的当前目录下建出一个字面叫 "~" 的文件夹
     # 先去空白再兜底：只填了空格也要落回默认目录，而不是 abspath("") 变成服务的当前目录
     raw = (data.get("output_dir") or "").strip() or _default_output_dir()
+    _check_request_dir(raw, _default_output_dir(), create=True)
+    return os.path.abspath(os.path.expanduser(raw))
+
+
+def _root_dir(data: dict) -> str:
+    """请求里的笔记库：空就用设置里的库，过一遍 _check_dir（必须已存在）。
+    返回值保持原来的写法（abspath，不解软链），前端靠它跟材料来源的 root 比对。"""
+    raw = (data.get("root") or "").strip() or _default_root()
+    _check_request_dir(raw, _default_root())
     return os.path.abspath(os.path.expanduser(raw))
 
 
@@ -446,9 +528,14 @@ def api_run():
     if err:
         return err
 
+    try:
+        run_root, run_out = _root_dir(data), _out_dir(data)
+    except BadDir as e:
+        return jsonify({"error": str(e)}), 400
+
     focus = (data.get("focus") or "").strip() or (data.get("topic") or "").strip()
     cfg = pipeline.RunConfig(
-        vault_root=data.get("root") or _default_root(),
+        vault_root=run_root,
         notes=[str(p) for p in notes],
         focus=focus,
         depth=data.get("depth") or "standard",
@@ -458,7 +545,7 @@ def api_run():
         api_base=llm_params["api_base"],
         concurrency=_int_param(data, "concurrency", 3, 1, 16),
         timeout=_int_param(data, "timeout", 900, 30, 7200),
-        output_dir=_out_dir(data),
+        output_dir=run_out,
         use_cache=bool(data.get("use_cache", True)),
         topic=(data.get("topic") or "").strip(),
         retrieval=data.get("retrieval") if isinstance(data.get("retrieval"), dict) else None,
@@ -571,8 +658,13 @@ def api_search():
     if err:
         return err
 
+    try:
+        search_root, search_out = _root_dir(data), _out_dir(data)
+    except BadDir as e:
+        return jsonify({"error": str(e)}), 400
+
     params = {
-        "root": data.get("root") or _default_root(),
+        "root": search_root,
         "topic": topic,
         "backend": llm_params["backend"],
         "api_key": llm_params["api_key"],
@@ -585,7 +677,7 @@ def api_search():
         "timeout": _int_param(data, "timeout", 300, 30, 7200),
         # 工具自己生成的报告默认不作为检索素材，免得越滚越自我引用
         "exclude_output": bool(data.get("exclude_output", True)),
-        "output_dir": _out_dir(data),
+        "output_dir": search_out,
     }
 
     try:
@@ -610,8 +702,8 @@ def api_search():
             exclude = ""
             if params["exclude_output"]:
                 out = os.path.abspath(os.path.expanduser(params["output_dir"]))
-                if out.startswith(root):
-                    exclude = os.path.relpath(out, root)
+                if _within(out, root):
+                    exclude = os.path.relpath(os.path.realpath(out), os.path.realpath(root))
             result = search.find(
                 root, params["topic"], backend=params["backend"], api_key=params["api_key"],
                 model=params["model"], api_base=params["api_base"], date_from=params["date_from"],
@@ -673,7 +765,7 @@ def _safe_report_path(raw: str, root: str, output_dir: str) -> str:
         raise ValueError("请选择一份 .md 报告")
     vault = os.path.realpath(os.path.expanduser(_default_root()))
     in_vault = p == vault or p.startswith(vault + os.sep)
-    out = os.path.realpath(os.path.expanduser(output_dir)) if output_dir else ""
+    out = _check_request_dir(output_dir, _default_output_dir(), create=True) if output_dir else ""
     direct_output = bool(out) and os.path.dirname(p) == out
     topic_output = (bool(out) and os.path.dirname(os.path.dirname(p)) == out
                     and not os.path.basename(os.path.dirname(p)).startswith(".")
@@ -687,7 +779,10 @@ def _safe_report_path(raw: str, root: str, output_dir: str) -> str:
 @app.route("/api/reports")
 def api_reports():
     """输出目录里已有的报告，供"为已有报告生成演示"用。"""
-    out_dir = os.path.expanduser((request.args.get("output_dir") or _default_output_dir()).strip())
+    try:
+        out_dir = _out_dir(request.args)
+    except BadDir as e:
+        return jsonify({"error": str(e)}), 400
     rows = []
     try:
         files = []
@@ -717,9 +812,9 @@ def api_reports():
 @app.route("/api/deck", methods=["POST"])
 def api_deck():
     data = request.get_json(silent=True) or {}
-    root = data.get("root") or _default_root()
-    output_dir = _out_dir(data)
     try:
+        root = _root_dir(data)
+        output_dir = _out_dir(data)
         md_path = _safe_report_path(data.get("path", ""), root, output_dir)
     except ValueError as e:
         return jsonify({"error": str(e)}), 400

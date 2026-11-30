@@ -11,8 +11,13 @@ from unittest import mock
 from apps.notes2insight import llm, pipeline, server
 
 
+# 占位用的笔记库：一个真实存在的临时目录（不依赖仓库放在哪里）
+_ROOT_TMP = tempfile.TemporaryDirectory()
+_ROOT = _ROOT_TMP.name
+
+
 def _payload(**kw):
-    data = {"notes": ["a.md"], "root": "/tmp", "backend": "api", "api_key": "k"}
+    data = {"notes": ["a.md"], "root": _ROOT, "backend": "api", "api_key": "k"}
     data.update(kw)
     return data
 
@@ -186,3 +191,38 @@ def test_主题目录报告可列出和生成演示_字幕目录不当报告(tmp
     assert server._safe_report_path(str(report), '', str(tmp_path)) == str(report)
     with __import__('pytest').raises(ValueError):
         server._safe_report_path(str(video / 'transcript.md'), '', str(tmp_path))
+
+
+def _跑一次检索拿排除目录(root, out):
+    """起一次检索，截下传给 search.find 的 exclude_folder。"""
+    from apps.notes2insight import search, server
+    seen = {}
+
+    def fake_find(r, topic, **kw):
+        seen["exclude"] = kw.get("exclude_folder")
+        return {"candidates": [], "senses": [], "chosen": ""}
+
+    client = server.app.test_client()
+    with mock.patch.object(search, "find", side_effect=fake_find):
+        r = client.post("/api/search", json={"topic": "x", "backend": "api", "api_key": "k",
+                                              "root": str(root), "output_dir": str(out)})
+        job_id = r.get_json()["job_id"]
+        for _ in range(250):
+            if client.get(f"/api/progress/{job_id}").get_json()["done"]:
+                break
+            time.sleep(0.02)
+    return seen["exclude"]
+
+
+def test_检索排除目录_输出目录在库里面时排除(tmp_path):
+    root = tmp_path / "vault"
+    (root / "output").mkdir(parents=True)
+    assert _跑一次检索拿排除目录(root, root / "output") == "output"
+
+
+def test_检索排除目录_同前缀的兄弟目录不算在库里面(tmp_path):
+    root = tmp_path / "vault"
+    evil = tmp_path / "vault-evil" / "output"
+    root.mkdir()
+    evil.mkdir(parents=True)
+    assert _跑一次检索拿排除目录(root, evil) == ""

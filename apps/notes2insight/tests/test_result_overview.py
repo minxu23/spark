@@ -1,14 +1,21 @@
 """报告跑完后的结果概览要用的字段：进度接口里现查的报告/演示文件情况、阅读页能不能打开、
 下载链接指向对的文件、部分失败的篇目。pipeline.run 换成假的，不调模型。"""
 
+import os
+import tempfile
 import time
 
 from apps.notes2insight import pipeline, server
 
 
+# 占位用的笔记库：一个真实存在的临时目录（不依赖仓库放在哪里）
+_ROOT_TMP = tempfile.TemporaryDirectory()
+_ROOT = _ROOT_TMP.name
+
+
 def _run(client, monkeypatch, result, **payload):
     monkeypatch.setattr(pipeline, "run", lambda cfg, progress: result)
-    body = {"notes": ["a.md", "b.md"], "root": "/tmp", "backend": "api", "api_key": "sk-ant-SECRET",
+    body = {"notes": ["a.md", "b.md"], "root": _ROOT, "backend": "api", "api_key": "sk-ant-SECRET",
             "model": "claude-sonnet-5"}
     body.update(payload)
     r = client.post("/api/run", json=body)
