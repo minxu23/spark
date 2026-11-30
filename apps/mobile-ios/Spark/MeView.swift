@@ -21,9 +21,6 @@ struct MeView: View {
     @AppStorage("library.tab") private var libraryTab = ""
     @AppStorage("review.tab") private var reviewTab = 0
     @AppStorage("review.onlyNoted") private var onlyNoted = false
-    @State private var pickingDrive = false
-    @State private var driveOn = DriveSync.isOn
-    @State private var driveNote: String?
 
     var body: some View {
         @Bindable var session = session
@@ -102,29 +99,18 @@ struct MeView: View {
                     .padding(.vertical, 10)
                 }
 
-                card("连接", footer: driveNote) {
+                card("连接") {
                     HStack {
                         Text("笔记库")
                         Spacer()
-                        Text(driveOn ? "Google Drive：\(DriveSync.folderName)" : (session.connection.map(\.slug) ?? "只用数据线同步"))
+                        Text(session.connection.map(\.slug) ?? "只用数据线同步")
                             .foregroundStyle(p.ink2).lineLimit(1)
                     }
                     .frame(minHeight: 48)
-                    if session.connection != nil, !driveOn {
+                    if session.connection != nil {
                         divider
                         HStack { Text("访问令牌"); Spacer(); Text("在钥匙串里").foregroundStyle(p.ink2) }
                             .frame(minHeight: 48)
-                    }
-                    if DriveSync.available {
-                        divider
-                        action(driveOn ? "换一个 Google Drive 文件夹" : "改用 Google Drive 同步") { pickingDrive = true }
-                    }
-                    if driveOn {
-                        divider
-                        action("不用 Google Drive 同步") {
-                            DriveSync.turnOff(); driveOn = false
-                            driveNote = session.connection == nil ? "改回只用数据线同步" : "改回 GitHub 同步"
-                        }
                     }
                     divider
                     action(session.connection == nil ? "改用 GitHub 同步" : "更换令牌或仓库") { reconnect = true }
@@ -145,23 +131,6 @@ struct MeView: View {
         .sheet(isPresented: $showPrefs) { ReadPrefsSheet() }
         .sheet(isPresented: $showModel) { ModelSettingsView() }
         .sheet(isPresented: $reconnect) { ConnectView { reconnect = false } }
-        .fileImporter(isPresented: $pickingDrive, allowedContentTypes: [.folder]) { result in
-            switch result {
-            case .success(let url):
-                do {
-                    try DriveSync.choose(url)
-                    driveOn = true
-                    if session.connection == nil { session.cableOnly = true }
-                    driveNote = "已选「\(url.lastPathComponent)」，正在同步"
-                    Task { await vault.sync(); storage = vault.storageBytes; countNotes()
-                        driveNote = vault.lastError.map { "没同步成：\($0)" } ?? "同步好了" }
-                } catch {
-                    driveNote = "没选上：\(error.localizedDescription)"
-                }
-            case .failure(let error):
-                driveNote = "没选上：\(error.localizedDescription)"
-            }
-        }
         .confirmationDialog(wipeMessage,
                             isPresented: $confirmWipe, titleVisibility: .visible) {
             Button("断开并删除", role: .destructive) {

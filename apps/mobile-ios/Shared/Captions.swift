@@ -28,7 +28,7 @@ enum YouTube {
 
     private static let clearedKey = "youtube.sharedCookiesCleared"
 
-    /// App 里别处没有要用 youtube.com、google.com 这些 cookies 的（没有网页登录；Google Drive 同步走「文件」App，
+    /// App 里别处没有要用 youtube.com、google.com 这些 cookies 的（没有网页登录；
     /// 公式页的 WKWebView 用自己的数据存储、只读本地文件），清掉不影响别的功能。只清一次
     private static func clearOldSharedCookies() {
         guard !Fixture.isOn else { return }   // 样例库模式：App 的 cookie 存储是真实的那份，不动

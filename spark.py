@@ -34,7 +34,6 @@ from core import cable_sync  # noqa: E402
 from core import cleanup  # noqa: E402
 from core import clip_capture  # noqa: E402
 from core import tags as core_tags  # noqa: E402
-from core import drive_sync  # noqa: E402
 from core import github_sync  # noqa: E402
 from core import model_catalog  # noqa: E402
 from core import remote_tasks  # noqa: E402
@@ -174,10 +173,9 @@ def _job_count() -> int:
 
 
 def _syncing() -> bool:
-    """在不在同步（GitHub、数据线、Google Drive）：定期清理这时候不做。"""
+    """在不在同步（GitHub、数据线）：定期清理这时候不做。"""
     cable = cable_sync.status()
-    return bool(github_sync.status().get("running") or cable.get("running") or cable.get("tasks_running")
-                or drive_sync.is_running())
+    return bool(github_sync.status().get("running") or cable.get("running") or cable.get("tasks_running"))
 
 
 # 阅读页起草读后感时看一眼：本机 Ollama 有任务在跑就先不起草
@@ -200,8 +198,6 @@ def api_activity():
         syncs.append(gh.get("phase") or "推到 GitHub")
     if cable.get("running") and not cable.get("quick"):
         syncs.append(f"跟手机同步：{cable.get('phase') or '开始'}")
-    if drive_sync.is_running():
-        syncs.append("Google Drive 同步")
     # 手机：上次看过手机是什么时候、带回了什么（每分钟看一眼发件箱那种不算「正在同步」，一两秒就完）
     checked = cable.get("checked") or {}
     phone = {}
@@ -245,27 +241,6 @@ def api_cable():
     # simulators：开发开关（SPARK_CABLE_SIMULATORS=1）开没开，没开时设置页不显示模拟器相关的入口
     return jsonify(dict(cable_sync.status(), devices=devices, device_error=device_error,
                         simulators=cable_sync.simulators_allowed()))
-
-
-@hub.route("/api/drive", methods=["GET", "POST"])
-def api_drive():
-    """用 Google Drive 文件夹跟手机同步。GET：开没开、用哪个文件夹、上一次的结果；
-    POST {"enabled": true/false} 打开或关掉（打开时马上同步一次），POST {} 现在同步一次（后台跑）。"""
-    if request.method == "POST":
-        data = request.get_json(silent=True)
-        data = data if isinstance(data, dict) else {}
-        if "enabled" in data:
-            if not isinstance(data["enabled"], bool):
-                return jsonify({"error": "enabled 要填 true 或 false"}), 400
-            drive_sync.save_config(enabled=data["enabled"])
-        # 没打开时不同步：空的 POST 不能把整个笔记库拷进 Google Drive
-        if drive_sync.load_config().get("enabled"):
-            if not drive_sync.sync_folder():
-                return jsonify({"error": "这台电脑没装 Google Drive 桌面版，装好并登录后再打开"}), 400
-            problem = drive_sync.start()
-            if problem:
-                return jsonify({"error": problem}), 400
-    return jsonify(drive_sync.status())
 
 
 @hub.route("/cleanup")
@@ -380,8 +355,6 @@ def main() -> None:
     cable_sync.configure(local_call)
     # 用数据线插上手机就自动同步：带回手机上添加的任务、生成好的复盘和报告、阅读记录
     cable_sync.start_auto()
-    # 打开了 Google Drive 同步就隔一阵同步一次（没打开就空转）
-    drive_sync.start_auto()
     # 定期清理：按设置每周或每月一次，只清确定没人用的图片（关了就空转）
     cleanup.start_auto()
     # 复盘的主题检索走 Notes2Insight 的接口

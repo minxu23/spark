@@ -121,8 +121,6 @@ final class Vault {
 
     func sync() async {
         guard !syncing else { return }
-        // 选了 Google Drive 文件夹：从那里拉（电脑写进去的跟数据线拷的一样），不走 GitHub
-        if DriveSync.isOn { await syncDrive(); return }
         importCable()
         guard let github else { return }
         syncing = true
@@ -287,27 +285,6 @@ final class Vault {
             local[path] = nil
         }
         saveState()
-    }
-
-    /// 从 Google Drive 文件夹同步一次（DriveSync），拷进来的再按数据线那套收进笔记库
-    private func syncDrive() async {
-        syncing = true
-        lastError = nil
-        defer { syncing = false; Task { await runImagePurge(); exportPaperPDFs() } }
-        do {
-            let copied = try await DriveSync.run(into: Self.root) { n, total in
-                Task { @MainActor [weak self] in self?.progress = (n, total) }
-            }
-            let before = Set(library.allEpisodes.map(\.id))
-            importCable()
-            lastSync = .now
-            lastSource = "Google Drive"
-            purgeTrash()
-            lastUpdated = before.isEmpty ? 0 : copied
-            saveState()
-        } catch {
-            lastError = error.localizedDescription
-        }
     }
 
     /// 断开连接：删掉手机上的整份笔记库
@@ -1267,7 +1244,7 @@ final class Vault {
     /// 电脑没收（冲突、没有了、收不了）就标出来，阅读页上说清楚，不再写回；还在等就保证本地文件是手机这一版。
     /// 发件箱里电脑已经做完的顺手清掉。held：这次同步先没删电脑上少了的那批。返回有没有变
     @discardableResult
-    /// cableTree：newTree 是刚收到的一份新的数据线（或同样流程的 Google Drive）清单。GitHub 文件树、
+    /// cableTree：newTree 是刚收到的一份新的数据线清单。GitHub 文件树、
     /// 只来了任务结果而清单没变时都是 false（见 ElsewhereDeleted.released）
     private func reconcilePending(_ newTree: inout [String: TreeItem], issues: [String: PendingEdits.Last]? = nil, held: Bool = false,
                                   cableTree: Bool) -> Bool {
