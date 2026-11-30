@@ -126,6 +126,8 @@ DOC_CASES = [
     ("Spark/论文/子文件夹/x.md", "会议资料", PLAIN, "—"),
     ("Spark/论文集/x.md", "会议资料", PLAIN, "—"),
     ("output/复盘/x.pdf", "总览页", "没进电脑提示", "—"),
+    # 信息文章当文档打开（没有处理记录行的零散文章）：照旧按简报认；能改名、删除的路径，简报这个种类本来没有这两项
+    ("Spark/信息跟进/博客/20261101_文章.md", "简报", PLAIN, "—"),
 ]
 
 # (页签, 路径, 在信息里, 文件读到了, 种类, 开关, 链接叫法)
@@ -149,6 +151,16 @@ EP_CASES = [
     ("note", "Spark/信息跟进/博客/20261101_文章.md", True, True, "summary", "信息文章（小结）", "做笔记,星标,稍后再读,没进电脑提示,相关推荐,原文链接", "原网页"),
     ("article", "Spark/信息跟进/博客/20261101_文章.md", True, True, "original", "信息文章（原文）", "做笔记,星标,稍后再读,语言切换,流量下载确认,未译段数提示,相关推荐,原文链接" + B, "原网页"),
     ("article", "Spark/信息跟进/博客/20261101_文章.md", True, False, "original", "信息文章（原文）", "做笔记,星标,稍后再读,语言切换,流量下载确认,未译段数提示,相关推荐,原文链接" + B, "原网页"),
+    # 剪藏写法的信息文章按剪藏排成一页（第 5~7 项是 section、single、clipFormat）：开关和剪藏一样，读没读到都一样
+    ("article", "Spark/信息跟进/博客/20261101_文章.md", True, True, None, True, True, "剪藏", CLIP_ALL, "原网页"),
+    ("article", "Spark/信息跟进/博客/20261101_文章.md", True, False, None, True, True, "剪藏", CLIP_ALL, "原网页"),
+    # 排成一页以后读到的是旧写法：关掉翻译、重写摘要、剪藏整理、图片
+    ("article", "Spark/信息跟进/博客/20261101_文章.md", True, True, None, True, False, "剪藏",
+     "做笔记,星标,稍后再读,改名称,删除,语言切换,没进电脑提示,相关推荐,原文链接", "原网页"),
+    # single 只认信息里的原文页签：别的页签、不在信息里的照旧
+    ("note", "Spark/信息跟进/博客/20261101_文章.md", True, True, "summary", True, True, "信息文章（小结）", "做笔记,星标,稍后再读,没进电脑提示,相关推荐,原文链接", "原网页"),
+    ("article", "Spark/Dwarkesh/transcripts/20261101_一期.md", False, True, None, True, True, "信息文章（原文）",
+     "做笔记,星标,稍后再读,语言切换,流量下载确认,未译段数提示,相关推荐,原文链接" + B, "原网页"),
 ]
 
 PLACE_MAIN = r"""
@@ -164,8 +176,13 @@ out["episodes"] = (input["episodes"] as! [[Any]]).map { c -> String in
     let path = c[1] as? String
     let section = (c[4] as? String).flatMap(ArticleSection.init(rawValue:))
     return line(ReaderPlace.episodeTab(ReaderTab(rawValue: c[0] as! String)!, path: path, inFeed: c[2] as! Bool, fileLoaded: c[3] as! Bool,
-                                       section: section))
+                                       section: section, single: c[5] as! Bool, clipFormat: c[6] as! Bool))
 }
+out["single"] = (input["single"] as! [[Any]]).map { c in
+    ReaderPlace.singleArticle(notePath: c[0] as? String, speechPath: c[1] as? String, articlePath: c[2] as? String, inFeed: c[3] as! Bool,
+                              text: c[4] as? String)
+}
+out["clipFormat"] = (input["clipFormat"] as! [String]).map(ReaderPlace.isClipFormat)
 out["split"] = (input["split"] as! [[Any]]).map { c in
     ReaderPlace.splitsArticle(notePath: c[0] as? String, speechPath: c[1] as? String, articlePath: c[2] as? String, inFeed: c[3] as! Bool)
 }
@@ -186,6 +203,7 @@ out["sections"] = (input["sections"] as! [[String: Any]]).map { c -> Any in
 }
 out["star"] = (input["star"] as! [[Any]]).map { ReaderPlace.starPath($0.map { $0 as? String }) ?? "-" }
 out["paperDocs"] = (input["paperDocs"] as! [[String]]).map { line(ReaderPlace.doc($0[0], tab: ReaderTab(rawValue: $0[1])!)) }
+out["clipDocs"] = (input["clipDocs"] as! [String]).map { line(ReaderPlace.doc($0, clipFormat: true)) }
 out["paperTabs"] = (input["paperTabs"] as! [[Bool]]).map { c -> [String] in
     let t = ReaderPlace.paperTabs(pdfHere: c[0], fromPDF: c[1])
     return t.tabs.map(\.rawValue) + ["start:" + t.start.rawValue]
@@ -205,6 +223,30 @@ SPLIT_CASES = [
     ([None, "Spark/信息跟进/频道/speech/a.md", None, True], False),
     ([None, None, "Spark/信息跟进/博客/a.md", False], False),
     ([None, None, None, True], False),
+]
+
+CLIP_TEXT = "---\ntitle: \"a\"\n---\n\n# a\n\n## 摘要\n\n一句\n\n## 正文\n\n正文\n"
+OLD_TEXT = "# a\n\n- 来源：x\n\n## 小结\n\n**一句**\n\n## 原文\n\n正文\n"
+
+# 按剪藏排成一页：(小结文件, 整理稿, 原文文件, 在信息里, 手机上的文件) → 是不是
+SINGLE_CASES = [
+    ([None, None, "Spark/信息跟进/博客/a.md", True, CLIP_TEXT], True),
+    ([None, None, "Spark/信息跟进/博客/a.md", True, None], True),        # 文件不在手机上：照剪藏下载
+    ([None, None, "Spark/信息跟进/博客/a.md", True, OLD_TEXT], False),   # 旧写法：照旧两个页签
+    (["Spark/信息跟进/频道/notes/a.md", None, "Spark/信息跟进/频道/a.md", True, CLIP_TEXT], False),   # 节目流程（视频）不动
+    ([None, None, "Spark/信息跟进/博客/a.md", False, CLIP_TEXT], False),
+    ([None, None, "Spark/信息跟进/简报/a.md", True, CLIP_TEXT], False),   # 简报不是信息文章
+    ([None, None, "Spark/信息跟进/博客/sub/a.md", True, CLIP_TEXT], False),
+]
+
+# 剪藏写法：有文件头，文件头后面有「## 正文」
+CLIP_FORMAT_CASES = [
+    (CLIP_TEXT, True),
+    (CLIP_TEXT.replace("\n", "\r\n"), True),
+    (OLD_TEXT, False),
+    ("---\nstarred: true\n---\n\n" + OLD_TEXT, False),   # 旧写法加了星标
+    ("# a\n\n## 正文\n\n正文\n", False),                 # 没有文件头
+    ("---\ntitle: a\n## 正文\n", False),                    # 文件头没合上
 ]
 
 # 两节的范围：(二级标题, 块数) → [小结起, 小结止, 原文起, 原文止] 或 None
@@ -260,6 +302,15 @@ PAPER_DOC_CASES = [
     ("Spark/剪藏/20261101_文章.md", "pdf", "剪藏", CLIP_ALL, "原网页"),                            # 剪藏不认页签
 ]
 
+# 当文档打开、手机上的文件是剪藏写法（clipFormat）：信息文章认成剪藏（同从信息列表打开的一页）；别的路径不受影响
+CLIP_DOC_CASES = [
+    ("Spark/信息跟进/博客/20261101_文章.md", "剪藏", CLIP_ALL, "原网页"),
+    ("Spark/信息跟进/简报/20261101.md", "简报", PLAIN, "—"),
+    ("Spark/信息跟进/博客/博客.md", "总览页", "没进电脑提示", "—"),
+    ("Spark/某会议/议程资料.md", "会议资料", PLAIN, "—"),
+    ("Spark/剪藏/20261101_文章.md", "剪藏", CLIP_ALL, "原网页"),
+]
+
 # 页签和默认页签：(本机有 PDF, 从 PDF 取字) → 页签 + 默认
 PAPER_TAB_CASES = [
     ([True, True], ["guide", "paperBody", "pdf", "start:pdf"]),
@@ -290,11 +341,14 @@ def place_out(tmp_path_factory):
     exe = d / "probe"
     r = subprocess.run(["swiftc", "-o", str(exe), RULES, SRC, PLACE, str(main)], capture_output=True, text=True, timeout=300)
     assert r.returncode == 0, r.stderr
-    payload = {"docs": [c[0] for c in DOC_CASES], "episodes": [list(c[:4]) + [c[4] if len(c) == 8 else None] for c in EP_CASES],
+    payload = {"docs": [c[0] for c in DOC_CASES],
+               "episodes": [list(c[:4]) + ([c[4], c[5], c[6]] if len(c) == 10 else [c[4] if len(c) == 8 else None, False, True])
+                            for c in EP_CASES],
+               "single": [c[0] for c in SINGLE_CASES], "clipFormat": [c[0] for c in CLIP_FORMAT_CASES],
                "star": [c[0] for c in STAR_CASES], "split": [c[0] for c in SPLIT_CASES], "sections": [c[0] for c in SECTION_CASES],
                "view": [c[0] for c in VIEW_CASES], "lead": [c[0] for c in LEAD_CASES], "sharing": [c[0] for c in SHARING_CASES],
                "paperDocs": [[c[0], c[1]] for c in PAPER_DOC_CASES], "paperTabs": [c[0] for c in PAPER_TAB_CASES],
-               "paperSections": [c[0] for c in PAPER_SECTION_CASES]}
+               "paperSections": [c[0] for c in PAPER_SECTION_CASES], "clipDocs": [c[0] for c in CLIP_DOC_CASES]}
     p = subprocess.run([str(exe)], input=json.dumps(payload), capture_output=True, text=True, timeout=30, check=True)
     return json.loads(p.stdout)
 
@@ -320,6 +374,34 @@ def test_文档路径的种类和开关(place_out):
 
 def test_单集页签的种类和开关(place_out):
     _check(EP_CASES, place_out["episodes"], "单集")
+
+
+def test_剪藏写法的信息文章当文档打开(place_out):
+    _check(CLIP_DOC_CASES, place_out["clipDocs"], "文档")
+    view = open(os.path.join(ROOT, "Spark", "ReaderView.swift"), encoding="utf-8").read()
+    assert "return .doc(path(t) ?? \"\", tab: t, clipFormat: feedClip)" in view and "ReaderPlace.isClipFormat(text)" in view
+
+
+def test_剪藏写法的信息文章排成一页(place_out):
+    assert place_out["single"] == [c[1] for c in SINGLE_CASES]
+    assert place_out["clipFormat"] == [c[1] for c in CLIP_FORMAT_CASES]
+
+
+def test_排成一页的接线():
+    # 入口按手机上的文件判断；外壳一打开就挂笔记、每次重读（同文档）；阅读位置不用以前分两节时的块号；删除交文章文件
+    view = open(os.path.join(ROOT, "Spark", "ReaderView.swift"), encoding="utf-8").read()
+    assert "articleText: episode.articlePath.flatMap { probe.text($0, vault) }" in view   # 按路径和版本戳只读一次
+    assert "pages: [Page(tab: .article, path: p, single: true)]" in view
+    assert "func positionTab(_ t: ReaderTab) -> ReaderTab { single(t) ? .doc : t }" in view
+    shell = open(os.path.join(ROOT, "Spark", "ReaderShell.swift"), encoding="utf-8").read()
+    assert "if input.docLike { attachNotes(tab) }" in shell and "await load(tab, again: input.docLike)" in shell
+    assert shell.count("tab: positionTab(t)") == 2
+    assert shell.count("deleting = input.deletable") == 2 and "deleting = input.doc" not in shell
+    # 文件读到了（在手机上）才给删除：没在手机上的删了进不了手机废纸篓
+    assert "private var showDelete: Bool { features.delete && loaded[tab] != nil }" in shell
+    assert "if showDelete {" in shell and "} else if showDelete {" in shell
+    assert "await vault.fetchMissingImages(path: path, text: text)" in shell
+    assert 'Button("再试一次") { Task { await load(tab, allowCellular: true, again: true, reportErrors: true) } }' in shell
 
 
 def test_信息文章分两节(place_out):

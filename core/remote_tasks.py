@@ -353,6 +353,19 @@ def parse_task(raw: dict) -> dict:
                 out["base"] = base
             elif out.get("bases"):
                 out["base"] = out["bases"][0]
+        elif clips.is_feed_article(path) and raw.get("replace") and (raw.get("new") is True or raw.get("restore") is True) \
+                and not out.get("bases") and not (isinstance(raw.get("base"), str) and re.fullmatch(r"[0-9a-f]{64}", raw["base"])):
+            # 信息文章当成新的一篇交来、不带 base：手机上换了名字放回原处、手机上生成还没交到电脑就删了又放回、重新交给电脑。
+            # 只在电脑上没有这个文件时建；已经有了绝不覆盖（_save_feed_new，同剪藏新文件的规矩）
+            out["replace"], out["feed_new"] = True, True
+            images = _article_images(raw, path)
+            if images:
+                out["images"] = images
+            # restored_from：换了名字放回时原来的路径（同一个订阅文件夹里），电脑按它找到标着删掉了的那一行
+            old = raw.get("restored_from")
+            if isinstance(old, str) and old != path and clips.is_feed_article(old) \
+                    and clips.article_folder(old) == clips.article_folder(path):
+                out["restored_from"] = old
         elif raw.get("replace") or not _save_path_ok(path):
             # 整理稿、会议资料、报告……在手机上划线、批注后整篇发回来：带着改之前那一版的指纹，
             # 电脑上那篇还是那一版才覆盖（电脑可能刚重新生成过），见 save_file
@@ -1089,6 +1102,59 @@ def _save_noted(task: dict, root: str) -> str:
     return text
 
 
+def _save_feed_new(task: dict, root: str) -> str:
+    """信息文章当成新的一篇交来（new / restore，不带 base）：电脑上没有这个文件才建，建好后处理记录里那一行恢复
+    （_revive_feed_row）。已经有这个文件：一样、或者改动已经在里面算做过；别的绝不覆盖，手机这一版存进 note-conflicts/、
+    任务失败（放回的 conflict，新建的 taken）。带的 images 跟 _save_noted 一样放开锁以后再下"""
+    rel = task["path"]
+    full = os.path.realpath(os.path.join(root, *rel.split("/")))
+    if os.path.commonpath([full, root]) != root:
+        raise TaskError("路径不在笔记库里")
+    if os.path.exists(full):
+        with open(full, "rb") as f:
+            current = f.read()
+        if current == task["content"].encode("utf-8") or _contained(root, rel, task, current):
+            _applied(task, full)
+            return f"笔记库里已经是这一版：`{rel}`"
+        _keep_phone_version(rel, task["content"], "conflict" if task.get("restore") else "taken")
+    text = _create_new(task, root, rel, full)
+    text += _revive_feed_row(full, task)
+    if task.get("images"):
+        task["_images_after_save"] = {"root": root, "images": task["images"]}
+    return text
+
+
+def _revive_feed_row(full: str, task: dict) -> str:
+    """新建的信息文章在处理记录里的那一行：已经有指着它的 ok 行就不动；有标着删掉了的那一行（deleted_path 是任务里
+    restored_from 的名字，没有就是它自己的名字）就恢复成 ok、relative_path 写现在的名字（同 core/feed_ledger.revive）。
+    都没有：不另造一行（处理记录行只由 track_item 建，那里带着条目的 id、网址、发表日期，这里没有），返回一句说明。
+    处理记录写不进去不算任务失败（文件已经建好了），返回一句说明"""
+    folder, name = os.path.dirname(full), os.path.basename(full)
+    old = os.path.basename(task["restored_from"]) if task.get("restored_from") else name
+    try:
+        with core_manifest.manifest_lock(folder):
+            if not os.path.exists(core_manifest.path(folder)):
+                return "（这个订阅没有处理记录，只建了文件）"
+            manifest = core_manifest.load(folder)
+            rows = manifest["entries"]
+            if any(isinstance(r, dict) and r.get("relative_path") == name and r.get("ok") is True for r in rows.values()):
+                return ""
+            deleted = {k: r for k, r in rows.items() if isinstance(r, dict) and r.get("deleted") is True}
+            eid = next((k for k, r in deleted.items() if r.get("deleted_path") == old), None) \
+                or next((k for k, r in deleted.items() if r.get("deleted_path") == name), None)
+            if eid is None:
+                return "（处理记录里没有这一篇的记录，只建了文件，没另造一条）"
+            row = rows[eid]
+            for key in ("no_content", "deleted", "deleted_path"):
+                row.pop(key, None)
+            row.update(ok=True, error=None, relative_path=name, updated_at=time.strftime("%Y-%m-%dT%H:%M:%S"))
+            core_manifest.save(folder, manifest, ledger=True)
+            return ""
+    except (OSError, core_manifest.ManifestCorrupt) as e:
+        print(f"警告：处理记录里没恢复这一条（{e}）", file=sys.stderr)
+        return f"（处理记录里没恢复这一条：{e}）"
+
+
 def _write_noted(task: dict, root: str) -> str:
     rel = task["path"]
     full = os.path.realpath(os.path.join(root, *rel.split("/")))
@@ -1225,6 +1291,8 @@ def _save_file(task: dict) -> str:
         return _save_jotting(task, root)
     if task.get("replace") and clips.is_clip_path(rel):
         return _save_clip(task, root)
+    if task.get("feed_new"):
+        return _save_feed_new(task, root)
     if task.get("base"):
         return _save_noted(task, root)
     if task.get("replace") and rel.startswith(REVIEW_DIR + "/"):

@@ -727,6 +727,13 @@ struct MDImage: View {
         }
         .frame(maxWidth: .infinity)
         .task(id: src) { await load() }
+        .task(id: src) {
+            // 打开文章后手机上刚按来源表下好了缺的图（Vault.fetchMissingImages）：没显示出来的这张再读一次
+            for await _ in NotificationCenter.default.notifications(named: .articleImagesArrived) where failed && !retrying {
+                failed = false
+                await load()
+            }
+        }
     }
 
     private func retry(_ retryImage: (String) async -> String?) async {

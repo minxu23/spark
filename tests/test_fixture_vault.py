@@ -247,13 +247,19 @@ def test_summit_two_sessions_with_summary():
 
 # ---------------------------------------------------------------- 信息
 
+FEED_CLIP = "Spark/信息跟进/Example Lab Blog/20261124_A Window Thermometer Made from Spare Parts.md"
+
+
 def test_track_two_subscriptions_two_articles_each_and_a_brief():
+    """两个订阅各两篇旧写法（「## 小结」「## 原文」）的信息文章；Example Lab Blog 另有一篇剪藏写法的（test_feed_article_in_clip_format）"""
     subs = [s for s in shows("track") if s["episodes"]]
     assert len(subs) == 2
     for s in subs:
-        assert len(s["episodes"]) == 2 and not s["docs"]
+        assert len(s["episodes"]) == (3 if s["name"] == "Example Lab Blog" else 2) and not s["docs"]
         langs = set()
         for e in s["episodes"]:
+            if e["article"] == FEED_CLIP:
+                continue
             text = read(e["article"])
             assert "\n## 小结\n" in text and "\n## 原文\n" in text, e["article"]
             assert re.search(r"^- 来源：", text, re.M) and re.search(r"^- 原文链接：", text, re.M)
@@ -273,6 +279,30 @@ def test_track_two_subscriptions_two_articles_each_and_a_brief():
     swift = open(os.path.join(os.path.dirname(__file__), "..", "apps", "mobile-ios", "Spark", "Library.swift"), encoding="utf-8").read()
     assert GENERATED_TIME_RE in swift, "和 Doc.generatedTime 的正则一字不差"
     assert re.match(r"\d{8} 信息简报：", os.path.basename(brief["docs"][0]))
+
+
+def test_feed_article_in_clip_format():
+    """剪藏写法的信息文章（手机上按剪藏排成一页）：文件头、摘要、正文同剪藏；一张图在 attachments/ 里，一张不在、
+    只在这个订阅的来源表（.image-sources.json）里（打开时按表下载）。处理记录里存的一句话跟文件头不同：书架以文件头为准"""
+    text = read(FEED_CLIP)
+    f = clips.frontmatter(text)
+    for k in ("title", "source", "url", "published", "clipped", "tldr", "tags"):
+        assert f.get(k), k
+    assert "\n## 摘要\n" in text and "\n## 正文\n" in text and "\n## 小结\n" not in text
+    assert clips.is_feed_article(FEED_CLIP) and clips.article_folder(FEED_CLIP) == "Spark/信息跟进/Example Lab Blog"
+    assert is_bilingual(clip_compose.body_of(text)), "正文是对照稿：手机上有语言切换"
+    folder = clips.article_folder(FEED_CLIP)
+    table = json.loads(read(f"{folder}/.image-sources.json"))
+    assert table["version"] == 1
+    refs = re.findall(r"^!\[[^\]]*\]\((attachments/[^)]+)\)$", text, re.M)
+    assert len(refs) == 2 and sorted(r.split("/", 1)[1] for r in refs) == sorted(table["images"])
+    for name, url in table["images"].items():
+        assert clips.local_name(url) == f"attachments/{name}", "文件名按地址算（同 clips.local_name）"
+        assert clips.image_key_ok_for(folder, f"{folder}/attachments/{name}", url)
+    here = [r for r in refs if os.path.exists(os.path.join(VAULT, folder, r))]
+    assert len(here) == 1 and open(os.path.join(VAULT, folder, here[0]), "rb").read()[:8] == b"\x89PNG\r\n\x1a\n"
+    row = next(e["row"] for s in shows("track") for e in s["episodes"] if e["article"] == FEED_CLIP)
+    assert row["entry"]["publish_date"] == "20261124" and row["summary"]["tldr"] != f["tldr"]
 
 
 # ---------------------------------------------------------------- 剪藏

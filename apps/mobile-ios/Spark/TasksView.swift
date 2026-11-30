@@ -24,6 +24,7 @@ struct TaskItem: Identifiable {
         case "report": "笔记洞察报告"
         case "review": "复盘"
         case "save": "存进笔记库"
+        case "images": "下载文章图片"
         default: "任务"
         }
     }

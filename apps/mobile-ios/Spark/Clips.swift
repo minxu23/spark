@@ -582,9 +582,15 @@ final class ClipProcessor {
     /// 进度（翻译到第几段）或者出错（sticky）
     func setStatus(_ s: String?, sticky: Bool = false) { say(s, sticky: sticky) }
 
-    /// 一个剪藏式文件夹里的各篇（默认剪藏；论文传 PathRules.paperFolder）
+    /// 一个剪藏式文件夹里的各篇（默认剪藏；论文传 PathRules.paperFolder）。
+    /// 传一个订阅的文件夹（写摘要时选标签用）：剪藏的各篇，加上这个订阅里手机上有文件的文章（同电脑批次 9 的「剪藏标签并上本文件夹标签」）
     func clipMetas(_ vault: Vault, folder: String = Clips.folder) -> [ClipMeta] {
-        (folder == PathRules.paperFolder ? vault.library.papers : vault.library.clips).compactMap { ClipCache.note($0.path, root: Vault.root)?.meta }
+        let paths: [String]
+        if folder == PathRules.paperFolder { paths = vault.library.papers.map(\.path) }
+        else if PathRules.isFeedFolder(folder) {
+            paths = vault.library.clips.map(\.path) + (vault.library.show(folder)?.episodes.compactMap(\.articlePath) ?? [])
+        } else { paths = vault.library.clips.map(\.path) }
+        return paths.compactMap { ClipCache.note($0, root: Vault.root)?.meta }
     }
 
     /// 交给电脑存进笔记库（图片电脑按原地址自己下）。连不上 GitHub 或太长的放发件箱，接数据线时交。

@@ -70,6 +70,9 @@ TEXTS = [
     '---\ntitle: "x"\nstub:   true   \n---\n\n# x\n',
     "---\ntitle: x\n---\nstub: true\n",
     "stub: true\n---\ntitle: x\n---\n",
+    # 信息文章：旧写法（文件头里只有加上去的几行）和剪藏写法（手机上按剪藏排成一页，稍后再读记在同一个文件头里）
+    f"---\nlater: {T1}\n---\n\n# 信息文章\n\n- 来源：x\n\n## 小结\n\n**一句**\n\n## 原文\n\n正文\n",
+    f'---\ntitle: "信息文章"\nsource: "Example Lab Blog"\ntags: ["测量"]\ntldr: "一句"\nlater: {T2}\n---\n\n# 信息文章\n\n## 摘要\n\n一句\n\n## 正文\n\n正文\n',
 ]
 
 URLS = [

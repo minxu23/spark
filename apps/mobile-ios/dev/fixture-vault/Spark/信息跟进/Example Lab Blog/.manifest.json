@@ -1,5 +1,27 @@
 {
   "entries": {
+    "a1b2c3d4e5f60003": {
+      "rank": 3,
+      "entry": {
+        "id": "a1b2c3d4e5f60003",
+        "title": "A Window Thermometer Made from Spare Parts",
+        "url": "https://example.com/labblog/window-thermometer",
+        "duration": 0,
+        "is_raw_session": false,
+        "source_type": "rss",
+        "publish_date": "20261124"
+      },
+      "ok": true,
+      "error": null,
+      "relative_path": "20261124_A Window Thermometer Made from Spare Parts.md",
+      "speech_relative_path": null,
+      "summary": {
+        "tldr": "窗边温度计（处理记录里建行时存的一句话）",
+        "body": "- 背景：处理记录里存的是建行时的摘要，书架和阅读页以文件头为准。"
+      },
+      "truncated": false,
+      "updated_at": "2026-11-24T20:00:00"
+    },
     "a1b2c3d4e5f60002": {
       "rank": 1,
       "entry": {

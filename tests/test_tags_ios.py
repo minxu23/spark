@@ -67,11 +67,17 @@ def _py_index(text, tmp):
 
 
 def _py_items(items, idx):
-    """跟 core/tags.py 的 _frontmatter_items、_group_item 一样的找标签的办法"""
+    """跟 core/tags.py 的 _frontmatter_items、_group_item 一样的找标签的办法。
+    剪藏写法的信息文章（track，文件头里有 tags）：手机先用文件头的 tags，不查 docs，来源文件夹的标签、分类照样接上。
+    电脑 core/tags.py 现在还只查 docs（批次 9 起改成同一条），这里按手机这条目标规则算"""
     out = []
     for it in items:
         if it["type"] in ("clip", "paper"):
             got, path = tags._clean_tags(it.get("header"), idx["aliases"]), it["paths"][0]
+        elif it["type"] == "track" and it.get("header"):
+            main = tags.main_file(it["paths"])
+            raw = list(it["header"]) + tags.source_tags(tags.folder_of(it["paths"]), idx.get("sources") or {})
+            got, path = tags.with_categories(tags._clean_tags(raw, idx["aliases"]), it, idx["aliases"]), main
         else:
             main = tags.main_file(it["paths"])
             got, path = tags.with_categories(tags.item_tags(idx, it["paths"])[0], it, idx["aliases"]), main
@@ -251,6 +257,20 @@ def test_all_types_and_empty_input(swift, tmp_path):
     assert got[0]["cloud"] == [{"tag": "同一个", "count": 6, "kind": "tech"}]
     assert got[0]["items"]["同一个"] == ["e1", "e2", "e3", "t2", "t1", "t0"]    # 新到旧
     assert got[1]["cloud"] == []
+
+
+def test_feed_article_header_tags_first(swift, tmp_path):
+    """剪藏写法的信息文章：文件头里有 tags 就用它（过别名），docs 里的不再查；没有文件头 tags 的照旧查 docs。
+    来源文件夹的标签、处理记录里的分类接在后面"""
+    index = json.dumps({"version": 1, "aliases": {"NVIDIA": "英伟达"},
+                        "docs": {"信息跟进/周刊/a.md": ["docs里的"], "信息跟进/周刊/b.md": ["docs里的"]},
+                        "sources": {"信息跟进/周刊": "周刊"}}, ensure_ascii=False)
+    items = [_it("a", "track", ["信息跟进/周刊/a.md"], "2026-11-20", ["NVIDIA", "芯片", "芯片"]),
+             _it("b", "track", ["信息跟进/周刊/b.md"], "2026-11-21"),
+             dict(_it("c", "track", ["信息跟进/周刊/c.md"], "2026-11-22", ["芯片"]), categories=["分类", "芯片"])]
+    got = _compare(swift, [{"index": index, "items": items, "min": 1, "queries": ["芯片", "docs里的", "周刊"]}], str(tmp_path))
+    assert got[0]["tags"] == [["英伟达", "芯片", "周刊"], ["docs里的", "周刊"], ["芯片", "周刊", "分类"]]
+    assert got[0]["items"]["芯片"] == ["c", "a"] and got[0]["items"]["docs里的"] == ["b"]
 
 
 def test_source_folder_rules_same_as_phone(swift, tmp_path):

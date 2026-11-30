@@ -23,7 +23,7 @@ struct PhoneTrashView: View {
                     .listRowBackground(Color.clear).listRowSeparator(.hidden)
             }
             if vault.trash.isEmpty {
-                Text("废纸篓是空的。手机上删掉的剪藏、复盘、随手记会先放在这里，30 天内可以放回原处，过了 30 天自动清掉。")
+                Text("废纸篓是空的。手机上删掉的剪藏、信息文章、复盘、随手记会先放在这里，30 天内可以放回原处，过了 30 天自动清掉。")
                     .font(.system(size: 13.5)).foregroundStyle(p.ink2).lineSpacing(3)
                     .listRowBackground(Color.clear).listRowSeparator(.hidden)
             } else {

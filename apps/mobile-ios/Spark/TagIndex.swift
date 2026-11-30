@@ -12,7 +12,7 @@ struct TagItem: Hashable {
     var ref: String                 // 手机上找回这一条用的键（界面用）
     var type: String                // clip / paper / episode / talk / track
     var paths: [String]             // 剪藏、论文一个；一期节目、演讲几个文件
-    var headerTags: [String] = []   // 剪藏、论文文件头里的 tags（还没过别名）
+    var headerTags: [String] = []   // 剪藏、论文、剪藏写法的信息文章文件头里的 tags（还没过别名）
     var title = "", source = ""
     var date = ""                   // yyyy-MM-dd，排先后用
     var categories: [String] = []   // 处理记录 entry.categories（还没过别名）
@@ -113,7 +113,10 @@ struct TagIndex {
         if it.type == "clip" || it.type == "paper" { return cleaned(it.headerTags) }
         let main = Self.mainFile(it.paths)
         let keys = [main] + it.paths.filter { $0 != main }.sorted(by: Self.less)
-        let noted = keys.first(where: { docs[$0] != nil }).flatMap { docs[$0] } ?? []
+        // 剪藏写法的信息文章：文件头里有 tags 就用它，不再查 docs（电脑 core/tags 批次 9 起同一条；在那之前电脑只查 docs）。
+        // 来源文件夹自带的标签、处理记录里的分类照样接在后面
+        let noted = it.type == "track" && !it.headerTags.isEmpty ? it.headerTags
+            : keys.first(where: { docs[$0] != nil }).flatMap { docs[$0] } ?? []
         let base = cleaned(noted + sourceTags(Self.folder(of: it.paths)))
         return base + cleaned(it.categories).filter { !base.contains($0) }
     }

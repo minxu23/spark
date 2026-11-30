@@ -355,7 +355,7 @@ extension Vault {
         // 改的是电脑上也有的一篇：带上 bases（base 是第一个，给旧版电脑），电脑上那篇是其中一版才覆盖，
         // 电脑上后来也改过（重新生成、在 Mac 上划了线）就两边都留着，不互相盖掉（core/remote_tasks.save_file）
         var rec = rec0
-        if Clips.isClip(path), !all.isEmpty {   // 原图地址记进待确认记录：再交、换名字重交时照带
+        if PathRules.isArticle(path), !all.isEmpty {   // 原图地址记进待确认记录：再交、换名字重交时照带
             rec.images = rec.images.merging(all) { _, new in new }
             setPending(path, rec)
         }
@@ -364,19 +364,26 @@ extension Vault {
         return route
     }
 
-    /// 重新下载剪藏里的一张图：打开原文找到这张图的地址再下。手机上下好后，电脑也按这个地址下一份
+    /// 重新下载文章（剪藏、论文、信息文章）里的一张图：先查这篇所在文件夹的来源表（.image-sources.json，只读），
+    /// 表里没有再打开原文找这张图的地址。手机上下好后，电脑也按这个地址下一份
     func retryClipImage(path: String, src: String) async -> String? {
-        guard let text = localText(path), let url = URL(string: Clips.meta(path: path, text: text).url), !url.absoluteString.isEmpty else {
-            return "这篇没有记原文地址"
+        guard let text = localText(path), let folder = PathRules.articleFolderOf(path) else { return "这篇没有记原文地址" }
+        let listed = ArticleImages.sources(localText("\(folder)/\(ArticleImages.sourcesName)"))[String(src.dropFirst("attachments/".count))]
+        let remote: String
+        if src.hasPrefix("attachments/"), let listed {
+            remote = listed
+        } else {
+            guard let url = URL(string: Clips.meta(path: path, text: text).url), !url.absoluteString.isEmpty else { return "这篇没有记原文地址" }
+            guard let article = try? await Clipper.fetch(url) else { return "原文打不开，过一会儿再试" }
+            guard let found = article.images[src] else { return "原文里找不到这张图" }
+            remote = found
         }
-        guard let article = try? await Clipper.fetch(url) else { return "原文打不开，过一会儿再试" }
-        guard let remote = article.images[src] else { return "原文里找不到这张图" }
         let tmp = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: tmp) }
         guard await Clipper.downloadImages([src: remote], into: tmp) == 1, let data = try? Data(contentsOf: tmp.appending(path: src)) else {
             return "图片还是下不下来"
         }
-        let key = "\(PathRules.clipFolderOf(path) ?? Clips.folder)/\(src)"   // 这篇所在文件夹（剪藏或论文）的 attachments/
+        let key = "\(folder)/\(src)"   // 这篇所在文件夹（剪藏、论文或订阅）的 attachments/
         do {
             try addGenerated(path: key, data: data)
             try await saveEdited(path: path, text: text, images: [key: remote])
@@ -384,6 +391,43 @@ extension Vault {
         } catch {
             return error.localizedDescription
         }
+    }
+
+    /// 文章读到后：正文里引用了、手机上没有、电脑的文件树里也没有的图，按这篇所在文件夹的来源表（只读）下到手机上，
+    /// 任何网络都下（同剪藏保存时）；放进手机上的笔记库（addGenerated：电脑有了之前同步不清掉），页面上缺的图再读一次；
+    /// 再交一个 images 任务（不带正文、不改文章）让电脑也下一份。来源表里没有地址的不管（图片上照旧有「重新下载」）。
+    /// 不改文章、不写来源表、不删任何文件。返回下好的张数
+    @discardableResult
+    func fetchMissingImages(path: String, text: String) async -> Int {
+        guard let folder = PathRules.articleFolderOf(path) else { return 0 }
+        let refs = ArticleImages.refs(text)
+        guard refs.contains(where: { !exists("\(folder)/\($0)") }) else { return 0 }
+        let table = ArticleImages.sources(localText("\(folder)/\(ArticleImages.sourcesName)"))
+        let todo = ArticleImages.wanted(text: text, folder: folder, table: table) { self.exists($0) }
+        guard !todo.isEmpty else { return 0 }
+        let tmp = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        _ = await Clipper.downloadImages(todo, into: tmp)
+        var got: [String: String] = [:]
+        for (ref, url) in todo.sorted(by: { $0.key < $1.key }) {
+            let key = "\(folder)/\(ref)"
+            guard !exists(key), let data = try? Data(contentsOf: tmp.appending(path: ref)),
+                  (try? addGenerated(path: key, data: data, rebuild: false)) != nil else { continue }
+            got[key] = url
+        }
+        guard !got.isEmpty else { return 0 }
+        saveFeedItems()   // 存好手机上的文件记录（图片不进书架，顺带重建一次）
+        NotificationCenter.default.post(name: .articleImagesArrived, object: path)
+        // 电脑一个任务最多收 ArticleImages.maxPerTask 张（core/clips.MAX_IMAGES）：多的分几个任务交
+        let keys = got.keys.sorted()
+        for start in stride(from: 0, to: keys.count, by: ArticleImages.maxPerTask) {
+            let part = Dictionary(uniqueKeysWithValues: keys[start..<min(start + ArticleImages.maxPerTask, keys.count)].map { ($0, got[$0]!) })
+            if let (_, id) = try? await submitTaskWithID((title: "下载文章图片：\((path as NSString).lastPathComponent)",
+                                                           task: ["type": "images", "path": path, "images": part])) {
+                noteImageTask(id, article: path, keys: Array(part.keys))
+            }
+        }
+        return got.count
     }
 }
 

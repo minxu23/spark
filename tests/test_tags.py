@@ -165,7 +165,7 @@ def test_episode_grouping_and_types():
     talks = [it for it in items if it["type"] == "talk"]
     assert len(talks) == 2 and all("/speech/" in it["path"] for it in talks)
     tracks = [it for it in items if it["type"] == "track"]
-    assert len(tracks) == 4 and not any("简报" in it["path"] for it in tracks)
+    assert len(tracks) == 5 and not any("简报" in it["path"] for it in tracks)   # 4 篇旧写法 + 1 篇剪藏写法的信息文章
     ep12 = eps["Quiet Workshop/notes/20261119 Episode 12 Keeping a Lab Notebook.md"]
     assert ep12["title"] == "Episode 12: Keeping a Lab Notebook" and ep12["date"] == "2026-11-19" and ep12["summary"]
 
@@ -265,9 +265,9 @@ def test_fill_writes_docs_and_kinds(lib):
     before = _checksums(lib)
     calls = []
     r = tags.tag_untagged(ask=_fake_ask(calls), root=lib, batch=4)
-    assert r["total"] == 10 and r["tagged"] == 10 and r["batches"] == 3 == len(calls)
+    assert r["total"] == 11 and r["tagged"] == 11 and r["batches"] == 3 == len(calls)   # 含剪藏写法的信息文章（电脑批次 9 前不读它的文件头 tags）
     data = tags.load(lib)
-    assert len(data["docs"]) == 10 and data["kinds"]["新标签1"] == "biz"
+    assert len(data["docs"]) == 11 and data["kinds"]["新标签1"] == "biz"
     assert "动手做" not in data["kinds"]                    # 已有标签不由模型定类别
     # 提示词里有已有标签表、原有话题、类型
     assert "动手做" in calls[0].split("已有标签（")[1] and "播客" in "".join(calls) and "实验记录、工作习惯" in "".join(calls)
@@ -289,10 +289,10 @@ def test_dry_run_writes_preview_only(lib, tmp_path):
     before = _checksums(lib, skip=())
     preview = str(tmp_path / "preview.json")
     r = tags.tag_untagged(dry_run=True, ask=_fake_ask([]), root=lib, preview_path=preview, batch=40)
-    assert r["tagged"] == 10 and not os.path.exists(_tags_file(lib))
+    assert r["tagged"] == 11 and not os.path.exists(_tags_file(lib))
     assert _checksums(lib, skip=()) == before
     p = json.load(open(preview, encoding="utf-8"))
-    assert len(p["items"]) == 10 and {"path", "title", "type", "tags"} <= set(p["items"][0])
+    assert len(p["items"]) == 11 and {"path", "title", "type", "tags"} <= set(p["items"][0])
     assert p["new_tags"] == {"新标签1": "biz"}
 
 
@@ -302,7 +302,7 @@ def test_failure_mid_way_keeps_finished_batches(lib):
         tags.tag_untagged(ask=_fake_ask([], fail_on=2), root=lib, batch=4)
     assert len(tags.load(lib)["docs"]) == 4                  # 第一批留着
     r = tags.tag_untagged(ask=_fake_ask([]), root=lib, batch=4)
-    assert r["total"] == 6                                   # 下次只补剩下的
+    assert r["total"] == 7                                   # 下次只补剩下的
 
 
 def test_reconcile_only_drops_missing(lib):
@@ -317,7 +317,7 @@ def test_reconcile_only_drops_missing(lib):
     assert "没有了/notes/x.md" not in {it["path"] for it in tags.all_items(lib)}   # 留着无害
     assert tags.reconcile(lib) == 1
     after = tags.load(lib)["docs"]
-    assert "没有了/notes/x.md" not in after and len(after) == 10
+    assert "没有了/notes/x.md" not in after and len(after) == 11   # 补标签任务补上了剪藏写法的那篇信息文章
     assert tags.reconcile(lib) == 0
 
 

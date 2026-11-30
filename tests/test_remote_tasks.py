@@ -690,3 +690,60 @@ def test_feed_restore_without_ledger_row_still_creates(show, tmp_path, monkeypat
     t = rt.parse_task({"type": "save", "path": FEED_REL, "content": "放回\n", "replace": True, "base": base, "restore": True})
     assert "存进了笔记库" in rt.save_file(t)
     assert open(os.path.join(folder, "20261101_A.md"), encoding="utf-8").read() == "放回\n"
+
+
+def test_feed_restore_under_new_name_creates_and_revives_row(show, tmp_path, monkeypatch):
+    """手机上换了名字放回一篇信息文章（原名字被占了）：任务不带 base、带 new + restore + restored_from。
+    电脑收下：新名字下建文件，标着删掉了的那一行恢复成 ok、relative_path 是新名字"""
+    from core import feed_ledger
+    monkeypatch.setattr(rt, "trash_dir", lambda: str(tmp_path / "Trash"))
+    folder, base = _feed_article()
+    rt.delete_file(rt.parse_task({"type": "delete", "path": FEED_REL, "shas": [base]}))
+    assert feed_ledger.row_for(folder, "20261101_A.md")["deleted"] is True
+    new_rel = f"{FEED_DIR}/20261101_A 2.md"
+    t = rt.parse_task({"type": "save", "path": new_rel, "content": "放回来的\n", "replace": True, "new": True,
+                       "restore": True, "restored_from": FEED_REL, "edited_at": 1764500000000})
+    assert t["feed_new"] is True and t["restored_from"] == FEED_REL and "base" not in t
+    assert "存进了笔记库" in rt.save_file(t)
+    assert open(os.path.join(folder, "20261101_A 2.md"), encoding="utf-8").read() == "放回来的\n"
+    row = feed_ledger.row_for(folder, "20261101_A 2.md")
+    assert row["ok"] is True and row["id"] == "e1" and row["relative_path"] == "20261101_A 2.md"
+    assert not row.get("deleted") and "deleted_path" not in row
+    # 别的订阅里的原路径不认
+    t2 = rt.parse_task({"type": "save", "path": new_rel, "content": "x\n", "replace": True, "restore": True,
+                        "restored_from": "Spark/信息跟进/别的/20261101_A.md"})
+    assert "restored_from" not in t2
+
+
+def test_feed_phone_generated_deleted_and_restored_before_upload(show, tmp_path, monkeypatch):
+    """手机上生成的信息文章，电脑还没收到就删了又放回：原名字、不带 base（new + restore）。电脑上没有这个文件：照建；
+    处理记录里没有这一行：不另造一行，结果里说清楚"""
+    from core import feed_ledger, vault
+    folder = os.path.join(vault.vault_root(), *FEED_DIR.split("/"))
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, ".manifest.json"), "w", encoding="utf-8") as f:   # 只有别的一篇
+        json.dump({"entries": {"e9": {"entry": {"id": "e9"}, "ok": True, "relative_path": "20261030_别的.md"}}}, f)
+    t = rt.parse_task({"type": "save", "path": FEED_REL, "content": "手机上生成的\n", "replace": True, "new": True,
+                       "restore": True})
+    out = rt.save_file(t)
+    assert "存进了笔记库" in out and "没另造" in out
+    assert open(os.path.join(folder, "20261101_A.md"), encoding="utf-8").read() == "手机上生成的\n"
+    assert feed_ledger.row_for(folder, "20261101_A.md") is None
+    assert list(json.load(open(os.path.join(folder, ".manifest.json"), encoding="utf-8"))["entries"]) == ["e9"]
+
+
+def test_feed_new_save_never_overwrites_existing(show, monkeypatch):
+    """不带 base 的信息文章存：电脑上已经有这个文件、内容不一样，绝不覆盖（手机这一版进 note-conflicts，任务失败）；
+    一样的算做过。不带 new / restore 的照旧要 base"""
+    folder, _ = _feed_article("电脑上的\n")
+    monkeypatch.setattr(rt, "note_conflicts_dir", lambda: os.path.join(os.path.dirname(folder), ".conflicts"))
+    for flags, kind in (({"restore": True}, "conflict"), ({"new": True}, "taken")):
+        t = rt.parse_task(dict({"type": "save", "path": FEED_REL, "content": "手机的\n", "replace": True}, **flags))
+        with pytest.raises(rt.TaskError) as e:
+            rt.save_file(t)
+        assert e.value.kind == kind
+        assert open(os.path.join(folder, "20261101_A.md"), encoding="utf-8").read() == "电脑上的\n"
+    same = rt.parse_task({"type": "save", "path": FEED_REL, "content": "电脑上的\n", "replace": True, "new": True})
+    assert "已经是这一版" in rt.save_file(same)
+    with pytest.raises(rt.TaskError, match="base"):
+        rt.parse_task({"type": "save", "path": FEED_REL, "content": "手机的\n", "replace": True})

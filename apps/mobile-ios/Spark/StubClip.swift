@@ -33,7 +33,7 @@ extension ClipProcessor {
         _ = await Clipper.downloadImages(article.images, into: tmp)
         article = Clipper.mergeDownloaded(article, dir: tmp)
         var notes: [String] = []
-        let folder = PathRules.clipFolderOf(path) ?? Clips.folder   // 剪藏或论文：图片、索引都在这篇所在的文件夹
+        let folder = PathRules.articleFolderOf(path) ?? Clips.folder   // 剪藏、论文或订阅：图片在这篇所在的文件夹（索引只有剪藏式文件夹有）
         let summary = await enrich(&article, dir: tmp, vault: vault, config: LLM.Config.load(), notes: &notes, folder: folder)
         setStatus("正在保存")
         // 补抓的时候这篇可能已经被补好了、或者被删了：以现在手机上的为准

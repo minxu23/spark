@@ -40,9 +40,9 @@ struct Library {
     static let reviewsDir = "output/复盘/"     // 电脑上生成的复盘（core/review.py）
 
     /// cache 和 stamp 一起给才起作用：stamp(path) 是这个文件现在的版本戳（Vault.libraryStamp），对得上缓存里的就不再读、不再拆。
-    /// 不给时每个文件都读，结果一样
+    /// 不给时每个文件都读，结果一样。hidden：手机上删了、电脑还没删完的路径（Vault.deletedPending）：信息文章的那一期不列
     static func build(tree: [String: TreeItem], read: (String) -> String?,
-                      cache: LibraryCache? = nil, stamp: ((String) -> String)? = nil) -> Library {
+                      cache: LibraryCache? = nil, stamp: ((String) -> String)? = nil, hidden: Set<String> = []) -> Library {
         let cache = stamp == nil ? nil : cache
         cache?.prune(keeping: tree.keys)
         func front(_ path: String) -> [String: String] {
@@ -61,7 +61,7 @@ struct Library {
             let isTop = dir.hasPrefix(sparkDir) && !dir.dropFirst(sparkDir.count).contains("/") && dir != "Spark/信息跟进"
                 && !PathRules.clipFolders.contains(dir) && dir != Jottings.folder   // 剪藏、论文、随手记不是节目
             guard isTrack || isTop else { continue }
-            if let s = Show.load(folder: dir, track: isTrack, files: folders, read: read, cache: cache, stamp: stamp) { shows.append(s) }
+            if let s = Show.load(folder: dir, track: isTrack, files: folders, read: read, cache: cache, stamp: stamp, hidden: hidden) { shows.append(s) }
         }
         shows.sort { $0.id < $1.id }   // 来自字典遍历：按文件夹路径排好，顺序每次一样
         // output/ 下的报告，和按主题分的一层子文件夹里的（电脑上现在写进 output/<主题>/技术洞察报告_….md）
@@ -136,7 +136,7 @@ struct Show: Identifiable, Hashable {
     func hash(into h: inout Hasher) { h.combine(id) }
 
     static func load(folder: String, track: Bool, files: [String: [String]], read: (String) -> String?,
-                     cache: LibraryCache? = nil, stamp: ((String) -> String)? = nil) -> Show? {
+                     cache: LibraryCache? = nil, stamp: ((String) -> String)? = nil, hidden: Set<String> = []) -> Show? {
         let cache = stamp == nil ? nil : cache
         let name = (folder as NSString).lastPathComponent
         let manifestPath = "\(folder)/.manifest.json"
@@ -149,8 +149,20 @@ struct Show: Identifiable, Hashable {
         let kind: Category = track ? .track : ((m["content_type"] as? String) == "series" ? .series : .summit)
         var episodes: [Episode] = []
         for (key, raw) in (m["entries"] as? [String: Any]) ?? [:] {
-            guard let row = raw as? [String: Any], row["ok"] as? Bool == true else { continue }
-            episodes.append(Episode(row: row, key: key, folder: folder, showName: name, kind: kind))
+            // 删掉的信息文章（deleted: true，电脑 core/feed_ledger）不列；它的 ok 本来也是 false，这里再明着跳过一次
+            guard let row = raw as? [String: Any], row["ok"] as? Bool == true, row["deleted"] as? Bool != true else { continue }
+            var e = Episode(row: row, key: key, folder: folder, showName: name, kind: kind)
+            if let a = e.articlePath {
+                // 手机上删了、电脑还没删完的信息文章：同步过来的处理记录里还是原样，书架上不列
+                if hidden.contains(a) { continue }
+                // 剪藏写法的信息文章：标题、一句话、标签以文件头为准，没有再用处理记录里的
+                if kind == .track, PathRules.isFeedArticle(a) {
+                    let f = cache.map { c in c.frontmatter(a, stamp: stamp!(a)) { read(a).map(Clips.frontmatter) ?? [:] } }
+                        ?? (read(a).map(Clips.frontmatter) ?? [:])
+                    e.useFront(f)
+                }
+            }
+            episodes.append(e)
         }
         // 没有处理记录的 .md（简报、零散文章）
         let used = Set(episodes.flatMap { [$0.notePath, $0.speechPath, $0.transcriptPath, $0.articlePath].compactMap { $0 } })
@@ -186,7 +198,8 @@ struct Episode: Identifiable, Hashable {
     let showID: String
     let showName: String
     let kind: Category
-    let title: String
+    /// 标题、一句话：处理记录里的；剪藏写法的信息文章换成文件头里的（useFront）
+    private(set) var title: String
     let date: String          // yyyyMMdd，没有就是空串
     /// 会议里这一场是哪天开的（yyyyMMdd）：只认议程上的 session_date，没有是空串（视频发布那天不当这一场的日期）
     let sessionDay: String
@@ -197,7 +210,9 @@ struct Episode: Identifiable, Hashable {
     let rank: Int
     let duration: Int
     let url: String
-    let tldr: String
+    private(set) var tldr: String
+    /// 文件头里的 tags（剪藏写法的信息文章；还没过别名）。没有文件头的是空的，标签照旧查 .tags.json
+    private(set) var headerTags: [String] = []
     let body: String
     let guests: [String]
     let notePath: String?
@@ -254,6 +269,13 @@ struct Episode: Identifiable, Hashable {
         categories = (entry["categories"] as? [Any])?.compactMap { $0 as? String } ?? []
         short = entry["short"] as? Bool == true
             || (kind == .series && entry["source_type"] == nil && duration > 0 && duration <= EpisodeRunner.shortSeconds)
+    }
+
+    /// 剪藏写法的信息文章：文件头里有的 title、tldr、tags 盖掉处理记录里的（电脑 clips.load_clips 同样文件头优先）
+    mutating func useFront(_ f: [String: String]) {
+        if let t = f["title"]?.trimmingCharacters(in: .whitespaces), !t.isEmpty { title = t }
+        if let t = f["tldr"]?.trimmingCharacters(in: .whitespaces), !t.isEmpty { tldr = t }
+        if let t = f["tags"] { headerTags = Clips.tags(t) }
     }
 
     var durationLabel: String {

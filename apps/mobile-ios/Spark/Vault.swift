@@ -110,7 +110,8 @@ final class Vault {
     /// 第一次同步要下的文件
     func isEager(_ path: String) -> Bool {
         let name = (path as NSString).lastPathComponent
-        if name == ".manifest.json" || PathRules.clipFolders.contains(where: { path == "\($0)/.renames.json" }) || path == "Spark/.tags.json" || path == "Spark/.related.json" { return true }   // 改名记录、标签索引、相关推荐同步完就要用
+        // 文章图片的来源表（.image-sources.json）：打开文章时按它下缺的图（ArticleImages），只读
+        if name == ".manifest.json" || name == ArticleImages.sourcesName || PathRules.clipFolders.contains(where: { path == "\($0)/.renames.json" }) || path == "Spark/.tags.json" || path == "Spark/.related.json" { return true }   // 改名记录、标签索引、相关推荐同步完就要用
         guard name.hasSuffix(".md") else { return false }
         let parts = path.split(separator: "/").map(String.init)
         if parts.contains("transcripts") || parts.contains("speech") {
@@ -510,6 +511,12 @@ final class Vault {
                 }
                 // 手机上这一期的文件都没了（用户删了、清掉了）：不再补
                 let files = ["relative_path", "note_relative_path", "speech_relative_path"].compactMap { row[$0] as? String }
+                // 电脑拒收了这一期的文件（放回原处没收下：待确认记录是 conflict / gone）：不再补，书架以电脑那份为准。
+                // 手机上这一版还在（待确认记录留着），在这个订阅的文档里能打开，页面上的「没进电脑」提示写着原因，任务页标着没成功
+                if files.contains(where: { ["conflict", "gone"].contains(pending["\(folder)/\($0)"]?.state ?? "") }) {
+                    rows[id] = nil
+                    continue
+                }
                 if !files.isEmpty, !files.contains(where: { FileManager.default.fileExists(atPath: fileURL("\(folder)/\($0)").path) }) {
                     rows[id] = nil
                     continue
@@ -677,8 +684,9 @@ final class Vault {
     /// 手机上能删的：复盘、剪藏和随手记
     static func canDelete(_ path: String) -> Bool { PathRules.canDelete(path) }   // 规则在 PathRules.canDelete
 
+    /// 种类名（确认语、废纸篓、任务标题）：剪藏、论文、文章（信息文章）、随手记、复盘
     static func kindLabel(_ path: String) -> String {
-        PathRules.clipFolderOf(path).map(PathRules.kindName) ?? (Jottings.isJotting(path) ? "随手记" : "复盘")
+        PathRules.articleKindName(path) ?? (Jottings.isJotting(path) ? "随手记" : "复盘")
     }
 
     /// 删掉一篇复盘、剪藏或随手记：先存进手机废纸篓（PhoneTrash，存不上就不删，告诉用户），再从书架拿掉；
@@ -720,6 +728,9 @@ final class Vault {
         // 还没确认的修改跟着作废：发件箱里这篇的修改拿掉，不然同步时又把它写回来（内容、待确认记录在手机废纸篓里）
         setPending(path, nil)
         for item in outboxSaves { Outbox.remove(item.id) }
+        // 信息文章：手机上这份处理记录里的那一行也标成删掉了（同电脑 core/feed_ledger.mark_deleted），书架不留空条目。
+        // 电脑删完之前同步过来的处理记录还是原样：书架照 deletedPending 不列它（Library.build 的 hidden）
+        if PathRules.isFeedArticle(path) { markFeedDeleted(path) }
         saveState()
         rebuildLibrary()
         rewriteClipIndex(path)
@@ -766,9 +777,13 @@ final class Vault {
         for (p, id) in deletedTasks {
             switch PendingEdits.deleteOutcome(taskID: id, last: id.isEmpty ? nil : taskStatus(id), inTree: newTree[p] != nil) {
             case .keep: newTree[p] = nil
-            case .clear: deletedTasks[p] = nil
+            case .clear:
+                deletedTasks[p] = nil
+                putBackFeedRow(p, restore: false)   // 电脑删成了：存着的删之前那一行不要了
             case .failed:
                 deletedTasks[p] = nil
+                // 信息文章：手机上标成删掉的处理记录行换回删之前那一行（电脑那份没变，数据线同步不一定重拷它）
+                putBackFeedRow(p, restore: true)
                 // 文章回到书架；废纸篓里那一条标成「没删成，文章还在」，放回时不再写一份
                 if let i = trash.firstIndex(where: { $0.path == p && $0.deleteTaskID == id }) {
                     trash[i].deleteFailed = true
@@ -961,11 +976,16 @@ final class Vault {
         setPending(target, rec)
         trash = PhoneTrash.removing(trash, id: item.id)
         persistTrash()
+        // 信息文章：处理记录里标成删掉的那一行恢复（同电脑 core/feed_ledger.revive），书架上重新列出来
+        if PathRules.isFeedArticle(item.path) { reviveFeedRow(item.path, target: target) }
+        rebuildLibrary()
         rewriteClipIndex(target)
         exportPaperPDFs()   // 放回的是论文：「文件」App 里再拷一份
         var spec = pendingTask(target, rec)
         spec.title = "放回原处：\(item.title)"
         spec.task["restore"] = true
+        // 信息文章换了名字放回：告诉电脑原来的名字，电脑按它找到标着删掉了的那一行、恢复成新名字（remote_tasks._revive_feed_row）
+        if target != item.path, PathRules.isFeedArticle(item.path) { spec.task["restored_from"] = item.path }
         if !item.deleteKey.isEmpty { spec.task["cancels"] = [item.deleteKey] }
         let (_, id) = try await submitTaskWithID(spec)
         if pending[target]?.editedAt == rec.editedAt { setPending(target, PendingEdits.submitted(rec, taskID: id)) }
@@ -975,7 +995,13 @@ final class Vault {
     private func keepGenerated(_ newTree: inout [String: TreeItem]) {
         dropDeleted(&newTree)
         var released: Set<String> = []
-        for p in generatedPending {
+        // 交过 images 任务的图：任务结束了、电脑上已经没有那篇文章（ArticleImages.settled）的不再等，同步时按「电脑上没有」清掉
+        let tree0 = newTree
+        let s = ArticleImages.settled(tasks: imageTasks.compactMapValues { v in v.first.map { ($0, Array(v.dropFirst())) } },
+                                      state: { self.taskStatus($0).state }, onComputer: { tree0[$0] != nil })
+        if !s.finished.isEmpty { imageTasks = imageTasks.filter { !s.finished.contains($0.key) } }
+        released.formUnion(s.release.intersection(generatedPending))
+        for p in generatedPending where !released.contains(p) {
             let inTree = newTree[p] != nil
             let onPhone = !inTree && FileManager.default.fileExists(atPath: fileURL(p).path)
             let hasCopy = !inTree && !onPhone && pdfCopyExists(p)
@@ -1125,9 +1151,21 @@ final class Vault {
         PendingEdits.stuck(record: pending[path], stranded: strandedPaths.contains(path), legacyGone: legacyGonePaths.contains(path))
     }
 
+    /// 交给电脑的 images 任务：{任务 id: [文章路径, 图片键…]}。任务结束后按 ArticleImages.settled 决定图片放不放手
+    private(set) var imageTasks: [String: [String]] = UserDefaults.standard.dictionary(forKey: "vault.imageTasks") as? [String: [String]] ?? [:] {
+        didSet { UserDefaults.standard.set(imageTasks, forKey: "vault.imageTasks") }
+    }
+
+    func noteImageTask(_ id: String, article: String, keys: [String]) {
+        imageTasks[id] = [article] + keys.sorted()
+    }
+
+    /// 能当成新的一篇重新交给电脑的路径：剪藏式文档、随手记、信息文章（电脑只在没有这个文件时建，有了不覆盖）
+    static func resendable(_ path: String) -> Bool { Clips.isClip(path) || Jottings.isJotting(path) || PathRules.isFeedArticle(path) }
+
     /// 阅读页上给不给「重新交给电脑」
     func canResend(_ path: String) -> Bool {
-        PendingEdits.canResend(stuck(path), newDocPath: Clips.isClip(path) || Jottings.isJotting(path))
+        PendingEdits.canResend(stuck(path), newDocPath: Self.resendable(path))
     }
 
     /// 重新交给电脑（只在用户点了才做，不自动重交：有的「电脑上没有」是用户在别的设备上故意删的）。
@@ -1137,7 +1175,7 @@ final class Vault {
     @discardableResult
     func resendToMac(_ path: String) async throws -> Route {
         let kind = stuck(path)
-        guard PendingEdits.canResend(kind, newDocPath: Clips.isClip(path) || Jottings.isJotting(path)) else {
+        guard PendingEdits.canResend(kind, newDocPath: Self.resendable(path)) else {
             throw SparkError("这篇现在不用重新交给电脑")
         }
         guard let content = localText(path) else { throw SparkError("手机上读不到这一版，没交") }
@@ -1177,6 +1215,7 @@ final class Vault {
     private func writeTaskRelease(_ results: [String: [String: Any]], inOutbox: Set<String>) {
         guard let dir = ReadLog.fileURL?.deletingLastPathComponent() else { return }
         let needed = inOutbox.union(pending.values.flatMap(\.taskIDs)).union(deletedTasks.values).union(trash.map(\.deleteTaskID))
+            .union(imageTasks.keys)
         let ids = PendingEdits.released(states: results.compactMapValues { $0["state"] as? String },
                                         types: results.compactMapValues { $0["type"] as? String }, syncTypes: Outbox.syncTypes,
                                         hidden: Set(UserDefaults.standard.stringArray(forKey: "tasks.hidden") ?? []),   // 任务页清掉的（TasksView）
@@ -1199,7 +1238,7 @@ final class Vault {
     /// 待确认的修改交给电脑的任务（saveEdited、再交一次都用）
     func pendingTask(_ path: String, _ r: PendingEdits.Record, images: [String: String] = [:]) -> (title: String, task: [String: Any]) {
         var task: [String: Any] = ["type": "save", "path": path, "content": r.content, "replace": true, "edited_at": r.editedAt]
-        if Clips.isClip(path) { task["images"] = images.merging(r.images) { mine, _ in mine } }   // 记录里存着的原图地址也带上
+        if PathRules.isArticle(path) { task["images"] = images.merging(r.images) { mine, _ in mine } }   // 记录里存着的原图地址也带上（剪藏、论文、信息文章）
         task.merge(PendingEdits.taskFields(r, review: path.hasPrefix(Library.reviewsDir))) { _, new in new }
         return (title: "更新笔记库：\((path as NSString).lastPathComponent)", task: task)
     }
@@ -1484,17 +1523,77 @@ final class Vault {
         github = nil
     }
 
+    // MARK: 信息文章在处理记录里的那一行
+
+    /// 手机上删了一篇信息文章：手机上这份处理记录（<订阅>/.manifest.json）里的那一行标成删掉了（FeedRows.markDeleted，同电脑
+    /// core/feed_ledger.mark_deleted），删之前的那一行按路径存着（feedRowsBefore）：电脑没删成时原样换回去（putBackFeedRow）。
+    /// 处理记录读不出来就不动（不拿空的盖掉）
+    func markFeedDeleted(_ path: String) {
+        let folder = (path as NSString).deletingLastPathComponent
+        guard let m = readManifest(folder),
+              let r = FeedRows.markDeleted(m, name: (path as NSString).lastPathComponent),
+              writeManifest(folder, r.manifest) else { return }
+        if let row = try? JSONSerialization.data(withJSONObject: r.before), let text = String(data: row, encoding: .utf8) {
+            feedRowsBefore[path] = ["id": r.id, "row": text]
+        }
+    }
+
+    /// 放回原处一篇信息文章：标着删掉了、deleted_path 是原来名字的那一行恢复，relative_path 写实际放回的名字（target）。
+    /// 同电脑收下放回时的做法（remote_tasks._revive_feed_row，任务里带 restored_from 告诉电脑原来的名字）。
+    /// 恢复的那一行记进 pendingRows：电脑收下之前同步来的处理记录里它还标着删掉了，同步完照旧补回（mergePendingRows；
+    /// 电脑没收下这次放回、回了失败，就不再补，见 mergePendingRows）
+    func reviveFeedRow(_ path: String, target: String) {
+        let folder = (path as NSString).deletingLastPathComponent
+        feedRowsBefore[path] = nil
+        guard let m = readManifest(folder),
+              let r = FeedRows.revive(m, old: (path as NSString).lastPathComponent, new: (target as NSString).lastPathComponent),
+              writeManifest(folder, r.manifest) else { return }
+        rememberRow(folder: folder, id: r.id, row: r.row, series: false)
+    }
+
+    /// 电脑没删成（删除任务失败）：手机上标成删掉的那一行换回删之前存下的那一行（FeedRows.putBack）。
+    /// 电脑那边的处理记录没变时，数据线同步不一定重拷它，只靠重下等不回来，所以在这里换回。电脑删成了（clear）只丢掉存下的那一行
+    func putBackFeedRow(_ path: String, restore: Bool) {
+        guard let saved = feedRowsBefore[path] else { return }
+        feedRowsBefore[path] = nil
+        guard restore, let id = saved["id"], let data = saved["row"]?.data(using: .utf8),
+              let before = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        let folder = (path as NSString).deletingLastPathComponent
+        guard let m = readManifest(folder), let out = FeedRows.putBack(m, id: id, before: before) else { return }
+        _ = writeManifest(folder, out)
+    }
+
+    /// 删之前的处理记录行：{文章路径: {"id": 条目 id, "row": 那一行的 JSON}}
+    private var feedRowsBefore: [String: [String: String]] {
+        get { UserDefaults.standard.dictionary(forKey: "vault.feedRowsBefore") as? [String: [String: String]] ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: "vault.feedRowsBefore") }
+    }
+
+    private func readManifest(_ folder: String) -> [String: Any]? {
+        guard let data = try? Data(contentsOf: fileURL("\(folder)/.manifest.json")) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    }
+
+    /// 写手机上这份处理记录，记成手机上改过的（local = "local"）：下次同步一定重下电脑那份
+    private func writeManifest(_ folder: String, _ m: [String: Any]) -> Bool {
+        let path = "\(folder)/.manifest.json"
+        guard let out = try? JSONSerialization.data(withJSONObject: m, options: [.withoutEscapingSlashes]),
+              (try? write(out, to: path)) != nil else { return false }
+        local[path] = "local"
+        return true
+    }
+
     // MARK: 书架
 
     func rebuildLibrary() {
         library = Library.build(tree: tree.isEmpty ? Dictionary(uniqueKeysWithValues: local.keys.map {
             ($0, TreeItem(path: $0, sha: local[$0]!, size: 0)) }) : tree, read: { self.localText($0) },
-                                cache: libraryCache, stamp: { self.libraryStamp($0) })
+                                cache: libraryCache, stamp: { self.libraryStamp($0) }, hidden: deletedPending)
         #if DEBUG
         // 自查：defaults write <bundle id> debug.verifyLibraryCache -bool YES 之后，每次建完再不带缓存建一遍，逐字段比；不一样就停下
         if UserDefaults.standard.bool(forKey: "debug.verifyLibraryCache") {
             let plain = Library.build(tree: tree.isEmpty ? Dictionary(uniqueKeysWithValues: local.keys.map {
-                ($0, TreeItem(path: $0, sha: local[$0]!, size: 0)) }) : tree, read: { self.localText($0) })
+                ($0, TreeItem(path: $0, sha: local[$0]!, size: 0)) }) : tree, read: { self.localText($0) }, hidden: deletedPending)
             var a = "", b = ""
             dump(library, to: &a); dump(plain, to: &b)
             assert(a == b, "书架缓存的结果跟不带缓存建的不一样")

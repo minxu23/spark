@@ -65,6 +65,10 @@ struct ReaderShell: View {
     @State private var sectionLeads: [ReaderTab: String] = [:]
     /// 信息文章分不成两节的文件（路径 → 当时文件内容的哈希）：内容没变就不再重读重排小结页签
     @State private var noSplit: [String: Int] = [:]
+    /// 按剪藏排成一页的信息文章读到的却是旧写法（「## 小结」「## 原文」）的页签：关掉翻译、重写摘要、剪藏整理、图片（ReaderPlace.episodeTab）
+    @State private var legacyFormat: Set<ReaderTab> = []
+    /// 这一屏上已经按来源表找过缺的图的文件（路径 → 当时文件内容的哈希）：同一份内容只找一次
+    @State private var imagesChecked: [String: Int] = [:]
 
     init(input: ReaderInput) {
         self.input = input
@@ -73,7 +77,7 @@ struct ReaderShell: View {
 
     // MARK: 当前页签
 
-    private var place: ReaderPlace { input.place(tab, fileLoaded: loaded[tab] != nil) }
+    private var place: ReaderPlace { input.place(tab, fileLoaded: loaded[tab] != nil, clipFormat: !legacyFormat.contains(tab)) }
     private var features: ReaderFeatures { place.features }
     private var path: String? { input.path(tab) }
     /// 当前这份稿子上的笔记（没读到、不能做笔记的是 nil）。信息文章的小结页签文件里没有「## 小结」时
@@ -117,6 +121,8 @@ struct ReaderShell: View {
     private var isMath: Bool { (loaded[tab] != nil || features.fromRecord) && mathProbe.has(blocks) }
     /// 阅读位置记在哪篇上：文件路径，没有路径的用阅读页的 id
     private func positionKey(_ t: ReaderTab) -> String { input.path(t) ?? input.id }
+    /// 阅读位置记在哪个页签名下（按剪藏排成一页的信息文章不用以前分两节时记的块号，见 ReaderInput.positionTab）
+    private func positionTab(_ t: ReaderTab) -> ReaderTab { input.positionTab(t) }
     /// 开关里有语言切换、内容又确实是中英对照稿，才显示语言切换
     private var bilingual: Bool { features.languageSwitch && Markdown.isBilingual(rawBlocks) }
     /// 按语言过滤后显示的块；translated：只看中文时当正文显示的译文（划线时要知道它们在文件里带「> 」）
@@ -147,6 +153,9 @@ struct ReaderShell: View {
     }
 
     private var showStar: Bool { features.star && input.starPath != nil }
+    /// 删除要等文件读到了（在手机上）才给：没在手机上的删了进不了手机废纸篓、放不回来（Vault.delete 只在有内容时存进废纸篓）。
+    /// 文档和按剪藏排成一页的信息文章同一条
+    private var showDelete: Bool { features.delete && loaded[tab] != nil }
     private var showLater: Bool { features.later && input.starPath != nil }
     /// 只有剪藏要读文件取网址：单集直接用处理记录里的网址，body 不读 vault.local
     private var linkURL: URL? {
@@ -208,7 +217,13 @@ struct ReaderShell: View {
                     } else if features.cellularConfirm {
                         downloadView
                     } else if let error {
-                        Text(error).foregroundStyle(p.ink2)
+                        // 文件不在手机上、没下下来：说原因，给「再试一次」（用户点的，用流量也下）
+                        VStack(spacing: 12) {
+                            Text(error).foregroundStyle(p.ink2).multilineTextAlignment(.center)
+                            Button("再试一次") { Task { await load(tab, allowCellular: true, again: true, reportErrors: true) } }
+                                .buttonStyle(.bordered)
+                        }
+                        .frame(maxWidth: .infinity).padding(.vertical, 40)
                     } else {
                         ProgressView().frame(maxWidth: .infinity).padding(.vertical, 40)
                     }
@@ -382,9 +397,10 @@ struct ReaderShell: View {
             if !focused, let fp = input.focusPath, let t = input.pages.first(where: { $0.path == fp })?.tab { tab = t }
         }
         .task(id: tab) {
-            // 文档一打开就挂上笔记（读文件之前），每次回到这一页都重读一遍文件；单集的稿子读到了才挂、读过不再读（照旧）
-            if !input.isEpisode { attachNotes(tab) }
-            await load(tab, again: !input.isEpisode)
+            // 文档（和按剪藏排成一页的信息文章）一打开就挂上笔记（读文件之前），每次回到这一页都重读一遍文件；
+            // 单集的稿子读到了才挂、读过不再读（照旧）
+            if input.docLike { attachNotes(tab) }
+            await load(tab, again: input.docLike)
         }
         .task {
             // 单集的星标可能记在别的稿子上：先读那份。小结用处理记录里那份显示时文件可能还没下：读不到就当没加星标，不报错
@@ -468,7 +484,7 @@ struct ReaderShell: View {
         guard (loaded[tab] != nil || features.fromRecord) && !blocks.isEmpty else { return }
         let t = tab
         if t != .pdf, !isMath, input.focus == nil,
-           let idx = ReadingPositions.clamp(ReadingPositionStore.shared.position(path: positionKey(t), tab: t), count: blocks.count) {
+           let idx = ReadingPositions.clamp(ReadingPositionStore.shared.position(path: positionKey(t), tab: positionTab(t)), count: blocks.count) {
             // 等 LazyVStack 排好第一屏再滚
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled, tab == t else { return }
@@ -484,7 +500,7 @@ struct ReaderShell: View {
     /// 把这个页签现在读到的位置记进手机上的阅读位置（内存里；写盘在 flush）
     private func commitPosition(_ t: ReaderTab) {
         guard t != .pdf, !reading.suspended, let top = reading.top else { return }
-        ReadingPositionStore.shared.set(path: positionKey(t), tab: t, value: top)
+        ReadingPositionStore.shared.set(path: positionKey(t), tab: positionTab(t), value: top)
     }
 
     /// 手机上这一版没进电脑（电脑上也改过、或者已经没有这篇了）：说清楚，能放弃手机这一版
@@ -570,8 +586,8 @@ struct ReaderShell: View {
             Link(destination: url) { Label(features.link.label, systemImage: features.link.systemImage) }
         }
         // 「更多」里只有「删除」一项时照旧直接放删除按钮
-        if hasMoreItems { moreMenu } else if features.delete {
-            Button { deleting = input.doc } label: { Label("删除", systemImage: "trash") }
+        if hasMoreItems { moreMenu } else if showDelete {
+            Button { deleting = input.deletable } label: { Label("删除", systemImage: "trash") }
         }
     }
 
@@ -612,8 +628,8 @@ struct ReaderShell: View {
             if features.paperAsk {
                 Button("追问", systemImage: "questionmark.bubble") { paperAsking = true }
             }
-            if features.delete {
-                Button("删除", systemImage: "trash", role: .destructive) { deleting = input.doc }
+            if showDelete {
+                Button("删除", systemImage: "trash", role: .destructive) { deleting = input.deletable }
             }
         } label: { Label("更多", systemImage: "ellipsis.circle") }
     }
@@ -688,6 +704,11 @@ struct ReaderShell: View {
                 apply(text, t2)
             }
             if !focused, let focus = input.focus, path == input.focusPath { focused = true; scroll(to: focus) }
+            // 文章（剪藏、论文、信息文章）：正文里缺的图按来源表下到手机上（Vault.fetchMissingImages），同一份内容这一屏只找一次
+            if input.place(t, fileLoaded: true, clipFormat: !legacyFormat.contains(t)).features.images, imagesChecked[path] != text.hashValue {
+                imagesChecked[path] = text.hashValue
+                await vault.fetchMissingImages(path: path, text: text)
+            }
         } catch {
             guard !quiet else { return }
             onCellular = error is Vault.OnCellular
@@ -700,11 +721,13 @@ struct ReaderShell: View {
         let n = notes[t]
         n?.refresh(text)
         if input.path(t) == input.starPath { starred = DocEdit.isStarred(text); later = LaterRule.isLater(text) }
-        if t == tab, !input.isEpisode { stub = LaterRule.isStub(text) }
+        if t == tab, input.docLike { stub = LaterRule.isStub(text) }
         // 论文的 PDF 页签显示原件，不排文件里的字（空的也算读到了，不转圈）
         if t == .pdf { loaded[t] = []; return }
         refsRange[t] = nil
-        let f = input.place(t, fileLoaded: true).features
+        // 按剪藏排成一页的信息文章：读到的是旧写法就不按剪藏整理（这一版过渡用）
+        if input.single(t) { if ReaderPlace.isClipFormat(text) { legacyFormat.remove(t) } else { legacyFormat.insert(t) } }
+        let f = input.place(t, fileLoaded: true, clipFormat: !legacyFormat.contains(t)).features
         let body = n == nil ? text : DocNotes.body(text)
         let b = Markdown.stripPreamble(Markdown.parse(f.clipTidy ? ClipTidy.clean(body) : body))
         if let section = input.section(t), section == .abstract || section == .paperBody {
@@ -867,7 +890,8 @@ struct ReaderShell: View {
         let body = PathRules.isPaper(path) ? PaperRead.beforeFollowUp(raw) : raw   // 论文存进来的追问不当正文写摘要
         let article = Clipper.Article(url: meta.url, title: meta.title, source: meta.source, published: meta.published, markdown: body, images: [:])
         // 参考这篇所在文件夹里已经用过的标签（论文看论文的，同电脑 clip_capture）
-        let used = Array(Set(ClipProcessor.shared.clipMetas(vault, folder: PathRules.clipFolderOf(path) ?? Clips.folder).flatMap(\.tags))).sorted()
+        // 信息文章看剪藏的加上它所在订阅里的（ClipProcessor.clipMetas）
+        let used = Array(Set(ClipProcessor.shared.clipMetas(vault, folder: PathRules.articleFolderOf(path) ?? Clips.folder).flatMap(\.tags))).sorted()
         do {
             let s = try await Clips.summarize(article, existingTags: used, config: config, paper: PathRules.clipFolderOf(path) == PathRules.paperFolder)
             // 写摘要的时候可能存进了追问、划了线：摘要换在手机上最新的那份上（只换「## 摘要」一节和文件头的 tags、tldr）

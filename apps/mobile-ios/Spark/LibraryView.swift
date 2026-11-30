@@ -717,6 +717,8 @@ struct ShowView: View {
     private func offline(_ e: Episode) -> String {
         let paths = [e.speechPath, e.transcriptPath, e.articlePath].compactMap { $0 }
         if paths.isEmpty || paths.allSatisfy(vault.isDownloaded) { return "已离线" }
+        // 信息文章（只有文章文件）：打开时照剪藏那样下载，没有处理记录里的小结可看
+        if e.kind == .track, e.notePath == nil, e.speechPath == nil { return "未下载" }
         return "只有小结"
     }
 

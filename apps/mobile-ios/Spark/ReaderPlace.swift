@@ -25,10 +25,13 @@ struct ReaderPlace: Equatable {
 
     /// 文档（DocReaderView 打开的一篇）。按顺序认：论文、剪藏、随手记、复盘、不能做笔记的（总览页）、报告、简报，剩下的是会议资料。
     /// tab：论文的 PDF 页签是 paperPDF（不做笔记），导读、原文两个页签是 paper
-    static func doc(_ path: String, tab: ReaderTab = .doc) -> ReaderPlace {
+    /// clipFormat：手机上的文件是剪藏写法（isClipFormat）。信息文章当文档打开（从读书笔记、搜索、标签、订阅里没有处理记录的文章点进来）
+    /// 时，剪藏写法的跟从信息列表打开的一样认成剪藏；旧写法的照旧按简报认
+    static func doc(_ path: String, tab: ReaderTab = .doc, clipFormat: Bool = false) -> ReaderPlace {
         let kind: ReaderKind
         if PathRules.isPaper(path) { kind = tab == .pdf ? .paperPDF : .paper }
         else if PathRules.isClip(path) { kind = .clip }
+        else if clipFormat, PathRules.isFeedArticle(path) { kind = .clip }
         else if PathRules.isJotting(path) { kind = .jotting }
         else if PathRules.isReview(path) { kind = .review }
         else if !PathRules.annotatable(path) { kind = .overview }
@@ -40,8 +43,16 @@ struct ReaderPlace: Equatable {
 
     /// 单集的一个页签。fileLoaded：这个页签的文件读到了（小结页签读到之前显示处理记录里的那份）。
     /// section：信息文章的两个页签显示同一个文件的哪一节（见 splitsArticle）；小结页签读到「## 小结」那一节才算 fileLoaded
+    /// single：剪藏写法的信息文章按剪藏排成一页（见 singleArticle），开关和剪藏一样（ReaderFeatures.of(.clip)），再按路径收窄。
+    /// clipFormat：那一页读到的文件确实是剪藏写法；读到旧写法（「## 小结」「## 原文」）时关掉翻译、重写摘要、剪藏整理、图片
     static func episodeTab(_ tab: ReaderTab, path: String?, inFeed: Bool, fileLoaded: Bool,
-                           section: ArticleSection? = nil) -> ReaderPlace {
+                           section: ArticleSection? = nil, single: Bool = false, clipFormat: Bool = true) -> ReaderPlace {
+        if single, tab == .article, inFeed, section == nil {
+            var f = ReaderFeatures.of(.clip)
+            if !clipFormat { f.translate = false; f.resummarize = false; f.clipTidy = false; f.images = false }
+            if let path { f = narrowed(f, path: path, keepStar: true) } else { f.notes = false; f.pendingNotice = false }
+            return ReaderPlace(kind: .clip, features: f)
+        }
         let kind: ReaderKind
         switch tab {
         case .note where section == .summary: kind = fileLoaded && path != nil ? .articleSummary : .recordSummary
@@ -72,6 +83,22 @@ struct ReaderPlace: Equatable {
     /// 按节目流程处理的订阅（有小结文件或整理稿）不分
     static func splitsArticle(notePath: String?, speechPath: String?, articlePath: String?, inFeed: Bool) -> Bool {
         inFeed && notePath == nil && speechPath == nil && articlePath != nil
+    }
+
+    /// 剪藏写法：开头有文件头（「---」到「---」），后面有「## 正文」一节（电脑 core/clip_compose 写的、迁移后的信息文章都是这样）
+    static func isClipFormat(_ text: String) -> Bool {
+        let t = text.replacingOccurrences(of: "\r\n", with: "\n")
+        guard t.hasPrefix("---\n"), let end = t.range(of: "\n---\n", range: t.index(t.startIndex, offsetBy: 3)..<t.endIndex) else { return false }
+        return t[end.lowerBound...].contains("\n## 正文\n")
+    }
+
+    /// 信息文章按剪藏排成一页：按文章处理的一期（splitsArticle），文件是信息文章的路径（PathRules.isFeedArticle），
+    /// 手机上的文件是剪藏写法、或者文件还不在手机上（打开后照剪藏那样下载）。text：手机上的文件（没有是 nil）。
+    /// 旧写法的文件（「## 小结」「## 原文」）照旧分两个页签
+    static func singleArticle(notePath: String?, speechPath: String?, articlePath: String?, inFeed: Bool, text: String?) -> Bool {
+        guard splitsArticle(notePath: notePath, speechPath: speechPath, articlePath: articlePath, inFeed: inFeed),
+              let a = articlePath, PathRules.isFeedArticle(a) else { return false }
+        return text.map(isClipFormat) ?? true
     }
 
     /// 信息文章的正文里两节的范围（块的下标）：第一个二级标题「小结」到第一个在它后面的「原文」之前是小结，
