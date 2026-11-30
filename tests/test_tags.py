@@ -171,10 +171,16 @@ def test_episode_grouping_and_types():
 
 
 def test_tags_found_when_main_file_changes(lib):
-    """docs 记在整理稿下，后来补了小结（主文件换成 notes/）：标签照样认。"""
+    """docs 记在整理稿下，后来补了小结（处理记录这一行写上小结，主文件换成 notes/）：标签照样认。"""
     key = "Quiet Workshop/speech/20261112_Episode 13 Small Habits in a Busy Workshop.md"
-    _write(os.path.join(lib, "Spark", "Quiet Workshop", "notes", "20261112 Episode 13 Small Habits in a Busy Workshop.md"),
-           "# Episode 13\n")
+    note = "notes/20261112 Episode 13 Small Habits in a Busy Workshop.md"
+    _write(os.path.join(lib, "Spark", "Quiet Workshop", *note.split("/")), "# Episode 13\n")
+    mpath = os.path.join(lib, "Spark", "Quiet Workshop", ".manifest.json")
+    with open(mpath, encoding="utf-8") as f:
+        m = json.load(f)
+    m["entries"]["qw-013"]["note_relative_path"] = note
+    with open(mpath, "w", encoding="utf-8") as f:
+        json.dump(m, f, ensure_ascii=False)
     it = next(i for i in tags.all_items(lib) if "Episode 13" in i["path"])
     assert it["path"].startswith("Quiet Workshop/notes/") and it["tags"] == ["工作习惯", "收纳"]
     assert tags.doc_tags(key, lib) == ["工作习惯", "收纳"]

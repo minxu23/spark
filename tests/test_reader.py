@@ -29,7 +29,11 @@ def vault(tmp_path, monkeypatch):
         encoding="utf-8")
     (show / "speech" / "20260110_第一期.md").write_text(
         "# 第一期\n\n## 演讲稿\n\nHello world.\n\n> 你好，世界。\n\nSecond.\n\n> 第二段。\n", encoding="utf-8")
-    (show / ".manifest.json").write_text("{}", encoding="utf-8")
+    # 小结和整理稿登记成同一期（core/catalog 第 3 条：没登记的是未归档，各算各的）
+    (show / ".manifest.json").write_text(json.dumps({"content_type": "series", "entries": {
+        "e1": {"rank": 1, "ok": True, "entry": {"id": "e1", "title": "第一期", "publish_date": "20260110"},
+               "note_relative_path": "notes/20260110 第一期.md", "speech_relative_path": "speech/20260110_第一期.md"}}},
+        ensure_ascii=False), encoding="utf-8")
     (show / ".cache" / "x.md").write_text("secret", encoding="utf-8")
     return tmp_path
 
@@ -70,7 +74,7 @@ def test_顶栏回首页_手机上面包屑只留上一级(vault):
     folder = _get(c, "/read/f/Show/notes/").get_data(as_text=True)
     assert '<a href="/read/f/Show/" class="up">Show</a>' in folder
     home = _get(c, "/read/").get_data(as_text=True)
-    assert '<span class="up">阅读</span>' in home, "首页没有上级，留当前这一项"
+    assert '<span class="up">书架</span>' in home, "首页没有上级，留当前这一项"
 
 
 def test_整理稿排成原文译文对照(vault):
@@ -1009,17 +1013,6 @@ def test_clip_reflection_draft_needs_marks(vault, monkeypatch):
     assert c.post("/read/api/reflection/draft", json={"path": "Show/notes/20260110 第一期.md"}).status_code == 400
 
 
-def test_is_article_row_top_level_md_with_episode_files_is_episode():
-    """处理记录的一行：顶层 .md 才可能是文章；带整理稿或单集小结的是单集，即使 relative_path 在顶层。"""
-    assert reader._is_article_row({"ok": True, "relative_path": "20261101_A.md"})
-    assert not reader._is_article_row({"ok": True, "relative_path": "20261101_A.md",
-                                       "speech_relative_path": "speech/20261101_A.md"})
-    assert not reader._is_article_row({"ok": True, "relative_path": "20261101_A.md",
-                                       "note_relative_path": "notes/20261101 A.md"})
-    assert not reader._is_article_row({"ok": True, "relative_path": "transcripts/20261101_A.md"})
-    assert not reader._is_article_row({"relative_path": "20261101_A.md", "deleted": True})
-
-
 def test_track_articles_carry_origin_and_saved(vault):
     sub = vault / "Spark" / "信息跟进" / "博客"
     (sub / "notes").mkdir(parents=True)
@@ -1294,7 +1287,7 @@ def test_信息订阅的列表页和条目同剪藏(vault, monkeypatch):
         assert gone not in page, gone
     # 点标签只看那一组
     only = _get(c, "/read/f/信息跟进/Example Lab Blog/?tag=模型").get_data(as_text=True)
-    assert "新写法" in only and "旧写法的标题" not in only
+    assert "新写法" in only and "缓存标题" not in only
     # 条目字段同剪藏
     items = _get(c, "/read/api/items?place=信息跟进/Example Lab Blog").json["items"]
     by = {i["id"]: i for i in items}
@@ -1305,7 +1298,8 @@ def test_信息订阅的列表页和条目同剪藏(vault, monkeypatch):
     assert (new["tags"], new["snippet"], new["origin"], new["saved"], new["show"]) == (
         ["模型", "安全"], "新写法的一句话", "https://example.com/new", False, "Example Lab Blog")
     old = by["信息跟进/Example Lab Blog/20261110_old.md"]
-    assert old["title"] == "旧写法的标题" and old["needs"] is True and old["clippedAt"].startswith("2026-11-12T")
+    # 标题按 core/catalog：处理记录里的 entry.title（文件里的 H1 不算）
+    assert old["title"] == "缓存标题" and old["needs"] is True and old["clippedAt"].startswith("2026-11-12T")
     assert new["needs"] is False   # 有「## 摘要」、正文是中文：不缺
     # 存进剪藏的链接标 saved
     clip = vault / "Spark" / "剪藏"
@@ -1372,7 +1366,7 @@ def test_信息文章的日期是发布日_批量抓来的旧文章不排成今�
     c = _client()
     place = "/read/api/items?place=信息跟进/Example Lab Blog"
     default = _get(c, place).json["items"]
-    assert [i["title"] for i in default] == ["新写法", "旧写法的标题", "很早的"]   # 默认按发布时间
+    assert [i["title"] for i in default] == ["新写法", "缓存标题", "很早的"]   # 默认按 core/catalog：条目按日期，散文档在后
     assert {i["title"]: i["date"] for i in default}["很早的"] == "2020-01-05"
     by_clip = _get(c, place + "&sort=clipped").json["items"]
     assert by_clip[0]["title"] == "很早的"   # 想按收录时间排也行

@@ -640,6 +640,11 @@ def vault(tmp_path, monkeypatch):
     for d in ("notes", "speech"):
         (show / d).mkdir(parents=True)
     (show / "Show.md").write_text("# Show\n", encoding="utf-8")
+    # 小结和整理稿登记成同一期（core/catalog 第 3 条：没登记的是未归档，各算各的）
+    (show / ".manifest.json").write_text(json.dumps({"content_type": "series", "entries": {
+        "e1": {"rank": 1, "ok": True, "entry": {"id": "e1", "title": "机器人触觉", "publish_date": "20260110"},
+               "note_relative_path": "notes/20260110 机器人触觉.md",
+               "speech_relative_path": "speech/20260110_机器人触觉.md"}}}, ensure_ascii=False), encoding="utf-8")
     (show / "notes" / "20260110 机器人触觉.md").write_text("# 机器人触觉\n\n> 机器人触觉的一期\n", encoding="utf-8")
     (show / "speech" / "20260110_机器人触觉.md").write_text("# 机器人触觉\n\n## 演讲稿\n\nHello.\n\n> 你好。\n", encoding="utf-8")
     (tmp_path / "Spark" / ".tags.json").write_text(

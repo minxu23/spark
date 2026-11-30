@@ -39,6 +39,7 @@ import os
 import re
 import threading
 import time
+import unicodedata
 import urllib.parse
 from datetime import datetime
 
@@ -49,6 +50,7 @@ from mistune.renderers.html import HTMLRenderer
 from apps.reader import themes as reader_themes
 from core import annotations as core_notes
 from core import atomic
+from core import catalog as core_catalog
 from core import clip_capture
 from core import clip_compose
 from core import papers as core_papers
@@ -702,7 +704,7 @@ def _page(title: str, crumbs: list[tuple[str, str]], body: str, *, wide: bool = 
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>{html.escape(title if title == "Spark 阅读" else f"{title} · Spark 阅读")}</title>
+<title>{html.escape("书架 — Spark" if title == "书架" else f"{title} — Spark")}</title>
 <link rel="icon" href="/static/icon.png" />
 <link rel="stylesheet" href="/static/common/read-prefs.css" />
 <link rel="stylesheet" href="{sr}/static/reader.css" />
@@ -727,7 +729,7 @@ _MATH_ASSETS = ('\n<link rel="stylesheet" href="{sr}/static/katex/katex.min.css"
 
 def _crumbs(rel: str) -> list[tuple[str, str]]:
     # 第一级是阅读页自己的首页；回 Spark 首页的是面包屑左边那个「← 回到 Spark」
-    out = [("阅读", _url(""))]
+    out = [("书架", _url(""))]
     parts = [p for p in rel.split("/") if p]
     for i, p in enumerate(parts):
         last = i == len(parts) - 1
@@ -779,65 +781,115 @@ def _count_md(path: str) -> tuple[int, float]:
     return n, latest
 
 
-def _is_feed_dir(path: str) -> bool:
-    """信息订阅文件夹：Spark/信息跟进/<订阅>（不是简报）。"""
-    return core_clips._is_feed_folder(_vault_rel(path))
+# ---- 内容文件夹（节目、会议、订阅）里有什么：只用 core/catalog.py 那一份认法。
+# 这里只加缓存，再把认出来的条目、散文档、未归档排成页面和 JSON。
+
+_CATALOG_CACHE: dict[str, tuple[tuple, float, core_catalog.Folder]] = {}
+_CATALOG_CACHE_LOCK = threading.Lock()
+_HEAD_CACHE: dict[str, tuple[tuple, str]] = {}   # 文件路径 → ((修改时间, 大小), 开头一段)
+_HEAD_CACHE_LOCK = threading.Lock()
+CATALOG_CACHE_SECONDS = COUNT_CACHE_SECONDS      # 文件夹没动也最多这么久重认一次（文件头改了不动目录的修改时间）
+_SUB_LABELS = {"notes": "笔记", "speech": "整理稿", "transcripts": "文字记录"}
+# 条目里每个文件的叫法（Mac App 的切换按钮、文件夹页的小链接上显示）
+_ROLE_LABELS = {"note": "笔记", "speech": "整理稿", "transcript": "文字记录", "speech_en": "英文整理稿", "article": "正文"}
 
 
-def _is_article_row(row: dict) -> bool:
-    """处理记录里的一行是文章（文件直接放在订阅文件夹里，没有整理稿、单集小结）还是单集（播客、视频节目：
-    文件在 notes/ speech/ transcripts/ 子目录里）。删掉的不算。"""
-    if not isinstance(row, dict) or row.get("deleted") is True:
-        return False
-    rp = row.get("relative_path")
-    return (isinstance(rp, str) and rp.endswith(".md") and "/" not in rp
-            and not row.get("speech_relative_path") and not row.get("note_relative_path"))
+def _nfc(s: str) -> str:
+    return unicodedata.normalize("NFC", s)
 
 
-def _feed_has_articles(path: str) -> bool:
-    """信息订阅文件夹里有没有文章（有就走剪藏同一套列表）：文件夹顶层有 .md（不算 <订阅>.md 总览页、点开头的）。"""
-    vrel = _vault_rel(path)
-    if not core_clips._is_feed_folder(vrel):
-        return False
+def _head_cached(path: str) -> str:
+    """catalog.scan 要的文件开头一段，按（修改时间、大小）缓存：散文档、没日期的文章每次重认都要读。"""
     try:
-        return any(core_clips.is_feed_article(f"{vrel}/{n}") for n in os.listdir(path))
+        st = os.stat(path)
     except OSError:
-        return False
-
-
-_SHOW_COUNT_CACHE: dict[str, tuple[float, str]] = {}
-_SHOW_COUNT_CACHE_LOCK = threading.Lock()
-
-
-def _show_count_label(path: str, n_md: int) -> str:
-    """首页每个节目后面的数量。一期节目有文字记录、整理稿、笔记好几个文件，数 .md 会把 19 期
-    算成 58 篇；有处理记录（.manifest.json）的按里面成功的期数/议题数算，没有的（比如装着
-    好几个来源的「信息跟进」）才按文章篇数。处理记录可能有好几 MB，按修改时间缓存。"""
-    manifest = os.path.join(path, ".manifest.json")
-    try:
-        mtime = os.path.getmtime(manifest)
-    except OSError:
-        return f"{n_md} 篇"
-    with _SHOW_COUNT_CACHE_LOCK:
-        hit = _SHOW_COUNT_CACHE.get(path)
-    if hit and hit[0] == mtime:
+        return ""
+    key = (st.st_mtime_ns, st.st_size)
+    with _HEAD_CACHE_LOCK:
+        hit = _HEAD_CACHE.get(path)
+    if hit and hit[0] == key:
         return hit[1]
-    try:
-        with open(manifest, encoding="utf-8") as f:
-            m = json.load(f)
-        ok_rows = [r for r in (m.get("entries") or {}).values() if isinstance(r, dict) and r.get("ok")]
-    except (OSError, ValueError, AttributeError):
-        m, ok_rows = {}, []
-    n = len(ok_rows)
-    if _is_feed_dir(path) and any(_is_article_row(r) for r in ok_rows):
-        # 信息订阅里的文章和剪藏一样按「篇」数；同一个订阅里夹着单集（播客、视频节目）的另算「期」
-        na = sum(1 for r in ok_rows if _is_article_row(r))
-        label = f"{na} 篇" + (f" · {n - na} 期" if n > na else "")
-    else:
-        label = (f"{n} 期" if m.get("content_type") == "series" else f"{n} 个议题") if n else f"{n_md} 篇"
-    with _SHOW_COUNT_CACHE_LOCK:
-        _SHOW_COUNT_CACHE[path] = (mtime, label)
-    return label
+    text = core_catalog.read_head(path)
+    with _HEAD_CACHE_LOCK:
+        if len(_HEAD_CACHE) > 20000:
+            _HEAD_CACHE.clear()
+        _HEAD_CACHE[path] = (key, text)
+    return text
+
+
+def _catalog_stamp(path: str) -> tuple:
+    out = []
+    for p in (os.path.join(path, ".manifest.json"), path, *(os.path.join(path, s) for s in _SUB_LABELS)):
+        try:
+            st = os.stat(p)
+            out.append((st.st_mtime_ns, st.st_size))
+        except OSError:
+            out.append(None)
+    return tuple(out)
+
+
+def _catalog(path: str) -> core_catalog.Folder | None:
+    """path 归 core/catalog 认（catalog.place）就返回认出来的样子，不归返回 None。
+    按处理记录、文件夹和 notes/ speech/ transcripts/ 的修改时间缓存，最多 CATALOG_CACHE_SECONDS 秒。
+    处理记录坏了当没有处理记录（同原来的阅读页），不报错。"""
+    root = _root()
+    if not os.path.isdir(root) or core_catalog.place(path, root) is None:
+        return None
+    key = os.path.realpath(path)
+    stamp = _catalog_stamp(path)
+    now = time.monotonic()
+    with _CATALOG_CACHE_LOCK:
+        hit = _CATALOG_CACHE.get(key)
+    if hit and hit[0] == stamp and now - hit[1] < CATALOG_CACHE_SECONDS:
+        return hit[2]
+    folder = core_catalog.scan(path, root, head=_head_cached, broken_ok=True)
+    with _CATALOG_CACHE_LOCK:
+        if len(_CATALOG_CACHE) > 2000:
+            _CATALOG_CACHE.clear()
+        _CATALOG_CACHE[key] = (stamp, now, folder)
+    return folder
+
+
+def _catalog_all() -> list[tuple[str, str, core_catalog.Folder]]:
+    """Spark 下归 catalog 认的每个文件夹：(相对 Spark 的路径, 位置, 认出来的样子)。专题文件夹排在前面
+    （同一场记在大会和专题两份处理记录里时，先认专题的，同第 12 条）。"""
+    root = _root()
+    if not os.path.isdir(root):
+        return []
+    out = []
+    for rel, place in sorted(core_catalog.folders(root), key=lambda fp: (-fp[0].count("/"), fp[0])):
+        folder = _catalog(os.path.join(root, *rel.split("/")))
+        if folder is not None:
+            out.append((rel, place, folder))
+    return out
+
+
+def _count_label(folder: core_catalog.Folder) -> str:
+    """书架、文件夹页上的数量（补充裁定 3）：数是 catalog.shelf_count（条目 + 散文档，不算未归档），
+    单位照原来按文件夹种类写：节目「N 期」、会议「N 个议题」、订阅里的文章和散文档「N 篇」（夹着单集的另写「· N 期」），
+    没有处理记录的「N 篇」。"""
+    n = core_catalog.shelf_count(folder)
+    if folder.kind == "track":
+        eps = sum(1 for i in folder.items if i.kind == "episode")
+        if eps and n > eps:
+            return f"{n - eps} 篇 · {eps} 期"
+        return f"{eps} 期" if eps else f"{n} 篇"
+    return {"series": f"{n} 期", "summit": f"{n} 个议题"}.get(folder.kind, f"{n} 篇")
+
+
+def _is_feed_list(path: str, folder: core_catalog.Folder | None) -> bool:
+    """订阅文件夹里有文章（有就走剪藏同一套列表页）：信息跟进/<订阅>（不是简报），有认出来的文章或散文档。"""
+    return (folder is not None and folder.kind == "track" and core_clips._is_feed_folder(_vault_rel(path))
+            and (bool(folder.docs) or any(i.kind == "article" for i in folder.items)))
+
+
+def _item_files(path: str, item: core_catalog.Item) -> list[tuple[str, str]]:
+    """一条的文件：[(叫法, 绝对路径)]，主文件在前（catalog.ROLES 的先后）。"""
+    return [(_ROLE_LABELS[role], os.path.join(path, *rel.split("/"))) for role, rel in item.files.items()]
+
+
+def _main_file(path: str, item: core_catalog.Item) -> str:
+    return _item_files(path, item)[0][1]
 
 
 # 节目文件夹里按类型分的子目录
@@ -871,9 +923,11 @@ def _row(href: str, title: str, date: str = "", kind: str = "", extra: str = "",
             f'{kind_html}</a>{extra}</li>')
 
 
-def _listing(path: str, *, skip: tuple[str, ...] = ()) -> str:
+def _listing(path: str, *, skip: tuple[str, ...] = (), dirs_only: bool = False) -> str:
     """文件夹里的子目录和 .md。每一项显示可读的标题、日期和类型（笔记 / 整理稿 / 文字记录 / 报告），
-    不直接摆文件名。skip 里的名字不列（节目文件夹页上的主页、已经在「单集」里的子目录）。"""
+    不直接摆文件名。skip 里的名字不列（节目文件夹页上的主页、已经在「单集」里的子目录）。
+    子目录归 core/catalog 认的（订阅、专题）数量按 catalog 写，不上书架的订阅不列；别的子目录数里面的 .md。
+    dirs_only：只列子目录（节目、会议文件夹页上，顶层的 .md 已经在上面的列表里，或是 catalog 定了不列的）。"""
     dirs, files = [], []
     for name in os.listdir(path):
         if name.startswith(".") or name in skip:
@@ -881,16 +935,21 @@ def _listing(path: str, *, skip: tuple[str, ...] = ()) -> str:
         full = os.path.join(path, name)
         if os.path.isdir(full):
             dirs.append(name)
-        elif name.endswith(".md"):
+        elif name.endswith(".md") and not dirs_only:
             files.append(name)
     rows = []
     for name in sorted(dirs):
-        n, _ = _count_md(os.path.join(path, name))
+        sub = os.path.join(path, name)
+        n, _ = _count_md(sub)
         if not n:
             continue   # logs/ 之类没有笔记的目录不列
+        folder = _catalog(sub)
+        if folder is not None and not folder.visible and core_catalog.place(sub, _root()) != "topic":
+            continue   # 只有总览页的订阅：书架上不列，这里也不列
+        count = _count_label(folder) if folder is not None else f"{n} 篇"
         label = f"{_KIND_DIRS[name]} · {name}/" if name in _KIND_DIRS else f"{name}/"
-        rows.append(f'<li class="dir"><a href="{html.escape(_url(_rel(os.path.join(path, name)), is_dir=True))}">'
-                    f'<span class="name">{html.escape(label)}</span><span class="count">{n} 篇</span></a></li>')
+        rows.append(f'<li class="dir"><a href="{html.escape(_url(_rel(sub), is_dir=True))}">'
+                    f'<span class="name">{html.escape(label)}</span><span class="count">{html.escape(count)}</span></a></li>')
     is_reports = _in(os.path.realpath(path), _reports_root())
     kind = "报告" if is_reports else _KIND_DIRS.get(os.path.basename(path), "")
     infos = {}
@@ -918,105 +977,46 @@ def _listing(path: str, *, skip: tuple[str, ...] = ()) -> str:
     return f'<ul class="list">{"".join(rows)}</ul>' if rows else '<p class="empty">这个文件夹里没有 Markdown 文件。</p>'
 
 
-# ---- 节目 / 会议文件夹里的「单集」：同一期的笔记、整理稿、文字记录并成一行
-
-_EP_KEY_RE = re.compile(r"^(\d{3,8})[ _](.+)$")
-_EP_FILES = (("note_relative_path", "notes", "笔记"), ("speech_relative_path", "speech", "整理稿"),
-             ("relative_path", "transcripts", "文字记录"))
-
-
-def _ep_key(name: str) -> tuple[str, str]:
-    stem = name[:-3] if name.endswith(".md") else name
-    m = _EP_KEY_RE.match(stem)
-    prefix, rest = (m.group(1), m.group(2)) if m else ("", stem)
-    return prefix, re.sub(r"[^\w]+", "", rest.lower())
-
-
-def _episodes(show: str) -> list[dict]:
-    """[{title, date, files: [(类型, 路径)]}]，新的在前。先按 .manifest.json 认一期有哪些文件，
-    manifest 里没有的再按文件名（日期或序号前缀 + 标题）归到一起。"""
-    root = os.path.realpath(show)
-    eps: list[dict] = []
-    seen: set[str] = set()
-    try:
-        with open(os.path.join(show, ".manifest.json"), encoding="utf-8") as f:
-            rows = (json.load(f) or {}).get("entries") or {}
-    except (OSError, ValueError, AttributeError):
-        rows = {}
-    feed = _is_feed_dir(show)
-    for row in (rows.values() if isinstance(rows, dict) else []):
-        if not isinstance(row, dict):
-            continue
-        if feed and _is_article_row(row):
-            continue   # 信息订阅里的文章走剪藏同一套列表，不是单集
-        files = []
-        for key, _sub, label in _EP_FILES:
-            rp = row.get(key)
-            p = os.path.realpath(os.path.join(show, rp)) if isinstance(rp, str) and rp else ""
-            if p and _in(p, root) and os.path.isfile(p) and p not in seen:
-                files.append((label, p))
-                seen.add(p)
-        if not files:
-            continue
-        entry = row.get("entry") if isinstance(row.get("entry"), dict) else {}
-        pd = str(entry.get("publish_date") or "")
-        date = f"{pd[:4]}-{pd[4:6]}-{pd[6:8]}" if re.fullmatch(r"\d{8}", pd) else ""
-        url = str(entry.get("url") or "")
-        # 同一天的按发表时刻排（处理记录里的 publish_at，老记录没有），再按处理顺序
-        when = doctime.entry_published(entry) if date else None
-        at = when.timestamp() if isinstance(when, datetime) else 0.0
-        rank = row.get("rank") if isinstance(row.get("rank"), int) else 0
-        eps.append({"title": str(entry.get("title") or ""), "date": date, "files": files,
-                    "key": _ep_key(os.path.basename(files[0][1])), "at": at, "rank": rank,
-                    "url": url if re.match(r"https?://", url) else ""})
-    by_key = {e["key"]: e for e in eps}
-    for _key, sub, label in _EP_FILES:
-        d = os.path.join(show, sub)
-        if not os.path.isdir(d):
-            continue
-        for name in sorted(os.listdir(d)):
-            p = os.path.realpath(os.path.join(d, name))
-            if name.startswith(".") or not name.endswith(".md") or p in seen or not os.path.isfile(p):
-                continue
-            seen.add(p)
-            k = _ep_key(name)
-            if k not in by_key:
-                by_key[k] = {"title": "", "date": "", "files": [], "key": k, "at": 0.0, "rank": 0}
-                eps.append(by_key[k])
-            by_key[k]["files"].append((label, p))
-    order = {label: i for i, (_k, _s, label) in enumerate(_EP_FILES)}
-    for e in eps:
-        e["files"].sort(key=lambda f: order[f[0]])
-        prefix = e["key"][0]
-        if not e["date"] and len(prefix) == 8:
-            e["date"] = f"{prefix[:4]}-{prefix[4:6]}-{prefix[6:]}"
-        if not e["title"]:
-            e["title"], date = _file_info(e["files"][0][1])
-            e["date"] = e["date"] or date
-    dated = sorted((e for e in eps if e["date"]), key=lambda e: (e["date"], e["at"] > 0, e["at"], e["rank"], e["title"], e["key"]),
-                   reverse=True)
-    rest = sorted((e for e in eps if not e["date"]), key=lambda e: e["key"])
-    return dated + rest
-
+# ---- 节目 / 会议文件夹里的条目：core/catalog 认出来的条目（同一期的笔记、整理稿、文字记录并成一行）和散文档
 
 _LATER_TAG = '<span class="kind later-tag">稍后再读</span>'
 
 
-def _episode_list(eps: list[dict]) -> str:
+def _entry_rows(path: str, items: list[core_catalog.Item], docs: list[core_catalog.Doc]) -> str:
+    """条目一行一个（几份稿子的小链接排在后面），散文档跟在后面，顺序就是 catalog 排好的。"""
     rows = []
-    for e in eps:
-        kinds = "".join(f'<a href="{html.escape(_url(_rel(p)))}">{label}</a>' for label, p in e["files"])
-        tag = _LATER_TAG if core_notes.is_later(_file_head(e["files"][0][1])) else ""
-        rows.append(_row(_url(_rel(e["files"][0][1])), e["title"], e["date"], "",
+    for it in items:
+        files = _item_files(path, it)
+        kinds = "".join(f'<a href="{html.escape(_url(_rel(p)))}">{label}</a>' for label, p in files)
+        tag = _LATER_TAG if core_notes.is_later(_file_head(files[0][1])) else ""
+        rows.append(_row(_url(_rel(files[0][1])), it.title, it.date, "",
                          f'{tag}<span class="kinds">{kinds}</span>', "ep"))
+    for d in docs:
+        full = os.path.join(path, *d.path.split("/"))
+        tag = _LATER_TAG if core_notes.is_later(_file_head(full)) else ""
+        rows.append(_row(_url(_rel(full)), d.title, d.date, "", tag, "ep"))
     return f'<ul class="list episodes-list">{"".join(rows)}</ul>'
+
+
+def _unfiled_section(path: str, folder: core_catalog.Folder) -> str:
+    """未归档（第 3 条）：notes/ speech/ transcripts/ 里处理记录没写到的文件，单独一栏，不算进数量。"""
+    if not folder.unfiled:
+        return ""
+    rows = []
+    for rel in folder.unfiled:
+        full = os.path.join(path, *rel.split("/"))
+        title, date = _file_info(full)
+        rows.append(_row(_url(_rel(full)), title, date, _SUB_LABELS.get(rel.split("/", 1)[0], "")))
+    return (f'<section id="unfiled" class="episodes"><h2>未归档<span class="count">{len(rows)} 篇</span></h2>'
+            f'<p class="lede">子目录里有、处理记录里没有的文件，不算进上面的数量。</p>'
+            f'<ul class="list">{"".join(rows)}</ul></section>')
 
 
 @app.route("/")
 def index():
     root = _root()
     if not os.path.isdir(root):
-        return _page("Spark 阅读", [("阅读", "")],
+        return _page("书架", [("书架", "")],
                      f'<p class="empty">找不到笔记库里的 Spark 目录：{html.escape(root)}</p>'), 404
     shows = []
     for name in os.listdir(root):
@@ -1024,16 +1024,20 @@ def index():
         if name.startswith(".") or name == JOTTINGS_NAME or not os.path.isdir(full):
             continue   # 随手记不是节目：放在最上面的「笔记」那一行
         n, latest = _count_md(full)
-        if n:
-            shows.append((latest, name, n))
+        folder = _catalog(full)
+        if folder is not None:   # 节目、会议：上不上、数量都按 core/catalog
+            if folder.visible:
+                shows.append((latest, name, _count_label(folder)))
+        elif n:                  # 剪藏、论文、信息跟进（下面一个个订阅才归 catalog 认）：数里面的 .md
+            shows.append((latest, name, f"{n} 篇"))
     shows.sort(reverse=True)
     # 剪藏是自己挑的，固定放在最前面；论文跟在剪藏后面
     shows.sort(key=lambda s: {CLIPS_NAME: 0, PAPERS_NAME: 1}.get(s[1], 2))
     rows = "".join(
         f'<li class="dir"><a href="{html.escape(_url(name, is_dir=True))}"><span class="name">{html.escape(name)}</span>'
-        f'<span class="count">{_show_count_label(os.path.join(root, name), n)} · '
+        f'<span class="count">{html.escape(label)} · '
         f'{time.strftime("%Y-%m-%d", time.localtime(latest))} 更新{_event_suffix(os.path.join(root, name))}</span></a></li>'
-        for latest, name, n in shows)
+        for latest, name, label in shows)
     loose = sorted(f for f in os.listdir(root) if f.endswith(".md") and not f.startswith("."))
     loose_html = "".join(f'<li><a href="{html.escape(_url(f))}"><span class="name">{html.escape(f[:-3])}</span></a></li>'
                          for f in loose)
@@ -1058,12 +1062,12 @@ def index():
     n_later = len(_later_items(set()))
     rows = rows.replace("</li>", f'</li><li class="dir"><a href="{html.escape(request.script_root)}/later">'
                         f'<span class="name">稍后再读</span><span class="count">{n_later} 篇</span></a></li>', 1)
-    body = (f'<h1>Spark 阅读</h1><p class="lede">笔记库 Spark 目录下的会议、播客和栏目，按最近更新排列；'
+    body = (f'<h1>书架</h1><p class="lede">笔记库 Spark 目录下的会议、播客和栏目，按最近更新排列；'
             f'笔记、剪藏和笔记洞察生成的报告、演示排在最前面。</p>'
             f'<ul class="list">{rows}</ul>')
     if loose_html:
         body += f'<h2>其他文件</h2><ul class="list">{loose_html}</ul>'
-    return _page("Spark 阅读", [("阅读", "")], body)
+    return _page("书架", [("书架", "")], body)
 
 
 @app.route("/f/")
@@ -1135,14 +1139,31 @@ CLIP_NAMES = (CLIPS_NAME, PAPERS_NAME)                # 剪藏式文件夹（cor
 JOTTINGS_NAME = core_jottings.DIRNAME                  # Spark/ 下的「笔记」：随手记
 
 
+def _feed_clips(name: str, folder: core_catalog.Folder) -> list[dict]:
+    """订阅文件夹里的文章和散文档，剪藏列表项的样子（core/clips.load_clips）：哪些篇、先后、标题、日期按 core/catalog
+    （文章在前、散文档在后，多一个 date）；标签、一句话、来源、链接这些按各篇的文件头。"""
+    by_name = {_nfc(c["name"]): c for c in core_clips.load_clips(core_vault.vault_root(), f"{core_vault.SPARK_DIRNAME}/{name}")}
+    rows = ([(i.files["article"], i.title, i.date) for i in folder.items if i.kind == "article"]
+            + [(d.path, d.title, d.date) for d in folder.docs])
+    out = []
+    for rel, title, day in rows:
+        c = by_name.get(_nfc(rel)) or {"name": rel, "source": "", "clipped": "", "published": "", "clipped_at": "",
+                                       "published_at": "", "tags": [], "tldr": "", "url": "", "later": False, "stub": False}
+        out.append(dict(c, name=rel, title=title, date=day))
+    return out
+
+
 def _clips_page(name: str = CLIPS_NAME) -> str:
     """剪藏专页（论文、信息订阅同一个页面，name 是论文，或「信息跟进/<订阅>」）：上面一排标签（带篇数），默认按标签分组（同 core/clips.py 的索引：两篇以上的标签成组，
     剩下的放「其他」）；点了标签只看那一组。每篇显示存的日期、来源和一句话。"""
     rel_dir = f"{core_vault.SPARK_DIRNAME}/{name}"
     feed = name not in CLIP_NAMES
     title = os.path.basename(name)
-    items = sorted(core_clips.load_clips(core_vault.vault_root(), rel_dir),
-                   key=core_clips.order_published if feed else core_clips.order_clipped, reverse=True)
+    folder = _catalog(os.path.join(_root(), name)) if feed else None
+    if folder is not None:   # 订阅：哪些篇、先后、标题、日期按 core/catalog；标签、一句话、来源按文件头
+        items = _feed_clips(name, folder)
+    else:
+        items = sorted(core_clips.load_clips(core_vault.vault_root(), rel_dir), key=core_clips.order_clipped, reverse=True)
     picked = (request.args.get("tag") or "").strip()
     count: dict[str, int] = {}
     for c in items:
@@ -1163,7 +1184,7 @@ def _clips_page(name: str = CLIPS_NAME) -> str:
                 meta += _LATER_TAG
             tldr = f'<p class="clip-tldr">{html.escape(c["tldr"])}</p>' if c["tldr"] else ""
             out.append(f'<li class="clip"><a href="{html.escape(_url(name + "/" + c["name"]))}">'
-                       f'<span class="date">{html.escape((c["published"] or c["clipped"]) if feed else c["clipped"])}</span><span class="name">{html.escape(c["title"])}</span>'
+                       f'<span class="date">{html.escape(c.get("date", c["published"] or c["clipped"]) if feed else c["clipped"])}</span><span class="name">{html.escape(c["title"])}</span>'
                        f'{meta}</a>{tldr}</li>')
         return f'<ul class="list clips">{"".join(out)}</ul>'
 
@@ -1201,12 +1222,16 @@ def _clips_page(name: str = CLIPS_NAME) -> str:
                 hid = f"tag-{i}"
                 heads.append({"level": 2, "id": hid, "text": g, "sub": ""})
                 parts.append(f'<h2 id="{hid}">{html.escape(g)}<span class="count">{len(members)} 篇</span></h2>{rows(members)}')
-    if feed:   # 同一个订阅里夹着的单集（播客、视频节目）：文章之外照旧列单集
-        eps = _episodes(os.path.join(_root(), name))
+    if folder is not None:   # 同一个订阅里夹着的单集（播客、视频节目）：文章之外照旧列单集
+        eps = [i for i in folder.items if i.kind == "episode"]
         if eps:
             parts.append(f'<section id="episodes" class="episodes"><h2>单集<span class="count">{len(eps)} 期</span></h2>'
-                         f"{_episode_list(eps)}</section>")
+                         f"{_entry_rows(os.path.join(_root(), name), eps, [])}</section>")
             heads.append({"level": 2, "id": "episodes", "text": "单集", "sub": ""})
+        unfiled = _unfiled_section(os.path.join(_root(), name), folder)
+        if unfiled:
+            parts.append(unfiled)
+            heads.append({"level": 2, "id": "unfiled", "text": "未归档", "sub": ""})
     index = os.path.join(_root(), name, core_clips.INDEX_NAME)
     actions = _actions(f"{name}/{core_clips.INDEX_NAME}") if not feed and os.path.isfile(index) else ""
     return _page(title, _crumbs(name), "".join(parts), actions=actions, toc=_toc_entries(heads),
@@ -1222,7 +1247,8 @@ _EVENT_CACHE_LOCK = threading.Lock()
 def _event_info(path: str) -> dict | None:
     """会议文件夹的日期：{start, end, source, label, text}；text 是「会议时间：…」（手动填的、议程的）或
     「视频发布：…」（从视频发布日期现推的，不是会议时间）。不是会议、不知道返回 None。按处理记录的修改时间缓存。"""
-    if _show_type(path) != "summit":
+    folder = _catalog(path)
+    if folder is None or folder.kind != "summit":
         return None
     manifest = summit_dates.manifest_path(path)
     try:
@@ -1262,7 +1288,8 @@ def _event_folder(rel: str) -> str | None:
     path = _resolve(rel)
     if not path or not os.path.isdir(path) or os.path.dirname(path) != os.path.realpath(_root()):
         return None
-    if not os.path.isfile(summit_dates.manifest_path(path)) or _show_type(path) != "summit":
+    folder = _catalog(path)
+    if not os.path.isfile(summit_dates.manifest_path(path)) or folder is None or folder.kind != "summit":
         return None
     return path
 
@@ -1294,32 +1321,41 @@ def _event_block(path: str, rel: str) -> str:
 
 def _dir_page(path: str, rel: str):
     name = os.path.basename(path)
-    if rel in CLIP_NAMES or _feed_has_articles(path):   # 信息订阅里的文章同剪藏一个列表页
+    if rel in CLIP_NAMES:
         return _clips_page(rel)
     if rel == JOTTINGS_NAME:   # 随手记的文件夹：换成笔记页
         return redirect(f"{request.script_root}/jottings")
+    folder = _catalog(path)    # 节目、会议、订阅、专题：里面有什么只按 core/catalog
+    if _is_feed_list(path, folder):   # 信息订阅里的文章同剪藏一个列表页
+        return _clips_page(rel)
     home = os.path.join(path, name + ".md")
     has_home = os.path.isfile(home)
-    eps = _episodes(path) if has_home or os.path.isfile(os.path.join(path, ".manifest.json")) else []
-    if not has_home and not eps:
+    listed = folder is not None and bool(folder.items or folder.docs or folder.unfiled)
+    if not has_home and not listed:
         kind = _KIND_DIRS.get(name)
         heading = f"{os.path.basename(os.path.dirname(path))} · {kind}" if kind else name
         return _page(heading, _crumbs(rel), f"<h1>{html.escape(heading)}</h1>{_listing(path)}")
-    # 节目 / 会议文件夹：先是单集列表，再是主页（节目总结），其余文件放最后。
-    # 主页里「全部单集」那一节和上面的列表重复，不再排；主页本身也不在文件列表里重复出现。
-    view = "home" if eps else ""
+    # 节目 / 会议文件夹：先是条目列表（catalog 认出来的条目，再是散文档），再是未归档，再是主页（节目总结），最后是子目录。
+    # 主页里「全部单集」那一节和上面的列表重复，不再排；顶层的 .md 都已经在列表里（或是 catalog 定了不列的），不再列。
+    view = "home" if listed else ""
     title, body, heads = _doc(home, view=view) if has_home else (name, "", [])
     title = title or name
     parts = []
-    if eps:
+    if listed:
+        heading = "文档" if not folder.items else "议题" if folder.kind == "summit" else "单集"
         parts.append(f"<h1>{html.escape(title)}</h1>{_event_block(path, rel)}"
-                     f'<section id="episodes" class="episodes"><h2>单集<span class="count">{len(eps)} 期</span></h2>'
-                     f"{_episode_list(eps)}</section>")
-        heads = [{"level": 2, "id": "episodes", "text": "单集", "sub": ""}] + heads
+                     f'<section id="episodes" class="episodes"><h2>{heading}<span class="count">{html.escape(_count_label(folder))}</span></h2>'
+                     f"{_entry_rows(path, folder.items, folder.docs)}</section>")
+        extra = [{"level": 2, "id": "episodes", "text": heading, "sub": ""}]
+        unfiled = _unfiled_section(path, folder)
+        if unfiled:
+            parts.append(unfiled)
+            extra.append({"level": 2, "id": "unfiled", "text": "未归档", "sub": ""})
+        heads = extra + heads
     if has_home:
         parts.append(_article(home, body, view=view))
-    listing = _listing(path, skip=(name + ".md",))
-    if 'class="empty"' not in listing:
+    listing = _listing(path, skip=(name + ".md",), dirs_only=folder is not None)
+    if "<li" in listing:
         parts.append(f'<section class="files"><h2>文件夹</h2>{listing}</section>')
     actions = _actions(_rel(home)) if has_home else ""
     return _page(title, _crumbs(rel), "".join(parts), actions=actions, toc=_toc_entries(heads))
@@ -1536,13 +1572,13 @@ def _related_meta() -> tuple:
             items = core_tags.all_items(root, core_tags.load(root))
         except (OSError, ValueError):
             items = []
-        # 同一期的整理稿、文字记录归到这一期的主文件（小结）上：同一个来源文件夹、同一个序号加标题
-        siblings = {}
-        for it in items:
-            parts = it["path"].split("/")
-            if it["type"] in ("episode", "talk") and len(parts) >= 3 and parts[-2] in ("notes", "speech", "transcripts"):
-                for sub in ("notes", "speech", "transcripts"):
-                    siblings[("/".join(parts[:-2] + [sub]), _ep_key(parts[-1]))] = it["path"]
+        # 同一期的整理稿、文字记录归到这一期的主文件（小结）上：哪些文件是同一期按 core/catalog
+        siblings: dict[str, str] = {}
+        for rel, _place, folder in _catalog_all():
+            for item in folder.items:
+                paths = [_nfc(f"{rel}/{p}") for p in item.files.values()]
+                for p in paths[1:]:
+                    siblings.setdefault(p, paths[0])
         by_path = {}
         for it in items:
             by_path.setdefault(it["path"], it)
@@ -1584,8 +1620,7 @@ def api_related():
         return jsonify(items=[])
     meta, siblings = _related_meta()
     if rel not in docs and rel not in meta:
-        parts = rel.split("/")
-        rel = siblings.get(("/".join(parts[:-1]), _ep_key(parts[-1])), rel) if len(parts) >= 3 else rel
+        rel = siblings.get(_nfc(rel), rel)
     out = []
     for r in docs.get(rel, []):
         it = meta.get(r["p"])
@@ -1618,7 +1653,7 @@ def later_page():
             '<p class="lede">剪藏、播客和会议的单集、信息里的文章、报告、随手记……标了「稍后再读」的都在这里，'
             '新加的在前。读完点「移出稍后再读」，文章还在原来的地方。</p>')
     body += f'<ul class="list clips later-list">{"".join(rows)}</ul>' if rows else '<p class="empty">稍后再读里还没有文章。</p>'
-    return _page("稍后再读", [("阅读", _url("")), ("稍后再读", "")], f'<div class="later">{body}</div>',
+    return _page("稍后再读", [("书架", _url("")), ("稍后再读", "")], f'<div class="later">{body}</div>',
                  scripts=("later.js",))
 
 
@@ -1680,32 +1715,10 @@ def _render_body(path: str, view: str = "") -> str:
     return _doc(path, view=view)[1]
 
 
-# ---- Mac App 的书架：节目、单集和搜索的 JSON，认法和上面的网页一样，页面还是这个阅读页
+# ---- Mac App 的书架：节目、单集和搜索的 JSON，认法和上面的网页一样（core/catalog），页面还是这个阅读页
 
-_SHOW_TYPE_CACHE: dict[str, tuple[float, str]] = {}
-_SHOW_TYPE_CACHE_LOCK = threading.Lock()
 _TRACK_NAME = "信息跟进"
 SEARCH_LIMIT = 60
-
-
-def _show_type(path: str) -> str:
-    manifest = os.path.join(path, ".manifest.json")
-    try:
-        mtime = os.path.getmtime(manifest)
-    except OSError:
-        return "other"
-    with _SHOW_TYPE_CACHE_LOCK:
-        hit = _SHOW_TYPE_CACHE.get(path)
-    if hit and hit[0] == mtime:
-        return hit[1]
-    try:
-        with open(manifest, encoding="utf-8") as f:
-            kind = "series" if json.load(f).get("content_type") == "series" else "summit"
-    except (OSError, ValueError, AttributeError):
-        kind = "other"
-    with _SHOW_TYPE_CACHE_LOCK:
-        _SHOW_TYPE_CACHE[path] = (mtime, kind)
-    return kind
 
 
 def _vault_rel(path: str) -> str:
@@ -1716,11 +1729,13 @@ def _read_paths() -> set[str]:
     return {ev["path"] for ev in core_readlog.load() if ev.get("path")}
 
 
-def _show_row(path: str, rel: str, kind: str) -> dict:
-    n, latest = _count_md(path)
-    row = {"rel": rel, "name": os.path.basename(path), "kind": kind, "count": _show_count_label(path, n),
-           "latest": latest, "n": n}
-    if kind == "summit":
+def _show_row(path: str, rel: str, folder: core_catalog.Folder) -> dict:
+    """书架上的一行：kind 是 catalog 认的种类（track / series / summit / other），count 是 _count_label，
+    n 是 count 里的数（catalog.shelf_count），latest 是里面 .md 最新的修改时间。"""
+    _n_md, latest = _count_md(path)
+    row = {"rel": rel, "name": os.path.basename(path), "kind": folder.kind, "count": _count_label(folder),
+           "latest": latest, "n": core_catalog.shelf_count(folder)}
+    if folder.kind == "summit":
         # 会议日期（core/summit_dates.py）：{start, end, source, label, text}，不知道是 null；
         # source=sessions 是视频发布日期，text 写成「视频发布：…」
         row["eventDates"] = _event_info(path)
@@ -1762,33 +1777,65 @@ def _clip_urls() -> set[str]:
 
 def _show_items(path: str, read: set[str], *, show: str = "", clip_urls: set[str] | None = None,
                 by: str = "") -> list[dict]:
-    # 信息跟进的文章带原文链接：Mac App 上能「存进剪藏」（同手机）；已经存过的标 saved
-    track = _in(os.path.realpath(path), os.path.realpath(os.path.join(_root(), _TRACK_NAME)))
+    """一个文件夹在 Mac App 上列的条目。归 core/catalog 认的文件夹：catalog 认出来的条目、再是散文档，
+    顺序、标题、日期都按 catalog（行数就是书架上写的数）；未归档不在这里，见 _unfiled_items。
+    订阅里的文章和散文档用剪藏一样的条目（标签、一句话、置顶、补摘要…，_clip_json），多带 origin、saved。
+    by=clipped（订阅才有用）：按收录时刻重排。不归 catalog 认的目录：顶层的 .md 一篇一条，按日期。"""
+    folder = _catalog(path)
+    if folder is None:
+        items = []
+        for name in sorted(os.listdir(path), reverse=True):
+            full = os.path.join(path, name)
+            if name.endswith(".md") and not name.startswith(".") and os.path.isfile(full):
+                title, date = _file_info(full)
+                items.append(_item_json(title, date, [("正文", full)], read, show))
+        items.sort(key=lambda i: i["date"], reverse=True)
+        return items
+    # 信息跟进的条目带原文链接：Mac App 上能「存进剪藏」（同手机）；已经存过的标 saved
+    track = folder.kind == "track"
     if track and clip_urls is None:
         clip_urls = _clip_urls()
+    feed = _is_feed_list(path, folder)
+    name = _vault_rel(path)[len(core_vault.SPARK_DIRNAME) + 1:]
+    clips = {_nfc(c["name"]): c for c in _feed_clips(name, folder)} if feed else {}
     items = []
-    if _feed_has_articles(path):
-        # 信息订阅里的文章：同剪藏一样的条目（标签、一句话、置顶、补摘要…），多保留 origin、saved；
-        # 同一个订阅里夹着的单集（播客、视频节目）下面照旧列
-        rel = _vault_rel(path)[len(core_vault.SPARK_DIRNAME) + 1:]
-        for item in _clip_items(read, by, rel, show=show or os.path.basename(path), clip_urls=clip_urls):
-            if item.get("origin"):
-                item["saved"] = item["origin"] in (clip_urls or set())
-            items.append(item)
-    for e in _episodes(path):
-        item = _item_json(e["title"], e["date"], e["files"], read, show)
-        if track and e.get("url"):
-            item.update(origin=e["url"], saved=e["url"] in clip_urls)
+    clip_of: dict[str, dict] = {}   # 条目 id → 它的剪藏列表项（按收录时间排时用）
+
+    def article(rel: str) -> dict:
+        c = clips[_nfc(rel)]
+        item = _clip_json(c, name, read, show or os.path.basename(path), clip_urls)
+        clip_of[item["id"]] = c
+        return item
+
+    for it in folder.items:
+        if feed and it.kind == "article":
+            item = article(it.files["article"])
+        else:
+            item = _item_json(it.title, it.date, _item_files(path, it), read, show)
+            if track and it.url:
+                item.update(origin=it.url, saved=it.url in clip_urls)
         items.append(item)
-    if items:
-        return items
-    for name in sorted(os.listdir(path), reverse=True):
-        full = os.path.join(path, name)
-        if name.endswith(".md") and not name.startswith(".") and os.path.isfile(full):
-            title, date = _file_info(full)
-            items.append(_item_json(title, date, [("正文", full)], read, show))
-    items.sort(key=lambda i: i["date"], reverse=True)
+    for d in folder.docs:
+        if feed:
+            items.append(article(d.path))
+        else:
+            items.append(_item_json(d.title, d.date, [("正文", os.path.join(path, *d.path.split("/")))], read, show))
+    if by == "clipped" and feed:
+        items.sort(key=lambda i: core_clips.order_clipped(clip_of[i["id"]]) if i["id"] in clip_of
+                   else doctime.sort_key("", i["date"]) + (i["id"],), reverse=True)
     return items
+
+
+def _unfiled_items(path: str, read: set[str], show: str = "") -> list[dict]:
+    """未归档（第 3 条）：notes/ speech/ transcripts/ 里处理记录没写到的文件，一篇一条。不算进书架上的数，
+    /api/items 另放在 unfiled 里；星标、稍后再读、最新照样能看到它们。"""
+    folder = _catalog(path)
+    out = []
+    for rel in folder.unfiled if folder is not None else []:
+        full = os.path.join(path, *rel.split("/"))
+        title, date = _file_info(full)
+        out.append(_item_json(title, date, [(_SUB_LABELS.get(rel.split("/", 1)[0], "正文"), full)], read, show))
+    return out
 
 
 def _report_items(read: set[str]) -> list[dict]:
@@ -1838,35 +1885,38 @@ def _clip_text_flags(full: str, rel: str, paper: bool) -> tuple[bool, bool, bool
     return flags
 
 
+def _clip_json(c: dict, name: str, read: set[str], show: str = "", clip_urls: set[str] | None = None) -> dict:
+    """一篇文章（剪藏、论文、订阅里的文章）的 Mac App 条目。c 是 core/clips.load_clips 的一项；
+    订阅文章由 _feed_clips 给，标题、日期已经换成 core/catalog 的（c["date"]）。name 是文件夹（相对 Spark/）。"""
+    feed = name not in CLIP_NAMES
+    full = os.path.join(_root(), *name.split("/"), c["name"])
+    rel = f"{core_vault.SPARK_DIRNAME}/{name}/{c['name']}"
+    stub, needs, starred, pinned, legacy = _clip_text_flags(full, rel, name == PAPERS_NAME)
+    # needs：缺摘要或者英文没译完，Mac App 上能一键补；stub：占位剪藏（正文还没抓到，能补抓）
+    # 信息文章的日期是发布那天（批量抓来的旧文章不能排成今天）；收录时刻另在 clippedAt，「按收录时间」排用它
+    day = c.get("date", c["published"] or c["clipped"]) if feed else c["clipped"]
+    item = dict(_item_json(c["title"], day, [("正文", full)], read, show or c["source"] or name),
+                stub=stub, tags=c["tags"], published=c["published"], snippet=c["tldr"], needs=needs,
+                # 发表、收录的时刻（ISO 带时差，老文件没有）：Mac App 按时间排同一天的先后
+                publishedAt=c["published_at"], clippedAt=c["clipped_at"], starred=starred, pinned=pinned)
+    if legacy:
+        item["legacy"] = True   # 旧写法（没有文件头）：不能置顶、不能重写摘要，Mac App 不给这两项
+    if feed and re.match(r"https?://", c["url"] or ""):
+        item["origin"] = c["url"]   # 原文链接：Mac App 上「存进剪藏」（同手机）
+        item["saved"] = c["url"] in (clip_urls or set())
+    return item
+
+
 def _clip_items(read: set[str], by: str = "", name: str = CLIPS_NAME, *, show: str = "",
                 clip_urls: set[str] | None = None) -> list[dict]:
-    """by：clipped 按收录时间、published 按发表时间，不给就用这个文件夹的默认（信息订阅发表、剪藏收录）（core/clips.order_*，跟手机、Mac App 的排法一样）。
-    name：剪藏、论文，或信息订阅（「信息跟进/<订阅>」）——文章文件夹，条目一个样子。
-    show：条目的 show 字段（信息订阅的文章是订阅名，剪藏是来源站点）。"""
-    feed = name not in CLIP_NAMES
-    by = by or ("published" if feed else "clipped")   # 每个文件夹自己的默认排法：信息订阅按发布时间，剪藏、论文按收录时间
+    """剪藏式文件夹（剪藏、论文）的条目。by：clipped 按收录时间、published 按发表时间，不给按收录时间
+    （core/clips.order_*，跟手机、Mac App 的排法一样）。show：条目的 show 字段（不给用来源站点）。
+    订阅里的文章不走这里：哪些篇、先后按 core/catalog，见 _show_items。"""
+    by = by or "clipped"
     order = core_clips.order_published if by == "published" else core_clips.order_clipped
     clips = sorted(core_clips.load_clips(core_vault.vault_root(), f"{core_vault.SPARK_DIRNAME}/{name}"), key=order, reverse=True)
-    folder = os.path.join(_root(), name)
     # Mac App 的剪藏列表跟手机一样能按标签筛、按发表日期排，标题下面显示一句话
-    out = []
-    for c in clips:
-        full = os.path.join(folder, c["name"])
-        rel = f"{core_vault.SPARK_DIRNAME}/{name}/{c['name']}"
-        stub, needs, starred, pinned, legacy = _clip_text_flags(full, rel, name == PAPERS_NAME)
-        # needs：缺摘要或者英文没译完，Mac App 上能一键补；stub：占位剪藏（正文还没抓到，能补抓）
-        # 信息文章的日期是发布那天（批量抓来的旧文章不能排成今天）；收录时刻另在 clippedAt，「按收录时间」排用它
-        day = (c["published"] or c["clipped"]) if feed else c["clipped"]
-        item = dict(_item_json(c["title"], day, [("正文", full)], read, show or c["source"] or name),
-                    stub=stub, tags=c["tags"], published=c["published"], snippet=c["tldr"], needs=needs,
-                    # 发表、收录的时刻（ISO 带时差，老文件没有）：Mac App 按时间排同一天的先后
-                    publishedAt=c["published_at"], clippedAt=c["clipped_at"], starred=starred, pinned=pinned)
-        if legacy:
-            item["legacy"] = True   # 旧写法（没有文件头）：不能置顶、不能重写摘要，Mac App 不给这两项
-        if feed and re.match(r"https?://", c["url"] or ""):
-            item["origin"] = c["url"]   # 原文链接：Mac App 上「存进剪藏」（同手机）；saved 由调用方按已存的剪藏标
-        out.append(item)
-    return out
+    return [_clip_json(c, name, read, show, clip_urls) for c in clips]
 
 
 def _jotting_items(read: set[str]) -> list[dict]:
@@ -1882,26 +1932,22 @@ def _jotting_items(read: set[str]) -> list[dict]:
 
 
 def _shows() -> list[dict]:
+    """书架：归 core/catalog 认的节目、会议、订阅文件夹里上书架的那些（专题文件夹不上），按最近更新排。"""
     root = _root()
     out = []
-    for name in sorted(os.listdir(root)) if os.path.isdir(root) else []:
-        full = os.path.join(root, name)
-        if name.startswith(".") or name in (*CLIP_NAMES, JOTTINGS_NAME) or not os.path.isdir(full):
-            continue
-        if name == _TRACK_NAME:
-            out += [_show_row(os.path.join(full, sub), f"{name}/{sub}", "track") for sub in sorted(os.listdir(full))
-                    if not sub.startswith(".") and os.path.isdir(os.path.join(full, sub))]
-        else:
-            out.append(_show_row(full, name, _show_type(full)))
-    return sorted((s for s in out if s["n"]), key=lambda s: s["latest"], reverse=True)
+    for rel, place, folder in _catalog_all():
+        if place != "topic" and folder.visible:
+            out.append(_show_row(os.path.join(root, *rel.split("/")), rel, folder))
+    return sorted(out, key=lambda s: s["latest"], reverse=True)
 
 
 def _all_items(read: set[str]) -> list[dict]:
-    """随手记、剪藏、报告、复盘、节目单集、会议、信息：每篇一条（_item_json），不排序。"""
+    """随手记、剪藏、报告、复盘、节目单集、会议、信息（含未归档）：每篇一条（_item_json），不排序。"""
     items = _jotting_items(read) + _clip_items(read) + _clip_items(read, name=PAPERS_NAME) + _report_items(read)
     urls = _clip_urls()
     for s in _shows():
-        items += _show_items(os.path.join(_root(), s["rel"]), read, show=s["name"], clip_urls=urls)
+        full = os.path.join(_root(), s["rel"])
+        items += _show_items(full, read, show=s["name"], clip_urls=urls) + _unfiled_items(full, read, s["name"])
     return items
 
 
@@ -1956,7 +2002,8 @@ def api_items():
         items = _jotting_items(read) + _clip_items(read) + _clip_items(read, name=PAPERS_NAME) + _report_items(read)
         urls = _clip_urls()
         for s in _shows():
-            items += _show_items(os.path.join(_root(), s["rel"]), read, show=s["name"], clip_urls=urls)
+            full = os.path.join(_root(), s["rel"])
+            items += _show_items(full, read, show=s["name"], clip_urls=urls) + _unfiled_items(full, read, s["name"])
         items = [i for i in items if i["date"]]
         return jsonify({"items": sorted(items, key=lambda i: i["date"], reverse=True)[:200]})
     path = _resolve(place)
@@ -1964,7 +2011,22 @@ def api_items():
         abort(404)
     items = _show_items(path, read, by=request.args.get("sort") or "")
     home = os.path.join(path, os.path.basename(path) + ".md")
-    return jsonify({"items": items, "home": _url(_rel(path), is_dir=True) if os.path.isfile(home) else ""})
+    # unfiled：未归档的文件（不算进 items 的行数，也就不算进书架上的数）；Mac App 现在不读它
+    return jsonify({"items": items, "home": _url(_rel(path), is_dir=True) if os.path.isfile(home) else "",
+                    "unfiled": _unfiled_items(path, read)})
+
+
+def _search_kinds() -> dict[str, str]:
+    """搜索结果的分类（补充裁定 6）：core/catalog 认出来的条目文件 → 按角色的分类名（catalog.ROLE_KINDS，
+    {相对笔记库的路径: 单集小结 / 整理稿 / 文字记录 / 信息文章}）。不在这里的文件照旧用 core/search_index.kind_of。
+    搜什么、搜到哪些文件不变，还是所有笔记（含 topics/ 和总览页）。"""
+    spark = core_vault.SPARK_DIRNAME
+    out: dict[str, str] = {}
+    for rel, _place, folder in _catalog_all():
+        for item in folder.items:
+            for role, p in item.files.items():
+                out.setdefault(_nfc(f"{spark}/{rel}/{p}"), core_catalog.ROLE_KINDS[role])
+    return out
 
 
 def _search_files():
@@ -1989,13 +2051,14 @@ def api_search():
     except core_search.IndexUnavailable:
         return jsonify({"items": _scan_search(q)})
     read = _read_paths()
+    kinds = _search_kinds()
     items = []
     for h in hits:
         path = h["abs"]
         if not os.path.isfile(path):
             continue   # 刚删掉、索引还没跟上
         title, date = _file_info(path)
-        kind = _KIND_DIRS.get(os.path.basename(os.path.dirname(path)), "正文")
+        kind = kinds.get(_nfc(_vault_rel(path))) or h["kind"]
         item = _item_json(title, date, [(kind, path)], read, kind)
         item["snippet"] = h["snippet"]
         items.append(item)
@@ -2006,6 +2069,7 @@ def _scan_search(q: str) -> list[dict]:
     """老办法：逐个文件整篇读进来找子串（整个查询当一个词，不分大小写）。索引没建好时用。"""
     needle = q.lower()
     read = _read_paths()
+    kinds = _search_kinds()
     titled, bodied = [], []
     for path in _search_files():
         name_hit = needle in os.path.basename(path).lower()
@@ -2021,7 +2085,8 @@ def _scan_search(q: str) -> list[dict]:
             continue
         title, date = _file_info(path)
         snippet = re.sub(r"\s+", " ", text[max(0, at - 40):at + 100]).strip() if at >= 0 else ""
-        kind = _KIND_DIRS.get(os.path.basename(os.path.dirname(path)), "正文")
+        vrel = _vault_rel(path)
+        kind = kinds.get(_nfc(vrel)) or core_search.kind_of(vrel)
         item = _item_json(title, date, [(kind, path)], read, kind)
         item["snippet"] = snippet
         (titled if name_hit else bodied).append(item)
@@ -2716,9 +2781,11 @@ def _episode_target(path: str) -> str:
     if os.path.basename(folder) not in ("notes", "speech", "transcripts"):
         return path
     show = os.path.dirname(folder)
-    for e in _episodes(show):
-        if any(os.path.realpath(p) == real for _, p in e["files"]):
-            return e["files"][0][1]
+    found = _catalog(show)   # 哪些文件是同一期按 core/catalog
+    for item in found.items if found is not None else []:
+        files = _item_files(show, item)
+        if any(os.path.realpath(p) == real for _, p in files):
+            return files[0][1]
     return path
 
 
@@ -2851,9 +2918,9 @@ def reading_notes():
              '按最近改过的排。读的时候选中文字点「高亮」「批注」，读完在文末写读后感，这里就会多一篇。</p>')
     if only:
         intro = ""
-        crumbs = [("阅读", _url("")), ("笔记", f"{request.script_root}/jottings"), ("读书笔记", "")]
+        crumbs = [("书架", _url("")), ("笔记", f"{request.script_root}/jottings"), ("读书笔记", "")]
     else:
-        crumbs = [("阅读", _url("")), ("读书笔记", "")]
+        crumbs = [("书架", _url("")), ("读书笔记", "")]
     body = intro + ("".join(parts) if parts else '<p class="rn-empty">还没有读书笔记。</p>')
     return _page("读书笔记", crumbs, f'<div class="rnotes">{body}</div>')
 
@@ -2936,7 +3003,7 @@ def jottings_page():
                         f'<p class="clip-tldr">{esc(first)}</p><p class="jt-source">{esc(source)}</p></li>')
         parts.append(f'<h2>读后感<span class="count">{len(rows)} 篇</span></h2><ul class="list clips">{"".join(rows)}</ul>')
     actions = f'<a class="btn" href="{esc(new_url)}">写一条</a>'
-    return _page("笔记", [("阅读", _url("")), ("笔记", "")], f'<div class="jottings">{"".join(parts)}</div>', actions=actions)
+    return _page("笔记", [("书架", _url("")), ("笔记", "")], f'<div class="jottings">{"".join(parts)}</div>', actions=actions)
 
 
 @app.route("/jottings/new")
@@ -2975,7 +3042,7 @@ def jotting_editor():
             '<div class="jt-row"><button type="submit" class="jt-save">保存</button>'
             f'<a class="jt-cancel" href="{esc(back)}">取消</a>'
             '<span class="jt-status" role="status" aria-live="polite"></span></div></form>')
-    return _page(heading, [("阅读", _url("")), ("笔记", f"{sr}/jottings"), (heading, "")], form, scripts=("jottings.js",))
+    return _page(heading, [("书架", _url("")), ("笔记", f"{sr}/jottings"), (heading, "")], form, scripts=("jottings.js",))
 
 
 @app.route("/api/jottings/save", methods=["POST"])

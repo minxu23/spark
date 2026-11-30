@@ -22,11 +22,12 @@ import os
 import re
 import threading
 import time
+import unicodedata
 import uuid
 from typing import Callable, Optional
 
-from core import atomic, clips, jobs, vault
-from core import search_index, track_translate
+from core import atomic, catalog, clips, jobs, vault
+from core import search_index
 
 NAME = ".tags.json"
 VERSION = 1
@@ -216,16 +217,6 @@ def main_file(paths: list[str]) -> str:
     return sorted(paths)[0]
 
 
-_EP_KEY_RE = re.compile(r"^(\d{3,8})[ _](.+)$")   # 同 apps/reader/server._ep_key
-
-
-def _ep_key(name: str) -> str:
-    stem = name[:-3] if name.endswith(".md") else name
-    m = _EP_KEY_RE.match(stem)
-    prefix, rest = (m.group(1), m.group(2)) if m else ("", stem)
-    return prefix + "|" + re.sub(r"[^\w]+", "", rest.lower())
-
-
 def folder_of(paths: list[str]) -> str:
     """一期节目、一场演讲、一篇信息文章所在的来源文件夹（路径都相对 Spark/）：主文件去掉文件名，
     再去掉 notes / speech / transcripts 这一层。「a16z - Videos/notes/x.md」→「a16z - Videos」，
@@ -295,56 +286,45 @@ def _frontmatter_items(root: str, rel_dir: str, typ: str, aliases: dict) -> list
              "source": c["source"], "tags": _clean_tags(c["tags"], aliases)} for c in rows]
 
 
-def _manifest(full_dir: str) -> dict:
-    try:
-        with open(os.path.join(full_dir, ".manifest.json"), encoding="utf-8") as f:
-            m = json.load(f)
-        return m if isinstance(m, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
 def _episode_groups(root: str) -> list[dict]:
-    """播客、会议演讲、信息文章：每期一组 {folder, files, row, type}。遍历用 search_index.walk_markdown，
-    种类用 search_index.kind_of（单集小结 / 整理稿 / 文字记录 / 信息文章）。同一期的几个文件先按
-    .manifest.json 的行认，manifest 里没有的再按文件名（日期或序号前缀 + 标题）归到一起，同 server._episodes。"""
-    track_prefix = track_translate.TRACK_DIR + "/"
-    folders: dict[str, list[str]] = {}
-    for rel, _full, _st in search_index.walk_markdown(root, (vault.SPARK_DIRNAME,)):
-        kind = search_index.kind_of(rel)
-        parts = rel.split("/")
-        if kind == "信息文章":
-            folder = "/".join(parts[:3])
-        elif kind in ("单集小结", "整理稿", "文字记录"):
-            folder = "/".join(parts[:-2])
-            if folder == vault.SPARK_DIRNAME or folder.startswith(PAPERS_DIR + "/"):
-                continue
-        else:
-            continue
-        folders.setdefault(folder, []).append(rel)
+    """播客、会议演讲、信息文章：每期一组 {folder, files, row, type, title, date}。哪些文件夹、哪些文件是同一期、
+    标题和日期都按 core/catalog（补充裁定 5）：
+    - catalog 认的每个文件夹（catalog.folders）里认出来的条目各成一组，row 是处理记录里那一行；
+    - 散文档、未归档（第 3、9 条）是真笔记，一篇一组（row 是空的；未归档没有 title、date，由 _group_item 读文件补）；
+    - 简报（信息跟进/简报）不进标签，同原来；没有处理记录的深层目录（比如「旧版产物」）catalog 不认，也不进；
+    - 同一个文件只进一组（按路径去重）：分组大会的一场同时记在大会和专题两份处理记录里，专题文件夹先认，
+      来源写专题名（第 12 条）。
+    folder 是主文件所在的来源文件夹（相对笔记库，去掉 notes/ speech/ transcripts/ 这一层，folder_of）。"""
+    spark_dir = vault.spark_dir(root)
+    sp = vault.SPARK_DIRNAME
+    brief = f"{catalog.TRACK_DIRNAME}/{catalog.BRIEF_DIRNAME}"
     groups: list[dict] = []
-    for folder, rels in folders.items():
-        m = _manifest(os.path.join(root, *folder.split("/")))
-        typ = ("track" if folder.startswith(track_prefix)
-               else "episode" if m.get("content_type") == "series" else "talk")
-        rows = m.get("entries") if isinstance(m.get("entries"), dict) else {}
-        owner: dict[str, str] = {}      # 文件（相对笔记库）→ manifest 行
-        for rid, row in rows.items():
-            if not isinstance(row, dict):
-                continue
-            for key in ("note_relative_path", "speech_relative_path", "relative_path"):
-                v = row.get(key)
-                if isinstance(v, str) and v:
-                    owner.setdefault(f"{folder}/{v}", rid)
-        key_owner = {_ep_key(r.rsplit("/", 1)[-1]): owner[r] for r in rels if r in owner}
-        by: dict[str, dict] = {}
-        for r in sorted(rels):
-            rid = owner.get(r) or key_owner.get(_ep_key(r.rsplit("/", 1)[-1]))
-            gk = f"row:{rid}" if rid else f"key:{_ep_key(r.rsplit('/', 1)[-1])}"
-            g = by.setdefault(gk, {"folder": folder, "files": [], "type": typ,
-                                   "row": rows.get(rid) if rid and isinstance(rows.get(rid), dict) else {}})
-            g["files"].append(r)
-        groups += by.values()
+    seen: set[str] = set()
+    for rel, _place in sorted(catalog.folders(spark_dir), key=lambda fp: (-fp[0].count("/"), fp[0])):
+        if rel == brief:
+            continue
+        full = os.path.join(spark_dir, *rel.split("/"))
+        name, where, data, files = catalog.inputs(full, spark_dir, broken_ok=True)
+        folder = catalog.describe(name, where, data, files,
+                                  lambda p, full=full: catalog.parse_header(catalog.read_head(os.path.join(full, p))))
+        rows = (data or {}).get("entries") if isinstance((data or {}).get("entries"), dict) else {}
+        typ = "track" if where == "track" else "episode" if folder.kind == "series" else "talk"
+
+        def add(paths: list[str], row: dict, **known) -> None:
+            fresh = [f"{rel}/{p}" for p in paths if unicodedata.normalize("NFC", f"{rel}/{p}") not in seen]
+            if not fresh:
+                return
+            seen.update(unicodedata.normalize("NFC", p) for p in fresh)
+            groups.append({"folder": f"{sp}/{folder_of(fresh)}", "files": [f"{sp}/{p}" for p in fresh],
+                           "type": typ, "row": row, **known})
+
+        for it in folder.items:
+            row = rows.get(it.id)
+            add(list(it.files.values()), row if isinstance(row, dict) else {}, title=it.title, date=it.date)
+        for d in folder.docs:
+            add([d.path], {}, title=d.title, date=d.date)
+        for p in folder.unfiled:
+            add([p], {})
     return groups
 
 
@@ -354,17 +334,20 @@ def _group_item(root: str, g: dict, index: dict) -> dict:
     row = g["row"]
     entry = row.get("entry") if isinstance(row.get("entry"), dict) else {}
     summary = row.get("summary") if isinstance(row.get("summary"), dict) else {}
-    pd = str(entry.get("publish_date") or "")
-    title = str(entry.get("title") or "")
-    date = f"{pd[:4]}-{pd[4:6]}-{pd[6:8]}" if re.fullmatch(r"\d{8}", pd) else ""
     tldr = summary.get("tldr") if isinstance(summary.get("tldr"), str) else ""
-    if not (title and date and tldr):
+    if "title" in g:   # catalog 认出来的条目、散文档：标题、日期就用 catalog 的，不再从文件里补
+        title, date, known = g["title"], g["date"], True
+    else:              # 未归档：没有处理记录的行，标题、日期读文件
+        title, date, known = "", "", False
+    if not (known and tldr):
         try:
             with open(os.path.join(root, *main.split("/")), encoding="utf-8", errors="replace") as f:
                 doc = search_index.parse_doc(main, f.read(16384))
         except OSError:
             doc = {}
-        title, date, tldr = title or doc.get("title", ""), date or doc.get("date", ""), tldr or doc.get("summary", "")
+        if not known:
+            title, date = doc.get("title", ""), doc.get("date", "")
+        tldr = tldr or doc.get("summary", "")
     topics = [t for t in summary.get("topics") or [] if isinstance(t, str)] if isinstance(summary.get("topics"), list) else []
     paths = [f[len(spark):] for f in g["files"]]
     fm_tags = _front_tags(root, main) if clips.is_feed_article(main) else None

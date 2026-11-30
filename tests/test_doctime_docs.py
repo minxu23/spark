@@ -178,6 +178,7 @@ def test_t6_readers_accept_old_lines(tmp_path):
 
 
 def test_t1_reader_episode_order_by_instant_then_rank_then_title(tmp_path, monkeypatch, shanghai):
+    """播客文件夹同一天的先后照原来（core/catalog 只对信息跟进用补充裁定 2）。"""
     show = tmp_path / "Spark" / "节目"
     (show / "transcripts").mkdir(parents=True)
     rows = {}
@@ -192,7 +193,8 @@ def test_t1_reader_episode_order_by_instant_then_rank_then_title(tmp_path, monke
     (show / ".manifest.json").write_text(__import__("json").dumps({"entries": rows}), encoding="utf-8")
     monkeypatch.setenv("SPARK_VAULT", str(tmp_path))
     monkeypatch.setattr(reader, "_root", lambda: str(tmp_path / "Spark"))
-    got = [e["title"] for e in reader._episodes(str(show))]
+    with reader.app.test_request_context():
+        got = [e["title"] for e in reader._show_items(str(show), set())]
     assert got == ["a", "b", "d", "c"], "有时刻的按绝对时刻（a 是 17:00Z），只有日期的排后面、按处理顺序"
 
 

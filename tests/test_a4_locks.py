@@ -268,8 +268,8 @@ def test_reader_and_core_caches_use_their_locks(tmp_path: Path, monkeypatch):
         assert not err, err
         assert done.is_set()
 
-    _assert_waits_for_lock(reader_server._SHOW_COUNT_CACHE_LOCK, lambda: reader_server._show_count_label(str(show), 0))
-    _assert_waits_for_lock(reader_server._SHOW_TYPE_CACHE_LOCK, lambda: reader_server._show_type(str(show)))
+    _assert_waits_for_lock(reader_server._CATALOG_CACHE_LOCK, lambda: reader_server._catalog(str(show)))
+    _assert_waits_for_lock(reader_server._HEAD_CACHE_LOCK, lambda: reader_server._head_cached(str(article)))
     _assert_waits_for_lock(reader_server._EVENT_CACHE_LOCK, lambda: reader_server._event_info(str(show)))
     _assert_waits_for_lock(
         reader_server._CLIP_TEXT_CACHE_LOCK,

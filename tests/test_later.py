@@ -190,7 +190,12 @@ def lib(tmp_path, monkeypatch):
     show = tmp_path / "Spark" / "Show"
     for d in ("notes", "speech"):
         (show / d).mkdir(parents=True)
-    (show / ".manifest.json").write_text("{}", encoding="utf-8")
+    # 同一期的小结、整理稿要在处理记录里登记成一行（core/catalog 第 3 条：没登记的是未归档，各算各的）
+    (show / ".manifest.json").write_text(json.dumps({"content_type": "series", "entries": {
+        "e1": {"rank": 1, "ok": True, "entry": {"id": "e1", "title": "第一期", "publish_date": "20260110"},
+               "note_relative_path": "notes/20260110 第一期.md", "speech_relative_path": "speech/20260110_第一期.md"},
+        "e2": {"rank": 2, "ok": True, "entry": {"id": "e2", "title": "简讯", "publish_date": "20260111"},
+               "speech_relative_path": "speech/20260111_简讯.md"}}}, ensure_ascii=False), encoding="utf-8")
     (show / "notes" / "20260110 第一期.md").write_text("---\n节目: x\n---\n\n# 第一期\n\n小结\n", encoding="utf-8")
     (show / "speech" / "20260110_第一期.md").write_text("# 第一期\n\n稿子\n", encoding="utf-8")
     (show / "speech" / "20260111_简讯.md").write_text("# 简讯\n\n只有整理稿\n", encoding="utf-8")
