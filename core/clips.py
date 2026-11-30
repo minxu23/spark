@@ -18,6 +18,8 @@ import os
 import re
 import threading
 import time
+from datetime import datetime
+from typing import Optional
 
 from core import atomic
 from core import doctime
@@ -617,29 +619,128 @@ def _later_on(v) -> bool:
     return bool(v) and v.lower() != "false"
 
 
+_FEED_LOAD_CACHE: dict[str, tuple[tuple, Optional[dict]]] = {}   # 信息文章的列表项缓存：文件路径 → ((修改时间, 大小, 处理记录修改时间), 项；不列的是 None)
+_RE_H1 = re.compile(r"^# (.+?)\s*$", re.M)
+_RE_SOURCE_LINE = re.compile(r"^- 来源：(.+?)\s*$", re.M)
+_RE_URL_LINE = re.compile(r"^- 原文链接：(\S+)\s*$", re.M)
+_RE_OLD_TLDR = re.compile(r"\n## 小结\n+\*\*(.+?)\*\*[ \t]*(?:\n|\Z)")
+
+
+def _ymd(d) -> str:
+    """When → YYYY-MM-DD（时刻取它自己写的那天）；空串表示不知道。"""
+    return doctime.written_day(d).isoformat() if d else ""
+
+
+def _old_feed_item(name: str, head: str, row: dict) -> dict:
+    """没有文件头的旧写法信息文章（# 标题、- 来源、## 小结 + **一句话**、## 原文）：标题以文件的 H1 为准，
+    一句话、标签、日期、链接缺了的用处理记录里这一行补。列表项的样子同有文件头的剪藏。"""
+    entry = row.get("entry") if isinstance(row.get("entry"), dict) else {}
+    summary = row.get("summary") if isinstance(row.get("summary"), dict) else {}
+    stem = name[:-3]
+    m = _RE_H1.search(head)
+    title = (m.group(1).strip() if m else "") or str(entry.get("title") or "") or stem
+    m = _RE_SOURCE_LINE.search(head)
+    source = m.group(1).strip() if m else ""
+    m = _RE_OLD_TLDR.search(head)
+    tldr = (m.group(1).strip() if m else "") or str(summary.get("tldr") or "")
+    m = _RE_URL_LINE.search(head)
+    url = (m.group(1) if m else "") or str(entry.get("url") or "")
+    # 发表：处理记录（时刻 + 日期）优先，没有看文件头的「- 发布时间：」；收录同理
+    pub = doctime.entry_published(entry) if entry else None
+    if pub is None:
+        m = doctime.PUBLISHED_LINE.search(head)
+        pub = doctime.parse(m.group(1)) if m else None
+    cap = doctime.parse(entry.get("captured_at"))
+    if cap is None:
+        m = doctime.CAPTURED_LINE.search(head)
+        cap = doctime.parse(m.group(1)) if m else None
+    d = stem[:8]
+    clipped = _ymd(cap) or (f"{d[:4]}-{d[4:6]}-{d[6:]}" if re.fullmatch(r"\d{8}", d) else "")
+    return {"name": name, "title": title, "source": source, "clipped": clipped, "published": _ymd(pub),
+            "clipped_at": doctime.iso(cap) if isinstance(cap, datetime) else "",
+            "published_at": doctime.iso(pub) if isinstance(pub, datetime) else "",
+            "tags": _tags(summary.get("tags")), "tldr": tldr, "url": url, "later": False, "stub": False}
+
+
+def _feed_rows(folder: str) -> tuple[dict, set]:
+    """订阅文件夹的处理记录：({文件名: 行}, 删掉了的文件名)。读不出来当没有。"""
+    from core import manifest as core_manifest
+    try:
+        rows = core_manifest.load(folder).get("entries") or {}
+    except (OSError, core_manifest.ManifestCorrupt):
+        return {}, set()
+    by_name, gone = {}, set()
+    for row in rows.values():
+        if not isinstance(row, dict):
+            continue
+        if row.get("deleted") is True:
+            gone.add(row.get("deleted_path") or "")
+        elif isinstance(row.get("relative_path"), str):
+            by_name[row["relative_path"]] = row
+    return by_name, gone
+
+
+def _clip_item(name: str, fm: dict) -> dict:
+    stem = name[:-3]
+    d = stem[:8]
+    # 收录那天以文件头的 clipped 为准；文件名前面的日期现在是发表那天，只在没有文件头的老文件里当收录日期用
+    clipped = fm.get("clipped") or (f"{d[:4]}-{d[4:6]}-{d[6:]}" if re.fullmatch(r"\d{8}", d) else "")
+    return {"name": name, "title": fm.get("title") or stem, "source": fm.get("source") or "",
+            "clipped": clipped, "published": fm.get("published") or "",
+            "clipped_at": fm.get("clipped_at") or "", "published_at": fm.get("published_at") or "",
+            "tags": _tags(fm.get("tags")), "tldr": fm.get("tldr") or "", "url": fm.get("url") or "",
+            # 稍后再读（文件头 later:，认法同 core/annotations.later_value）、占位剪藏（stub: true）
+            "later": _later_on(fm.get("later")), "stub": str(fm.get("stub") or "").strip() == "true"}
+
+
 def load_clips(root: str = "", rel_dir: str = CLIPS_DIR) -> list[dict]:
-    """一个剪藏式文件夹（rel_dir：剪藏或论文）里的各篇，读文件头。"""
+    """一个文章文件夹（rel_dir：剪藏、论文或信息订阅文件夹）里的各篇，读文件头。
+    信息订阅里没有文件头的旧文件用处理记录补标题、一句话、日期；删掉的、<订阅>.md 总览页、点开头的不列。
+    信息订阅一个文件夹上千篇：按（文件修改时间、大小、处理记录修改时间）缓存每篇的列表项。"""
     root = root or vault.vault_root()
     folder = os.path.join(root, *rel_dir.split("/"))
+    feed = _is_feed_folder(rel_dir)
+    rows = gone = None
+    m_mtime = 0
+    if feed:
+        from core import manifest as core_manifest
+        try:
+            m_mtime = os.stat(core_manifest.path(folder)).st_mtime_ns
+        except OSError:
+            m_mtime = 0
     out = []
     for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
-        if clip_folder(f"{rel_dir}/{name}") != rel_dir:
+        if article_folder(f"{rel_dir}/{name}") != rel_dir:
             continue
+        full = os.path.join(folder, name)
         try:
-            with open(os.path.join(folder, name), encoding="utf-8") as f:
-                fm = frontmatter(f.read(8192))
+            st = os.stat(full)
+            key = (st.st_mtime_ns, st.st_size, m_mtime)
+            hit = _FEED_LOAD_CACHE.get(full) if feed else None
+            if hit and hit[0] == key:
+                if hit[1]:
+                    out.append(dict(hit[1], tags=list(hit[1]["tags"])))
+                continue
+            with open(full, encoding="utf-8") as f:
+                head = f.read(8192)
         except OSError:
             continue
-        stem = name[:-3]
-        d = stem[:8]
-        # 收录那天以文件头的 clipped 为准；文件名前面的日期现在是发表那天，只在没有文件头的老文件里当收录日期用
-        clipped = fm.get("clipped") or (f"{d[:4]}-{d[4:6]}-{d[6:]}" if re.fullmatch(r"\d{8}", d) else "")
-        out.append({"name": name, "title": fm.get("title") or stem, "source": fm.get("source") or "",
-                    "clipped": clipped, "published": fm.get("published") or "",
-                    "clipped_at": fm.get("clipped_at") or "", "published_at": fm.get("published_at") or "",
-                    "tags": _tags(fm.get("tags")), "tldr": fm.get("tldr") or "", "url": fm.get("url") or "",
-                    # 稍后再读（文件头 later:，认法同 core/annotations.later_value）、占位剪藏（stub: true）
-                    "later": _later_on(fm.get("later")), "stub": str(fm.get("stub") or "").strip() == "true"})
+        item = None
+        if feed:
+            if rows is None:
+                rows, gone = _feed_rows(folder)
+            fm = frontmatter(head)
+            if name in gone and name not in rows:
+                item = None   # 处理记录里标着删掉了：不列
+            elif fm:
+                item = _clip_item(name, fm)
+            else:
+                item = _old_feed_item(name, head, rows.get(name) or {})
+            _FEED_LOAD_CACHE[full] = (key, item)
+        else:
+            item = _clip_item(name, frontmatter(head))
+        if item:
+            out.append(dict(item, tags=list(item["tags"])))
     return out
 
 

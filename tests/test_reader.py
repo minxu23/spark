@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import spark
 from apps.reader import server as reader
+from core import clips
 
 
 @pytest.fixture
@@ -1118,13 +1119,14 @@ def test_信息文章删除_进废纸篓_不再列出也不显示(vault, tmp_pat
     trash = tmp_path / "Trash"
     monkeypatch.setattr(remote_tasks, "trash_dir", lambda: str(trash))
     d = _feed(vault, monkeypatch)
-    assert {e["title"] for e in reader._episodes(str(d))} == {"旧名", "B"}
+    feed_dir = "Spark/信息跟进/AI Insider"
+    assert {e["title"] for e in clips.load_clips(str(vault), feed_dir)} == {"旧名", "B"}
     c = _client()
     r = c.post("/read/api/delete", json={"path": "信息跟进/AI Insider/20261129_A.md"})
     assert r.status_code == 200 and r.json["ok"], r.json
     assert not (d / "20261129_A.md").exists() and (trash / "20261129_A.md").read_text(encoding="utf-8") == _FEED_CLIP
     assert _rows(d)["e1"]["deleted"] is True and _rows(d)["e2"]["ok"] is True
-    assert [e["title"] for e in reader._episodes(str(d))] == ["B"]
+    assert [e["title"] for e in clips.load_clips(str(vault), feed_dir)] == ["B"]
     sub = {"folder": str(d), "kind": "rss"}
     assert tracking.find_new(sub, [{"id": "e1", "title": "旧名", "url": "https://example.com/post"}]) == []
     # 简报文件夹、总览页不能删
@@ -1175,3 +1177,161 @@ def test_信息文章重下图片_下到订阅自己的_attachments(vault, monke
     r = c.post("/read/api/clip_image", json={"path": path, "src": src, "action": "retry", "mtime": mtime})
     assert r.status_code == 200, r.json
     assert got == {f"Spark/信息跟进/AI Insider/{src}": remote}
+
+
+# ---- 信息订阅文件夹的列表和剪藏是同一种列表（core/clips.load_clips、server._clips_page、_show_items）
+
+_NEW_ART = ('---\ntitle: "新写法"\nsource: "Example Lab Blog"\nurl: "https://example.com/new"\nclipped: 2026-11-29\n'
+            'published: 2026-11-20\ntags: ["模型", "安全"]\ntldr: "新写法的一句话"\n---\n\n# 新写法\n\n## 摘要\n\n新写法的一句话\n\n'
+            '## 正文\n\n第一段\n\n[阅读原文](https://example.com/new)\n')
+_OLD_ART = ("# 旧写法的标题\n\n- 来源：Example Lab Blog\n- 发布时间：2026年11月10日\n- 原文链接：https://example.com/old\n\n"
+            "## 小结\n\n**旧写法的一句话**\n\n- 要点\n\n## 原文\n\n" + "This is a long English paragraph that was never translated at all. " * 5 + "\n")
+
+
+def _blog(vault, monkeypatch, extra_rows=None):
+    from core import settings as core_settings
+    monkeypatch.setenv(core_settings.SETTINGS_ENV, str(vault / "settings" / "settings.json"))
+    d = vault / "Spark" / "信息跟进" / "Example Lab Blog"
+    d.mkdir(parents=True)
+    (d / "20261120_new.md").write_text(_NEW_ART, encoding="utf-8")
+    (d / "20261110_old.md").write_text(_OLD_ART, encoding="utf-8")
+    (d / "Example Lab Blog.md").write_text("# Example Lab Blog\n\n总览\n", encoding="utf-8")
+    (d / ".hidden.md").write_text("# x\n", encoding="utf-8")
+    rows = {
+        "n": {"entry": {"id": "n", "title": "新写法", "url": "https://example.com/new", "publish_date": "20261120"},
+              "ok": True, "relative_path": "20261120_new.md", "summary": {"tldr": "缓存"}},
+        "o": {"entry": {"id": "o", "title": "缓存标题", "url": "https://example.com/old", "publish_date": "20261110",
+                        "publish_at": "2026-11-10T08:30:00+00:00", "captured_at": "2026-11-12T09:00:00+00:00"},
+              "ok": True, "relative_path": "20261110_old.md", "summary": {"tldr": "缓存一句话", "tags": ["旧标签"]}},
+        "gone": {"entry": {"id": "gone", "title": "删了"}, "ok": False, "no_content": True, "deleted": True,
+                 "relative_path": None, "deleted_path": "20261101_gone.md"},
+    }
+    rows.update(extra_rows or {})
+    (d / ".manifest.json").write_text(json.dumps({"entries": rows}), encoding="utf-8")
+    return d
+
+
+def test_load_clips_信息文件夹_旧写法用处理记录补_跳过总览和删掉的(vault, monkeypatch):
+    d = _blog(vault, monkeypatch)
+    (d / "20261101_gone.md").write_text(_OLD_ART, encoding="utf-8")
+    got = {c["name"]: c for c in clips.load_clips(str(vault), "Spark/信息跟进/Example Lab Blog")}
+    assert set(got) == {"20261120_new.md", "20261110_old.md"}   # 总览页、点开头的、标着删掉的都不列
+    new, old = got["20261120_new.md"], got["20261110_old.md"]
+    assert (new["title"], new["tags"], new["tldr"], new["published"]) == ("新写法", ["模型", "安全"], "新写法的一句话", "2026-11-20")
+    # 旧写法：标题取文件里的 H1，一句话取「## 小结」那行，日期、时刻、标签取处理记录
+    assert (old["title"], old["tldr"], old["tags"]) == ("旧写法的标题", "旧写法的一句话", ["旧标签"])
+    assert (old["published"], old["clipped"], old["url"]) == ("2026-11-10", "2026-11-12", "https://example.com/old")
+    assert old["published_at"].startswith("2026-11-10T") and old["clipped_at"].startswith("2026-11-12T")
+    # 改了文件以后缓存跟着变
+    (d / "20261110_old.md").write_text(_OLD_ART.replace("旧写法的一句话", "改过的一句话"), encoding="utf-8")
+    again = {c["name"]: c for c in clips.load_clips(str(vault), "Spark/信息跟进/Example Lab Blog")}
+    assert again["20261110_old.md"]["tldr"] == "改过的一句话"
+
+
+def test_信息订阅的列表页和条目同剪藏(vault, monkeypatch):
+    _blog(vault, monkeypatch)
+    c = _client()
+    page = _get(c, "/read/f/信息跟进/Example Lab Blog/").get_data(as_text=True)
+    assert 'class="tagbar"' in page and "模型 1" in page and "新写法的一句话" in page and "旧写法的一句话" in page
+    assert "订阅总览" in page and "共 2 篇" in page
+    for gone in ("单集", "文字记录", "个议题", "期</span>"):
+        assert gone not in page, gone
+    # 点标签只看那一组
+    only = _get(c, "/read/f/信息跟进/Example Lab Blog/?tag=模型").get_data(as_text=True)
+    assert "新写法" in only and "旧写法的标题" not in only
+    # 条目字段同剪藏
+    items = _get(c, "/read/api/items?place=信息跟进/Example Lab Blog").json["items"]
+    by = {i["id"]: i for i in items}
+    assert set(by) == {"信息跟进/Example Lab Blog/20261120_new.md", "信息跟进/Example Lab Blog/20261110_old.md"}
+    new = by["信息跟进/Example Lab Blog/20261120_new.md"]
+    for key in ("tags", "published", "publishedAt", "clippedAt", "needs", "pinned", "stub", "snippet", "starred", "read", "show"):
+        assert key in new, key
+    assert (new["tags"], new["snippet"], new["origin"], new["saved"], new["show"]) == (
+        ["模型", "安全"], "新写法的一句话", "https://example.com/new", False, "Example Lab Blog")
+    old = by["信息跟进/Example Lab Blog/20261110_old.md"]
+    assert old["title"] == "旧写法的标题" and old["needs"] is True and old["clippedAt"].startswith("2026-11-12T")
+    assert new["needs"] is False   # 有「## 摘要」、正文是中文：不缺
+    # 存进剪藏的链接标 saved
+    clip = vault / "Spark" / "剪藏"
+    clip.mkdir()
+    (clip / "20261129_c.md").write_text('---\ntitle: "c"\nurl: "https://example.com/new"\nclipped: 2026-11-29\n---\n\n# c\n\n## 正文\n\nx\n',
+                                        encoding="utf-8")
+    again = {i["id"]: i for i in _get(c, "/read/api/items?place=信息跟进/Example Lab Blog").json["items"]}
+    assert again["信息跟进/Example Lab Blog/20261120_new.md"]["saved"] is True
+    # 置顶写进文件头，条目里 pinned 跟上
+    assert c.post("/read/api/flag", json={"path": "信息跟进/Example Lab Blog/20261120_new.md", "key": "pinned", "on": True}).status_code == 200
+    third = {i["id"]: i for i in _get(c, "/read/api/items?place=信息跟进/Example Lab Blog").json["items"]}
+    assert third["信息跟进/Example Lab Blog/20261120_new.md"]["pinned"] is True
+
+
+def test_信息订阅夹着单集_文章走剪藏列表_单集照旧(vault, monkeypatch):
+    d = _blog(vault, monkeypatch, {"ep": {
+        "entry": {"id": "ep", "title": "第一期节目", "publish_date": "20261105"}, "ok": True,
+        "relative_path": "transcripts/20261105_第一期节目.md", "speech_relative_path": "speech/20261105_第一期节目.md",
+        "note_relative_path": "notes/20261105_第一期节目.md", "summary": {"tldr": "节目"}}})
+    for sub in ("transcripts", "speech", "notes"):
+        (d / sub).mkdir()
+        (d / sub / "20261105_第一期节目.md").write_text("# 第一期节目\n\n正文\n", encoding="utf-8")
+    c = _client()
+    page = _get(c, "/read/f/信息跟进/Example Lab Blog/").get_data(as_text=True)
+    assert 'class="tagbar"' in page and "共 2 篇" in page and "第一期节目" in page and "单集" in page
+    items = _get(c, "/read/api/items?place=信息跟进/Example Lab Blog").json["items"]
+    assert len(items) == 3
+    ep = next(i for i in items if "第一期节目" in i["title"])
+    assert [f["label"] for f in ep["files"]] == ["笔记", "整理稿", "文字记录"] and "tags" not in ep
+    assert sum(1 for i in items if "tags" in i) == 2
+    shows = {s["rel"]: s for s in _get(c, "/read/api/library").json["shows"]}
+    assert shows["信息跟进/Example Lab Blog"]["count"] == "2 篇 · 1 期"
+
+
+def test_信息订阅只有单集_仍是单集列表(vault, monkeypatch):
+    from core import settings as core_settings
+    monkeypatch.setenv(core_settings.SETTINGS_ENV, str(vault / "settings" / "settings.json"))
+    d = vault / "Spark" / "信息跟进" / "某播客"
+    for sub in ("transcripts", "notes"):
+        (d / sub).mkdir(parents=True)
+        (d / sub / "20261105_甲.md").write_text("# 甲\n\n正文\n", encoding="utf-8")
+    (d / ".manifest.json").write_text(json.dumps({"content_type": "series", "entries": {"e": {
+        "entry": {"id": "e", "title": "甲", "publish_date": "20261105"}, "ok": True,
+        "relative_path": "transcripts/20261105_甲.md", "note_relative_path": "notes/20261105_甲.md"}}}), encoding="utf-8")
+    c = _client()
+    page = _get(c, "/read/f/信息跟进/某播客/").get_data(as_text=True)
+    assert "单集" in page and 'class="tagbar"' not in page and "订阅来的文章" not in page
+    items = _get(c, "/read/api/items?place=信息跟进/某播客").json["items"]
+    assert [i["title"] for i in items] == ["甲"] and "tags" not in items[0]
+    assert {s["rel"]: s for s in _get(c, "/read/api/library").json["shows"]}["信息跟进/某播客"]["count"] == "1 期"
+
+
+def test_信息订阅的数量写篇_不写单集和议题(vault, monkeypatch):
+    _blog(vault, monkeypatch)
+    shows = {s["rel"]: s for s in _get(_client(), "/read/api/library").json["shows"]}
+    assert shows["信息跟进/Example Lab Blog"]["count"] == "2 篇"
+
+
+def test_信息文章的日期是发布日_批量抓来的旧文章不排成今天(vault, monkeypatch):
+    d = _blog(vault, monkeypatch)
+    (d / "20200105_ancient.md").write_text(
+        '---\ntitle: "很早的"\nclipped: 2026-11-30\npublished: 2020-01-05\ntldr: "x"\n---\n\n# 很早的\n\n## 摘要\n\nx\n\n## 正文\n\n正文\n',
+        encoding="utf-8")
+    c = _client()
+    place = "/read/api/items?place=信息跟进/Example Lab Blog"
+    default = _get(c, place).json["items"]
+    assert [i["title"] for i in default] == ["新写法", "旧写法的标题", "很早的"]   # 默认按发布时间
+    assert {i["title"]: i["date"] for i in default}["很早的"] == "2020-01-05"
+    by_clip = _get(c, place + "&sort=clipped").json["items"]
+    assert by_clip[0]["title"] == "很早的"   # 想按收录时间排也行
+    # 「最新」页：旧文章还是按发布日，不会顶到最前
+    latest = _get(c, "/read/api/items?place=latest").json["items"]
+    ids = [i["id"] for i in latest if i["id"].startswith("信息跟进/")]
+    assert ids[-1] == "信息跟进/Example Lab Blog/20200105_ancient.md"
+    assert {i["id"]: i["date"] for i in latest}["信息跟进/Example Lab Blog/20200105_ancient.md"] == "2020-01-05"
+    # 网页列表页的日期也是发布日
+    page = _get(c, "/read/f/信息跟进/Example Lab Blog/").get_data(as_text=True)
+    assert '<span class="date">2020-01-05</span>' in page
+
+
+def test_旧写法信息文章标_legacy_有文件头的不标(vault, monkeypatch):
+    _blog(vault, monkeypatch)
+    by = {i["id"]: i for i in _get(_client(), "/read/api/items?place=信息跟进/Example Lab Blog").json["items"]}
+    assert by["信息跟进/Example Lab Blog/20261110_old.md"]["legacy"] is True
+    assert "legacy" not in by["信息跟进/Example Lab Blog/20261120_new.md"]

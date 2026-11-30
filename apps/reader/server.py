@@ -779,6 +779,32 @@ def _count_md(path: str) -> tuple[int, float]:
     return n, latest
 
 
+def _is_feed_dir(path: str) -> bool:
+    """信息订阅文件夹：Spark/信息跟进/<订阅>（不是简报）。"""
+    return core_clips._is_feed_folder(_vault_rel(path))
+
+
+def _is_article_row(row: dict) -> bool:
+    """处理记录里的一行是文章（文件直接放在订阅文件夹里，没有整理稿、单集小结）还是单集（播客、视频节目：
+    文件在 notes/ speech/ transcripts/ 子目录里）。删掉的不算。"""
+    if not isinstance(row, dict) or row.get("deleted") is True:
+        return False
+    rp = row.get("relative_path")
+    return (isinstance(rp, str) and rp.endswith(".md") and "/" not in rp
+            and not row.get("speech_relative_path") and not row.get("note_relative_path"))
+
+
+def _feed_has_articles(path: str) -> bool:
+    """信息订阅文件夹里有没有文章（有就走剪藏同一套列表）：文件夹顶层有 .md（不算 <订阅>.md 总览页、点开头的）。"""
+    vrel = _vault_rel(path)
+    if not core_clips._is_feed_folder(vrel):
+        return False
+    try:
+        return any(core_clips.is_feed_article(f"{vrel}/{n}") for n in os.listdir(path))
+    except OSError:
+        return False
+
+
 _SHOW_COUNT_CACHE: dict[str, tuple[float, str]] = {}
 
 
@@ -797,10 +823,16 @@ def _show_count_label(path: str, n_md: int) -> str:
     try:
         with open(manifest, encoding="utf-8") as f:
             m = json.load(f)
-        n = sum(1 for r in (m.get("entries") or {}).values() if isinstance(r, dict) and r.get("ok"))
+        ok_rows = [r for r in (m.get("entries") or {}).values() if isinstance(r, dict) and r.get("ok")]
     except (OSError, ValueError, AttributeError):
-        n = 0
-    label = (f"{n} 期" if m.get("content_type") == "series" else f"{n} 个议题") if n else f"{n_md} 篇"
+        m, ok_rows = {}, []
+    n = len(ok_rows)
+    if _is_feed_dir(path) and any(_is_article_row(r) for r in ok_rows):
+        # 信息订阅里的文章和剪藏一样按「篇」数；同一个订阅里夹着单集（播客、视频节目）的另算「期」
+        na = sum(1 for r in ok_rows if _is_article_row(r))
+        label = f"{na} 篇" + (f" · {n - na} 期" if n > na else "")
+    else:
+        label = (f"{n} 期" if m.get("content_type") == "series" else f"{n} 个议题") if n else f"{n_md} 篇"
     _SHOW_COUNT_CACHE[path] = (mtime, label)
     return label
 
@@ -908,9 +940,12 @@ def _episodes(show: str) -> list[dict]:
             rows = (json.load(f) or {}).get("entries") or {}
     except (OSError, ValueError, AttributeError):
         rows = {}
+    feed = _is_feed_dir(show)
     for row in (rows.values() if isinstance(rows, dict) else []):
         if not isinstance(row, dict):
             continue
+        if feed and _is_article_row(row):
+            continue   # 信息订阅里的文章走剪藏同一套列表，不是单集
         files = []
         for key, _sub, label in _EP_FILES:
             rp = row.get(key)
@@ -1098,10 +1133,13 @@ JOTTINGS_NAME = core_jottings.DIRNAME                  # Spark/ 下的「笔记�
 
 
 def _clips_page(name: str = CLIPS_NAME) -> str:
-    """剪藏专页（论文同一个页面，name 是论文）：上面一排标签（带篇数），默认按标签分组（同 core/clips.py 的索引：两篇以上的标签成组，
+    """剪藏专页（论文、信息订阅同一个页面，name 是论文，或「信息跟进/<订阅>」）：上面一排标签（带篇数），默认按标签分组（同 core/clips.py 的索引：两篇以上的标签成组，
     剩下的放「其他」）；点了标签只看那一组。每篇显示存的日期、来源和一句话。"""
     rel_dir = f"{core_vault.SPARK_DIRNAME}/{name}"
-    items = sorted(core_clips.load_clips(core_vault.vault_root(), rel_dir), key=core_clips.order_clipped, reverse=True)
+    feed = name not in CLIP_NAMES
+    title = os.path.basename(name)
+    items = sorted(core_clips.load_clips(core_vault.vault_root(), rel_dir),
+                   key=core_clips.order_published if feed else core_clips.order_clipped, reverse=True)
     picked = (request.args.get("tag") or "").strip()
     count: dict[str, int] = {}
     for c in items:
@@ -1122,12 +1160,12 @@ def _clips_page(name: str = CLIPS_NAME) -> str:
                 meta += _LATER_TAG
             tldr = f'<p class="clip-tldr">{html.escape(c["tldr"])}</p>' if c["tldr"] else ""
             out.append(f'<li class="clip"><a href="{html.escape(_url(name + "/" + c["name"]))}">'
-                       f'<span class="date">{html.escape(c["clipped"])}</span><span class="name">{html.escape(c["title"])}</span>'
+                       f'<span class="date">{html.escape((c["published"] or c["clipped"]) if feed else c["clipped"])}</span><span class="name">{html.escape(c["title"])}</span>'
                        f'{meta}</a>{tldr}</li>')
         return f'<ul class="list clips">{"".join(out)}</ul>'
 
-    lede = "在手机上分享进来存下的文章" if name == CLIPS_NAME else "存下的论文"
-    parts = [f'<h1>{html.escape(name)}</h1><p class="lede">{lede}，共 {len(items)} 篇。'
+    lede = ("订阅来的文章" if feed else "在手机上分享进来存下的文章" if name == CLIPS_NAME else "存下的论文")
+    parts = [f'<h1>{html.escape(title)}</h1><p class="lede">{lede}，共 {len(items)} 篇。'
              f'按标签分组，一篇可能出现在几个标签下；组里新存的在前。</p>']
     if name == PAPERS_NAME:   # 添加论文：贴链接，或选一个 PDF 文件上传（static/papers.js）
         api = html.escape(request.script_root + "/api")
@@ -1137,9 +1175,12 @@ def _clips_page(name: str = CLIPS_NAME) -> str:
                      '<label class="btn">选 PDF 文件<input type="file" name="file" accept="application/pdf,.pdf" hidden></label>'
                      '<span class="add-paper-status" role="status"></span></form>')
     heads: list[dict] = []
+    home = os.path.join(_root(), name, title + ".md")
+    if feed and os.path.isfile(home):   # 订阅的总览页不在文章列表里，从这里进
+        parts.append(f'<p class="lede"><a href="{html.escape(_url(name + "/" + title + ".md"))}">订阅总览</a></p>')
     if not items:
         parts.append('<p class="empty">还没有剪藏。在手机的微信或 Safari 里分享 → Spark → 「存到剪藏」。</p>' if name == CLIPS_NAME
-                     else '<p class="empty">还没有论文。</p>')
+                     else '<p class="empty">还没有文章。</p>' if feed else '<p class="empty">还没有论文。</p>')
     else:
         if tags:
             parts.append('<nav class="tagbar" aria-label="按标签看">' + chip("", f"全部 {len(items)}")
@@ -1157,9 +1198,15 @@ def _clips_page(name: str = CLIPS_NAME) -> str:
                 hid = f"tag-{i}"
                 heads.append({"level": 2, "id": hid, "text": g, "sub": ""})
                 parts.append(f'<h2 id="{hid}">{html.escape(g)}<span class="count">{len(members)} 篇</span></h2>{rows(members)}')
+    if feed:   # 同一个订阅里夹着的单集（播客、视频节目）：文章之外照旧列单集
+        eps = _episodes(os.path.join(_root(), name))
+        if eps:
+            parts.append(f'<section id="episodes" class="episodes"><h2>单集<span class="count">{len(eps)} 期</span></h2>'
+                         f"{_episode_list(eps)}</section>")
+            heads.append({"level": 2, "id": "episodes", "text": "单集", "sub": ""})
     index = os.path.join(_root(), name, core_clips.INDEX_NAME)
-    actions = _actions(f"{name}/{core_clips.INDEX_NAME}") if os.path.isfile(index) else ""
-    return _page(name, _crumbs(name), "".join(parts), actions=actions, toc=_toc_entries(heads),
+    actions = _actions(f"{name}/{core_clips.INDEX_NAME}") if not feed and os.path.isfile(index) else ""
+    return _page(title, _crumbs(name), "".join(parts), actions=actions, toc=_toc_entries(heads),
                  scripts=("papers.js",) if name == PAPERS_NAME else ())
 
 
@@ -1241,7 +1288,7 @@ def _event_block(path: str, rel: str) -> str:
 
 def _dir_page(path: str, rel: str):
     name = os.path.basename(path)
-    if rel in CLIP_NAMES:
+    if rel in CLIP_NAMES or _feed_has_articles(path):   # 信息订阅里的文章同剪藏一个列表页
         return _clips_page(rel)
     if rel == JOTTINGS_NAME:   # 随手记的文件夹：换成笔记页
         return redirect(f"{request.script_root}/jottings")
@@ -1704,12 +1751,21 @@ def _clip_urls() -> set[str]:
     return {c["url"] for c in core_clips.load_clips(core_vault.vault_root()) if c.get("url")}
 
 
-def _show_items(path: str, read: set[str], *, show: str = "", clip_urls: set[str] | None = None) -> list[dict]:
+def _show_items(path: str, read: set[str], *, show: str = "", clip_urls: set[str] | None = None,
+                by: str = "") -> list[dict]:
     # 信息跟进的文章带原文链接：Mac App 上能「存进剪藏」（同手机）；已经存过的标 saved
     track = _in(os.path.realpath(path), os.path.realpath(os.path.join(_root(), _TRACK_NAME)))
     if track and clip_urls is None:
         clip_urls = _clip_urls()
     items = []
+    if _feed_has_articles(path):
+        # 信息订阅里的文章：同剪藏一样的条目（标签、一句话、置顶、补摘要…），多保留 origin、saved；
+        # 同一个订阅里夹着的单集（播客、视频节目）下面照旧列
+        rel = _vault_rel(path)[len(core_vault.SPARK_DIRNAME) + 1:]
+        for item in _clip_items(read, by, rel, show=show or os.path.basename(path), clip_urls=clip_urls):
+            if item.get("origin"):
+                item["saved"] = item["origin"] in (clip_urls or set())
+            items.append(item)
     for e in _episodes(path):
         item = _item_json(e["title"], e["date"], e["files"], read, show)
         if track and e.get("url"):
@@ -1740,9 +1796,43 @@ def _report_items(read: set[str]) -> list[dict]:
     return items
 
 
-def _clip_items(read: set[str], by: str = "clipped", name: str = CLIPS_NAME) -> list[dict]:
-    """by：clipped 按收录时间、published 按发表时间（core/clips.order_*，跟手机、Mac App 的排法一样）。
-    name：剪藏或论文（剪藏式文件夹，条目一个样子）。"""
+_CLIP_TEXT_CACHE: dict[str, tuple[tuple, tuple]] = {}   # 文件路径 → ((修改时间, 大小, 是论文), (占位, 缺补, 星标, 置顶))
+
+
+def _clip_text_flags(full: str, rel: str, paper: bool) -> tuple[bool, bool, bool, bool, bool]:
+    """一篇文章要整篇读才知道的几项：(占位剪藏, 缺摘要或没译完, 星标, 置顶, 旧写法)。旧写法：信息文章没有文件头（加不了置顶、不能重写摘要）。按文件修改时间缓存，上千篇的订阅不用每次整篇读。
+    旧写法的信息文章（「## 小结」「## 原文」）没有摘要一节：缺补只看有没有英文没译。"""
+    try:
+        st = os.stat(full)
+    except OSError:
+        return (False, False, False, False, False)
+    key = (st.st_mtime_ns, st.st_size, paper)
+    hit = _CLIP_TEXT_CACHE.get(full)
+    if hit and hit[0] == key:
+        return hit[1]
+    try:
+        with open(full, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except OSError:
+        text = ""
+    legacy = core_clips.is_feed_article(rel) and not core_track.is_clip_format(text)
+    if legacy:
+        needs = bool(text) and core_track.wants_translation(text)
+    else:
+        needs = bool(text) and clip_capture.needs_fill(text, paper=paper)
+    flags = (core_notes.is_stub(text), needs, _front_flag(text, "starred"), _front_flag(text, "pinned"),
+             legacy and not text.startswith("---\n"))
+    _CLIP_TEXT_CACHE[full] = (key, flags)
+    return flags
+
+
+def _clip_items(read: set[str], by: str = "", name: str = CLIPS_NAME, *, show: str = "",
+                clip_urls: set[str] | None = None) -> list[dict]:
+    """by：clipped 按收录时间、published 按发表时间，不给就用这个文件夹的默认（信息订阅发表、剪藏收录）（core/clips.order_*，跟手机、Mac App 的排法一样）。
+    name：剪藏、论文，或信息订阅（「信息跟进/<订阅>」）——文章文件夹，条目一个样子。
+    show：条目的 show 字段（信息订阅的文章是订阅名，剪藏是来源站点）。"""
+    feed = name not in CLIP_NAMES
+    by = by or ("published" if feed else "clipped")   # 每个文件夹自己的默认排法：信息订阅按发布时间，剪藏、论文按收录时间
     order = core_clips.order_published if by == "published" else core_clips.order_clipped
     clips = sorted(core_clips.load_clips(core_vault.vault_root(), f"{core_vault.SPARK_DIRNAME}/{name}"), key=order, reverse=True)
     folder = os.path.join(_root(), name)
@@ -1750,19 +1840,20 @@ def _clip_items(read: set[str], by: str = "clipped", name: str = CLIPS_NAME) -> 
     out = []
     for c in clips:
         full = os.path.join(folder, c["name"])
-        try:
-            with open(full, encoding="utf-8", errors="replace") as f:
-                text = f.read()
-        except OSError:
-            text = ""
-        needs = bool(text) and clip_capture.needs_fill(text, paper=name == PAPERS_NAME)
+        rel = f"{core_vault.SPARK_DIRNAME}/{name}/{c['name']}"
+        stub, needs, starred, pinned, legacy = _clip_text_flags(full, rel, name == PAPERS_NAME)
         # needs：缺摘要或者英文没译完，Mac App 上能一键补；stub：占位剪藏（正文还没抓到，能补抓）
-        out.append(dict(_item_json(c["title"], c["clipped"], [("正文", full)], read, c["source"] or name),
-                        stub=core_notes.is_stub(text),
-                        tags=c["tags"], published=c["published"], snippet=c["tldr"], needs=needs,
-                        # 发表、收录的时刻（ISO 带时差，老文件没有）：Mac App 按时间排同一天的先后
-                        publishedAt=c["published_at"], clippedAt=c["clipped_at"],
-                        starred=_front_flag(text, "starred"), pinned=_front_flag(text, "pinned")))
+        # 信息文章的日期是发布那天（批量抓来的旧文章不能排成今天）；收录时刻另在 clippedAt，「按收录时间」排用它
+        day = (c["published"] or c["clipped"]) if feed else c["clipped"]
+        item = dict(_item_json(c["title"], day, [("正文", full)], read, show or c["source"] or name),
+                    stub=stub, tags=c["tags"], published=c["published"], snippet=c["tldr"], needs=needs,
+                    # 发表、收录的时刻（ISO 带时差，老文件没有）：Mac App 按时间排同一天的先后
+                    publishedAt=c["published_at"], clippedAt=c["clipped_at"], starred=starred, pinned=pinned)
+        if legacy:
+            item["legacy"] = True   # 旧写法（没有文件头）：不能置顶、不能重写摘要，Mac App 不给这两项
+        if feed and re.match(r"https?://", c["url"] or ""):
+            item["origin"] = c["url"]   # 原文链接：Mac App 上「存进剪藏」（同手机）；saved 由调用方按已存的剪藏标
+        out.append(item)
     return out
 
 
@@ -1859,7 +1950,7 @@ def api_items():
     path = _resolve(place)
     if not path or not os.path.isdir(path):
         abort(404)
-    items = _show_items(path, read)
+    items = _show_items(path, read, by=request.args.get("sort") or "")
     home = os.path.join(path, os.path.basename(path) + ".md")
     return jsonify({"items": items, "home": _url(_rel(path), is_dir=True) if os.path.isfile(home) else ""})
 

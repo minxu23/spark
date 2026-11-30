@@ -69,6 +69,8 @@ struct Item: Codable, Identifiable, Hashable {
     var laterAt: String?
     /// 剪藏才有：占位剪藏（存了链接、正文还没抓到），阅读页上能补抓正文
     var stub: Bool?
+    /// 信息订阅里旧写法的文章（没有文件头）：不能置顶、不能重写摘要
+    var legacy: Bool?
     /// 信息跟进的文章才有：原文链接、是不是已经存进剪藏
     var origin: String?
     var saved: Bool?
@@ -198,6 +200,28 @@ enum Place: Hashable {
 
     /// 阅读页路径是不是一篇剪藏式文档（剪藏/…、论文/…；同手机 PathRules.isClip）
     static func isClipID(_ id: String) -> Bool { id.hasPrefix("剪藏/") || id.hasPrefix("论文/") }
+
+    /// 阅读页路径是不是一篇文章：剪藏式文档，或信息订阅里直接放着的一篇（信息跟进/<订阅>/x.md，
+    /// 不含简报、<订阅>.md 总览页、点开头的、子文件夹里的单集；同电脑 core/clips.is_article_path、手机 PathRules.isArticle）。
+    /// 列表条目、右键菜单、工具栏「更多」都按它认：信息文章和剪藏是同一种东西
+    static func isArticleID(_ id: String) -> Bool {
+        if isClipID(id) { return true }
+        let p = id.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard p.count == 3, p[0] == "信息跟进", !p[1].isEmpty, p[1] != "简报", !p[1].hasPrefix("."),
+              p[2].hasSuffix(".md"), !p[2].hasPrefix(".") else { return false }
+        return p[2] != p[1] + ".md"
+    }
+
+    /// 文章的叫法：论文、剪藏、文章（信息订阅里的），复盘等其他返回「复盘」
+    static func articleKind(_ id: String) -> String {
+        id.hasPrefix("论文/") ? "论文" : id.hasPrefix("剪藏/") ? "剪藏" : isArticleID(id) ? "文章" : "复盘"
+    }
+
+    /// 信息订阅文件夹（信息跟进/<订阅>）：里面有文章的话，列表和剪藏一样
+    var isFeedFolder: Bool {
+        if case .show(let rel) = self { return rel.hasPrefix("信息跟进/") }
+        return false
+    }
 }
 
 @MainActor
@@ -310,7 +334,7 @@ final class AppModel: ObservableObject {
     func follow(_ path: String) -> Bool {
         // 传进来的可能带查询串、# 片段（WebPane 一起交过来）：认剪藏、取文件名之前先去掉，免得当成文件名的一部分
         let bare = String(path.prefix { $0 != "?" && $0 != "#" })
-        if bare.hasPrefix("/read/f/剪藏/") || bare.hasPrefix("/read/f/论文/") {
+        if bare.hasPrefix("/read/f/"), Place.isArticleID(String(bare.dropFirst("/read/f/".count))) {
             openClip("Spark/" + bare.dropFirst("/read/f/".count))
             return true
         }
@@ -362,12 +386,15 @@ final class AppModel: ObservableObject {
     }
 
     func openClip(_ path: String) {
-        let target: Place = path.hasPrefix("Spark/论文/") ? .papers : .clips
+        // 信息订阅里的文章：打开那个订阅的列表（信息跟进/<订阅>），其余是剪藏、论文
+        let target: Place = path.hasPrefix("Spark/论文/") ? .papers
+            : path.hasPrefix("Spark/信息跟进/") ? .show(String(path.dropFirst("Spark/".count).split(separator: "/").dropLast().joined(separator: "/")))
+            : .clips
         place = target
         search = ""
         listTask?.cancel()
         listTask = Task {
-            guard let list: ItemList = await fetch("read/api/items?place=" + target.key), !Task.isCancelled else { return }
+            guard let list: ItemList = await fetch("read/api/items?place=" + target.query), !Task.isCancelled else { return }
             items = list.items
             homeURL = list.home ?? ""
             needsFirstPage = false
@@ -377,10 +404,10 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// 能改名称的：剪藏（含论文）和复盘（同手机 DocEdit.editable），按阅读页的路径认
+    /// 能改名称的：文章（剪藏、论文、信息订阅里的）和复盘（同手机 DocEdit.editable），按阅读页的路径认
     var canRetitle: Bool {
         guard let id = pickedItem?.id, currentPane === reader else { return false }
-        return Place.isClipID(id) || id.hasPrefix("@r/复盘/")
+        return Place.isArticleID(id) || id.hasPrefix("@r/复盘/")
     }
 
     /// 改名称：只改文件头的 title 和第一行标题，文件名不动。返回出错的说明，成功返回 nil

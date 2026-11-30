@@ -227,11 +227,22 @@ private struct ShowSection: View {
 private struct ItemList: View {
     @ObservedObject var model: AppModel
     @FocusState private var searching: Bool
-    @AppStorage("clips.sort") private var clipSort = ClipSort.clipped.rawValue
+    @AppStorage("clips.sort") private var clipsSort = ClipSort.clipped.rawValue
+    /// 信息订阅文件夹自己的排法，默认按发布时间（批量抓来的旧文章不排成今天）
+    @AppStorage("feed.sort") private var feedSort = ClipSort.published.rawValue
+    private var clipSort: String {
+        get { model.place.isFeedFolder ? feedSort : clipsSort }
+        nonmutating set { if model.place.isFeedFolder { feedSort = newValue } else { clipsSort = newValue } }
+    }
     @State private var clipTag: String?
 
-    /// 剪藏：按标签筛、按选的方式排；搜索结果和别的位置原样
-    private var clipMode: Bool { model.place.isClipList && model.search.isEmpty }
+    /// 剪藏：按标签筛、按选的方式排；搜索结果和别的位置原样。信息订阅里有文章的也一样（同一种列表）
+    private var clipMode: Bool {
+        guard model.search.isEmpty else { return false }
+        return model.place.isClipList || feedArticles
+    }
+    /// 信息订阅文件夹里有文章（也可能夹着单集）
+    private var feedArticles: Bool { model.place.isFeedFolder && model.items.contains { Place.isArticleID($0.id) } }
     private var shown: [Item] {
         guard clipMode else { return model.items }
         let sort = ClipSort(rawValue: clipSort) ?? .clipped
@@ -273,7 +284,7 @@ private struct ItemList: View {
             if clipMode, !model.items.isEmpty { clipBar }
             if !model.homeURL.isEmpty, model.search.isEmpty {
                 Button { model.openHome() } label: {
-                    Label("节目总结", systemImage: "text.book.closed").frame(maxWidth: .infinity, alignment: .leading)
+                    Label(feedArticles ? "订阅总览" : "节目总结", systemImage: "text.book.closed").frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .buttonStyle(.plain).foregroundStyle(.tint)
                 .padding(.horizontal, 16).padding(.bottom, 8)
@@ -294,8 +305,8 @@ private struct ItemList: View {
                     ItemRow(item: item, source: item.show == model.placeTitle ? "" : item.show,
                             published: clipMode && clipSort == ClipSort.published.rawValue).tag(item.id)
                         .contextMenu {
-                            // 右键：星标（剪藏、单集、会议、信息、报告都能加）；剪藏还能置顶（同手机列表右滑、长按）
-                            if Place.isClipID(item.id) {
+                            // 右键：星标（剪藏、单集、会议、信息、报告都能加）；文章（剪藏、信息订阅里的）还能置顶（同手机列表右滑、长按）
+                            if Place.isArticleID(item.id), item.legacy != true {
                                 Button(item.pinned == true ? "取消置顶" : "置顶") { setFlag(item, "pinned", item.pinned != true) }
                             }
                             Button(item.starred == true ? "取消星标" : "加星标") { setFlag(item, "starred", item.starred != true) }
@@ -338,7 +349,7 @@ private struct ItemList: View {
                 .help("按标签筛")
                 Spacer()
                 Menu {
-                    Picker("排序", selection: $clipSort) {
+                    Picker("排序", selection: Binding(get: { clipSort }, set: { clipSort = $0 })) {
                         ForEach(ClipSort.allCases) { Text($0.title).tag($0.rawValue) }
                     }
                     .pickerStyle(.inline).labelsHidden()
@@ -368,7 +379,7 @@ private struct ItemList: View {
                 Spacer()
                 if !model.filling, !missing.isEmpty {
                     Button("补全 \(missing.count) 篇") { model.fill(missing) }
-                        .help("给缺摘要、英文没译完的剪藏补上，会调用模型")
+                        .help("给缺摘要、英文没译完的文章补上，会调用模型")
                 }
             }
             .font(.callout)
@@ -444,7 +455,7 @@ private struct ReaderPane: View {
             } message: {
                 Text("只改显示的名称，文件名不变。")
             }
-            .confirmationDialog(deleting.map { $0.id.hasPrefix("论文/") ? "删掉这篇论文？" : $0.id.hasPrefix("剪藏/") ? "删掉这篇剪藏？" : "删掉这篇复盘？" } ?? "删掉？",
+            .confirmationDialog(deleting.map { "删掉这篇\(Place.articleKind($0.id))？" } ?? "删掉？",
                                 isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                                 presenting: deleting) { item in
                 Button("移到废纸篓", role: .destructive) {
@@ -515,21 +526,26 @@ private struct ReaderPane: View {
                         .help(item.saved == true ? "这篇已经在剪藏里了" : saving ? "正在抓全文和图片" : "存进剪藏：按原文链接抓全文和图片")
                         .disabled(item.saved == true || saving || model.state != .running)
                     }
-                    // 剪藏和复盘的「更多」：改名称、补摘要（剪藏）、删除，跟手机文章里的「更多」一样
+                    // 文章（剪藏、信息订阅里的）和复盘的「更多」：改名称、置顶、补摘要、删除，跟手机文章里的「更多」一样
                     if model.canRetitle, let item = model.pickedItem {
-                        let isClip = Place.isClipID(item.id)
+                        let isClip = Place.isArticleID(item.id)
                         Menu {
                             Button("改名称…") { newTitle = item.title; renaming = true }
                             if isClip {
-                                Button(item.pinned == true ? "取消置顶" : "置顶") {
-                                    Task { errorTitle = "没改成"; renameError = await model.flag(item, "pinned", item.pinned != true) }
+                                // 旧写法的信息文章（没有文件头）：服务不收置顶、重写摘要，不给这两项
+                                if item.legacy != true {
+                                    Button(item.pinned == true ? "取消置顶" : "置顶") {
+                                        Task { errorTitle = "没改成"; renameError = await model.flag(item, "pinned", item.pinned != true) }
+                                    }
+                                    Divider()
                                 }
-                                Divider()
                                 Button("补摘要和翻译") { model.fill([item.id]) }.disabled(item.needs != true || model.filling)
-                                Button("重写摘要") { model.fill([item.id], mode: "resummarize") }.disabled(model.filling)
+                                if item.legacy != true {
+                                    Button("重写摘要") { model.fill([item.id], mode: "resummarize") }.disabled(model.filling)
+                                }
                             }
                             Divider()
-                            Button(item.id.hasPrefix("论文/") ? "删除论文…" : isClip ? "删除剪藏…" : "删除复盘…", role: .destructive) { deleting = item }
+                            Button("删除\(Place.articleKind(item.id))…", role: .destructive) { deleting = item }
                         } label: {
                             Image(systemName: model.filling ? "hourglass" : "ellipsis.circle")
                         }
