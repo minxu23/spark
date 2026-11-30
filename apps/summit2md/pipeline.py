@@ -48,6 +48,7 @@ from bs4 import BeautifulSoup  # noqa: E402
 
 from core import atomic  # noqa: E402
 from core import doctime  # noqa: E402
+from core import manifest as core_manifest  # noqa: E402
 from core import summit_dates  # noqa: E402
 from core import settings as core_settings  # noqa: E402
 from core import sources  # noqa: E402
@@ -3730,7 +3731,7 @@ ProgressCB = Callable[[dict], None]
 
 
 def _manifest_path(out_dir: str) -> str:
-    return os.path.join(out_dir, ".manifest.json")
+    return core_manifest.path(out_dir)
 
 
 _LEGACY_SUMMARY_FILENAME = "README.md"
@@ -3803,8 +3804,7 @@ def _write_summary(out_dir: str, content: str) -> str:
     return path
 
 
-class ManifestCorrupt(RuntimeError):
-    pass
+ManifestCorrupt = core_manifest.ManifestCorrupt
 
 
 # 处理记录里"选中了还没做完"的单集 id（见 process_job）
@@ -3812,25 +3812,8 @@ QUEUED_KEY = "queued_ids"
 
 
 def _load_manifest(out_dir: str) -> dict:
-    """读取输出目录下的处理进度清单（跨多次运行持久化），用于续跑/跳过已完成/重试失败项。
-
-    文件不存在 = 还没处理过，返回空记录；文件存在但读不出来就报错——当成空记录的
-    话，下一次运行会把已经生成过的全部内容重新处理一遍，还会冲掉已有的总结。
-    """
-    path = _manifest_path(out_dir)
-    if not os.path.exists(path):
-        return {"entries": {}}
-    try:
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, ValueError) as e:
-        raise ManifestCorrupt(
-            f"处理记录文件读不出来：{path}（{e}）。为了不把已处理的内容当成新的重新生成，"
-            f"已停止；可以从备份恢复这个文件，或者确认不需要后删掉它再重试。"
-        ) from e
-    if not (isinstance(data, dict) and isinstance(data.get("entries"), dict)):
-        raise ManifestCorrupt(f"处理记录文件格式不对：{path}。可以从备份恢复，或者确认不需要后删掉它再重试。")
-    return data
+    """读处理记录：文件不在是空记录，读不出来抛 ManifestCorrupt（core/manifest.load）。"""
+    return core_manifest.load(out_dir)
 
 
 def _title_key(title) -> str:
@@ -3966,8 +3949,8 @@ def probe_overall_summary(output_base_dir: str, summit_title: str) -> bool:
 
 def _save_manifest(out_dir: str, manifest: dict) -> None:
     # 拿着处理记录的锁存；阅读页上手动填的会议时间（event_dates，source=manual）以磁盘上的为准，
-    # 不会被这里手里那份任务开始时读的旧副本冲掉（core/summit_dates.py）
-    summit_dates.save_manifest(out_dir, manifest)
+    # 不会被这里手里那份任务开始时读的旧副本冲掉（core/manifest.save）
+    core_manifest.save(out_dir, manifest)
 
 
 def agenda_session_date(entry: dict) -> str:

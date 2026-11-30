@@ -31,17 +31,12 @@
 
 from __future__ import annotations
 
-import contextlib
-import fcntl
-import hashlib
 import json
-import os
 import re
-import unicodedata
-import threading
-from typing import Iterator, Optional
+from typing import Optional
 
 from core import atomic
+from core import manifest as _manifest
 
 SOURCES = ("manual", "agenda", "sessions")
 # 存进处理记录的只有这两种；sessions 只现推
@@ -258,110 +253,15 @@ def check_manual(start: str, end: str) -> tuple[str, str]:
 
 
 # ---------------------------------------------------------------- 处理记录的锁和读改写
+# 锁、路径、存盘都在 core/manifest.py；这里留着原来的名字，给还没改过去的调用方用。
 
-class _PathLock:
-    def __init__(self) -> None:
-        self.rlock = threading.RLock()
-        self.depth = 0
-        self.fd: Optional[int] = None
-
-
-_LOCKS: dict[str, _PathLock] = {}
-_LOCKS_GUARD = threading.Lock()
-
-
-def lock_dir() -> str:
-    """锁文件放在 Spark 设置目录下的 locks/（跟 settings.json 一起；测试里设置文件指到临时目录，锁也跟着去）。"""
-    from core import settings as core_settings
-    return os.path.join(os.path.dirname(core_settings.settings_path()), "locks")
-
-
-def lock_key(out_dir: str) -> str:
-    """同一个文件夹不管怎么写路径都是同一把锁：真实路径，NFC 规范化，大小写折叠（macOS 文件系统不分大小写）。"""
-    return unicodedata.normalize("NFC", os.path.realpath(out_dir)).casefold()
-
-
-def _lock_file(key: str) -> str:
-    folder = lock_dir()
-    os.makedirs(folder, exist_ok=True)
-    return os.path.join(folder, hashlib.sha1(key.encode("utf-8")).hexdigest() + ".lock")
-
-
-@contextlib.contextmanager
-def manifest_lock(out_dir: str) -> Iterator[None]:
-    """读改写一个文件夹的 .manifest.json 时拿着：同一线程可以嵌套。"""
-    key = lock_key(out_dir)
-    with _LOCKS_GUARD:
-        lock = _LOCKS.setdefault(key, _PathLock())
-    with lock.rlock:
-        if lock.depth == 0:
-            fd = os.open(_lock_file(key), os.O_CREAT | os.O_RDWR, 0o600)
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX)
-            except OSError:
-                os.close(fd)
-                raise
-            lock.fd = fd
-        lock.depth += 1
-        try:
-            yield
-        finally:
-            lock.depth -= 1
-            if lock.depth == 0 and lock.fd is not None:
-                try:
-                    fcntl.flock(lock.fd, fcntl.LOCK_UN)
-                finally:
-                    os.close(lock.fd)
-                    lock.fd = None
-
-
-def manifest_path(out_dir: str) -> str:
-    return os.path.join(out_dir, ".manifest.json")
-
-
-def _disk_event_dates(path: str) -> tuple[bool, object]:
-    """(读到了没有, 磁盘上的 event_dates 原样)。文件不在、读不出来返回 (False, None)。"""
-    try:
-        with open(path, "rb") as f:
-            raw = f.read()
-    except OSError:
-        return False, None
-    if b"event_dates" not in raw:
-        return True, None
-    try:
-        data = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
-        return False, None
-    return True, (data.get("event_dates") if isinstance(data, dict) else None)
-
-
-def _is_manual(value: object) -> bool:
-    return isinstance(value, dict) and value.get("source") == "manual"
-
-
-def adopt_disk_event_dates(out_dir: str, manifest: dict) -> None:
-    """存之前（拿着锁）：手动填的会议时间以磁盘上的为准，改进内存里这份（以后再存也一致）。"""
-    ok, disk = _disk_event_dates(manifest_path(out_dir))
-    if not ok:
-        return
-    mem = manifest.get("event_dates")
-    if _is_manual(disk):
-        if mem != disk:
-            manifest["event_dates"] = disk
-    elif _is_manual(mem):
-        if disk is None:
-            manifest.pop("event_dates", None)
-        else:
-            manifest["event_dates"] = disk
-
-
-def save_manifest(out_dir: str, manifest: dict) -> None:
-    """存处理记录（流水线、整理会议目录都走这里）：拿着锁，先接上磁盘上手动填的会议时间，再原子写。
-    有意这样：内存里是 manual、磁盘上没有（或已不是 manual）的，丢掉内存里的，用磁盘上的——那是任务开始时读的旧副本，
-    磁盘上的才是阅读页上最新改的。手动填的会议时间只由 set_manual 写，这里永远不会写进新的 manual。"""
-    with manifest_lock(out_dir):
-        adopt_disk_event_dates(out_dir, manifest)
-        atomic.write_json(manifest_path(out_dir), manifest, indent=2)
+manifest_lock = _manifest.manifest_lock
+manifest_path = _manifest.path
+lock_dir = _manifest.lock_dir
+lock_key = _manifest.lock_key
+adopt_disk_event_dates = _manifest.adopt_disk_event_dates
+save_manifest = _manifest.save
+_is_manual = _manifest._is_manual
 
 
 def read_manifest(out_dir: str) -> dict:
