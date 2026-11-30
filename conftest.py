@@ -21,6 +21,58 @@ os.environ["SPARK_HOME"] = os.path.join(_SESSION_SPARK_DIR, "home")
 import core.paths as _core_paths  # noqa: E402
 _core_paths.REPO_DIR = os.path.join(_SESSION_SPARK_DIR, "repo")
 
+# ---- 整个测试进程：不许在真的 ~/.spark 下建锁 ----
+# 锁目录有两个来源：core.manifest.lock_dir（跟设置文件走，manifest 锁、llm_gate 用）和
+# core.paths.lock_dir（跟 SPARK_HOME 走，state_lock 用）。都包一层：返回的目录若在真的 ~/.spark 里，
+# 直接抛错并带上路径。「真的 home」在 conftest 导入时按账号数据库算好（pwd），不读 HOME：
+# 有用例把 HOME 指到临时目录时，保险照样认得真的 ~/.spark。保险自己的测试改这个模块级变量。
+import functools  # noqa: E402
+import pwd  # noqa: E402
+import core.manifest as _core_manifest  # noqa: E402
+
+_REAL_SPARK_DIR = os.path.realpath(os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".spark"))
+_REAL_LOCKS_BEFORE = None   # pytest_sessionstart 里记下，pytest_sessionfinish 里核对
+
+
+def _guard_lock_dir(fn):
+    @functools.wraps(fn)
+    def guarded():
+        folder = fn()
+        resolved = os.path.realpath(folder)
+        if resolved == _REAL_SPARK_DIR or resolved.startswith(_REAL_SPARK_DIR + os.sep):
+            raise RuntimeError(f"测试里不许在真的 ~/.spark 下建锁：{folder}")
+        return folder
+    return guarded
+
+
+_core_manifest.lock_dir = _guard_lock_dir(_core_manifest.lock_dir)
+_core_paths.lock_dir = _guard_lock_dir(_core_paths.lock_dir)
+
+
+def _real_lock_names() -> set:
+    try:
+        return set(os.listdir(os.path.join(_REAL_SPARK_DIR, "locks")))
+    except OSError:
+        return set()
+
+
+def pytest_sessionstart(session):
+    global _REAL_LOCKS_BEFORE
+    _REAL_LOCKS_BEFORE = _real_lock_names()
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """会话结束时真的 ~/.spark/locks 多了文件：只警告，列出文件名（不删，不改退回码）。
+    不让它失败的原因：同一台机器上常有别的 pytest 进程（别的 worktree、集成会话的快照）同时在跑，
+    锁可能是它们建的，比对会误报。本进程自己越界会在 lock_dir 那一层抛错，那才是硬保险。"""
+    if _REAL_LOCKS_BEFORE is None:
+        return
+    extra = sorted(_real_lock_names() - _REAL_LOCKS_BEFORE)
+    if extra:
+        import sys
+        sys.stderr.write("\n警告：会话期间真的 ~/.spark/locks 多了文件（可能是并发的别的 pytest 进程建的）：\n"
+                         + "\n".join(f"  {n}" for n in extra) + "\n")
+
 # ---- 整个测试进程：不许联网 ----
 # 连非本机地址、解析非本机域名一律抛错（点名主机）。回环地址和 unix socket 放行（测试会起本机 Flask/git 服务）。
 # 只录不拦：SPARK_NONET_RECORD=<文件> 时把每次尝试追加写进该文件，用来找出哪些用例想联网。

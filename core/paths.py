@@ -48,11 +48,14 @@ STATES: dict[str, tuple[str, str, bool, bool]] = {
 MIGRATED_SUFFIX = ".migrated"
 
 
-def spark_home() -> str:
-    env = os.environ.get(HOME_ENV)
+def spark_home(environ=None) -> str:
+    """environ 只给测试用：传一个字典就按它推导，不读也不改进程级环境变量。"""
+    if environ is None:
+        environ = os.environ
+    env = environ.get(HOME_ENV)
     if env:
         return os.path.abspath(os.path.expanduser(env))
-    settings_file = os.environ.get(SETTINGS_ENV)
+    settings_file = environ.get(SETTINGS_ENV)
     if settings_file:
         return os.path.dirname(os.path.abspath(os.path.expanduser(settings_file)))
     return os.path.expanduser(DEFAULT_HOME)

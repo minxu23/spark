@@ -43,18 +43,19 @@ def _read(path):
 
 # ---------------------------------------------------------------- SPARK_HOME 的先后
 
-def test_spark_home_的先后(tmp_path, monkeypatch):
-    monkeypatch.delenv("SPARK_HOME", raising=False)
-    monkeypatch.delenv("SPARK_SETTINGS_FILE", raising=False)
-    assert paths.spark_home() == os.path.expanduser("~/.spark")
-    assert core_settings.settings_path() == os.path.expanduser("~/.spark/settings.json")
-    monkeypatch.setenv("SPARK_SETTINGS_FILE", str(tmp_path / "s" / "settings.json"))
-    assert paths.spark_home() == str(tmp_path / "s"), "只设了设置文件：状态跟着设置文件走"
-    monkeypatch.setenv("SPARK_HOME", str(tmp_path / "h"))
-    assert paths.spark_home() == str(tmp_path / "h"), "SPARK_HOME 压过设置文件所在目录"
-    assert core_settings.settings_path() == str(tmp_path / "s" / "settings.json"), "设置文件仍以 SPARK_SETTINGS_FILE 为准"
-    monkeypatch.delenv("SPARK_SETTINGS_FILE")
-    assert core_settings.settings_path() == str(tmp_path / "h" / "settings.json"), "只设 SPARK_HOME：设置文件在它下面"
+def test_spark_home_的先后(tmp_path):
+    """用环境字典推导，不动进程级的 SPARK_HOME / SPARK_SETTINGS_FILE（删掉它们会让后台线程的锁落到真的 ~/.spark）。"""
+    real_home = os.path.expanduser("~/.spark")
+    env = {}
+    assert paths.spark_home(env) == real_home
+    assert core_settings.settings_path(env) == os.path.join(real_home, "settings.json")
+    env["SPARK_SETTINGS_FILE"] = str(tmp_path / "s" / "settings.json")
+    assert paths.spark_home(env) == str(tmp_path / "s"), "只设了设置文件：状态跟着设置文件走"
+    env["SPARK_HOME"] = str(tmp_path / "h")
+    assert paths.spark_home(env) == str(tmp_path / "h"), "SPARK_HOME 压过设置文件所在目录"
+    assert core_settings.settings_path(env) == str(tmp_path / "s" / "settings.json"), "设置文件仍以 SPARK_SETTINGS_FILE 为准"
+    del env["SPARK_SETTINGS_FILE"]
+    assert core_settings.settings_path(env) == str(tmp_path / "h" / "settings.json"), "只设 SPARK_HOME：设置文件在它下面"
 
 
 def test_测试里不指向真的_spark(tmp_path):
@@ -233,3 +234,46 @@ def test_笔记洞察缓存_按规则选位置(env):
     assert n2i_pipeline.digest_cache_dir() == os.path.join(old, "digests")
     assert [h["topic"] for h in _read(os.path.join(old, "search_history.json"))] == ["主题二"]
     assert [h["topic"] for h in _read(os.path.join(new, "search_history.json"))] == ["主题一"]
+
+
+# ---------------------------------------------------------------- 测试隔离保险
+
+def test_锁目录落到真的_home_下会报错(tmp_path, monkeypatch):
+    """conftest 包了两个 lock_dir：目录在「真实 home」的 .spark 里就抛错。
+    把 conftest 预先算好的真实目录改成临时目录来构造，不碰真的 ~/.spark。"""
+    import conftest
+    fake_spark = tmp_path / "fakehome" / ".spark"
+    monkeypatch.setattr(conftest, "_REAL_SPARK_DIR", os.path.realpath(str(fake_spark)))
+    monkeypatch.setenv("SPARK_HOME", str(fake_spark))
+    monkeypatch.setenv("SPARK_SETTINGS_FILE", str(fake_spark / "settings.json"))
+    from core import manifest
+    for fn in (manifest.lock_dir, paths.lock_dir):
+        with pytest.raises(RuntimeError, match="fakehome"):
+            fn()
+    with pytest.raises(RuntimeError):
+        with paths.state_lock("subscriptions"):
+            pass
+    with pytest.raises(RuntimeError):
+        with manifest.manifest_lock(str(tmp_path)):
+            pass
+    assert not fake_spark.exists(), "报错前不建目录"
+
+
+def test_HOME_指到临时目录时保险仍认得真的_spark(tmp_path, monkeypatch):
+    """保险不读 HOME：用例改了 HOME，指向真的 ~/.spark 的锁目录照样被拦。"""
+    import conftest
+    real = conftest._REAL_SPARK_DIR
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("SPARK_HOME", real)   # 只是字符串，不建任何文件
+    monkeypatch.setenv("SPARK_SETTINGS_FILE", os.path.join(real, "settings.json"))
+    from core import manifest
+    with pytest.raises(RuntimeError):
+        manifest.lock_dir()
+    with pytest.raises(RuntimeError):
+        paths.lock_dir()
+
+
+def test_锁目录在临时目录时不报错(tmp_path):
+    from core import manifest
+    assert manifest.lock_dir().startswith(str(tmp_path))
+    assert paths.lock_dir().startswith(str(tmp_path))

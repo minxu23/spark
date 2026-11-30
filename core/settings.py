@@ -128,13 +128,16 @@ def builtin() -> dict:
     }
 
 
-def settings_path() -> str:
-    """SPARK_SETTINGS_FILE > $SPARK_HOME/settings.json > ~/.spark/settings.json（core/paths 说明了先后）。"""
-    env = os.environ.get(SETTINGS_ENV)
+def settings_path(environ=None) -> str:
+    """SPARK_SETTINGS_FILE > $SPARK_HOME/settings.json > ~/.spark/settings.json（core/paths 说明了先后）。
+    environ 只给测试用：传字典就按它推导，不碰进程级环境变量。"""
+    if environ is None:
+        environ = os.environ
+    env = environ.get(SETTINGS_ENV)
     if env:
         return os.path.expanduser(env)
     from core import paths
-    return os.path.join(paths.spark_home(), "settings.json")
+    return os.path.join(paths.spark_home(environ), "settings.json")
 
 
 # 浏览器导出的 YouTube cookies 文件（Netscape cookies.txt 格式），放在 settings.json 旁边。
