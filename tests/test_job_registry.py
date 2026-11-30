@@ -8,6 +8,7 @@ import contextlib
 import os
 import sys
 import threading
+import time
 from unittest import mock
 
 import pytest
@@ -237,3 +238,264 @@ def test_活动接口_每类任务一个不少一个不多(empty_tables, monkeyp
     finally:
         cleanup._RUN_LOCK.release()
     assert jobs_now() == 4
+
+
+# ---------------------------------------------------------------- C3 第 2 小批：出报告（notes）、复盘（review）
+
+notes_server = spark.notes_server
+review_server = spark.review_server
+
+
+def test_出报告和复盘都登记了():
+    assert {"notes", "review"} <= set(jobs.REGISTRY.kinds())
+
+
+def test_活动接口_出报告和复盘每加一个就加一(empty_tables):
+    def jobs_now():
+        return _client().get("/api/activity").get_json()["jobs"]
+
+    assert jobs_now() == 0
+    for i, kind in enumerate(("report", "search", "import_links", "deck")):
+        notes_server.JOBS[f"n{i}"] = {"done": False, "kind": kind}
+        assert jobs_now() == i + 1
+    notes_server.JOBS["n-done"] = {"done": True, "kind": "report"}
+    assert jobs_now() == 4
+    for i, kind in enumerate(("tag", "discuss", "paper_ask")):
+        review_server.JOBS[f"r{i}"] = {"done": False, "kind": kind}
+        assert jobs_now() == 5 + i
+        assert clip_capture.review_jobs() == i + 1   # 对话类也算进复盘那边在跑的
+    review_server.JOBS["r-done"] = {"done": True, "kind": "tag"}
+    assert jobs_now() == 7 and clip_capture.review_jobs() == 3
+    assert spark._other_jobs() == 7 and spark.reader_server.busy_jobs() == 7
+    notes_server.JOBS["n0"]["done"] = True
+    review_server.JOBS["r1"]["done"] = True
+    assert jobs_now() == 5 and clip_capture.review_jobs() == 2
+
+
+def test_出报告_启动走注册表_旧记录按类型各留20个(empty_tables):
+    now = time.time()
+    for i in range(25):
+        notes_server.JOBS[f"s{i}"] = {"done": True, "kind": "search", "created_at": now - 100 + i,
+                                      "finished_at": now - 100 + i}
+    notes_server.JOBS["r-old-but-alone"] = {"done": True, "kind": "report", "created_at": now - 1000,
+                                            "finished_at": now - 1000}
+    notes_server.JOBS["r-expired"] = {"done": True, "kind": "report", "created_at": now - 25 * 3600,
+                                      "finished_at": now - 25 * 3600}
+    notes_server.JOBS["s-running"] = {"done": False, "kind": "search", "created_at": now - 99999}
+    job_id = notes_server._new_job("search", 1, "检索任务已排队")
+    kept = set(notes_server.JOBS)
+    assert {f"s{i}" for i in range(5, 25)} <= kept and not {f"s{i}" for i in range(5)} & kept   # 已结束的检索留最新 20 个
+    assert "r-old-but-alone" in kept and "r-expired" not in kept   # 报告不被检索挤掉；超过 24 小时的照删
+    assert "s-running" in kept   # 进行中的不删
+    job = notes_server.JOBS[job_id]
+    assert job == {"created_at": job["created_at"], "done": False, "ok": False, "kind": "search",
+                   "stage": "queued", "current": 0, "total": 1, "message": "检索任务已排队", "log": []}
+
+
+def test_出报告_进度收尾停止走句柄_字段不变(empty_tables, monkeypatch):
+    monkeypatch.setattr(notes_server.github_sync, "after_task", lambda: None)
+    job_id = notes_server._new_job("import_links", 3, "准备")
+    stop = notes_server._stop_flag(job_id)
+    assert stop() is False
+    notes_server._progress_fn(job_id)("fetch", 1, 3, "抓第 1 条")
+    job = notes_server.JOBS[job_id]
+    assert (job["stage"], job["current"], job["total"], job["message"]) == ("fetch", 1, 3, "抓第 1 条")
+    assert len(job["log"]) == 1 and job["log"][0].endswith("抓第 1 条")
+    c = _client()
+    assert c.post(f"/notes/api/stop/{job_id}").get_json() == {"ok": True}
+    assert stop() is True and "paused" not in job
+    notes_server._finish(job_id, ok=False, stopped=True)
+    assert job["done"] and job["stopped"] and "finished_at" in job and job["error"] == "" and job["result"] is None
+    # 已结束的照旧能标停止（不改行为）；不存在的任务 404；记录不在表里时进度、收尾什么都不做
+    assert c.post(f"/notes/api/stop/{job_id}").status_code == 200
+    assert c.post("/notes/api/stop/没有").status_code == 404
+    notes_server._progress_fn("没有")("x", 0, 0, "x")
+    notes_server._finish("没有", ok=True)
+    assert "没有" not in notes_server.JOBS
+
+
+class _Held:
+    def __init__(self):
+        self.exited = False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.exited = True
+        return False
+
+
+def _review_start(kind="discuss", ask=None):
+    with review_server.app.test_request_context():
+        body, status = review_server._start_chat(kind, ask or (lambda progress: {"answer": "a"}))
+        return body.get_json(), status
+
+
+def _wait_review(job_id):
+    for _ in range(250):
+        with review_server.LOCK:
+            if review_server.JOBS[job_id]["done"]:
+                return dict(review_server.JOBS[job_id])
+        threading.Event().wait(0.02)
+    raise AssertionError("复盘任务没结束")
+
+
+def test_复盘_忙判断和旧记录清理同原来(empty_tables, monkeypatch):
+    from core import llm_gate
+    held = []
+    monkeypatch.setattr(llm_gate, "try_hold_for", lambda *a: held.append(_Held()) or held[-1])
+    monkeypatch.setattr(review_server, "_one_at_a_time", lambda: False)
+    monkeypatch.setattr(review_server, "_model_busy_elsewhere", lambda: True)
+    now = time.time()
+    review_server.JOBS["old"] = {"done": True, "kind": "tag", "finished_at": now - 7 * 3600}
+    review_server.JOBS["recent"] = {"done": True, "kind": "tag", "finished_at": now - 60}
+    review_server.JOBS["run"] = {"done": False, "kind": "tag", "finished_at": 0}
+
+    # 在跑的复盘不挡讨论；旧记录（超过 6 小时）清掉，近的留着
+    body, status = _review_start("discuss", lambda progress: (progress("想一想"), {"answer": "a"})[1])
+    assert status == 200 and "old" not in review_server.JOBS and "recent" in review_server.JOBS
+    st = _wait_review(body["job_id"])
+    assert st["ok"] and st["result"] == {"answer": "a"} and st["stage"] == "" and st["finished_at"] > 0
+    assert set(st) == {"id", "kind", "params", "done", "ok", "stage", "error", "result", "created_at", "finished_at"}
+    assert held[-1].exited
+
+    # 讨论一次一个：有在跑的对话类就拒绝，表不动、不占闸门
+    review_server.JOBS["chat"] = {"done": False, "kind": "paper_ask", "finished_at": 0}
+    before, n_held = dict(review_server.JOBS), len(held)
+    body, status = _review_start("discuss")
+    assert status == 429 and body["error"] == "上一个问题还在回答，等它结束再问"
+    assert review_server.JOBS == before and len(held) == n_held
+    # 复盘一次一份
+    r = _client().post("/review/api/run", json={"kind": "tag", "tag": "线"})
+    assert r.status_code == 429 and r.get_json()["error"] == "已经有一份复盘在生成，等它结束再开始"
+    assert review_server.JOBS == before
+
+    # 本地模型：有在跑的就互相挡；阅读页占着模型也挡
+    del review_server.JOBS["run"]
+    monkeypatch.setattr(review_server, "_one_at_a_time", lambda: True)
+    r = _client().post("/review/api/run", json={"kind": "tag", "tag": "线"})
+    assert r.status_code == 429 and r.get_json()["error"] == "讨论还在回答，本地模型一次只跑一件事，等它结束再开始"
+    del review_server.JOBS["chat"]
+    body, status = _review_start("discuss")
+    assert status == 429 and body["error"] == "阅读页有剪藏、论文在写摘要或翻译，本地模型一次只跑一件事，等它结束再问"
+
+    # 闸门被占：拒绝，表不动
+    monkeypatch.setattr(review_server, "_one_at_a_time", lambda: False)
+    monkeypatch.setattr(llm_gate, "try_hold_for", lambda *a: None)
+    before = dict(review_server.JOBS)
+    body, status = _review_start("discuss")
+    assert status == 429 and body["error"] == llm_gate.BUSY_MESSAGE and review_server.JOBS == before
+
+
+def test_复盘_admit在锁里_两个同时启动只放过一个(empty_tables, monkeypatch):
+    from core import llm_gate
+    monkeypatch.setattr(llm_gate, "try_hold_for", lambda *a: _Held())
+    monkeypatch.setattr(review_server, "_model_busy_elsewhere", lambda: False)
+    calls = []
+
+    def slow_check():   # 第一个请求在检查里停一下：检查和放记录不在同一把锁里的话，第二个也会通过
+        calls.append(1)
+        if len(calls) == 1:
+            threading.Event().wait(0.3)
+        return False
+
+    monkeypatch.setattr(review_server, "_one_at_a_time", slow_check)
+    out = []
+    release = threading.Event()
+    ts = [threading.Thread(target=lambda: out.append(_review_start("discuss", lambda p: release.wait(5) and {})[1]))
+          for _ in range(2)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(5)
+    release.set()
+    assert sorted(out) == [200, 429]
+
+
+def test_出报告和复盘_不登记不能启动(empty_tables, monkeypatch):
+    monkeypatch.setattr(jobs, "REGISTRY", jobs.JobRegistry())
+    with pytest.raises(jobs.UnknownJobKind):
+        notes_server._new_job("search", 1, "x")
+    assert notes_server.JOBS == {}
+    from core import llm_gate
+    monkeypatch.setattr(llm_gate, "try_hold_for", lambda *a: _Held())
+    monkeypatch.setattr(review_server, "_one_at_a_time", lambda: False)
+    with pytest.raises(jobs.UnknownJobKind):
+        _review_start("discuss")
+    assert review_server.JOBS == {}
+
+
+def test_复盘_线程起不来_记录标完成_闸门放开_异常照旧抛(empty_tables, monkeypatch):
+    from core import llm_gate
+    held = _Held()
+    monkeypatch.setattr(llm_gate, "try_hold_for", lambda *a: held)
+    monkeypatch.setattr(review_server, "_one_at_a_time", lambda: False)
+
+    def boom(self):
+        raise RuntimeError("起不来")
+
+    monkeypatch.setattr(review_server.threading.Thread, "start", boom)
+    with pytest.raises(RuntimeError, match="起不来"):
+        _review_start("discuss")
+    (job,) = review_server.JOBS.values()
+    assert job["done"] and job["error"] == "启动后台线程失败" and job["stage"] == "" and job["finished_at"] > 0
+    assert jobs.REGISTRY.count("review") == 0 and held.exited
+
+
+def test_复盘_生成成功_返回的路径和链接同原来(empty_tables, monkeypatch, tmp_path):
+    from core import llm_gate
+    root = tmp_path / "库"
+    out = root / "output"
+    monkeypatch.setattr(llm_gate, "try_hold_for", lambda *a: _Held())
+    monkeypatch.setattr(review_server, "_one_at_a_time", lambda: False)
+    monkeypatch.setattr(review_server.core_vault, "vault_root", lambda: str(root))
+    monkeypatch.setattr(review_server.core_vault, "reports_dir", lambda root_="": str(out))
+    seen = {}
+
+    def fake_run(kind, params, progress):
+        seen["args"] = (kind, params)
+        progress("写复盘")
+        return str(out / "复盘 线.md")
+
+    monkeypatch.setattr(review_server.review, "run", fake_run)
+    r = _client().post("/review/api/run", json={"kind": "tag", "tag": "线"})
+    assert r.status_code == 200
+    st = _wait_review(r.get_json()["job_id"])
+    assert seen["args"] == ("tag", {"tag": "线"})
+    assert st["ok"] and st["error"] == "" and st["stage"] == ""
+    # 改前的写法：url 按 reports_dir 算、rel 按 vault_root 算
+    assert st["result"] == {"path": str(out / "复盘 线.md"), "url": "/read/r/%E5%A4%8D%E7%9B%98%20%E7%BA%BF.md",
+                            "rel": "output/复盘 线.md"}
+
+
+def test_复盘_任务在跑时记录被删_后台线程不抛(empty_tables, monkeypatch):
+    from core import llm_gate
+    monkeypatch.setattr(llm_gate, "try_hold_for", lambda *a: _Held())
+    monkeypatch.setattr(review_server, "_one_at_a_time", lambda: False)
+    errors, threads = [], []
+    monkeypatch.setattr(threading, "excepthook", lambda args: errors.append(args.exc_value))
+    real_init = threading.Thread.__init__
+
+    def init(self, *a, **k):
+        real_init(self, *a, **k)
+        threads.append(self)
+
+    monkeypatch.setattr(threading.Thread, "__init__", init)
+    entered, release = threading.Event(), threading.Event()
+
+    def ask(progress):
+        entered.set()
+        release.wait(5)
+        progress("还在想")
+        return {"answer": "a"}
+
+    body, status = _review_start("discuss", ask)
+    assert status == 200 and entered.wait(5)
+    with review_server.LOCK:
+        review_server.JOBS.clear()
+    release.set()
+    for t in threads:
+        t.join(5)
+    assert threads and not any(t.is_alive() for t in threads)
+    assert errors == [] and review_server.JOBS == {}

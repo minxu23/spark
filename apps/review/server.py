@@ -16,6 +16,7 @@ from core import clip_capture
 from core import clips
 from core import common_static
 from core import discuss
+from core import jobs as core_jobs
 from core import paper_read
 from core import readlog
 from core import review
@@ -33,6 +34,74 @@ JOBS: dict[str, dict] = {}
 LOCK = threading.Lock()
 # 一问一答的任务：讨论、论文的追问（core/paper_read.py，阅读页里发过来）。两种共用一个位子，不跟生成复盘抢
 CHAT_KINDS = ("discuss", "paper_ask")
+# 任务注册表（core/jobs.REGISTRY）：复盘、讨论、追问都登记成 review 这一类；/api/activity 和
+# clip_capture.review_jobs 从那里数。table 每次现取（测试会换掉 JOBS）；LOCK 别整个替换，登记时就固定了。
+core_jobs.REGISTRY.register("review", table=lambda: JOBS, lock=LOCK)
+
+
+class _Refused(Exception):
+    """admit 不让启动：带着返回给页面的提示。"""
+
+
+def _prune(table: dict) -> None:
+    for jid in [j for j, job in table.items() if job["done"] and time.time() - job["finished_at"] > JOB_RETENTION_SECONDS]:
+        table.pop(jid, None)
+
+
+def _admit_and_start(kind: str, params: dict, refuse) -> tuple:
+    """在 LOCK 里（REGISTRY.start 的 admit）：清旧记录，refuse(表) 返回提示就不让启动，再占模型闸门。
+    返回 (句柄, 闸门)；不让启动时返回 (None, 给页面的 429 回复)。
+    锁的顺序同原来：LOCK 在外；_one_at_a_time 里数剪藏任务位（clips 的锁）、占闸门都在 LOCK 里。"""
+    from core import llm_gate
+    got: dict = {}
+
+    def admit(table: dict) -> None:
+        _prune(table)
+        message = refuse(table)
+        if message:
+            raise _Refused(message)
+        held = llm_gate.try_hold_for(*llm_gate.default_target())
+        if held is None:
+            raise _Refused(llm_gate.BUSY_MESSAGE)
+        got["held"] = held
+
+    job_id = uuid.uuid4().hex[:12]
+    try:
+        handle = core_jobs.REGISTRY.start("review", job_id, {
+            "id": job_id, "kind": kind, "params": params, "done": False, "ok": False, "stage": "排队",
+            "error": "", "result": None, "created_at": time.time(), "finished_at": 0}, admit=admit)
+    except _Refused as e:
+        return None, (jsonify({"error": str(e)}), 429)
+    return handle, got["held"]
+
+
+def _run_in_thread(handle, held, fn, thread_name: str) -> None:
+    """后台线程跑 fn(progress) → 结果，进度和收尾走句柄。线程起不来时放开闸门、记上错误，再抛出去。
+    都用 handle.edit 不用 update：记录被删掉（测试清表）时什么都不做、不抛，同改前写闭包里的字典从不抛。"""
+    def set_(**values) -> None:
+        handle.edit(lambda job: job.update(values))
+
+    def progress(text: str) -> None:
+        set_(stage=text)
+
+    def work() -> None:
+        try:
+            with held:
+                result = fn(progress)
+            set_(ok=True, result=result)
+        except review.ReviewError as e:
+            set_(error=str(e))
+        except Exception as e:  # noqa: BLE001
+            set_(error=f"意外错误：{e}")
+        finally:
+            set_(done=True, finished_at=time.time(), stage="")
+
+    try:
+        threading.Thread(target=work, daemon=True, name=thread_name).start()
+    except BaseException:
+        held.__exit__(None, None, None)
+        set_(done=True, finished_at=time.time(), stage="", error="启动后台线程失败")
+        raise
 
 
 @app.route("/")
@@ -126,54 +195,26 @@ def api_run():
         return jsonify({"error": "主题来龙去脉要填一个主题"}), 400
     if kind == "tag" and not str(params.get("tag") or "").strip():
         return jsonify({"error": "主题综述要指定一个标签"}), 400
-    with LOCK:
-        for jid in [j for j, job in JOBS.items() if job["done"] and time.time() - job["finished_at"] > JOB_RETENTION_SECONDS]:
-            JOBS.pop(jid, None)
-        if any(not job["done"] and job["kind"] not in CHAT_KINDS for job in JOBS.values()):
-            return jsonify({"error": "已经有一份复盘在生成，等它结束再开始"}), 429
-        if _one_at_a_time() and any(not job["done"] for job in JOBS.values()):
-            return jsonify({"error": "讨论还在回答，本地模型一次只跑一件事，等它结束再开始"}), 429
+    def refuse(table: dict) -> str:
+        if any(not job["done"] and job["kind"] not in CHAT_KINDS for job in table.values()):
+            return "已经有一份复盘在生成，等它结束再开始"
+        if _one_at_a_time() and any(not job["done"] for job in table.values()):
+            return "讨论还在回答，本地模型一次只跑一件事，等它结束再开始"
         if _one_at_a_time() and _model_busy_elsewhere():
-            return jsonify({"error": "阅读页有剪藏、论文在写摘要或翻译，本地模型一次只跑一件事，等它结束再开始"}), 429
-        from core import llm_gate
-        held = llm_gate.try_hold_for(*llm_gate.default_target())
-        if held is None:
-            return jsonify({"error": llm_gate.BUSY_MESSAGE}), 429
-        job_id = uuid.uuid4().hex[:12]
-        job = {"id": job_id, "kind": kind, "params": params, "done": False, "ok": False, "stage": "排队",
-               "error": "", "result": None, "created_at": time.time(), "finished_at": 0}
-        JOBS[job_id] = job
+            return "阅读页有剪藏、论文在写摘要或翻译，本地模型一次只跑一件事，等它结束再开始"
+        return ""
 
-    def progress(text: str) -> None:
-        with LOCK:
-            job["stage"] = text
+    handle, held = _admit_and_start(kind, params, refuse)
+    if handle is None:
+        return held
 
-    def work() -> None:
-        try:
-            with held:
-                path = review.run(kind, params, progress)
-            result = {"path": path, "url": _reader_url(path),
-                      "rel": os.path.relpath(path, core_vault.vault_root()).replace(os.sep, "/")}
-            with LOCK:
-                job.update(ok=True, result=result)
-        except review.ReviewError as e:
-            with LOCK:
-                job["error"] = str(e)
-        except Exception as e:  # noqa: BLE001
-            with LOCK:
-                job["error"] = f"意外错误：{e}"
-        finally:
-            with LOCK:
-                job.update(done=True, finished_at=time.time(), stage="")
+    def make(progress):
+        path = review.run(kind, params, progress)
+        return {"path": path, "url": _reader_url(path),
+                "rel": os.path.relpath(path, core_vault.vault_root()).replace(os.sep, "/")}
 
-    try:
-        threading.Thread(target=work, daemon=True, name="spark-review").start()
-    except BaseException:
-        held.__exit__(None, None, None)
-        with LOCK:
-            job.update(done=True, finished_at=time.time(), stage="", error="启动后台线程失败")
-        raise
-    return jsonify({"job_id": job_id})
+    _run_in_thread(handle, held, make, "spark-review")
+    return jsonify({"job_id": handle.id})
 
 
 @app.route("/api/progress/<job_id>")
@@ -205,52 +246,20 @@ def api_discuss():
 
 def _start_chat(kind: str, ask) -> tuple:
     """一问一答的任务（讨论、追问）：同一时间只跑一个；本地模型时还要等复盘生成完。ask(progress) → 结果。"""
-    with LOCK:
-        for jid in [j for j, job in JOBS.items() if job["done"] and time.time() - job["finished_at"] > JOB_RETENTION_SECONDS]:
-            JOBS.pop(jid, None)
-        if any(not job["done"] and job["kind"] in CHAT_KINDS for job in JOBS.values()):
-            return jsonify({"error": "上一个问题还在回答，等它结束再问"}), 429
-        if _one_at_a_time() and any(not job["done"] for job in JOBS.values()):
-            return jsonify({"error": "有一份复盘在生成，本地模型一次只跑一件事，等它结束再问"}), 429
+    def refuse(table: dict) -> str:
+        if any(not job["done"] and job["kind"] in CHAT_KINDS for job in table.values()):
+            return "上一个问题还在回答，等它结束再问"
+        if _one_at_a_time() and any(not job["done"] for job in table.values()):
+            return "有一份复盘在生成，本地模型一次只跑一件事，等它结束再问"
         if _one_at_a_time() and _model_busy_elsewhere():
-            return jsonify({"error": "阅读页有剪藏、论文在写摘要或翻译，本地模型一次只跑一件事，等它结束再问"}), 429
-        from core import llm_gate
-        held = llm_gate.try_hold_for(*llm_gate.default_target())
-        if held is None:
-            return jsonify({"error": llm_gate.BUSY_MESSAGE}), 429
-        job_id = uuid.uuid4().hex[:12]
-        job = {"id": job_id, "kind": kind, "params": {}, "done": False, "ok": False, "stage": "排队",
-               "error": "", "result": None, "created_at": time.time(), "finished_at": 0}
-        JOBS[job_id] = job
+            return "阅读页有剪藏、论文在写摘要或翻译，本地模型一次只跑一件事，等它结束再问"
+        return ""
 
-    def progress(text: str) -> None:
-        with LOCK:
-            job["stage"] = text
-
-    def work() -> None:
-        try:
-            with held:
-                result = ask(progress)
-            with LOCK:
-                job.update(ok=True, result=result)
-        except review.ReviewError as e:
-            with LOCK:
-                job["error"] = str(e)
-        except Exception as e:  # noqa: BLE001
-            with LOCK:
-                job["error"] = f"意外错误：{e}"
-        finally:
-            with LOCK:
-                job.update(done=True, finished_at=time.time(), stage="")
-
-    try:
-        threading.Thread(target=work, daemon=True, name=f"spark-{kind}").start()
-    except BaseException:
-        held.__exit__(None, None, None)
-        with LOCK:
-            job.update(done=True, finished_at=time.time(), stage="", error="启动后台线程失败")
-        raise
-    return jsonify({"job_id": job_id}), 200
+    handle, held = _admit_and_start(kind, {}, refuse)
+    if handle is None:
+        return held
+    _run_in_thread(handle, held, ask, f"spark-{kind}")
+    return jsonify({"job_id": handle.id}), 200
 
 
 @app.route("/api/paper_ask", methods=["POST"])

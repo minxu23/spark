@@ -94,21 +94,39 @@ MAX_COMPLETED_JOBS = 20
 # 模型，不占名额。
 MAX_RUNNING_JOBS = 3
 HEAVY_JOBS = jobs_util.JobSlots(MAX_RUNNING_JOBS)
+# 任务注册表（core/jobs.REGISTRY）：报告、检索、导入链接、演示都登记成 notes 这一类；/api/activity 从那里数。
+# table 每次现取（测试会整个换掉 JOBS）；JOBS_LOCK 别整个替换，注册表在登记时就固定了这把锁。
+jobs_util.REGISTRY.register("notes", table=lambda: JOBS, lock=JOBS_LOCK)
 
 
-def _prune_jobs_locked(now: float | None = None) -> None:
+def _prune_jobs_locked(now: float | None = None, table: dict | None = None) -> None:
     """已完成的按类型各留 MAX_COMPLETED_JOBS 个：以前混在一起留 20 个，做几次检索 / 导入 /
     演示就把报告任务挤出去了，报告的「打开演示」「下载」链接（按 job_id）跟着 404，
-    而文件其实还在。"""
+    而文件其实还在。调用方负责加锁（REGISTRY.start 的 admit 在 JOBS_LOCK 里调）。table 不给就是 JOBS。"""
+    table = JOBS if table is None else table
     by_kind: dict[str, dict[str, dict]] = {}
-    for jid, job in JOBS.items():
+    for jid, job in table.items():
         by_kind.setdefault(job.get("kind") or "", {})[jid] = job
     for group in by_kind.values():
         before = set(group)
         jobs_util.prune_finished(group, retention_seconds=JOB_RETENTION_SECONDS,
                                  max_completed=MAX_COMPLETED_JOBS, now=now)
         for jid in before - set(group):
-            JOBS.pop(jid, None)
+            table.pop(jid, None)
+
+
+def _admit(table: dict) -> None:
+    """REGISTRY.start 的 admit：放进新记录前清旧记录。出报告这边不在这里查忙，名额由 HEAVY_JOBS 管。"""
+    _prune_jobs_locked(table=table)
+
+
+def _job(job_id: str) -> jobs_util.JobHandle:
+    return jobs_util.REGISTRY.handle("notes", job_id)
+
+
+def _stop_flag(job_id: str):
+    """当 stop_flag 传：任务记录里 stop_requested 为真就该停；记录不在表里当不停。"""
+    return _job(job_id).should_stop
 
 
 def _busy_response():
@@ -280,9 +298,7 @@ def api_import_links():
     def work():
         progress = _progress_fn(job_id)
 
-        def stop_flag() -> bool:
-            with JOBS_LOCK:
-                return bool((JOBS.get(job_id) or {}).get("stop_requested"))
+        stop_flag = _stop_flag(job_id)
 
         try:
             notes, errors = link_import.import_urls(dest_dir, urls, progress, stop_flag=stop_flag, youtube_root=youtube_root)
@@ -324,9 +340,7 @@ def _material_items(root: str, paths: list[str]) -> list[dict]:
 
 
 def _run_job(job_id: str, cfg: pipeline.RunConfig) -> None:
-    def stop_flag() -> bool:
-        with JOBS_LOCK:
-            return bool((JOBS.get(job_id) or {}).get("stop_requested"))
+    stop_flag = _stop_flag(job_id)
 
     cfg.stop_flag = stop_flag
     progress = _progress_fn(job_id)
@@ -583,29 +597,27 @@ def api_run():
 
 
 def _register_report_job(job_id: str, cfg, notes: list, source: str, items: list) -> None:
-    with JOBS_LOCK:
-        _prune_jobs_locked()
-        JOBS[job_id] = {
-            "created_at": time.time(), "done": False, "ok": False, "kind": "report",
-            "stage": "queued", "current": 0, "total": len(notes),
-            "message": "任务已排队", "log": [], "note_count": len(notes),
-            "topic": cfg.topic, "focus": cfg.focus, "depth": cfg.depth,
-            # 这次用了哪些材料、怎么配的：刷新页面（?job=）或失败后重试时要能说清楚
-            # 处理的是哪一批。只记路径、模型名这类，API Key / Base URL 一律不进任务记录。
-            "materials": {
-                "count": len(cfg.notes),
-                "root": os.path.abspath(os.path.expanduser(cfg.vault_root)),
-                "source": source,
-                "items": items,
-            },
-            "retrieval": cfg.retrieval,
-            "settings": {
-                "backend": cfg.backend, "model": cfg.model,
-                "model_digest": cfg.model_digest, "model_compose": cfg.model_compose,
-                "depth": cfg.depth, "output_dir": cfg.output_dir,
-                "use_cache": cfg.use_cache, "max_note_chars": cfg.max_note_chars,
-            },
-        }
+    jobs_util.REGISTRY.start("notes", job_id, {
+        "created_at": time.time(), "done": False, "ok": False, "kind": "report",
+        "stage": "queued", "current": 0, "total": len(notes),
+        "message": "任务已排队", "log": [], "note_count": len(notes),
+        "topic": cfg.topic, "focus": cfg.focus, "depth": cfg.depth,
+        # 这次用了哪些材料、怎么配的：刷新页面（?job=）或失败后重试时要能说清楚
+        # 处理的是哪一批。只记路径、模型名这类，API Key / Base URL 一律不进任务记录。
+        "materials": {
+            "count": len(cfg.notes),
+            "root": os.path.abspath(os.path.expanduser(cfg.vault_root)),
+            "source": source,
+            "items": items,
+        },
+        "retrieval": cfg.retrieval,
+        "settings": {
+            "backend": cfg.backend, "model": cfg.model,
+            "model_digest": cfg.model_digest, "model_compose": cfg.model_compose,
+            "depth": cfg.depth, "output_dir": cfg.output_dir,
+            "use_cache": cfg.use_cache, "max_note_chars": cfg.max_note_chars,
+        },
+    }, admit=_admit)
 
 
 # 前端「选笔记的方式」：按主题 / 手动勾选 / 本次导入（拖入文件、粘贴链接）。
@@ -625,36 +637,32 @@ def _materials_summary(job: dict) -> dict | None:
 
 def _new_job(kind: str, total: int, msg: str) -> str:
     job_id = uuid.uuid4().hex
-    with JOBS_LOCK:
-        _prune_jobs_locked()
-        JOBS[job_id] = {
-            "created_at": time.time(), "done": False, "ok": False, "kind": kind,
-            "stage": "queued", "current": 0, "total": total, "message": msg, "log": [],
-        }
+    jobs_util.REGISTRY.start("notes", job_id, {
+        "created_at": time.time(), "done": False, "ok": False, "kind": kind,
+        "stage": "queued", "current": 0, "total": total, "message": msg, "log": [],
+    }, admit=_admit)
     return job_id
 
 
 def _progress_fn(job_id: str):
+    handle = _job(job_id)
+
     def progress(stage: str, cur: int, total: int, msg: str) -> None:
-        with JOBS_LOCK:
-            job = JOBS.get(job_id)
-            if not job:
-                return
+        def apply(job: dict) -> None:
             job["stage"] = stage
             job["current"] = cur
             job["total"] = total
             job["message"] = msg
             job["log"].append(f"[{time.strftime('%H:%M:%S')}] {msg}")
             del job["log"][:-200]
+        handle.edit(apply)   # 记录已经不在表里就什么都不做（同原来）
     return progress
 
 
 def _finish(job_id: str, *, ok: bool, result=None, error: str = "", stopped: bool = False) -> None:
-    with JOBS_LOCK:
-        job = JOBS.get(job_id)
-        if job is not None:
-            job.update(done=True, ok=ok, result=result, error=error, stopped=stopped,
-                      finished_at=time.time())
+    now = time.time()
+    _job(job_id).edit(lambda job: job.update(done=True, ok=ok, result=result, error=error, stopped=stopped,
+                                             finished_at=now))   # 记录已经不在表里就不记（同原来）
     github_sync.after_task()
 
 
@@ -702,9 +710,7 @@ def api_search():
         return _busy_response()
     job_id = _new_job("search", 1, "检索任务已排队")
 
-    def stop_flag() -> bool:
-        with JOBS_LOCK:
-            return bool((JOBS.get(job_id) or {}).get("stop_requested"))
+    stop_flag = _stop_flag(job_id)
 
     def work():
         try:
@@ -852,13 +858,8 @@ def api_deck():
     style_desc = str(data.get("style") or "").strip()[:500]
 
     job_id = _new_job("deck", 3, "演示生成已排队")
-    with JOBS_LOCK:
-        JOBS[job_id]["stop_requested"] = False
-
-    def stop_flag() -> bool:
-        with JOBS_LOCK:
-            job = JOBS.get(job_id)
-            return bool(job and job.get("stop_requested"))
+    _job(job_id).update(stop_requested=False)
+    stop_flag = _stop_flag(job_id)
 
     def work():
         progress = _progress_fn(job_id)
@@ -939,11 +940,9 @@ def api_stop_job(job_id):
     """只支持"停止"，不支持"暂停"——生成演示这类任务里能停的步骤本质是一次
     模型调用，暂停了再恢复跟重新发一次没区别，不给这个假选项。生成报告和生成
     演示的任务都会在每次模型调用前检查 stop_requested。"""
-    with JOBS_LOCK:
-        job = JOBS.get(job_id)
-        if not job:
-            return jsonify({"error": "任务不存在"}), 404
-        job["stop_requested"] = True
+    # 不用 JobHandle.cancel：它对已结束的任务返回 False、还会多写 paused；这里照旧只标 stop_requested
+    if not _job(job_id).edit(lambda job: job.update(stop_requested=True) or True, False):
+        return jsonify({"error": "任务不存在"}), 404
     return jsonify({"ok": True})
 
 

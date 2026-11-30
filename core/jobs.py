@@ -128,10 +128,14 @@ class JobHandle:
         self.id = job_id
         self._kind = kind
 
-    def _with_job(self, fn: Callable[[dict], Any], default: Any = None) -> Any:
+    def edit(self, fn: Callable[[dict], Any], default: Any = None) -> Any:
+        """在这类任务的锁里对记录调 fn(记录)，返回它的结果；记录不在表里返回 default、不调 fn。
+        给 update 表达不了的改法用（往日志列表里追加一行这类）。fn 里别再拿锁、别调 active_count。"""
         with self._kind.lock:
             job = self._kind.table().get(self.id)
             return default if job is None else fn(job)
+
+    _with_job = edit
 
     def update(self, **values: Any) -> None:
         """改记录（进度、阶段、结果）。done=True 时没给 finished_at 就记上现在。记录已经不在表里时抛 KeyError（同原来的写法）。"""

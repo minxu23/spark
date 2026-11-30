@@ -153,15 +153,14 @@ def api_sync():
 
 
 def _unregistered_jobs() -> int:
-    """还没接进任务注册表的 6 张表里没结束的任务。C3 后两小批逐张接进 core/jobs.REGISTRY，接完删掉这个函数。"""
-    tables = (summit_server.JOBS, summit_server.TRACK_JOBS, summit_server.SIMPLE_JOBS, summit_server.TRANSCRIBE_JOBS,
-              notes_server.JOBS, review_server.JOBS)
+    """还没接进任务注册表的 4 张表（summit2md）里没结束的任务。C3 第 3 小批接进 core/jobs.REGISTRY，接完删掉这个函数。"""
+    tables = (summit_server.JOBS, summit_server.TRACK_JOBS, summit_server.SIMPLE_JOBS, summit_server.TRANSCRIBE_JOBS)
     return sum(not job.get("done") for table in tables for job in list(table.values()))
 
 
 def _other_jobs() -> int:
     """各模块在跑的任务，不算清理工具（清理工具问本机模型前看它，自己不能挡自己）。
-    剪藏任务位（clips）、补标签（tags）、清理工具（cleanup）从注册表数。"""
+    剪藏任务位（clips）、补标签（tags）、清理工具（cleanup）、出报告（notes）、复盘（review）从注册表数。"""
     return _unregistered_jobs() + core_jobs.REGISTRY.active_count(exclude=("cleanup",))
 
 
@@ -178,7 +177,7 @@ def _syncing() -> bool:
 # 阅读页起草读后感时看一眼：本机 Ollama 有任务在跑就先不起草
 reader_server.busy_jobs = _job_count
 # 阅读页补摘要、翻译（clip_capture.start_fill）时看一眼复盘那边：本机 Ollama 时有复盘、讨论、追问在跑就先不补
-clip_capture.review_jobs = lambda: sum(not job.get("done") for job in list(review_server.JOBS.values()))
+clip_capture.review_jobs = lambda: core_jobs.REGISTRY.count("review")
 # 清理工具：有任务在跑时不清理、不问本机模型；正在同步时不做定期清理
 cleanup.configure(busy_jobs=_other_jobs, syncing=_syncing)
 
