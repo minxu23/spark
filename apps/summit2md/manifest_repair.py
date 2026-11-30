@@ -2,6 +2,7 @@
 from __future__ import annotations
 import os
 import re
+import sys
 from typing import Optional
 from core import manifest as core_manifest
 
@@ -139,9 +140,44 @@ def _bootstrap_manifest_from_disk(out_dir: str, manifest: dict) -> bool:
     return changed
 
 
+_MAX_MISPOINTED_ROWS = 3   # 一个文件夹一次最多修这么多行指错；超过就当规则有问题，一行都不改
+
+
+def _row_link_keys(vid: str, row: dict) -> set[str]:
+    """能认出这一行的链接写法：条目编号、完整链接。"""
+    entry = row.get("entry") or {}
+    keys = {vid, str(entry.get("id") or ""), str(entry.get("url") or "").strip()}
+    keys.discard("")
+    return keys
+
+
+def _file_owner(path: str, vid: str, row: dict, manifest_entries: dict) -> str:
+    """看文件头的「视频链接」：返回 "mine"（是这一行的，或没有链接、读不了，照旧当作是这一行的）、
+    "other"（正好对上同一份记录里的另一行，证据确凿）、"unknown"（对不上任何一行，认不出）。"""
+    from .pipeline import _extract_entry_id
+    try:
+        with open(path, encoding="utf-8") as f:
+            head = f.read(2000)
+    except OSError:
+        return "mine"
+    m = _MD_VIDEO_LINK_RE.search(head)
+    if not m:
+        return "mine"
+    link = m.group(1).strip()
+    keys = {_extract_entry_id(link), link}
+    if keys & _row_link_keys(vid, row):
+        return "mine"
+    for other_id, other_row in manifest_entries.items():
+        if other_id != vid and isinstance(other_row, dict) and keys & _row_link_keys(other_id, other_row):
+            return "other"
+    return "unknown"
+
+
 def _repair_manifest_paths(out_dir: str, manifest: dict) -> tuple[bool, int]:
     """校验 manifest 里已登记议题的产物文件是否真的还在原地（比如手动改过文件名、
     或者改名/重排时中途出过问题）：
+    - 文件在原路径，但文件头的视频链接正好是同一份记录里另一行的（重编号中途被杀后互相指错）：同下面两种处理；
+      一次超过 3 行这样，当规则问题，这个文件夹不改；对不上任何一行的，保持原样；
     - 文件不在原路径了，但能在别处按"视频链接"匹配到同一个视频的文件——修正路径指向真实文件；
     - 哪儿都找不到——判定内容已经丢失，把这条记录重置为"未处理"（清空 ok/小结/路径），
       下次跑的时候会被正常重新完整生成，而不是一直误报"已完成"却实际打不开文件。
@@ -172,13 +208,35 @@ def _repair_manifest_paths(out_dir: str, manifest: dict) -> tuple[bool, int]:
             # 但 manifest 里记着它的链接，按链接就能对上
             url_to_path.setdefault((m.group(1).strip(), sub, fname.endswith("_EN.md")), rel)
 
+    # 文件在，但文件头的链接正好是另一行的：指错。对不上任何一行的认不出，保持原样、记一行。
+    mispointed: set[tuple[str, str]] = set()
+    for vid, row in manifest_entries.items():
+        for key in ("relative_path", "speech_relative_path", "speech_en_relative_path"):
+            rel = row.get(key)
+            if not rel or not os.path.exists(os.path.join(out_dir, rel)):
+                continue
+            owner = _file_owner(os.path.join(out_dir, rel), vid, row, manifest_entries)
+            if owner == "other":
+                mispointed.add((vid, key))
+            elif owner == "unknown":
+                print(f"[repair] 认不出文件头链接，保持原样：{os.path.basename(out_dir)}/{rel}", file=sys.stderr)
+    mispointed_rows = {vid for vid, _ in mispointed}
+    if len(mispointed_rows) > _MAX_MISPOINTED_ROWS:
+        print(f"[repair] 警告：{len(mispointed_rows)} 行指着别人的文件（超过 {_MAX_MISPOINTED_ROWS}），"
+              f"像是规则问题不是崩溃，这个文件夹不改指错的行：{out_dir}", file=sys.stderr)
+        mispointed = set()
+
     changed = False
     reset_count = 0
     for vid, row in manifest_entries.items():
         for key, sub in (("relative_path", "transcripts"), ("speech_relative_path", "speech"), ("speech_en_relative_path", "speech")):
             rel = row.get(key)
-            if not rel or os.path.exists(os.path.join(out_dir, rel)):
+            if not rel:
                 continue
+            if os.path.exists(os.path.join(out_dir, rel)):
+                if (vid, key) not in mispointed:
+                    continue
+                # 文件在，但文件头的链接是另一行的（重编号被杀后互相指错）：当成路径不对，按链接另找
             entry_url = str((row.get("entry") or {}).get("url") or "").strip()
             found = url_to_path.get((vid, sub, key == "speech_en_relative_path")) or (entry_url and url_to_path.get((entry_url, sub, key == "speech_en_relative_path")))
             if found:

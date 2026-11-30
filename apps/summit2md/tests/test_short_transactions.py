@@ -492,7 +492,8 @@ def _assert_files_match(out, rows):
 def _base_rows(out):
     """一行「other」（文件在），供各测试另加自己的行。"""
     _doc(out, "transcripts/other.md", "other")
-    return {"other": _other_row("other", 40, "transcripts/other.md")}
+    return {"other": _other_row("other", 40, "transcripts/other.md",
+                                entry={"id": "other", "title": "other", "url": f"{YT}other", "duration": 0})}
 
 
 def _job(tmp_path, **kw):
@@ -813,3 +814,154 @@ def test_单集笔记和节目总结只看本任务处理的行(tmp_path, merged
         _run(tmp_path, [_entry(publish_date="20261101")], hook=other_writer, title="Show", content_type="series")
     assert seen["overwrite"] == {"s1"}
     assert seen["new"] == {"s1"}
+
+
+# ---------------------------------------------------------------- B6 收尾：崩溃后核对、改回失败日志、锁外改正文
+
+def _swapped(out):
+    """同标题两行，重编号被杀后互相指着对方的文件。"""
+    _doc(out, "transcripts/001_Panel.md", "bbbbbbbbbbb", title="Panel")   # 001 里是 B 的内容
+    _doc(out, "transcripts/002_Panel.md", "aaaaaaaaaaa", title="Panel")   # 002 里是 A 的内容
+    return {"entries": {
+        "aaaaaaaaaaa": _other_row("aaaaaaaaaaa", 1, "transcripts/001_Panel.md",
+                                  entry={"id": "aaaaaaaaaaa", "title": "Panel", "url": YT + "aaaaaaaaaaa"}),
+        "bbbbbbbbbbb": _other_row("bbbbbbbbbbb", 2, "transcripts/002_Panel.md",
+                                  entry={"id": "bbbbbbbbbbb", "title": "Panel", "url": YT + "bbbbbbbbbbb"}),
+    }}
+
+
+def test_修路径_互相指错对方文件时_按文件头的链接改回来(tmp_path):
+    out = tmp_path / "Conf"
+    manifest = _swapped(out)
+    changed, reset = pipeline._repair_manifest_paths(str(out), manifest)
+    rows = manifest["entries"]
+    assert changed and reset == 0
+    assert rows["aaaaaaaaaaa"]["relative_path"] == "transcripts/002_Panel.md"
+    assert rows["bbbbbbbbbbb"]["relative_path"] == "transcripts/001_Panel.md"
+    assert rows["aaaaaaaaaaa"]["ok"] and rows["bbbbbbbbbbb"]["ok"]
+    _assert_files_match(out, rows)
+
+
+def test_修路径_指着别人的文件又找不到自己的文件时_重置为待处理(tmp_path):
+    out = tmp_path / "Conf"
+    _doc(out, "transcripts/001_Panel.md", "bbbbbbbbbbb", title="Panel")
+    manifest = {"entries": {
+        "aaaaaaaaaaa": _other_row("aaaaaaaaaaa", 1, "transcripts/001_Panel.md"),
+        "bbbbbbbbbbb": _other_row("bbbbbbbbbbb", 2, "transcripts/001_Panel.md"),
+    }}
+    changed, reset = pipeline._repair_manifest_paths(str(out), manifest)
+    assert changed and reset == 1
+    assert manifest["entries"]["aaaaaaaaaaa"]["ok"] is False
+    assert manifest["entries"]["aaaaaaaaaaa"]["relative_path"] is None
+    assert manifest["entries"]["bbbbbbbbbbb"]["relative_path"] == "transcripts/001_Panel.md"
+
+
+def test_修路径_文件头没有链接时认不出_保持原样(tmp_path):
+    out = tmp_path / "Conf"
+    (out / "transcripts").mkdir(parents=True)
+    (out / "transcripts" / "001_Panel.md").write_text("# Panel\n\n正文\n", encoding="utf-8")
+    manifest = {"entries": {"aaaaaaaaaaa": _other_row("aaaaaaaaaaa", 1, "transcripts/001_Panel.md")}}
+    assert pipeline._repair_manifest_paths(str(out), manifest) == (False, 0)
+    assert manifest["entries"]["aaaaaaaaaaa"]["relative_path"] == "transcripts/001_Panel.md"
+
+
+def test_改回失败_往标准错误写一行_点名临时文件和本来的名字(tmp_path, capsys):
+    out = tmp_path / "Conf"
+    (out / "transcripts").mkdir(parents=True)
+    # 临时文件不在了（模拟改不回去）
+    pipeline._undo_renames(str(out), [("transcripts/001_Panel.md", "transcripts/002_Panel.md.renumbering-0")])
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1
+    assert "002_Panel.md.renumbering-0" in err and "001_Panel.md" in err
+
+
+def test_锁外改正文_拿着文档锁_别的线程在锁被占时不会插进来(tmp_path):
+    import threading
+    from core import clips
+    p = tmp_path / "a.md"
+    p.write_text("[x](../speech/old.md)\n", encoding="utf-8")
+    started, done = threading.Event(), threading.Event()
+
+    def worker():
+        started.set()
+        pipeline._edit_doc_locked(str(p), lambda t: t.replace("old", "new"))
+        done.set()
+
+    with clips.DOC_LOCK:
+        t = threading.Thread(target=worker)
+        t.start()
+        assert started.wait(2)
+        assert not done.wait(0.25), "文档锁被占着，不该就写"
+        assert "old" in p.read_text(encoding="utf-8")
+    t.join(2)
+    assert done.is_set() and "new" in p.read_text(encoding="utf-8")
+
+
+def test_锁外改正文_写之前文件变了_跳过并记一行(tmp_path, capsys):
+    p = tmp_path / "a.md"
+    p.write_text("[x](../speech/old.md)\n", encoding="utf-8")
+
+    def transform(t):
+        p.write_text(t + "别处刚写的批注\n", encoding="utf-8")   # 别处（不拿文档锁的）在这期间改了
+        return t.replace("old", "new")
+
+    assert pipeline._edit_doc_locked(str(p), transform) is False
+    assert "别处刚写的批注" in p.read_text(encoding="utf-8") and "old" in p.read_text(encoding="utf-8")
+    assert str(p) in capsys.readouterr().err
+
+
+def test_改链接和播出时间都走文档锁(tmp_path):
+    p = tmp_path / "transcripts"
+    p.mkdir()
+    (p / "a.md").write_text("[x](../speech/old.md)\n", encoding="utf-8")
+    seen = []
+    real = pipeline._edit_doc_locked
+
+    def spy(path, fn):
+        seen.append(path)
+        return real(path, fn)
+
+    with mock.patch.object(pipeline, "_edit_doc_locked", side_effect=spy):
+        pipeline._fix_cross_links(str(tmp_path), [{"relative_path": "transcripts/a.md"}],
+                                  {"speech/old.md": "speech/new.md"}, ("relative_path",))
+    assert seen == [str(p / "a.md")]
+    assert "new.md" in (p / "a.md").read_text(encoding="utf-8")
+
+
+def _mispointed_rows(out, n):
+    """n 行，每行指着下一行的文件（环形），各自的文件头链接是对方的。"""
+    ids = [f"{chr(97 + i) * 11}" for i in range(n)]
+    for i, vid in enumerate(ids):   # 文件 i+1 里是 ids[i] 的内容；第 i 行却指着别的文件
+        _doc(out, f"transcripts/{i + 1:03d}_P.md", vid, title="P")
+    rows = {vid: _other_row(vid, i + 1, f"transcripts/{(i + 1) % n + 1:03d}_P.md",
+                            entry={"id": vid, "title": "P", "url": YT + vid}) for i, vid in enumerate(ids)}
+    return {"entries": rows}, ids
+
+
+def test_修路径_头链接对不上任何一行_保持原样并记一行(tmp_path, capsys):
+    out = tmp_path / "Conf"
+    _doc(out, "transcripts/001_P.md", "zzzzzzzzzzz", title="P")   # 链接是记录里没有的条目
+    manifest = {"entries": {"aaaaaaaaaaa": _other_row("aaaaaaaaaaa", 1, "transcripts/001_P.md")}}
+    assert pipeline._repair_manifest_paths(str(out), manifest) == (False, 0)
+    row = manifest["entries"]["aaaaaaaaaaa"]
+    assert row["ok"] and row["relative_path"] == "transcripts/001_P.md"
+    assert "认不出文件头链接，保持原样：Conf/transcripts/001_P.md" in capsys.readouterr().err
+
+
+def test_修路径_正好3行指错_仍然修好(tmp_path):
+    out = tmp_path / "Conf"
+    manifest, ids = _mispointed_rows(out, 3)
+    changed, reset = pipeline._repair_manifest_paths(str(out), manifest)
+    assert changed and reset == 0
+    for i, vid in enumerate(ids):
+        assert manifest["entries"][vid]["relative_path"] == f"transcripts/{i + 1:03d}_P.md"
+
+
+def test_修路径_超过3行指错_整个文件夹不改并警告(tmp_path, capsys):
+    out = tmp_path / "Conf"
+    manifest, ids = _mispointed_rows(out, 4)
+    before = {vid: dict(r) for vid, r in manifest["entries"].items()}
+    assert pipeline._repair_manifest_paths(str(out), manifest) == (False, 0)
+    assert manifest["entries"] == before
+    err = capsys.readouterr().err
+    assert "警告" in err and "4 行" in err and str(out) in err

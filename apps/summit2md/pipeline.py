@@ -4480,8 +4480,9 @@ def _undo_renames(out_dir: str, done: list[tuple[str, str]]) -> None:
     for src, dst in reversed(done):
         try:
             os.rename(os.path.join(out_dir, dst), os.path.join(out_dir, src))
-        except OSError:
-            pass
+        except OSError as e:
+            print(f"[renumber] 改回失败，临时文件留在原地：{os.path.join(out_dir, dst)}，本来要改回：{os.path.join(out_dir, src)}（{e}）",
+                  file=sys.stderr)
 
 
 def _rename_tracked(out_dir: str, src: str, dst: str, done: list[tuple[str, str]]) -> None:
@@ -4489,10 +4490,37 @@ def _rename_tracked(out_dir: str, src: str, dst: str, done: list[tuple[str, str]
     done.append((src, dst))
 
 
+def _edit_doc_locked(path: str, transform: Callable[[str], str]) -> bool:
+    """改一篇文档正文：读、算、写都在 clips.DOC_LOCK 里（阅读页写划线、批注也拿它），写之前再核对一次
+    文件的修改时间和大小，变了就跳过并记一行。返回是否写了。读不了、写不了的静默跳过（尽力而为）。
+    只能在没拿 manifest_lock 时调：锁序是 DOC_LOCK 在外、manifest_lock 在内，反过来会死锁。"""
+    from core import clips
+    with clips.DOC_LOCK:
+        try:
+            st = os.stat(path)
+            with open(path, encoding="utf-8") as f:
+                content = f.read()
+        except OSError:
+            return False
+        new_content = transform(content)
+        if new_content == content:
+            return False
+        try:
+            st2 = os.stat(path)
+            if (st2.st_mtime_ns, st2.st_size) != (st.st_mtime_ns, st.st_size):
+                print(f"[renumber] 文档在改链接期间被别处改了，这一篇跳过：{path}", file=sys.stderr)
+                return False
+            atomic.write_text(path, new_content)
+        except OSError:
+            return False
+        return True
+
+
 def _fix_cross_links(out_dir: str, rows, path_changes: dict[str, str], keys: tuple[str, ...],
                      note_links: bool = False) -> None:
     """改名之后，各文档里彼此的相对链接（"../speech/xxx.md" 这种）和方括号里显示的旧文件名跟着改。
-    只改文档正文，不碰处理记录；在事务外做（文件夹由占目录保护，见 docs/处理记录格式.md「重编号」）。"""
+    只改文档正文，不碰处理记录；在事务外做（文件夹由占目录保护，见 docs/处理记录格式.md「重编号」）。
+    每篇的读改写在 clips.DOC_LOCK 里（_edit_doc_locked）。"""
     for row in rows:
         for key in keys:
             rel = row.get(key)
@@ -4501,24 +4529,21 @@ def _fix_cross_links(out_dir: str, rows, path_changes: dict[str, str], keys: tup
             p = os.path.join(out_dir, rel)
             if not os.path.exists(p):
                 continue
-            try:
-                with open(p, encoding="utf-8") as f:
-                    content = f.read()
-            except OSError:
-                continue
-            new_content = content
-            for old_rel, new_rel in path_changes.items():
-                new_content = new_content.replace(f"../{old_rel})", f"../{new_rel})")
-                if note_links:
-                    new_content = new_content.replace(f"(<{old_rel}>)", f"(<{new_rel}>)")  # 单集笔记里的链接
-                    new_content = new_content.replace(f"(<../{old_rel}>)", f"(<../{new_rel}>)")  # notes/ 里的笔记
-                # 链接的方括号显示文字用的是文件名本身（如 "[015_xxx.md](../speech/015_xxx.md)"），
-                # 光改 href 里的路径不够，显示文字里的旧文件名也要一并替换。
-                old_base, new_base = os.path.basename(old_rel), os.path.basename(new_rel)
-                if old_base != new_base:
-                    new_content = new_content.replace(f"[{old_base}]", f"[{new_base}]")
-            if new_content != content:
-                atomic.write_text(p, new_content)
+            def fix(content: str) -> str:
+                new_content = content
+                for old_rel, new_rel in path_changes.items():
+                    new_content = new_content.replace(f"../{old_rel})", f"../{new_rel})")
+                    if note_links:
+                        new_content = new_content.replace(f"(<{old_rel}>)", f"(<{new_rel}>)")  # 单集笔记里的链接
+                        new_content = new_content.replace(f"(<../{old_rel}>)", f"(<../{new_rel}>)")  # notes/ 里的笔记
+                    # 链接的方括号显示文字用的是文件名本身（如 "[015_xxx.md](../speech/015_xxx.md)"），
+                    # 光改 href 里的路径不够，显示文字里的旧文件名也要一并替换。
+                    old_base, new_base = os.path.basename(old_rel), os.path.basename(new_rel)
+                    if old_base != new_base:
+                        new_content = new_content.replace(f"[{old_base}]", f"[{new_base}]")
+                return new_content
+
+            _edit_doc_locked(p, fix)
 
 
 def _relink_summary(manifest: dict, path_changes: dict[str, str]) -> None:
@@ -4817,14 +4842,7 @@ def rename_series_by_date(out_dir: str, content_type: Optional[str] = None,
     # 以下只改文档正文，不碰处理记录，在事务外做
     # 顺带把「播出时间」补进文档正文——这个功能上线前生成的旧文件没有这行。
     for new_path, publish_date in date_lines:
-        try:
-            with open(new_path, encoding="utf-8") as f:
-                doc_content = f.read()
-            new_doc_content = _ensure_publish_date_line(doc_content, publish_date)
-            if new_doc_content != doc_content:
-                atomic.write_text(new_path, new_doc_content)
-        except OSError:
-            pass
+        _edit_doc_locked(new_path, lambda text, d=publish_date: _ensure_publish_date_line(text, d))
     if path_changes:
         # 改名之后，transcripts 和 speech 两边文档彼此的相对链接也要跟着修正。
         _fix_cross_links(out_dir, list(manifest_entries.values()), path_changes,
