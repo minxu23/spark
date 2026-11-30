@@ -490,3 +490,21 @@ def test_reader_busy_jobs_counts_running_track_batch(monkeypatch):
     idle = reader.busy_jobs()
     monkeypatch.setitem(summit_server.TRACK_JOBS, "fake", {"done": False})
     assert reader.busy_jobs() == idle + 1
+
+
+# ---------------------------------------------------------------- 剪藏写法的信息文章（有「## 正文」）和旧写法两种都认
+
+def test_剪藏写法的文章_原文一节取正文():
+    en = "\n\n".join(EN)
+    old = f"# T\n\n## 小结\n\n摘要。\n\n## 原文\n\n{en}\n"
+    new = f"# T\n\n## 摘要\n\n摘要。\n\n## 正文\n\n{en}\n\n[阅读原文](https://example.com/a)\n"
+    for text in (old, new):
+        assert tt.original_section(text) == en
+        assert tt.wants_translation(text)
+        assert tt.original_only(text) == text
+        done = tt.replacing_original(text, "\n\n".join(f"{p}\n\n> 译{i}" for i, p in enumerate(EN)))
+        assert not tt.wants_translation(done)
+        assert tt.original_only(done) == text
+        assert tt.carry_paragraphs(done, EN).count("> 译") == 4
+    assert tt.original_only(new.replace("\n\n[阅读原文]", "\n\n> 译\n\n[阅读原文]")) == new
+    assert tt.replacing_original(new, "X").endswith("X\n\n[阅读原文](https://example.com/a)\n")

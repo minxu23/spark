@@ -16,7 +16,7 @@ import re
 import threading
 from typing import Callable, Optional
 
-from core import annotations, clip_compose, vault
+from core import annotations, clip_compose, clips, vault
 
 TRACK_DIR = f"{vault.SPARK_DIRNAME}/信息跟进"   # 笔记库里的文件夹名，界面上叫「信息」
 BRIEF_DIRNAME = "简报"
@@ -27,14 +27,8 @@ MAX_FILL = 50
 
 
 def is_article_path(rel: str) -> bool:
-    """rel 相对笔记库根目录：Spark/信息跟进/<订阅>/x.md（不含简报、不在子文件夹里、不带点开头的部分）。"""
-    rel = str(rel or "").replace("\\", "/").strip("/")
-    parts = rel.split("/")
-    if len(parts) != 4 or "/".join(parts[:2]) != TRACK_DIR or not parts[3].endswith(".md"):
-        return False
-    if parts[2] == BRIEF_DIRNAME or any(not p or p.startswith(".") for p in parts):
-        return False
-    return parts[3] != parts[2] + ".md"
+    """rel 相对笔记库根目录：Spark/信息跟进/<订阅>/x.md。规则在 core/clips.is_feed_article。"""
+    return clips.is_feed_article(rel)
 
 
 def wants_source(entry: dict) -> bool:
@@ -43,11 +37,20 @@ def wants_source(entry: dict) -> bool:
 
 # ---------------------------------------------------------------- 「## 原文」一节
 
+def is_clip_format(text: str) -> bool:
+    """文章是剪藏写法（有「## 正文」，转换后的信息文章）；否则是旧写法（「## 原文」）。"""
+    return "\n## 正文\n" in text
+
+
 def original_section(text: str) -> str:
+    if is_clip_format(text):
+        return clip_compose.body_of(text)
     return clip_compose.section_body(text, HEADING)
 
 
 def replacing_original(text: str, body: str) -> str:
+    if is_clip_format(text):
+        return clip_compose.replacing_body(text, body)
     return clip_compose.replacing_section(text, body, HEADING)
 
 
@@ -58,7 +61,7 @@ def needs_translation(body: str) -> bool:
 
 def wants_translation(text: str) -> bool:
     """整篇文章：原文是外文、还没译或者没译完。"""
-    return clip_compose.wants_translation(text, HEADING)
+    return clip_compose.wants_translation(text, clip_compose.BODY_HEADING if is_clip_format(text) else HEADING)
 
 
 def untranslated(text: str) -> int:
@@ -67,6 +70,11 @@ def untranslated(text: str) -> int:
 
 def original_only(text: str) -> str:
     """去掉「## 原文」里的译文（带汉字的「> 」段），别的地方不动。没有译文的文章原样返回。"""
+    if is_clip_format(text):
+        body = clip_compose.body_of(text)
+        plain = clip_compose.without_translation(body)
+        i = text.find(body) if body else -1   # 原样换掉那一段，没有「[阅读原文]」时后面的脚注也不丢
+        return text if plain == body or i < 0 else text[:i] + plain + text[i + len(body):]
     span = clip_compose.section_span(text, HEADING)
     if not span:
         return text

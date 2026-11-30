@@ -31,6 +31,10 @@ MAX_IMAGES = 80
 MAX_PICKED = 20             # 剪藏综合小结一次最多挑几篇（core/review.py）
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 _RE_IMAGE_KEY = re.compile(rf"^(?:{'|'.join(map(re.escape, CLIP_DIRS))})/attachments/[0-9a-f]{{16}}\.(?:jpg|png|gif|webp)\Z")
+# 图片文件名的写法，任意文章文件夹（剪藏式文件夹、信息订阅文件夹）共用：<文件夹>/attachments/<16 位十六进制>.ext
+_RE_IMAGE_NAME = re.compile(r"^attachments/[0-9a-f]{16}\.(?:jpg|png|gif|webp)\Z")
+FEED_DIR = f"{vault.SPARK_DIRNAME}/信息跟进"   # 信息文章所在：Spark/信息跟进/<订阅>/x.md
+FEED_BRIEF_DIRNAME = "简报"
 # 论文的 PDF 原件（只在论文文件夹）：手机交来的是「库内路径 → 网址」，电脑按网址下（core/papers.py）
 _RE_PDF_KEY = re.compile(rf"^{re.escape(PAPERS_DIR)}/attachments/[0-9a-f]{{16}}\.pdf\Z")
 
@@ -57,6 +61,44 @@ def clip_folder(path: str) -> str:
 def is_clip_path(path: str) -> bool:
     """剪藏式文档：Spark/剪藏/ 或 Spark/论文/ 下直接的一篇 .md（不含索引、不在子文件夹里）。"""
     return bool(clip_folder(path))
+
+
+def is_feed_article(path: str) -> bool:
+    """信息文章：Spark/信息跟进/<订阅>/x.md（不含简报、<订阅>/<订阅>.md 总览页、点开头的、子文件夹里的）。
+    path 相对笔记库根目录（同手机 PathRules.isFeedArticle）。"""
+    rel = str(path or "").replace("\\", "/").strip("/")
+    parts = rel.split("/")
+    if len(parts) != 4 or "/".join(parts[:2]) != FEED_DIR or not parts[3].endswith(".md"):
+        return False
+    if parts[2] == FEED_BRIEF_DIRNAME or any(not p or p.startswith(".") for p in parts):
+        return False
+    return parts[3] != parts[2] + ".md"
+
+
+def article_folder(path: str) -> str:
+    """文章所在的文件夹：剪藏式文档（Spark/剪藏/、Spark/论文/）或信息文章（Spark/信息跟进/<订阅>/）；都不是返回空串。"""
+    if not isinstance(path, str):
+        return ""
+    if is_feed_article(path):
+        return path.replace("\\", "/").strip("/").rsplit("/", 1)[0]
+    return clip_folder(path)
+
+
+def is_article_path(path: str) -> bool:
+    """剪藏式文档或信息文章。"""
+    return bool(article_folder(path))
+
+
+def image_key_ok_for(folder: str, key: str, url: str = "") -> bool:
+    """图片在库内的写法对不对：<文件夹>/attachments/<16 位十六进制>.ext，文件夹得是文章文件夹（article_folder 的结果）。
+    url 给了的话得是 http(s) 地址。"""
+    if not isinstance(folder, str) or not isinstance(key, str) or not folder:
+        return False
+    if not (folder in CLIP_DIRS or (folder.count("/") == 2 and is_feed_article(folder + "/x.md"))):
+        return False
+    if url and not (isinstance(url, str) and url.startswith(("http://", "https://"))):
+        return False
+    return key.startswith(folder + "/") and bool(_RE_IMAGE_NAME.match(key[len(folder) + 1:]))
 
 
 def is_paper_path(path: str) -> bool:

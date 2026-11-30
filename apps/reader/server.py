@@ -403,15 +403,30 @@ def _looks_bilingual(html_out: str) -> bool:
 _ORIGINAL_SECTION_RE = re.compile(r"<h2>原文</h2>(.*?)(?=<h2>|\Z)", re.S)   # 信息文章的「## 原文」一节
 
 
+_CLIP_BODY_HEAD = "<h2>正文</h2>"
+_CLIP_LINK_RE = re.compile(r"<p><a [^>]*>阅读原文</a></p>")
+
+
+def _clip_body_html(html_out: str) -> str:
+    """剪藏写法的文章（剪藏、论文、信息文章同一种）：「## 正文」后面到文末「阅读原文」链接之前。
+    没有「## 正文」的文档返回整篇。"""
+    i = html_out.find(_CLIP_BODY_HEAD)
+    if i < 0:
+        return html_out
+    part = html_out[i + len(_CLIP_BODY_HEAD):]
+    links = list(_CLIP_LINK_RE.finditer(part))
+    return part[:links[-1].start()] if links else part
+
+
 def _mostly_han(s: str) -> bool:
     return len(_HAN_RE.findall(s)) * 5 > len(s)
 
 
 def _all_paired(html_out: str) -> bool:
-    """短文章：每一段外文后面都跟着中文译文。信息文章只看「## 原文」一节（同手机的「原文」页签），
-    别的文档看整篇——有摘要、有不带译文的段落就不算。"""
+    """短文章：每一段外文后面都跟着中文译文。旧写法的信息文章只看「## 原文」一节，
+    剪藏写法的文章只看「## 正文」一节（摘要不是原文），别的文档看整篇。"""
     m = _ORIGINAL_SECTION_RE.search(html_out)
-    part = m.group(1) if m else html_out
+    part = m.group(1) if m else _clip_body_html(html_out)
     paras = _BLOCKQUOTE_RE.sub("", part).count("<p>")
     found = [x for x in _PAIR_RE.finditer(part) if x.group(2) == "p"]
     return paras >= 1 and len(found) == paras and all(

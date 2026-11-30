@@ -1039,3 +1039,19 @@ def test_单集和整理稿也能加星标_收进星标(vault):
     # 置顶还是只有剪藏能用；节目总览页不能做笔记，也不能加星标
     assert c.post("/read/api/flag", json={"path": "Show/notes/20260110 第一期.md", "key": "pinned", "on": True}).status_code == 400
     assert c.post("/read/api/flag", json={"path": "Show/Show.md", "key": "starred", "on": True}).status_code == 400
+
+
+def test_剪藏写法的信息文章和剪藏排得一样(vault):
+    """同一份剪藏写法的文字，放在剪藏里和放在信息订阅里，对照排版走同一段代码，结果相同。"""
+    sub = vault / "Spark" / "信息跟进" / "短新闻"
+    sub.mkdir(parents=True)
+    clip_dir = vault / "Spark" / "剪藏"
+    clip_dir.mkdir(parents=True, exist_ok=True)
+    head = "# News\n\n- 来源：X\n\n## 摘要\n\n一句小结里的话。\n\n- 要点一\n\n## 正文\n\n"
+    text = head + "First paragraph.\n\n> 第一段译文。\n\n## 小节\n\nSecond one.\n\n> 第二段译文。\n\n[阅读原文](https://example.com/a)\n"
+    (sub / "20261129_clip.md").write_text(text, encoding="utf-8")
+    (clip_dir / "20261129_clip.md").write_text(text, encoding="utf-8")
+    c = _client()
+    feed = _get(c, "/read/f/信息跟进/短新闻/20261129_clip.md").get_data(as_text=True)
+    clip = _get(c, "/read/f/剪藏/20261129_clip.md").get_data(as_text=True)
+    assert feed.count('class="pair"') == clip.count('class="pair"') == 2
