@@ -129,7 +129,7 @@ class RssPlaylistTests(unittest.TestCase):
     def test_下载带超时_不交给feedparser自己去请求(self):
         with self._fake_get(self._FEED_XML) as fake:
             sources.fetch_rss_playlist("https://example.com/feed.xml")
-        fake.assert_called_once_with("https://example.com/feed.xml", timeout=sources.RSS_TIMEOUT)
+        fake.assert_called_once_with("https://example.com/feed.xml", timeout=sources.RSS_TIMEOUT, user_agent=sources._FEED_UA)
 
     def test_没有条目就报错(self):
         empty_feed = """<?xml version="1.0"?><rss version="2.0"><channel><title>空节目</title></channel></rss>"""
@@ -818,3 +818,187 @@ def test_substantial_article_still_wins_over_main():
     with mock.patch.object(sources, "_http_get", return_value=html):
         entry = sources.fetch_generic_article_entry("https://example.com/blog/in-article")
     assert "第 11 段正文" in entry["article_content_html"] and "站点声明" not in entry["article_content_html"]
+
+
+def test_html_to_paragraphs_keeps_lists_code_tables_blockquotes_and_skips_junk():
+    html = (
+        "<nav><p>首页导航</p></nav>"
+        "<script>var hidden = 'bad';</script>"
+        "<style>.x{}</style>"
+        "<!-- 注释不该进正文 -->"
+        "<p>Lead sentence before steps.</p>"
+        "<ol>"
+        "<li>Top step text<!-- 注释 --><ul><li>Nested sub-step one</li><li>Nested sub-step two</li></ul></li>"
+        "<li>Second step with <code>inline_cmd()</code></li>"
+        "</ol>"
+        "<pre><code>def hello():\n    <p>inside pre</p>\n    return 1</code></pre>"
+        "<table><tr><th>ColA</th><th>ColB</th></tr><tr><td>Val1</td><td><p>Val2</p></td></tr></table>"
+        "<blockquote><p>Quoted paragraph inside blockquote.</p></blockquote>"
+        "<blockquote>Direct blockquote text without inner p.</blockquote>"
+    )
+    texts = [t for _, t in sources._html_to_paragraphs(html)]
+    assert texts == [
+        "Lead sentence before steps.",
+        "Top step text",
+        "Nested sub-step one",
+        "Nested sub-step two",
+        "Second step with inline_cmd()",
+        "def hello(): inside pre return 1",
+        "ColA ColB",
+        "Val1",
+        "Val2",
+        "Quoted paragraph inside blockquote.",
+        "Direct blockquote text without inner p.",
+    ]
+
+
+def test_select_article_container_prefers_main_when_no_article():
+    body = "".join(f"<p>第 {i} 段正文内容放在 main 容器里面。</p>" for i in range(8))
+    html = f"<html><body><header>站头</header><main>{body}</main><footer>{'页脚广告' * 40}</footer></body></html>".encode("utf-8")
+    with mock.patch.object(sources, "_http_get", return_value=html):
+        entry = sources.fetch_generic_article_entry("https://example.com/main-only")
+    assert "第 7 段正文" in entry["article_content_html"]
+    assert "页脚广告" not in entry["article_content_html"]
+
+
+def test_select_article_container_uses_primary_and_strips_recent_articles():
+    body = "".join(f"<p>Paragraph {i} of the real blog post inside #primary.</p>" for i in range(6))
+    html = (
+        "<html><body>"
+        "<div id='smallhead'>Simon Willison's Weblog</div>"
+        "<div id='sponsored-banner'>Sponsored by Greptile</div>"
+        "<div id='wrapper'>"
+        "<div id='primary'>"
+        f"<div class='entry'>{body}</div>"
+        "<div class='recent-articles'><h2>Recent articles</h2><ul><li>Other post</li></ul></div>"
+        "</div>"
+        "<div id='secondary'>Monthly briefing $10/month</div>"
+        "</div>"
+        "<footer>Footer links</footer>"
+        "</body></html>"
+    ).encode("utf-8")
+    with mock.patch.object(sources, "_http_get", return_value=html):
+        entry = sources.fetch_generic_article_entry("https://example.com/primary-post")
+    content = entry["article_content_html"]
+    assert "Paragraph 5 of the real blog post" in content
+    assert "Recent articles" not in content and "Other post" not in content
+    assert "Sponsored by" not in content and "Monthly briefing" not in content and "Footer links" not in content
+
+
+def test_short_primary_with_secondary_does_not_fall_back_to_body():
+    html = (
+        "<html><body>"
+        "<div id='sponsored-banner'>Sponsored by Greptile — Review code faster with lots of promotional text.</div>"
+        "<div id='wrapper'>"
+        "<div id='primary'><p>Fixed for compatibility with Datasette 1.0a44.</p></div>"
+        f"<div id='secondary'><p>{'Sponsor me for $10/month to get the monthly briefing. ' * 4}</p></div>"
+        "</div>"
+        "</body></html>"
+    ).encode("utf-8")
+    with mock.patch.object(sources, "_http_get", return_value=html):
+        assert sources._fetch_generic_article_paragraphs("https://example.com/short-beat") is None
+        try:
+            sources.fetch_generic_article_entry("https://example.com/short-beat")
+            raise AssertionError("应该报没抓到正文")
+        except RuntimeError as e:
+            assert "正文" in str(e)
+
+
+def test_select_article_container_prefers_main_over_short_sidebar_ad_article():
+    """aibusiness：页面第一个 <article> 是 180 字的侧边栏赞助广告，9,000 字正文在 <main> 里。"""
+    ad = "<article class='sidebar-ad'><p>" + "Sponsored content by cloud vendor. " * 6 + "</p></article>"
+    body = "".join(f"<p>Real article paragraph {i} discussing enterprise AI strategy in detail.</p>" for i in range(25))
+    html = f"<html><body>{ad}<main>{body}</main></body></html>".encode("utf-8")
+    with mock.patch.object(sources, "_http_get", return_value=html):
+        entry = sources.fetch_generic_article_entry("https://aibusiness.example/post")
+    assert "Real article paragraph 24" in entry["article_content_html"]
+    assert "Sponsored content" not in entry["article_content_html"]
+
+
+def test_is_feed_excerpt_detects_bare_link_and_parenthesized_continue_reading():
+    # The Guardian: bare <a>Continue reading...</a> outside <p>
+    guardian_html = "<p>" + "A news lead paragraph that ends cleanly with a period. " * 4 + "</p><a href='https://x/1'>Continue reading...</a>"
+    paras = sources._substantial_paragraphs(guardian_html)
+    assert paras is not None and sources._is_feed_excerpt(paras, guardian_html)
+    # entropicthoughts: (Continue reading the full article on the web.)
+    entropic_html = "<p>" + "An essay opening paragraph with enough text. " * 5 + "</p><p><a href='https://x/2'>(Continue reading the full article on the web.)</a></p>"
+    paras2 = sources._substantial_paragraphs(entropic_html)
+    assert paras2 is not None and sources._is_feed_excerpt(paras2, entropic_html)
+
+
+def test_fetch_rss_playlist_uses_feed_ua_and_falls_back_to_browser_ua_on_403():
+    real_xml = b"""<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">
+      <title>Real Blog</title>
+      <entry><title>Real Post</title><id>p1</id><link href="https://example.com/p1"/><summary>Real post content.</summary></entry>
+    </feed>"""
+    calls = []
+
+    def fake_get(url, timeout=20, user_agent=""):
+        calls.append(user_agent)
+        if user_agent == sources._FEED_UA:
+            raise urllib.error.HTTPError(url, 403, "Forbidden", {}, None)
+        return real_xml
+
+    with mock.patch.object(sources, "_http_get", side_effect=fake_get):
+        pl = sources.fetch_rss_playlist("https://example.com/atom")
+    assert calls == [sources._FEED_UA, ""]
+    assert len(pl["entries"]) == 1 and pl["entries"][0]["title"] == "Real Post"
+
+
+def test_fetch_rss_playlist_marks_short_same_site_summary_feeds_but_not_linkblogs():
+    def _make_rss(items):
+        body = "".join(f"<item><title>{t}</title><link>{u}</link><guid>{u}</guid><description>{d}</description></item>" for t, u, d in items)
+        return f"<?xml version='1.0'?><rss version='2.0'><channel><title>T</title>{body}</channel></rss>".encode("utf-8")
+
+    short_same = _make_rss([
+        (f"Post {i}", f"https://news.example.com/p{i}", "One sentence summary of this news article that ends with a period. " * 3)
+        for i in range(4)
+    ])
+    with mock.patch.object(sources, "_http_get", return_value=short_same):
+        pl = sources.fetch_rss_playlist("https://news.example.com/rss.xml")
+    assert all(e.get("rss_summary_only") is True for e in pl["entries"])
+
+    linkblog = _make_rss([
+        (f"Link {i}", f"https://other{i}.example.org/story", "Short commentary linking to an external article on another site. " * 3)
+        for i in range(4)
+    ])
+    with mock.patch.object(sources, "_http_get", return_value=linkblog):
+        pl2 = sources.fetch_rss_playlist("https://linkblog.example.com/feed")
+    assert not any(e.get("rss_summary_only") for e in pl2["entries"])
+
+
+def test_nested_blocks_preserve_wrapped_text_and_document_order():
+    html = '<blockquote><div>before<p>inner paragraph</p>after</div><p>last paragraph</p>tail</blockquote>'
+    assert [t for _, t in sources._html_to_paragraphs(html)] == [
+        'before', 'inner paragraph', 'after', 'last paragraph', 'tail']
+
+
+def test_short_real_article_inside_main_does_not_expand_to_sidebar():
+    text = 'Complete short article about a concrete subject. ' * 5
+    html = f'<main><article><p>{text}</p></article><aside><p>{"Sponsored promotion. " * 100}</p></aside></main>'
+    chosen = sources._select_article_container(sources.BeautifulSoup(html, 'lxml'))
+    assert chosen.name == 'article'
+    assert 'Sponsored' not in chosen.get_text()
+
+
+def test_summary_feed_keeps_independent_hosted_linkblogs():
+    xml = '<rss version="2.0"><channel><title>Linkblog</title>' + ''.join(
+        f'<item><title>Comment {i}</title><link>https://other.wordpress.com/p{i}</link><description>{"Original commentary. " * 10}</description></item>'
+        for i in range(3)) + '</channel></rss>'
+    with mock.patch.object(sources, '_http_get', return_value=xml.encode()):
+        feed = sources.fetch_rss_playlist('https://writer.wordpress.com/feed')
+    assert not any(e.get('rss_summary_only') for e in feed['entries'])
+
+
+def test_summary_feed_uses_arithmetic_median_for_even_entry_count():
+    xml = '<rss version="2.0"><channel><title>Summary</title>' + ''.join(
+        f'<item><title>Post {i}</title><link>https://example.com/p{i}</link><description>{"x" * length}</description></item>'
+        for i, length in enumerate([120, 700, 900, 1000])) + '</channel></rss>'
+    with mock.patch.object(sources, '_http_get', return_value=xml.encode()):
+        feed = sources.fetch_rss_playlist('https://example.com/feed')
+    assert all(e.get('rss_summary_only') for e in feed['entries'])
+
+
+def test_mixed_table_cell_keeps_wrapped_prefix_and_suffix():
+    html = '<table><tr><td>prefix<p>inner</p>suffix</td><td>last</td></tr></table>'
+    assert [t for _, t in sources._html_to_paragraphs(html)] == ['prefix', 'inner', 'suffix', 'last']

@@ -481,3 +481,101 @@ def test_fetch_article_falls_back_when_conversion_loses_text(monkeypatch):
         "title": "标题", "url": url, "article_content_html": "<div>" + LOSSY + "</div>"})
     a = clip_capture.fetch_article("https://www.example.com/x")
     assert "A long section that the converter skips" in a["markdown"] and a["images"] == {}
+
+
+def test_fetch_source_article_counts_lists_and_code_in_rss_without_web_fallback(tmp_path):
+    html = (
+        "<p>Short lead:</p>"
+        "<ul>"
+        "<li>Collapsing the suggested charts section now leaves the chart visible.</li>"
+        "<li>On table pages the panel sits below the summary line.</li>"
+        "<li>The data table under each chart has been replaced by Copy TSV and Copy CSV buttons.</li>"
+        "</ul>"
+        "<pre><code>virsh attach-device haos --file zigbee.xml --persistent</code></pre>"
+    )
+    e = {"id": "list-1", "title": "Short lead", "url": "https://example.com/list-1",
+         "source_type": "rss", "rss_content_html": html}
+    with mock.patch.object(sources, "_http_get", side_effect=AssertionError("RSS 已有完整正文，不该抓网页")):
+        got = sources.fetch_source_article(e, str(tmp_path))
+    assert got is not None
+    assert "Collapsing the suggested charts section" in got["markdown"]
+    assert "virsh attach-device haos --file zigbee.xml --persistent" in got["markdown"]
+
+
+def test_body_markdown_strips_script_with_js_angle_brackets(tmp_path):
+    """TechRepublic：页面顶部内联 <script> 里的 `<`/标签片段不能把 HTMLToMarkdown 跳标签深度卡死。"""
+    html = (
+        "<script type='module'>const f = (a, b) => a < b && b > 0 ? '<script>' : '';</script>"
+        + "".join(f"<p>Paragraph {i} of the real article body with enough words to pass checks.</p>" for i in range(6))
+    )
+    e = {"id": "tr1", "title": "Tech", "url": "https://example.com/tr1",
+         "source_type": "rss", "rss_content_html": html}
+    got = sources.fetch_source_article(e, str(tmp_path))
+    assert got is not None and "Paragraph 5 of the real article body" in got["markdown"]
+    assert "const f" not in got["markdown"]
+
+
+def test_medium_long_teaser_with_403_is_rejected_as_member_only(sub):
+    url = "https://pub.towardsai.net/stop-tuning-rag-abc123?source=rss----98111c9905da---4"
+    teaser = (
+        "<p>Stop tuning chunk size. Chunk on headings, paragraphs and table rows, and the number to tune goes away completely in production systems.</p>"
+        f"<p><a href='{url}'>Continue reading on Towards AI »</a></p>"
+    )
+    e = entry("med1", html=teaser, url=url)
+    with mock.patch.object(sources, "_http_get", side_effect=_fake_get({url: urllib.error.HTTPError(url, 403, "x", {}, None)})), \
+         mock.patch.object(pipeline, "_cached_summarize", side_effect=AssertionError("会员预告不该调模型")):
+        got = tracking.process_item(sub, e, llm=LLM, summary_length="medium", max_chars=0)
+    assert not got["ok"] and got["error"] == tracking.MEMBER_ONLY_NOTE
+    assert rows(sub)["med1"]["no_content"] is True
+
+
+@pytest.mark.parametrize('bare', [True, False])
+def test_medium_teaser_fallback_never_calls_model(sub, bare):
+    url = 'https://medium.com/@author/story?source=rss-test'
+    preview = '<p>' + 'This is a subscriber preview with enough detail to exceed the minimum. ' * 4 + '</p>'
+    link = '<a href="' + url + '">Continue reading</a>'
+    html = preview + (link if bare else '<p>' + link + '</p>')
+    with mock.patch.object(sources, '_http_get', side_effect=_fake_get({url: urllib.error.HTTPError(url, 403, 'x', {}, None)})), \
+         mock.patch.object(pipeline, '_cached_summarize', side_effect=AssertionError('会员预告不该调模型')):
+        got = tracking.process_item(sub, entry('bare-medium', html=html, url=url), llm=LLM, summary_length='medium', max_chars=0)
+    assert not got['ok'] and got['error'] == tracking.MEMBER_ONLY_NOTE
+    assert rows(sub)['bare-medium']['no_content'] is True
+
+
+@pytest.mark.parametrize('fetch_name', ['fetch_source_text', 'fetch_source_article'])
+@pytest.mark.parametrize('bare_link', [True, False])
+def test_cached_rss_excerpt_retries_full_page_and_reuses_full_cache(tmp_path, fetch_name, bare_link):
+    html = '<p>' + 'A brief introduction with complete sentences and no ellipsis. ' * 4 + '</p>'
+    if bare_link:
+        html += '<a href="https://example.com/post">Continue reading</a>'
+    e = entry('retry-full', html=html, rss_summary_only=not bare_link)
+    full = '<article>' + ''.join(f'<p>Full page paragraph {i} with substantially more detail. ' + 'More useful detail. ' * 20 + '</p>' for i in range(5)) + '</article>'
+    fetch = getattr(sources, fetch_name)
+    with mock.patch.object(sources, '_http_get', side_effect=[b'<html><body></body></html>', full.encode()]) as get:
+        first = fetch(e, str(tmp_path))
+        assert 'Full page paragraph' not in str(first['paragraphs'])
+        second = fetch(e, str(tmp_path))
+        assert 'Full page paragraph 4' in str(second['paragraphs'])
+        assert get.call_count == 2
+        assert fetch(e, str(tmp_path))['paragraphs'] == second['paragraphs']
+        assert get.call_count == 2
+
+
+def test_medium_bare_teaser_cannot_overwrite_existing_article(sub):
+    url = 'https://medium.com/@author/story?source=rss-test'
+    original = process(sub, entry('preserve-medium', url=url), llm_stub([]))
+    assert original['ok']
+    path = os.path.join(sub['folder'], original['relative_path'])
+    before = open(path, 'rb').read()
+    row_before = rows(sub)['preserve-medium']
+    os.remove(os.path.join(sub['folder'], '.cache', 'sources', 'preserve-medium.rss.json'))
+    html = '<p>' + 'This preview is only a small part of the full article. ' * 4 + '</p><a>Continue reading</a>'
+    with mock.patch.object(sources, '_http_get', side_effect=_fake_get({url: urllib.error.HTTPError(url, 403, 'x', {}, None)})), \
+         mock.patch.object(pipeline, '_cached_summarize', side_effect=AssertionError('会员预告不该调模型')):
+        got = tracking.process_item(sub, entry('preserve-medium', html=html, url=url), llm=LLM, summary_length='medium', max_chars=0)
+    assert not got['ok'] and got['error'] == tracking.MEMBER_ONLY_NOTE
+    assert open(path, 'rb').read() == before
+    after_row = rows(sub)['preserve-medium']
+    assert after_row['last_error'] == tracking.MEMBER_ONLY_NOTE
+    assert {k: v for k, v in after_row.items() if k not in ('last_error', 'updated_at')} == {
+        k: v for k, v in row_before.items() if k not in ('last_error', 'updated_at')}

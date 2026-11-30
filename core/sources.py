@@ -38,15 +38,17 @@ import urllib.request
 import zlib
 import xml.etree.ElementTree as ET
 from datetime import date, datetime
+from statistics import median
 from typing import Callable, Optional
 
 import feedparser
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Comment
 
 from core import atomic
 from core import doctime
 
 _UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+_FEED_UA = "Spark/1.0 (+https://github.com/minxu23/spark)"
 
 
 # --------------------------------------------------------------------------
@@ -371,22 +373,44 @@ def _guess_lang(text: str) -> str:
     return "zh" if cjk / max(len(text), 1) > 0.15 else "en"
 
 
+_PARA_BLOCK_TAGS = ("p", "h1", "h2", "h3", "h4", "li", "pre", "blockquote", "tr")
+
+
 def _html_to_paragraphs(body_html: str) -> list[tuple[float, str]]:
-    """把一段正文 HTML 按段落抠成 paragraphs。这些来源没有真实的语音时间戳，
-    统一用 0 占位——下游生成的"跳转到这段"链接实际就是跳到原文/节目页开头。"""
+    """按文档顺序提取文本块；保留嵌套块之间的文字，不重复统计子块。"""
     soup = BeautifulSoup(body_html, "lxml")
+    for junk in soup.find_all(["script", "style", "noscript", "template", "nav"]):
+        junk.decompose()
     paragraphs: list[tuple[float, str]] = []
-    for tag in soup.find_all(["p", "h1", "h2", "h3", "h4"]):
-        text = re.sub(r"\s+", " ", tag.get_text(" ", strip=True)).strip()
-        if not text:
-            continue
-        if tag.name in ("h1", "h2", "h3", "h4"):
-            text = f"**{text}**"
-        paragraphs.append((0.0, text))
+
+    def walk(tag, in_block=False):
+        active = in_block or tag.name in _PARA_BLOCK_TAGS
+        pieces = []
+
+        def flush():
+            text = re.sub(r"\s+", " ", " ".join(pieces)).strip()
+            pieces.clear()
+            if text:
+                if tag.name in ("h1", "h2", "h3", "h4"):
+                    text = f"【{text}】"
+                paragraphs.append((0.0, text))
+
+        if tag.name == "pre":
+            pieces.append(tag.get_text(" ", strip=True))
+        else:
+            for child in tag.children:
+                if isinstance(child, Comment):
+                    continue
+                name = getattr(child, "name", None)
+                if name and (name in _PARA_BLOCK_TAGS or child.find(_PARA_BLOCK_TAGS) is not None):
+                    flush()
+                    walk(child, active)
+                elif active:
+                    pieces.append(child.get_text(" ", strip=True) if name else str(child))
+        flush()
+
+    walk(soup)
     if not paragraphs:
-        # RSS 的 description/summary 经常就是没有任何标签的纯文本（不是完整
-        # HTML 正文），上面按 <p>/<hN> 抠段落的逻辑会一段都抠不到——退一步把
-        # 整段纯文本当成一个段落，好过直接判定"没有正文"。
         text = re.sub(r"\s+", " ", soup.get_text(" ", strip=True)).strip()
         if text:
             paragraphs.append((0.0, text))
@@ -406,6 +430,7 @@ def _substantial_paragraphs(body_html: str) -> Optional[list[tuple[float, str]]]
 # 文章毫无关系（是网站自己推荐的其它文章）。
 _RELATED_CONTENT_HEADING_RE = re.compile(
     r"^(related( (content|articles|posts|reading|stories))?|"
+    r"recent (articles|posts|stories)|"
     r"you (might|may) also like|more (from|stories|articles|news)|"
     r"read (more|next)|keep reading|up next|"
     r"相关(文章|阅读|推荐|内容|新闻)|猜你喜欢|延伸阅读|推荐阅读|你可能还喜欢)$",
@@ -434,22 +459,48 @@ def _html_soup(raw: bytes) -> BeautifulSoup:
     return BeautifulSoup(raw, "lxml")
 
 
+_SHORT_ARTICLE_RECHECK = 500
+
+
 def _select_article_container(soup: BeautifulSoup):
     """网页正文的容器选择，两处调用（fetch_generic_article_entry 和
-    _fetch_generic_article_paragraphs）共用同一份逻辑——挑到 <article> 之后，
+    _fetch_generic_article_paragraphs）共用同一份逻辑——挑到正文容器之后，
     顺手把"相关文章"这类混进来的推荐区块摘掉，不然两边都得各自处理一遍。"""
-    article = soup.select_one("article") or soup.body
+    article = soup.select_one("article")
     if article is not None:
         _strip_related_content_sections(article)
-    # 有的站正文放在 <main> 里，页面上的 <article> 只是"相关文章"小卡片（DeepMind Blog：两张卡片各一百来字）。
-    # 第一个 <article> 不够一篇正文、<main> 够：用 <main>。都不够就照旧返回，由调用方报没抓到。
-    if article is not None and article.name == "article" and not _substantial_paragraphs(str(article)):
-        main = soup.select_one("main")
+        art_paras = _substantial_paragraphs(str(article))
+        art_len = sum(len(t) for _, t in art_paras) if art_paras else 0
+        if art_paras and art_len >= _SHORT_ARTICLE_RECHECK:
+            return article
+        # 有的站正文放在 <main> 里，页面上的 <article> 只是"相关文章"小卡片（DeepMind Blog）
+        # 或侧边栏赞助广告（aibusiness：180 字广告卡片，9,000 字正文在 <main> 里）。
+        main = soup.select_one("main, [role='main']")
         if main is not None:
             _strip_related_content_sections(main)
-            if _substantial_paragraphs(str(main)):
+            main_paras = _substantial_paragraphs(str(main))
+            main_len = sum(len(t) for _, t in main_paras) if main_paras else 0
+            if main_paras and (not art_paras or (main not in article.parents and main_len >= art_len * 3)):
                 return main
-    return article
+        return article
+
+    main = soup.select_one("main, [role='main']")
+    if main is not None:
+        _strip_related_content_sections(main)
+        return main
+
+    primary = soup.select_one("#primary, #main-content, #content")
+    if primary is not None:
+        _strip_related_content_sections(primary)
+        if _substantial_paragraphs(str(primary)) or (
+            primary.get("id") == "primary" and soup.select_one("#secondary") is not None
+        ):
+            return primary
+
+    body = soup.body
+    if body is not None:
+        _strip_related_content_sections(body)
+    return body
 
 
 # --------------------------------------------------------------------------
@@ -466,14 +517,29 @@ def is_rss_url(url: str) -> bool:
 
 
 RSS_TIMEOUT = 20
+_SUMMARY_FEED_MIN_ENTRIES = 3
+_SUMMARY_FEED_MEDIAN_MAX = 800
+_SUMMARY_FEED_ITEM_MAX = 1500
+
+
+def _site_key(url: str) -> str:
+    # 只合并 www 别名，不把独立托管的子域（如不同 wordpress.com 博客）当作同站。
+    return (urllib.parse.urlparse(url).hostname or "").lower().removeprefix("www.")
 
 
 def fetch_rss_playlist(url: str) -> dict:
     """RSS/Atom 订阅源发现：一次性解析出全部条目。"""
     # 自己下载再交给 feedparser 解析，而不是 feedparser.parse(url)——后者没有超时，
     # 一个卡住的源能让「检查全部订阅」一直挂着。
+    # 优先用阅读器 UA（utcc.utoronto.ca/~cks 会把旧浏览器 UA 重定向到单条提示且连续请求限流 429）；
+    # 遇到只认浏览器 UA 的 WAF（403/406）再退回浏览器 UA。
     try:
-        raw = _http_get(url, timeout=RSS_TIMEOUT)
+        try:
+            raw = _http_get(url, timeout=RSS_TIMEOUT, user_agent=_FEED_UA)
+        except urllib.error.HTTPError as e:
+            if e.code not in (403, 406):
+                raise
+            raw = _http_get(url, timeout=RSS_TIMEOUT)
     except urllib.error.HTTPError as e:
         raise RuntimeError(
             f"无法打开该地址（HTTP {e.code}），确认链接本身就是 RSS/Atom 源，而不是网站首页/播客页面"
@@ -509,6 +575,19 @@ def fetch_rss_playlist(url: str) -> dict:
         }
         doctime.stamp_entry(entry, _rss_published(e))
         entries.append(entry)
+
+    # 许多媒体和博客的 RSS 只给 120–600 字完整句号收尾的简介（Wired / DeepMind / OpenAI / Google AI / jeffgeerling），
+    # 末尾既没有省略号也没有 Read more。整份源中位数很短且条目链接指向本站时，标成摘要源去文章页探查全文；
+    # 链评博客（daringfireball）链接指向外站，不会被误标。
+    if len(entries) >= _SUMMARY_FEED_MIN_ENTRIES:
+        lens = [sum(len(t) for _, t in _html_to_paragraphs(e["rss_content_html"])) for e in entries]
+        median_len = median(lens)
+        if median_len <= _SUMMARY_FEED_MEDIAN_MAX:
+            feed_site = _site_key(url)
+            if feed_site:
+                for e, length in zip(entries, lens):
+                    if length <= _SUMMARY_FEED_ITEM_MAX and _site_key(e["url"]) == feed_site:
+                        e["rss_summary_only"] = True
 
     return {
         "summit_title": channel_title,
@@ -670,7 +749,7 @@ def fetch_source_text(entry: dict, cache_dir: str) -> Optional[dict]:
         with open(cache_path, encoding="utf-8") as f:
             cached = json.load(f)
         if (isinstance(cached, dict) and cached.get("paragraphs")
-                and not (source_type == "rss" and _is_feed_excerpt(cached["paragraphs"]))):
+                and not (source_type == "rss" and _rss_excerpt_result(entry, cached["paragraphs"]))):
             # 以前存下的只是订阅源给的节选（_is_feed_excerpt）：不用，下面重新去取全文
             cached["paragraphs"] = [tuple(p) for p in cached["paragraphs"]]
             # 当初处理时从页面里取到的真实标题/日期：轻量检查给的只是从链接推出来的临时值
@@ -684,12 +763,13 @@ def fetch_source_text(entry: dict, cache_dir: str) -> Optional[dict]:
         pass  # 没有缓存，或者缓存写到一半坏了——当没缓存，重新抓
 
     if source_type == "rss":
-        paragraphs = _substantial_paragraphs(entry.get("rss_content_html") or "")
+        html = entry.get("rss_content_html") or ""
+        paragraphs = _substantial_paragraphs(html)
         if paragraphs is None and entry.get("url"):
             # feed 里往往只有摘要（尤其是播客类 feed），全文/详细说明在文章自己的
             # 页面——退一步直接抓文章页正文兜底。
             paragraphs = _fetch_generic_article_paragraphs(entry["url"])
-        elif paragraphs and _is_feed_excerpt(paragraphs):
+        elif paragraphs and (_is_feed_excerpt(paragraphs, html) or entry.get("rss_summary_only")):
             paragraphs = _full_text_for_excerpt(entry.get("url") or "", paragraphs)
         lang = entry.get("rss_lang") or _guess_lang(" ".join(t for _, t in (paragraphs or [])))
     elif source_type == "wechat":
@@ -758,7 +838,7 @@ def fetch_source_article(entry: dict, cache_dir: str) -> Optional[dict]:
             cached = json.load(f)
         if (isinstance(cached, dict) and cached.get("paragraphs") and isinstance(cached.get("markdown"), str)
                 and cached["markdown"].strip() and isinstance(cached.get("images"), dict)
-                and not (source_type == "rss" and _is_feed_excerpt(cached["paragraphs"]))):
+                and not (source_type == "rss" and _rss_excerpt_result(entry, cached["paragraphs"]))):
             cached["paragraphs"] = [tuple(p) for p in cached["paragraphs"]]
             for key, value in (cached.pop("entry_meta", None) or {}).items():
                 if value:
@@ -774,7 +854,7 @@ def fetch_source_article(entry: dict, cache_dir: str) -> Optional[dict]:
         paragraphs = _substantial_paragraphs(html)
         if paragraphs is None and url:
             body = _fetch_generic_article_body(url)
-        elif paragraphs and _is_feed_excerpt(paragraphs):
+        elif paragraphs and (_is_feed_excerpt(paragraphs, html) or entry.get("rss_summary_only")):
             body = _full_body_for_excerpt(url, paragraphs, html)
         elif paragraphs:
             body = {"paragraphs": paragraphs, "html": html, "base": url}
@@ -847,13 +927,18 @@ def _full_body_for_excerpt(url: str, excerpt: list, html: str) -> dict:
 _APPEARED_RE = r"(appeared first on|first appeared on)"
 
 
+_RAW_SCRIPT_STYLE_RE = re.compile(r"<(script|style)\b[^>]*>[\s\S]*?</\1\s*>", re.IGNORECASE)
+
+
 def _body_markdown(body: dict, title: str) -> tuple[str, dict]:
     """定下的正文 → (Markdown, {本地名: 原图地址})。PDF 文字按段落空行分开；网页走 html_markdown.to_article。
     转出来的字比段落函数抠出来的少很多（markdown_lost_text：丢了一节）就退回段落文字，不让正文悄悄少一块。"""
     if "html" not in body:
         return plain_markdown(body["paragraphs"]), {}
     from core import clip_compose, html_markdown
-    got = html_markdown.to_article(body["html"], body.get("base") or "", title, whole=True)
+    # 先剥离 <script>/<style> 原始块，避免内联 JS 中的 `<` / 标签片段（如 TechRepublic）干扰正则版转换器的跳标签深度。
+    clean_html = _RAW_SCRIPT_STYLE_RE.sub("", body["html"])
+    got = html_markdown.to_article(clean_html, body.get("base") or "", title, whole=True)
     markdown, images = got["markdown"].strip("\n"), dict(got["images"])
     if body.get("drop_appeared"):
         markdown = "\n\n".join(b for b in clip_compose.markdown_blocks(markdown)
@@ -877,7 +962,7 @@ def _letters(s: str) -> int:
 
 def markdown_lost_text(markdown: str, paragraphs: list) -> bool:
     """转出来的 Markdown（去掉图片、链接地址、排版符号）比段落函数抠出来的字（判断够不够当正文、是不是节选用的那份）
-    少到不足 MARKDOWN_KEEP_RATIO：转换丢了一块。段落函数只收 <p>、<h1-4>，Markdown 还多列表、表格、代码，正常只会更多。"""
+    少到不足 MARKDOWN_KEEP_RATIO：转换丢了一块。段落函数只收常见文本块（p、h1-4、li、pre、blockquote、tr），正常转换后字数接近或更多。"""
     want = sum(_letters(str(t)) for _, t in paragraphs)
     got = sum(_letters(_block_plain(b)) for b in markdown.split("\n\n"))
     return want > 0 and got < want * MARKDOWN_KEEP_RATIO
@@ -973,17 +1058,43 @@ def _trim_page_chrome(paragraphs: list, title: str) -> list:
 _FEED_EXCERPT_TAIL_RE = re.compile(
     r"^the (post|article|story|entry) .+ (appeared first on|first appeared on) .+$"
     r"|(\[(…|\.\.\.)\]|…|\.\.\.)\s*$"
-    r"|^(read more|continue reading|read the full (article|story|post))\b.{0,60}$",
+    r"|^\s*[\(\[]?(read more|continue reading|read the full (article|story|post))\b.{0,80}$",
     re.IGNORECASE | re.DOTALL)
 _FEED_EXCERPT_MAX = 3000    # 比这长的不当节选：全文源里结尾带省略号的文章不少
 _FULL_TEXT_MIN_RATIO = 1.5  # 文章页抠出来的正文至少比节选长这么多倍才换
 
 
-def _is_feed_excerpt(paragraphs) -> bool:
+def _is_feed_excerpt(paragraphs, html: str = "") -> bool:
     texts = [str(p[1]).strip() for p in paragraphs if len(p) > 1 and str(p[1]).strip()]
     if not texts or sum(len(t) for t in texts) > _FEED_EXCERPT_MAX:
         return False
-    return bool(_FEED_EXCERPT_TAIL_RE.search(texts[-1]))
+    if _FEED_EXCERPT_TAIL_RE.search(texts[-1]):
+        return True
+    if html:
+        # 有的站（如 The Guardian）把「Continue reading...」放在裸 <a> 里、没有 <p> 包裹，
+        # _html_to_paragraphs 不会收它；检查 HTML 末尾最后一个可见文本。
+        soup = BeautifulSoup(html, "lxml")
+        for junk in soup.find_all(["script", "style", "noscript", "template"]):
+            junk.decompose()
+        for tail in reversed(list(soup.stripped_strings)):
+            if tail:
+                return bool(_FEED_EXCERPT_TAIL_RE.search(tail))
+    return False
+
+
+def _rss_excerpt_result(entry: dict, paragraphs: list) -> bool:
+    """识别仍是 RSS 节选的结果；失败时留下的短缓存必须允许重试全文。"""
+    if _is_feed_excerpt(paragraphs):
+        return True
+    html = entry.get("rss_content_html") or ""
+    excerpt = _html_to_paragraphs(html)
+    if not (entry.get("rss_summary_only") or _is_feed_excerpt(excerpt, html)):
+        return False
+    if sum(len(t) for _, t in paragraphs) >= sum(len(t) for _, t in excerpt) * _FULL_TEXT_MIN_RATIO:
+        return False
+    # 长度不足不等于节选：已有全文可能经过翻译或来自旧版本，只有文字仍来自 RSS 才重试。
+    feed_text = " ".join(t for _, t in excerpt)
+    return all(t.strip() in feed_text for _, t in paragraphs)
 
 
 def _full_text_for_excerpt(url: str, excerpt: list) -> list:

@@ -660,7 +660,9 @@ def _medium_teaser_only(entry: dict) -> bool:
     from_feed = any(v.startswith("rss-") for v in sources.urllib.parse.parse_qs(parts.query).get("source", []))
     if not (host == "medium.com" or host.endswith(".medium.com") or from_feed):
         return False
-    return sources._substantial_paragraphs(entry.get("rss_content_html") or "") is None
+    html = entry.get("rss_content_html") or ""
+    paras = sources._substantial_paragraphs(html)
+    return paras is None or sources._is_feed_excerpt(paras, html)
 
 
 def _seconds(value) -> int:
@@ -786,6 +788,12 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
         return record(False, f"抓取正文失败：{e}", None, None)
     if not paragraphs:
         return record(False, "没有抓到正文（可能是付费墙、需要登录，或者只有简介）", None, None)
+    if (text_source and got and _medium_teaser_only(entry)
+            and sources._rss_excerpt_result(entry, got.get("paragraphs") or [])):
+        before = records.get(eid) or {}
+        if before.get("ok"):
+            return record(False, MEMBER_ONLY_NOTE, None, None)
+        return record(False, MEMBER_ONLY_NOTE, None, None, no_content=True)
 
     existing = records.get(eid) or {}
     if not entry.get("captured_at") and (existing.get("entry") or {}).get("captured_at"):
