@@ -6,7 +6,7 @@
 同时附一份文件清单 .spark-cable.json：每个文件的 git blob sha，和 GitHub 上同一个文件的
 sha 一样，所以手机之后再从 GitHub 同步时，这些文件都算已经下载过。
 手机 → 电脑：手机上添加的任务先放在发件箱（App Group 容器里的 outbox/，主 App 和分享扩展
-都往里写），同步时拉回来，按 core/remote_tasks 同一套校验和接口在后台跑；结果写进
+都往里写），同步时拉回来，按 core/remote_tasks 同一套校验和接口在后台跑（收不收的判断在 core/sync_apply）；结果写进
 .spark-cable-tasks.json，下次同步带回手机。
 手机本地收录的论文 PDF 原件（选文件、从别的 App 分享进来的）放在 App Group 容器的 pdfs/ 下，
 只在整个同步时拉（receive_pdfs），校验过才写进 Spark/论文/attachments/。论文 PDF 不进 GitHub（core/github_sync.EXCLUDE），只走数据线。
@@ -962,7 +962,7 @@ def _save_now(book: TaskBook, guard: Optional[Callable[[], Any]] = None) -> int:
     guard：写笔记库时拿的同步锁（见 _save_one）；不传时不拿锁。"""
     guard = guard or contextlib.nullcontext
     n = 0
-    # 按手机上做的先后（只决定先做哪件；收不收看内容，见 remote_tasks._same_version / _contained）
+    # 按手机上做的先后（只决定先做哪件；收不收看内容，见 sync_apply.same_version / contained）
     for tid in book.waiting():
         task = book.tasks[tid].get("task") or {}
         if task.get("type") not in ("save", "delete", "purge_images", "images", "track_item", "episode_item"):

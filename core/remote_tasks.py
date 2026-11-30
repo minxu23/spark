@@ -34,7 +34,6 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
-import hashlib
 import json
 import os
 import shutil
@@ -62,6 +61,12 @@ from core.vault_media import (  # noqa: F401  搬到 core/vault_media.py，这�
     BINARY_EXTS, EXTRA_MAX_BYTES, JSON_EXTS, MAX_PURGE_IMAGES, TEXT_EXTS, UTF16_BOMS, NameMatcher, _IMAGE_NAME_RE,
     _raw_forms, _Suffixes, _Unreadable, _image_referenced, blob_sha, doc_paths, file_stamp, is_extra, name_forms,
     read_doc, search_text, vault_docs)
+from core import sync_apply
+from core.sync_apply import (  # noqa: F401  搬到 core/sync_apply.py，这里转出
+    MAX_SAVE_PATH, REVIEW_DIR, note_conflicts_dir,
+    bases as _bases, contained as _contained, deleted_before as _deleted_before, delete_path_ok as _delete_path_ok,
+    known as _known, same_version as _same_version, save_path_ok as _save_path_ok, sha as _sha,
+)
 
 TASK_LABEL = "spark-task"
 RUNNING_LABEL = "进行中"
@@ -82,7 +87,6 @@ MAX_SUBS_PER_TASK = 20
 # 手机交来存进笔记库的文件：最多这么多字、路径最多这么长。
 # 剪藏的长文、整本书的章节能过 20 万字（2026-11-10《The Commanding Heights》就被挡过），放到 200 万字
 MAX_SAVE_CHARS = 2_000_000
-MAX_SAVE_PATH = 300
 MAX_EPISODE_CHARS = 1_500_000      # 手机上写好的一期节目：文字记录能有好几个小时
 REPORT_PICK = 15
 API = "https://api.github.com"
@@ -606,28 +610,6 @@ def _parse_edit_fields(raw: dict, out: dict) -> None:
             out["cancels"] = good
 
 
-def _bases(task: dict) -> list[str]:
-    return ([task["base"]] if task.get("base") else []) + [b for b in task.get("bases") or [] if b != task.get("base")]
-
-
-def _sha(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
-def _same_version(root: str, rel: str, task: dict, current: bytes) -> bool:
-    """电脑上这篇还是手机改之前的某一版：bases 里有它的指纹；或者是迁移前那一版（clips.migrated_from）；
-    或者 base 是手机之前交来的那份、电脑收下时只接回了时间行（clips.same_content）。不看时间。"""
-    h = _sha(current)
-    return any(b == h or clips.migrated_from(root, rel, b, current) or clips.same_content(root, rel, b, h) for b in _bases(task))
-
-
-def _contained(root: str, rel: str, task: dict, current: bytes) -> bool:
-    """手机这份的内容已经在电脑现在这版里：一模一样；或者它收下时写成的就是现在这版；
-    或者它是现在这版的祖先（后来一次从它改来的修改已经收下，clips.ancestors）。不看时间。"""
-    h, c = _sha(current), _sha(task["content"].encode("utf-8"))
-    return c == h or clips.same_content(root, rel, c, h) or c in clips.ancestors(root, rel, h)
-
-
 def _applied(task: dict, full: str) -> None:
     """记下写进去的那一版的 blob sha（结果里带回手机：applied_sha）。"""
     try:
@@ -694,18 +676,6 @@ def _parse_episode_item(raw: dict) -> dict:
             "paragraphs": [(float(t), x) for t, x in paragraphs], "lang": str(raw.get("lang") or "")[:20],
             "speech": {"text": speech["text"], "mode": speech["mode"]} if speech else None,
             "speakers": speakers, "speaker_mode": speaker_mode}
-
-
-REVIEW_DIR = f"{vault.REPORTS_DIRNAME}/复盘"
-
-
-def _delete_path_ok(path: str) -> bool:
-    """手机上能删的：output/复盘/ 下直接的一篇 .md，一篇文章（剪藏、论文、信息文章，见 clips.is_article_path），一条随手记。"""
-    if clips.is_article_path(path):
-        return ".." not in path.split("/")
-    if jottings.is_path(path):
-        return True
-    return path.startswith(REVIEW_DIR + "/") and "/" not in path[len(REVIEW_DIR) + 1:] and _save_path_ok(path)
 
 
 def trash_dir() -> str:
@@ -782,50 +752,6 @@ def _record_cancels(rel: str, cancels: list) -> None:
         print(f"警告：{e}", file=sys.stderr)
 
 
-def _clear_deleted(root: str, rel: str) -> None:
-    try:
-        clips.clear_deleted(root, rel)
-    except clips.JournalError as e:
-        print(f"警告：{e}", file=sys.stderr)
-
-
-def _deleted_before(task: dict, root: str, rel: str) -> str:
-    """手机上删掉过这篇（墓碑），电脑上现在也没有。返回空串表示照常存。
-    - restore（手机废纸篓里放回原处）：墓碑清掉，照常存（文件不存在就建出来）；它取消的删除任务记下（cancels），晚到也不执行；
-    - 任务的 key 在墓碑里（手机删之前交的那几个存）→ 算做过、不建；
-    - 内容正好是删掉的某一版：
-      · 不带 new 的 → 删之前交的旧任务，算做过、不建；
-      · 带 new、有 key 但 key 不在墓碑里 → 用户删了以后又新做了一篇一字不差的（老格式只记日期的剪藏会这样）：照常建，墓碑清掉；
-      · 带 new、没有 key（老版手机）→ 分不清是旧任务还是新做的：宁可不建，任务失败（gone）、手机上任务页标着没成功，不悄悄等；
-    - 内容是新的、但它是从删掉的那几版改来的（bases 都在墓碑里）→ gone，不建，手机上那一版留着；
-    - 别的（重新剪藏、重新写一条，收录时刻不同，内容跟删掉的不一样）照常存。"""
-    if not _delete_path_ok(rel):
-        return ""
-    full = os.path.realpath(os.path.join(root, *rel.split("/")))
-    if os.path.commonpath([full, root]) != root or os.path.exists(full):
-        return ""
-    tomb = clips.deleted_shas(root, rel)
-    keys = clips.deleted_keys(root, rel)
-    if not tomb and not keys:
-        return ""
-    if task.get("restore"):
-        _clear_deleted(root, rel)
-        return ""
-    if task.get("key") and (task["key"] in keys or task["key"] in clips.seen_keys(root, rel)):
-        return f"这篇在电脑上已经删了（移进了废纸篓），这一份是删之前交的，没再建：`{rel}`"
-    if _sha(task["content"].encode("utf-8")) in tomb:
-        if not task.get("new"):
-            return f"这篇在电脑上已经删了（移进了废纸篓），这一份是删之前交的，没再建：`{rel}`"
-        if task.get("key"):
-            _clear_deleted(root, rel)
-            return ""
-        raise TaskError(f"这篇刚在手机上删过，这一份跟删掉的一字不差，分不清是不是删之前交的，没再建：`{rel}`。"
-                        "要放回来，请用手机「设置 → 废纸篓」里的放回原处", kind="gone")
-    if _bases(task) and set(_bases(task)) <= tomb:
-        raise TaskError(f"电脑上已经没有这篇了（删了、移进了废纸篓），这次修改没存：`{rel}`", kind="gone")
-    return ""
-
-
 def _save_part_ok(part: str) -> bool:
     """路径里的一段：不空、不点开头、没有斜杠和控制字符。"""
     return bool(part) and not part.startswith(".") and part.strip() == part and len(part) <= MAX_SAVE_PATH \
@@ -855,27 +781,10 @@ def save_track_item(task: dict) -> str:
     return tracking.save_item(folder, task["entry"], task["summary"], task["name"], task["content"], images=images)
 
 
-def _save_path_ok(path: str) -> bool:
-    """output/ 下的 .md 或 Spark/剪藏/ 下的一篇，相对路径、不带 .. 和点开头的文件夹、不带反斜杠和控制字符。"""
-    if len(path) > MAX_SAVE_PATH or "\\" in path:
-        return False
-    if not path.startswith(vault.REPORTS_DIRNAME + "/") and not clips.is_clip_path(path):
-        return False
-    parts = path.split("/")
-    if not path.endswith(".md") or any(not p or p.startswith(".") or p.strip() != p for p in parts):
-        return False
-    return not any(ord(ch) < 32 for ch in path)
-
-
 def _note_path_ok(path: str) -> bool:
     """手机上做了笔记、整篇发回来的文章：能做笔记的路径（core/annotations.annotatable），字符跟 _save_path_ok 一样严。"""
     return len(path) <= MAX_SAVE_PATH and "\\" not in path and annotations.annotatable(path) \
         and not any(ord(ch) < 32 for ch in path)
-
-
-def note_conflicts_dir() -> str:
-    from core import settings
-    return os.path.join(os.path.dirname(settings.settings_path()), "note-conflicts")
 
 
 def _save_noted(task: dict, root: str) -> str:
@@ -1012,31 +921,9 @@ def _create_new(task: dict, root: str, rel: str, full: str) -> str:
     return f"手机上新建的存进了笔记库：`{rel}`" + _journal_note(task)
 
 
-def _known(root: str, rel: str, task: dict) -> bool:
-    """这次交来的这份、或者它是从哪几版改来的（bases），电脑的修改记录里见过：说明电脑上这个文件跟它是同一篇。
-    都没见过：电脑上同名的是另一篇（另一台设备同一天、同一个开头写的随手记）。"""
-    mine = set(_bases(task)) | {_sha(task["content"].encode("utf-8"))}
-    for e in clips.load_edits(root, clips._journal_folder(rel)).get(rel, []):
-        if mine & ({e.get("after"), e.get("content")} | set(e.get("ancestors") or [])):
-            return True
-    return False
-
-
 def _keep_phone_version(rel: str, content: str, kind: str = "conflict") -> None:
-    """两边都改过：电脑上的不动，手机这一版存进 note-conflicts/，报错让手机上看得到。
-    kind=taken：手机上新建的一篇，电脑上这个名字已经是另一篇（手机换个名字重交，见手机 Vault.moveNewJotting）。"""
-    folder = note_conflicts_dir()
-    os.makedirs(folder, exist_ok=True)
-    stem = os.path.splitext(os.path.basename(rel))[0]
-    keep = os.path.join(folder, f"{stem}-{time.strftime('%Y%m%d-%H%M%S')}.md")
-    n = 2
-    while os.path.exists(keep):   # 同一秒里第二份：另起名字，不盖掉上一份
-        keep = os.path.join(folder, f"{stem}-{time.strftime('%Y%m%d-%H%M%S')}-{n}.md")
-        n += 1
-    atomic.write_text(keep, content)
-    if kind == "taken":
-        raise TaskError(f"电脑上这个名字已经是另一篇了，没覆盖：`{rel}`。手机上的版本存在 {keep}", kind="taken")
-    raise TaskError(f"电脑上这篇在手机改之后又变过，没覆盖：`{rel}`。手机上的版本存在 {keep}", kind="conflict")
+    """冲突副本（规则在 sync_apply.keep_phone_version）。存到哪儿按这个模块的 note_conflicts_dir 取：测试换的是这个名字。"""
+    sync_apply.keep_phone_version(note_conflicts_dir(), rel, content, kind)
 
 
 def _guard_kw(write_guard) -> dict:
