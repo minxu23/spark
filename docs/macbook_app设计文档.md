@@ -1,10 +1,10 @@
 # Spark for macOS（MacBook App）界面与交互设计文档
 
 状态：设计定稿（2026-12-01，同日按审查意见修订）  
-关联原型：[macos-redesign-prototype.html](file:///Users/minxu/Developer/spark/docs/prototypes/macos-redesign-prototype.html)（只作视觉参考，与本文冲突时以本文为准）  
-验收标准：[macbook_app验收标准.md](file:///Users/minxu/Developer/spark/docs/macbook_app验收标准.md)  
-前置规划：[电脑端演进方案.md](file:///Users/minxu/Developer/spark/docs/电脑端演进方案.md)、[api-v1.md](file:///Users/minxu/Developer/spark/docs/api-v1.md)  
-目标工程：[apps/macos](file:///Users/minxu/Developer/spark/apps/macos)
+关联原型：[macos-redesign-prototype.html](prototypes/macos-redesign-prototype.html)（只作视觉参考，与本文冲突时以本文为准）  
+验收标准：[macbook_app验收标准.md](macbook_app验收标准.md)  
+前置规划：[电脑端演进方案.md](电脑端演进方案.md)、[api-v1.md](api-v1.md)  
+目标工程：[apps/macos](../apps/macos)
 
 ---
 
@@ -26,7 +26,7 @@
 3. **目录解耦 + 键盘优先**：海量播客、信息源、会议从侧边栏解耦到宽屏目录页；侧栏只保留「书架 + 固定 + 常看（自动）」，配合 `⌘K` 全局快速跳转实现秒级定位。
 4. **原生外壳 + 服务端阅读页**：本轮原生化的是正文以外的部分（侧栏、列表、目录页、`⌘K`、状态胶囊、收录弹窗、检视栏）。正文继续用服务端渲染的阅读页（`WKWebView`），划线、批注、读后感、双语对照都在阅读页里，不另写 Markdown 渲染。
    - 现状：Mac 端的列表全部来自本机服务的 `read/api/*`，Mac App 自己负责启动本机服务（`bin/spark-server`）。
-   - **本轮不做离线阅读。** 离线阅读要把手机端的阅读代码（`apps/mobile-ios/Spark/Markdown.swift`、`ReaderView.swift` 等）抽成共享 Swift 包，按 [电脑端演进方案.md](file:///Users/minxu/Developer/spark/docs/电脑端演进方案.md) 另行立项。
+   - **本轮不做离线阅读。** 离线阅读要把手机端的阅读代码（`apps/mobile-ios/Spark/Markdown.swift`、`ReaderView.swift` 等）抽成共享 Swift 包，按 [电脑端演进方案.md](电脑端演进方案.md) 另行立项。
    - 服务没起来时，列表和正文区显示「本机服务没有启动」和「重新启动」按钮，不白屏、不崩溃。
 5. **用语与现有界面一致**：「置顶」只指把一篇文章钉在列表最前（文件头 `pinned`，手机端也认）；侧栏固定来源叫「固定」。「报告」在界面上叫「洞察分析」。随手记叫「随手记」，「笔记」是划线、批注、读后感的合称。
 
@@ -43,6 +43,13 @@
 | **阅读 — 流式/来源视图** | 侧边栏（236pt） + 条目列表（316pt） + 阅读画布（弹性） + 可选检视栏（268pt） | 浏览最新、稍后再读、星标、剪藏、论文、洞察分析，或钻入单个来源阅读 |
 | **阅读 — 宽屏目录视图** | 侧边栏（236pt） + 宽屏目录舞台（弹性） | 浏览、筛选、管理全部「播客 / 信息源 / 会议」 |
 | **工作台** | 侧边栏（236pt） + 工作台舞台（弹性） | 转写队列（原生）；订阅跟进、大会总结、Notes2Insight、复盘、清理与设置（本轮继续用内嵌网页） |
+
+**两种模式各自记住位置。** 切换模式不丢掉另一边的状态：
+- 阅读模式记住：当前位置（列表或目录页）、选中的条目、列表的筛选、搜索和滚动位置、正文的滚动位置、检视栏当前的分页。
+- 工作台记住：当前打开的工具页，网页工具页的内容和滚动位置不重新载入。
+- 例：在读一篇文章时切到工作台看转写队列，再切回阅读，还停在那篇文章的同一位置；再切去工作台，还是转写队列。
+- 切换只在本次运行内保持。重启 App 后只恢复上次的模式和各自停在哪个位置（列表、来源或工具页），不要求恢复滚动位置。
+- 阅读模式的正文 `WKWebView` 和工作台的网页工具页，切走时不销毁、不重新载入。
 
 ### 2.2 阅读模式侧边栏结构
 
@@ -281,7 +288,7 @@ flowchart TD
 - 本轮只原生实现「转写队列」。其余工作台模块继续打开现有网页，放进新的工作台侧栏。原生工具页要的接口（订阅增删改、Summit、Notes2Insight、设置读写）大多还没有，另写方案。
 - 原生模块的布局：顶部标题栏（模块标题、定位说明、主操作按钮） + 关键指标摘要条 + 列表/表格区。
 - **转写队列（核心新增模块）**：
-  - 对齐 [电脑端演进方案.md](file:///Users/minxu/Developer/spark/docs/电脑端演进方案.md) 决定 12：无字幕或字幕不完整的节目自动汇入此处，不阻塞常规更新，默认由用户手动触发批次。
+  - 对齐 [电脑端演进方案.md](电脑端演进方案.md) 决定 12：无字幕或字幕不完整的节目自动汇入此处，不阻塞常规更新，默认由用户手动触发批次。
   - 数据来自 `GET /api/v1/transcribe-queue`；开始、暂停、续跑、取消走 `/api/v1/tasks` 的任务接口。这些接口已经有了。
   - 顶部汇总 3 项核心指标：待转写条目数、预计音频总时长、当前识别后端。
   - 主操作按钮「开始转写 / 暂停转写批次」，表格展示每条目的所属订阅、产出规格、时长与识别进度。
@@ -320,7 +327,7 @@ flowchart TD
 
 ### 6.1 现有工程映射与模块拆分
 
-在 [apps/macos/Sources/Spark](file:///Users/minxu/Developer/spark/apps/macos/Sources/Spark) 基础上演进，不推倒重写，逐步拆出清晰的子模块：
+在 [apps/macos/Sources/Spark](../apps/macos/Sources/Spark) 基础上演进，不推倒重写，逐步拆出清晰的子模块：
 
 | 模块 | 现有文件 | 演进方向 |
 |---|---|---|
@@ -338,6 +345,8 @@ flowchart TD
 |---|---|---|---|
 | `ui.appearance` | String | `"system"` | 外观模式（`system` / `light` / `dark`） |
 | `ui.mode` | String | `"read"` | 上次停在的模式（`read` / `workbench`） |
+| `ui.readPlace` | String | `"latest"` | 阅读模式上次停在的位置（列表键或来源 `rel`） |
+| `ui.workbenchTool` | String | `"transcribe"` | 工作台上次打开的工具页 |
 | `reader.inspectorOpen` | Bool | `true` | 右侧检视栏展开状态 |
 | `sidebar.shelfOrder` | String (JSON) | `["series","track","summit","clips","papers","reports"]` | 书架 6 项自定义顺序 |
 | `sidebar.fixedOrder` | String (JSON) | `[]` | 固定来源的 `rel` 顺序 |
@@ -365,7 +374,7 @@ flowchart TD
 
 ## 七、分阶段落地路线图
 
-分 5 批推进，每批单独验收、单独交集成会话提交。逐条验收标准、回归清单和报告模板见 [macbook_app验收标准.md](file:///Users/minxu/Developer/spark/docs/macbook_app验收标准.md)。
+分 5 批推进，每批单独验收、单独交集成会话提交。逐条验收标准、回归清单和报告模板见 [macbook_app验收标准.md](macbook_app验收标准.md)。
 
 | 批 | 目标与交付物 | 验收要点 |
 |---|---|---|
