@@ -263,15 +263,19 @@ def track_run(data: dict) -> dict:
         job["log"].append(f"这次勾了 {total} 条，会一条条接着处理，要跑很久；可以随时点「停止」，已处理的都已保存，没处理的下次还能勾。"
                           + (f"简报只用发表时间最近的 {brief_limit} 篇。" if brief else ""))
 
-    # 在任务表的锁里（REGISTRY.start）：先查目录冲突，再占名额，再清旧记录、占目录；次序见 host.admit_track
-    handle = jobs.REGISTRY.start(TRACK_JOB_KIND, job_id, job,
-                                 admit=lambda table: host.admit_track(table, keys, job_id))
+    # 先备好交给后台线程的参数：占了名额以后到起线程之间不做别的事
     options = {"output_dir": output_dir, "llm": llm, "summary_length": summary_length, "max_chars": max_chars,
                # 原样交给后台线程，在那边才 strip（同原来：形状不对时算这批意外出错，不回 400）
                "overall_model": data.get("overall_model"), "brief": brief}
+    # 在任务表的锁里（REGISTRY.start）：先查目录冲突，再清旧记录，最后占名额、占目录；次序见 host.admit_track
+    handle = jobs.REGISTRY.start(TRACK_JOB_KIND, job_id, job,
+                                 admit=lambda table: host.admit_track(table, keys, job_id))
     try:
-        host.start_track_worker(handle, job_id, keys, selections, options)   # 线程起不来时它会自己归还名额
-    except RuntimeError as e:
+        host.start_track_worker(handle, job_id, keys, selections, options)   # 线程起不来时它会自己归还名额，这里不再还
+    except BaseException as e:
+        # 不管哪种异常都删掉记录、放开目录：不然记录永远没结束，那几个订阅文件夹一直被占着
         host.unregister_track(job_id, keys)
+        if not isinstance(e, RuntimeError):
+            raise
         raise ServiceError(f"无法启动后台任务：{e}", "failed") from e
     return {"job_id": job_id}

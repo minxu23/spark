@@ -1907,16 +1907,17 @@ class _SubscriptionHost:
         return MAX_TRACK_ITEMS_PER_JOB
 
     def admit_track(self, table: dict, keys: list, job_id: str) -> None:
-        # 在 JOBS_LOCK 里（REGISTRY.start）：先查目录冲突，再占名额，再清旧记录、占目录；次序同原来
+        # 在 JOBS_LOCK 里（REGISTRY.start）：先查目录冲突，再清旧记录，最后占名额、占目录。
+        # 名额放在最后占：占了之后到放进记录之间不再有会抛异常的步骤，admit 抛异常就不会漏还名额
         busy = next((_conflicting_output_locked(k) for k in keys if _conflicting_output_locked(k)), None)
         if busy:
             # 占着的是另一批信息跟进的话把它的 id 带回去，页面可以直接接上看进度
             raise ServiceError("有订阅的文件夹正被另一个任务使用，等它结束后再试", "conflict",
                                active_track_job_id=busy if busy in table else None)
-        if not HEAVY_JOBS.try_acquire():
-            raise ServiceError(HEAVY_JOBS.busy_message(), "busy")
         jobs_util.prune_finished(table, retention_seconds=JOB_RETENTION_SECONDS,
                                  max_completed=MAX_COMPLETED_JOBS)
+        if not HEAVY_JOBS.try_acquire():
+            raise ServiceError(HEAVY_JOBS.busy_message(), "busy")
         for k in keys:
             ACTIVE_OUTPUT_DIRS[k] = job_id
 
@@ -2121,14 +2122,15 @@ def _start_transcribe_batch() -> tuple[dict, int]:
     job = {"log": [], "stage": "queued", "current": 0, "total": total, "done": False, "error": None,
            "result": None, "stop_requested": False, "created_at": time.time()}
     def admit(table: dict) -> None:
-        # 在 JOBS_LOCK 里（REGISTRY.start）：查有没有在跑的批次、占名额、清旧记录，次序同原来
+        # 在 JOBS_LOCK 里（REGISTRY.start）：查有没有在跑的批次、清旧记录，最后占名额。
+        # 名额放在最后占：占了之后 admit 里不再有会抛异常的步骤，不会漏还名额
         running = _running_transcribe_job_locked(table)
         if running:
             raise _Refused({"error": "转写批次已经在跑了", "job_id": running}, 409)
-        if not HEAVY_JOBS.try_acquire():
-            raise _Refused({"error": HEAVY_JOBS.busy_message()}, 429)
         jobs_util.prune_finished(table, retention_seconds=JOB_RETENTION_SECONDS,
                                  max_completed=MAX_COMPLETED_JOBS)
+        if not HEAVY_JOBS.try_acquire():
+            raise _Refused({"error": HEAVY_JOBS.busy_message()}, 429)
 
     try:
         handle = jobs_util.REGISTRY.start("transcribe", job_id, job, admit=admit)
@@ -2164,10 +2166,13 @@ def _start_transcribe_batch() -> tuple[dict, int]:
             vault_events.notify("summit_transcribe")
 
     try:
-        HEAVY_JOBS.start(run)   # 线程起不来时它会自己归还名额
-    except RuntimeError as e:
+        HEAVY_JOBS.start(run)   # 线程起不来时它会自己归还名额，这里不再还
+    except BaseException as e:
+        # 不管哪种异常都删掉记录：留下一条永远没结束的记录，以后每次开始都会报「已经在跑了」
         with JOBS_LOCK:
             TRANSCRIBE_JOBS.pop(job_id, None)
+        if not isinstance(e, RuntimeError):
+            raise
         return {"error": f"无法启动后台任务：{e}"}, 500
     return {"job_id": job_id}, 200
 

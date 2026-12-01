@@ -698,6 +698,84 @@ def test_转写批次_线程起不来时回滚(summit_env, monkeypatch):
     assert status == 500 and summit_server.TRANSCRIBE_JOBS == {} and summit_env.slots.running == 0
 
 
+def _prune_fails(monkeypatch):
+    """清旧记录时抛异常（比如一条旧记录的 finished_at 不是数字）。"""
+    def boom(*a, **k):
+        raise TypeError("旧记录坏了")
+    monkeypatch.setattr(summit_server.jobs_util, "prune_finished", boom)
+
+
+class _OddThreadError(Exception):
+    """不是 RuntimeError 的「线程起不来」（比如 MemoryError 一类）。"""
+
+
+def _thread_fails_odd(monkeypatch, slots):
+    def boom(target, *args):
+        slots.release()   # 同 JobSlots.start：不管哪种异常都先归还名额，再抛出去
+        raise _OddThreadError("线程起不来")
+    monkeypatch.setattr(slots, "start", boom)
+
+
+def test_信息跟进_清旧记录出错时不占名额(summit_env, monkeypatch):
+    from apps.summit2md import subscriptions_store
+    monkeypatch.setattr(subscriptions_store, "STORE_PATH", os.path.join(summit_env.root, "subs.json"))
+    sub = _track_sub(summit_env.root)
+    _prune_fails(monkeypatch)
+    with pytest.raises(TypeError):
+        summit_server.subscription_run.track_run(_track_body(summit_env.root, sub))
+    assert summit_env.slots.running == 0
+    assert summit_server.TRACK_JOBS == {} and summit_server.ACTIVE_OUTPUT_DIRS == {}
+
+
+def test_信息跟进_线程起不来时只还一次名额(summit_env, monkeypatch):
+    from apps.summit2md import subscriptions_store
+    monkeypatch.setattr(subscriptions_store, "STORE_PATH", os.path.join(summit_env.root, "subs.json"))
+    sub = _track_sub(summit_env.root)
+    assert summit_env.slots.try_acquire()   # 别的任务占着一个名额
+    _thread_fails(monkeypatch, summit_env.slots)
+    r = summit_server.app.test_client().post("/api/track/run", json=_track_body(summit_env.root, sub))
+    assert r.status_code == 500 and summit_env.slots.running == 1
+    assert summit_server.TRACK_JOBS == {} and summit_server.ACTIVE_OUTPUT_DIRS == {}
+
+
+def test_信息跟进_线程起不来_别的异常也删记录放目录(summit_env, monkeypatch):
+    from apps.summit2md import subscriptions_store
+    monkeypatch.setattr(subscriptions_store, "STORE_PATH", os.path.join(summit_env.root, "subs.json"))
+    sub = _track_sub(summit_env.root)
+    _thread_fails_odd(monkeypatch, summit_env.slots)
+    with pytest.raises(_OddThreadError):
+        summit_server.subscription_run.track_run(_track_body(summit_env.root, sub))
+    assert summit_env.slots.running == 0
+    assert summit_server.TRACK_JOBS == {} and summit_server.ACTIVE_OUTPUT_DIRS == {} and _jobs_now() == 0
+
+
+def test_转写批次_清旧记录出错时不占名额(summit_env, monkeypatch):
+    _transcribe_env(monkeypatch)
+    _prune_fails(monkeypatch)
+    with pytest.raises(TypeError):
+        summit_server._start_transcribe_batch()
+    assert summit_env.slots.running == 0 and summit_server.TRANSCRIBE_JOBS == {}
+
+
+def test_转写批次_线程起不来时只还一次名额(summit_env, monkeypatch):
+    _transcribe_env(monkeypatch)
+    assert summit_env.slots.try_acquire()   # 别的任务占着一个名额
+    _thread_fails(monkeypatch, summit_env.slots)
+    body, status = summit_server._start_transcribe_batch()
+    assert status == 500 and summit_server.TRANSCRIBE_JOBS == {} and summit_env.slots.running == 1
+
+
+def test_转写批次_线程起不来_别的异常也删记录(summit_env, monkeypatch):
+    _transcribe_env(monkeypatch)
+    _thread_fails_odd(monkeypatch, summit_env.slots)
+    with pytest.raises(_OddThreadError):
+        summit_server._start_transcribe_batch()
+    assert summit_server.TRANSCRIBE_JOBS == {} and summit_env.slots.running == 0
+    # 没留下永远没结束的记录：下一批照常能开始
+    monkeypatch.setattr(summit_env.slots, "start", lambda target, *args: None)
+    assert summit_server._start_transcribe_batch()[1] == 200
+
+
 def _run_inline(monkeypatch, slots):
     """start 改成就地跑 target、跑完归还名额（同 JobSlots.start，只是不起线程）。"""
     def start(target, *args):
