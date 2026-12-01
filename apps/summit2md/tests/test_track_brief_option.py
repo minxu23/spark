@@ -190,3 +190,23 @@ console.log(JSON.stringify(out));"""
     assert got["grab"]["again"] == "再点「抓取」" and got["brief"]["again"] == "再点「抓取并生成简报」"
     assert "没有生成简报" in got["brief"]["stopped"]
     assert got["grab"]["calls"] == 4 and got["brief"]["calls"] == 5
+
+
+class LayeredRunBatchTests(RunBatchTests):
+    """新布局（Spark/ 下有 播客/）：订阅放进 信息/，简报写进 信息/简报（core/layout.track_dirname），不建 信息跟进/。
+    老布局的那份就是上面的 RunBatchTests（信息跟进/简报）。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = self._tmp.name
+        os.makedirs(os.path.join(self.root, "播客"))
+        self._patch = mock.patch.object(subscriptions_store, "STORE_PATH", os.path.join(self.root, "subscriptions.json"))
+        self._patch.start()
+        self.sub = subscriptions_store.add(url="https://example.com/feed", name="AI Insider", category="c",
+                                           output_dir=self.root, source_type="rss")
+        self.assertEqual(self.sub["folder"], os.path.join(self.root, "信息", "AI Insider"))
+        self.brief_dir = os.path.join(self.root, "信息", "简报")
+
+    def tearDown(self):
+        self.assertFalse(os.path.exists(os.path.join(self.root, "信息跟进")))
+        super().tearDown()

@@ -27,7 +27,7 @@ import uuid
 from contextlib import contextmanager
 from typing import Iterator
 
-from core import atomic, layout, paths
+from core import atomic, layout, paths, show_names
 from core.filenames import sanitize_filename
 
 # 测试用：设成一个路径就只用它（不看 core/paths 的新旧位置，也不拿跨进程锁）。平时是 None。
@@ -35,8 +35,8 @@ STORE_PATH: str | None = None
 
 # 信息订阅的产出统一放在输出根目录下的这个子目录里，跟会议/播客的目录分开。目录规则在 core/layout：
 # 新布局叫「信息」，老布局叫「信息跟进」，新订阅的位置按库里实际用的那个（layout.track_dirname）。
-# TRACK_DIRNAME 这个名字还留着老布局的值，给还没改到 layout 的调用方（apps/summit2md 的简报目录、
-# 转写批次、节目文件夹查名字，第 2 批改）；新代码别用它，用 layout.track_dirname(输出目录)。
+# TRACK_DIRNAME 这个名字还留着老布局的值，只给老测试按老布局拼路径；写路径的代码都已改用
+# layout.track_dirname(输出目录)、认目录用 layout.is_track_dir（第 2 批），新代码别用它。
 TRACK_DIRNAME = layout.LEGACY_TRACK_DIRNAME
 BRIEF_DIRNAME = layout.BRIEF_DIRNAME
 
@@ -190,8 +190,9 @@ def get(sub_id: str) -> dict | None:
 
 def add(*, url: str, name: str, category: str, output_dir: str, source_type: str,
         auto_check: bool = True, kind: str = "track", skip_shorts: bool = False) -> dict:
-    """加一条订阅。名字按 core/layout.show_name 的规则定（去掉「 - Videos」，重名时播客加「 Podcast」，
-    再重名接「 2」「 3」）：在锁里拿订阅列表和磁盘上已有的名字算，name 和 folder 都用定下来的名字。"""
+    """加一条订阅。Podcast 订阅的名字是库里已有的节目文件夹时沿用原名和原文件夹（_final_name）；
+    别的按 core/layout.show_name 的规则定（去掉「 - Videos」，重名时播客加「 Podcast」，再重名接「 2」「 3」）：
+    在锁里拿订阅列表和磁盘上已有的名字算，name 和 folder 都用定下来的名字。"""
     kind = normalize_kind(kind)
     item = {
         "id": uuid.uuid4().hex,
@@ -215,12 +216,70 @@ def add(*, url: str, name: str, category: str, output_dir: str, source_type: str
         # 同一个链接可以既在信息跟进里、又在 Podcast 跟进里，各订各的
         if any(it.get("url") == url and it.get("kind") == kind for it in items):
             raise DuplicateSubscription(url)
-        final = layout.show_name(name, kind, layout.taken_names(_spark_root(output_dir), items))
+        final = _final_name(output_dir, name, kind, items)
         item["name"] = final
         item["folder"] = default_folder(output_dir, final, kind)
         items.append(item)
         _save_locked(items)
+    if final != name:   # 改了名：记进取名对照表，同一个原名下次落回这里（core/show_names）
+        show_names.remember(_spark_root(output_dir), name, kind, item["folder"])
     return item
+
+
+def _items_or_empty() -> list[dict]:
+    """只读取名用：订阅列表读不出来（坏了、拿不到锁）时当没有（取名只是少避开几个名字，不写订阅列表）。"""
+    try:
+        return list_all()
+    except (StoreCorrupt, OSError):
+        return []
+
+
+def planned(output_dir: str, name: str, kind: str = "track") -> tuple[str, str]:
+    """add() 会定下的 (名字, 文件夹)：锁外先按同一套规则算一遍，给调用方在探测、加订阅之前先查文件夹
+    （apps/summit2md 的 _podcast_folder_problem）。真正加的时候 add() 在锁里再算一次。"""
+    kind = normalize_kind(kind)
+    final = _final_name(output_dir, name, kind, _items_or_empty())
+    return final, default_folder(output_dir, final, kind)
+
+
+def _existing_show(output_dir: str, raw: str) -> bool:
+    """库里已经有这个名字的节目文件夹：输出目录下就有，或者别处有（core/layout.resolve_show：播客/、会议/、根目录老位置）。"""
+    if not isinstance(raw, str) or not raw.strip():
+        return False
+    spark = _spark_root(output_dir)
+    clean = sanitize_filename(raw)
+    return bool((output_dir and os.path.isdir(os.path.join(output_dir, clean)))
+                or (spark and layout.resolve_show(spark, clean)))
+
+
+def _final_name(output_dir: str, name: str, kind: str, items: list[dict]) -> str:
+    """add() 和 planned() 共用的取名，依次：
+    1. Podcast 订阅的名字是库里已有的节目文件夹（比如用「放到」的候选把以前临时链接处理过的「a16z - Videos」订阅回来）：
+       沿用原名，default_folder 落回原文件夹，不改名、不新建；
+    2. 取名对照表（core/show_names）记过这个原名、记的文件夹还在：沿用那个名字（取名幂等）；
+    3. 按 layout.show_name（§2.6）。"""
+    if kind == "podcast" and _existing_show(output_dir, name):
+        return name
+    return show_names.lookup(_spark_root(output_dir), name, kind) \
+        or layout.show_name(name, kind, layout.taken_names(_spark_root(output_dir), items))
+
+
+def new_show_name(output_dir: str, raw: str, kind: str = "series") -> str:
+    """临时链接、手机交来的一期节目要新建节目文件夹时的名字（§2.6），依次：
+    1. 输出目录下已经有这个文件夹、或者别处已有同名节目（core/layout.resolve_show）：原样用（加进已有节目）；
+    2. 取名对照表（core/show_names）记过这个原名、记的文件夹还在：沿用那个名字（同一个频道每次落进同一个文件夹）；
+    3. 按 layout.show_name 定（去掉「 - Videos」，重名时播客加「 Podcast」……），改了名就记进对照表。
+    不建文件夹。"""
+    if not isinstance(raw, str) or not raw.strip() or _existing_show(output_dir, raw):
+        return raw
+    spark = _spark_root(output_dir)
+    known = show_names.lookup(spark, raw, kind)
+    if known:
+        return known
+    final = layout.show_name(raw, kind, layout.taken_names(spark, _items_or_empty()))
+    if final != raw:
+        show_names.remember(spark, raw, kind, os.path.join(output_dir, sanitize_filename(final)))
+    return final
 
 
 def update(sub_id: str, patch: dict) -> dict | None:

@@ -12,8 +12,8 @@ GitHub 上多出本机没有的提交就不推了。手机往仓库里写任务�
     ```
 
 五类任务：
-- link：处理一个链接。dest 是放进已有的文件夹（show，Spark/ 下的文件夹名）、新建节目（new_series）
-  或当成一场会议（summit）。
+- link：处理一个链接。dest 是放进已有的文件夹（show：老版手机给 Spark/ 下的文件夹名，新版给「播客/Y」「会议/X」）、
+  新建节目（new_series）或当成一场会议（summit）。
 - check：检查几个订阅（按订阅名或文件夹名）有没有新内容，新的直接处理，每个订阅最多 max_new 条。
 - report：笔记洞察按主题自动选材料出报告。
 - review：复盘（阅读复盘 / 主题来龙去脉 / 观点检验，见 core/review.py）。
@@ -53,9 +53,11 @@ from core import doctime
 from core import feed_ledger
 from core import jottings
 from core import keys
+from core import layout
 from core import settings as core_settings
 from core import manifest as core_manifest
 from core import vault
+from core import vault_moves
 from core.services import item_save
 from core.errors import Busy, TaskError  # noqa: F401  搬到 core/errors.py，这里转出
 from core.vault_media import (  # noqa: F401  搬到 core/vault_media.py，这里转出
@@ -216,13 +218,67 @@ def _labels(issue: dict) -> set[str]:
     return {(lb.get("name") if isinstance(lb, dict) else str(lb)) for lb in issue.get("labels") or []}
 
 
-def _show_folder(name: str) -> str:
-    """Spark/ 下真实存在的一个文件夹（只认一层，不认 .. 和路径分隔符）。返回绝对路径或空串。"""
-    if not isinstance(name, str) or not name or name.startswith(".") or "/" in name or "\\" in name \
-            or name in (jottings.DIRNAME, clips.kind_name(clips.PAPERS_DIR)):   # 随手记、论文的文件夹不是节目
+def _moved(rel: str) -> str:
+    """别名表（core/vault_moves，笔记库搬家后才有）：旧路径换成新路径；进了废纸篓的前缀抛 gone（不重建）。
+    没有别名表时原样返回。"""
+    if vault_moves.trashed(rel):
+        raise TaskError(f"电脑上这个文件夹已经移进了废纸篓，这次没存：`{rel}`", kind="gone")
+    return vault_moves.resolve_moved(rel)
+
+
+def _spark_ref(ref: str) -> str:
+    """手机交来的 Spark/ 下的文件夹写法（「Dwarkesh」「播客/Dwarkesh」，不带「Spark/」）先过别名表，返回相对 Spark/ 的写法。"""
+    full = f"{vault.SPARK_DIRNAME}/{ref}"
+    moved = vault_moves.resolve_moved(full)
+    return ref if moved == full else (layout.spark_rel(moved) or "")
+
+
+def _show_folder(name: str, *, any_folder: bool = False) -> str:
+    """Spark/ 下真实存在的一个节目文件夹，返回绝对路径或空串。认的写法（先过别名表）：
+    - 一段名字（老版手机只发名字）：按 core/layout.resolve_show 依次找 播客/、会议/、根目录老位置；
+    - 「播客/Y」「会议/X」（新版手机发完整相对路径）。
+    any_folder（报告的检索范围）：另外认 Spark/ 下第一层任何真实存在的文件夹（「信息跟进」「信息」「播客」……，
+    原来的行为）和 信息/<订阅>。随手记、论文的文件夹都不算。不认 .. 、点开头的段和反斜杠。"""
+    if not isinstance(name, str) or not name or name.startswith(".") or "\\" in name:
         return ""
-    path = os.path.join(vault.spark_dir(), name)
-    return path if os.path.isdir(path) else ""
+    rel = _spark_ref(name)
+    parts = rel.split("/") if rel else []
+    if not parts or any(not p or p in (".", "..") or p.startswith(".") for p in parts) \
+            or parts[0] in (jottings.DIRNAME, clips.kind_name(clips.PAPERS_DIR)):   # 随手记、论文的文件夹不是节目
+        return ""
+    spark = vault.spark_dir()
+    if any_folder and (len(parts) == 1 or layout.is_track_folder(rel)):
+        path = os.path.join(spark, *parts)
+        if os.path.isdir(path):
+            return path
+    found = layout.resolve_show(spark, rel)
+    return os.path.join(spark, *found.split("/")) if found else ""
+
+
+def _rebase(raw: dict) -> dict:
+    """任务里笔记库的路径先过别名表（parse_task 一开头调；api_v1、数据线、GitHub 队列三条路都经过 parse_task）。
+    改已有文件的（save、images、purge_images）写进废纸篓前缀回 gone；新建内容的（track_item、episode_item）只换前缀。
+    返回一份浅拷贝，不改调用方的对象。没有别名表时什么都不换。link 的 dest.folder、report 的 scope 在 _show_folder 里换。"""
+    if vault_moves.is_empty(vault_moves.load()):
+        return raw
+    out = dict(raw)
+    kind = out.get("type")
+    if kind in ("save", "images", "purge_images", "delete") and isinstance(out.get("path"), str):
+        # 删一篇进了废纸篓的：不报错，下面照常走（电脑上已经没有了，算删过）
+        out["path"] = vault_moves.resolve_moved(out["path"]) if kind == "delete" else _moved(out["path"])
+    if kind in ("track_item", "episode_item") and isinstance(out.get("folder"), str):
+        # 新建内容（一篇信息文章、一期节目）只换前缀，不按废纸篓回 gone：废纸篓里的 Spark/a16z/ 跟老版手机按频道名
+        # 新建的 Spark/a16z 同名，回 gone 手机会把刚做好的一期扔掉。写到哪由 _parse_track_item、_episode_folder 定
+        out["folder"] = vault_moves.resolve_moved(out["folder"])
+    if isinstance(out.get("images"), dict):
+        out["images"] = {(vault_moves.resolve_moved(k) if isinstance(k, str) else k): v for k, v in out["images"].items()}
+    elif kind == "purge_images" and isinstance(out.get("images"), list):
+        out["images"] = [vault_moves.resolve_moved(v) if isinstance(v, str) else v for v in out["images"]]
+    if kind == "review" and isinstance(out.get("paths"), list):
+        out["paths"] = [vault_moves.resolve_moved(v) if isinstance(v, str) else v for v in out["paths"]]
+    if kind == "save" and isinstance(out.get("restored_from"), str):
+        out["restored_from"] = vault_moves.resolve_moved(out["restored_from"])
+    return out
 
 
 def parse(body: str) -> dict:
@@ -243,6 +299,7 @@ def parse_task(raw: dict) -> dict:
     """任务对象 → 整理过的任务（Issue 正文和数据线同步的发件箱共用这一套校验）。"""
     if not isinstance(raw, dict):
         raise TaskError("任务应该是一个对象")
+    raw = _rebase(raw)   # 笔记库搬过家（有别名表）：旧路径先换成新路径
     kind = raw.get("type")
     length = raw.get("summary_length") or ""
     if length not in ("", "short", "medium", "long"):
@@ -278,7 +335,7 @@ def parse_task(raw: dict) -> dict:
         if not isinstance(topic, str) or not topic.strip() or len(topic) > 200:
             raise TaskError("topic 应该是 1 到 200 字的主题")
         scope = raw.get("scope") or ""
-        if scope and not _show_folder(scope):
+        if scope and not _show_folder(scope, any_folder=True):
             raise TaskError(f"Spark/ 下没有文件夹「{scope}」")
         return {"type": "report", "topic": topic.strip(), "scope": scope}
 
@@ -603,17 +660,28 @@ def _purge_images(task: dict) -> str:
         + (f"；这几篇读不了，没查：{'、'.join(skipped[:10])}" if skipped else "")
 
 
-TRACK_DIR = f"{vault.SPARK_DIRNAME}/信息跟进"
+TRACK_DIR = f"{vault.SPARK_DIRNAME}/{layout.LEGACY_TRACK_DIRNAME}"   # 老名字，只留给老调用方；认目录用 layout.is_track_dir
 
 
 def _parse_track_item(raw: dict) -> dict:
-    """手机上检查订阅写好的一条（见 apps/mobile-ios/Spark/FeedRunner.swift）。"""
+    """手机上检查订阅写好的一条（见 apps/mobile-ios/Spark/FeedRunner.swift）。
+    folder 是 Spark/信息/<订阅> 或老布局的 Spark/信息跟进/<订阅>（core/layout，两个名字都认）；搬过家的旧路径
+    parse_task 已经按别名表换过（_rebase）。"""
     folder, name, content = raw.get("folder"), raw.get("name"), raw.get("content")
     entry, summary = raw.get("entry"), raw.get("summary")
     parts = folder.split("/") if isinstance(folder, str) else []
-    if not isinstance(folder, str) or not folder.startswith(TRACK_DIR + "/") or len(parts) != 3 \
-            or not _save_part_ok(parts[2]):
-        raise TaskError("folder 应该是 Spark/信息跟进/ 下的一个订阅文件夹")
+    if not isinstance(folder, str) or len(parts) != 3 or parts[0] != vault.SPARK_DIRNAME \
+            or not layout.is_track_dir(parts[1]) or not _save_part_ok(parts[2]) or parts[2] == layout.BRIEF_DIRNAME:
+        raise TaskError("folder 应该是 Spark/信息/（老布局 Spark/信息跟进/）下的一个订阅文件夹")
+    spark = vault.spark_dir()
+    if not os.path.isdir(os.path.join(spark, parts[1])):
+        # 写的是库里没有的那个名字（新版手机在老库里写「信息」、或者反过来）：放进库里在用的那个，不另起一个
+        old = folder
+        parts[1] = layout.track_dirname(spark)
+        folder = "/".join(parts)
+        if isinstance(raw.get("images"), dict):
+            raw = dict(raw, images={(folder + k[len(old):] if isinstance(k, str) and k.startswith(old + "/") else k): v
+                                    for k, v in raw["images"].items()})
     if not isinstance(name, str) or not name.endswith(".md") or not _save_part_ok(name):
         raise TaskError("name 应该是订阅文件夹里的一个 .md 文件")
     if not isinstance(content, str) or not content.strip() or len(content) > MAX_SAVE_CHARS:
@@ -687,13 +755,46 @@ def _time_fields(entry: dict) -> dict:
     return out
 
 
+def _episode_folder(folder) -> str:
+    """一期节目要写进的节目文件夹（相对笔记库）。认的写法：
+    - Spark/播客/<节目>、Spark/会议/<会议>（新版手机）；
+    - Spark/<节目>（老版手机、老布局）。新布局下：已有这个节目（播客/、会议/、根目录老位置，core/layout.resolve_show）
+      就写进它，没有就放进 播客/<节目>；老布局照旧是 Spark/<节目>。
+    要新建节目文件夹时名字按 §2.6 再定一次（subscriptions_store.new_show_name：去掉「 - Videos」，重名加「 Podcast」）：
+    手机的书架可能不全，以电脑算的为准。搬过家的旧路径 parse_task 已经按别名表换过。"""
+    from core import subscriptions_store
+    parts = folder.split("/") if isinstance(folder, str) else []
+    ok = len(parts) in (2, 3) and parts[0] == vault.SPARK_DIRNAME and all(_save_part_ok(p) for p in parts[1:]) \
+        and parts[-1] not in layout.RESERVED_NAMES and (len(parts) == 2 or parts[1] in layout.CONTAINERS)
+    if not ok:
+        raise TaskError("folder 应该是 Spark/播客/、Spark/会议/（老布局 Spark/）下的一个节目文件夹")
+    spark = vault.spark_dir()
+    name = parts[-1]
+    if not layout.is_layered(spark):
+        # 老布局：照旧写在 Spark/<节目>。带容器的写法也放回这里，不在老库里建出 播客/、会议/
+        # （建了 is_layered 就变真，整个库会被当成新布局）
+        parent = spark
+    elif len(parts) == 2:
+        found = layout.resolve_show(spark, name)
+        if found:
+            return f"{vault.SPARK_DIRNAME}/{found}"
+        parent = os.path.join(spark, layout.SERIES_DIR)
+    else:
+        parent = os.path.join(spark, parts[1])
+    final = subscriptions_store.new_show_name(parent, name, "series")
+    if not _save_part_ok(final) or final in layout.RESERVED_NAMES:
+        raise TaskError("folder 应该是 Spark/ 下的一个节目文件夹")
+    if parent != spark:
+        found = layout.resolve_show(spark, final)   # 取名对照表沿用的名字可能在另一个容器里（会议/）
+        if found:
+            return f"{vault.SPARK_DIRNAME}/{found}"
+    return vault.SPARK_DIRNAME + "/" + os.path.relpath(os.path.join(parent, final), spark).replace(os.sep, "/")
+
+
 def _parse_episode_item(raw: dict) -> dict:
     """手机上写好的一期节目（见 apps/mobile-ios/Spark/FeedRunner.swift）：结构化的内容，文件由电脑自己的模板生成。"""
     folder, entry, summary = raw.get("folder"), raw.get("entry"), raw.get("summary")
-    parts = folder.split("/") if isinstance(folder, str) else []
-    if len(parts) != 2 or parts[0] != vault.SPARK_DIRNAME or not _save_part_ok(parts[1]) \
-            or parts[1] in ("信息跟进", "剪藏", clips.kind_name(clips.PAPERS_DIR), jottings.DIRNAME):
-        raise TaskError("folder 应该是 Spark/ 下的一个节目文件夹")
+    folder = _episode_folder(folder)
     # 简讯（频道里的短视频）只有整理稿、没有小结：summary 可以不带，但要带 speech
     short = isinstance(entry, dict) and entry.get("short") is True
     if not isinstance(entry, dict) or not (isinstance(summary, dict) or (short and summary is None)):
@@ -1366,16 +1467,22 @@ class Runner:
             except (OSError, ValueError):
                 manifest = {}
             # 已有文件夹的来源地址原样留着：process_job 会把 source_url 写进处理记录
-            payload.update(summit_title=os.path.basename(folder), output_dir=os.path.dirname(folder),
+            payload.update(summit_title=os.path.basename(folder), output_dir=os.path.dirname(folder), keep_title=True,
                            content_type=manifest.get("content_type") or "series",
                            source_url=manifest.get("source_url") or task["url"])
             where = os.path.basename(folder)
         else:
             title = found.get("summit_title") or "Untitled"
-            if title in (jottings.DIRNAME, *(clips.kind_name(d) for d in clips.CLIP_DIRS), "信息跟进"):
-                title += "（节目）"   # 这几个名字是随手记、剪藏、论文、信息跟进自己的文件夹
+            if title in (jottings.DIRNAME, *(clips.kind_name(d) for d in clips.CLIP_DIRS), *layout.RESERVED_NAMES):
+                title += "（节目）"   # 这几个名字是随手记、剪藏、论文、信息、会议/播客这几层自己的文件夹
+            content_type = "summit" if dest["kind"] == "summit" else "series"
+            # 新节目的名字按 §2.6 定（去掉「 - Videos」，重名时播客加「 Podcast」）；已有同名节目就加进去，名字不动。
+            # 放在哪由 run_meeting 按类型取默认目录（新布局 会议/、播客/，老布局 Spark/）
+            from core import subscriptions_store
+            base = core_settings.output_dir("summit" if content_type == "summit" else "podcast")
+            title = subscriptions_store.new_show_name(base, title, content_type)
             payload.update(summit_title=title, source_url=found.get("source_url") or task["url"],
-                           content_type="summit" if dest["kind"] == "summit" else "series")
+                           content_type=content_type)
             where = title
         self.subject = where
         job_id = self._ok(self.services.run_meeting(payload))["job_id"]
@@ -1410,6 +1517,12 @@ class Runner:
         for i, name in enumerate(task["subscriptions"], 1):
             self.part = i
             sub = next((s for s in subs if name in (s.get("name"), os.path.basename(s.get("folder") or ""))), None)
+            if not sub and "/" not in name:
+                # 老版手机按搬家前的文件夹名交来（别名表里「a16z - Videos」→「播客/a16z Podcast」）：按新名字再找一次
+                moved = _spark_ref(name).rsplit("/", 1)[-1]
+                if moved and moved != name:
+                    sub = next((s for s in subs if moved in (s.get("name"), os.path.basename(s.get("folder") or ""))),
+                               None)
             if not sub:
                 problems.append(f"没有叫「{name}」的订阅")
                 continue
@@ -1451,7 +1564,7 @@ class Runner:
         self.progress.update("检索笔记", force=True)
         body = {"topic": task["topic"]}
         if task.get("scope"):
-            body["folder"] = os.path.relpath(_show_folder(task["scope"]), vault.vault_root())
+            body["folder"] = os.path.relpath(_show_folder(task["scope"], any_folder=True), vault.vault_root())
         result = self._search(body)
         if result.get("need_choice"):
             # 主题有几种含义：手机上没法当场选，按第一种接着检索
@@ -1549,7 +1662,8 @@ class Queue:
         try:
             task = parse(issue.get("body") or "")
         except TaskError as e:
-            self._fail(gh, number, f"任务内容有问题：{e}")
+            # gone：写的是搬家时进了废纸篓的文件夹（别名表的 trashed），跟 api_v1、数据线一样回 gone
+            self._fail(gh, number, f"任务内容有问题：{e}", kind="gone" if e.kind == "gone" else "rejected")
             return 1
         gh.add_label(number, RUNNING_LABEL)
         progress = Progress(gh, number)

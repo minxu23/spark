@@ -413,6 +413,18 @@ def sha_cached(rel: str, src: str, st: os.stat_result, sha_cache: dict) -> str:
     return sha
 
 
+def _prune_empty_dirs(staging: str) -> None:
+    """staging 里删空了的文件夹也删掉（staging 本身留着）。笔记库搬家（分层）以后旧位置的文件都删了，
+    空文件夹留着会原样推到手机上，书架上冒出一堆空的老文件夹。从最深的往上删，删不掉（又放进了文件）就算了。"""
+    for dirpath, _dirs, _files in os.walk(staging, topdown=False):
+        if os.path.normpath(dirpath) == os.path.normpath(staging):
+            continue
+        try:
+            os.rmdir(dirpath)
+        except OSError:   # 不空、或者已经没有了
+            pass
+
+
 def stage(root: str, staging: str, sha_cache: dict) -> dict[str, list]:
     """把要同步的文件硬链接到 staging（同一个盘上不占空间，修改时间也跟原文件一样，
     devicectl 据此跳过没变的），返回 {相对路径: [sha, 大小]}。staging 里多出来的旧文件删掉。"""
@@ -440,6 +452,7 @@ def stage(root: str, staging: str, sha_cache: dict) -> dict[str, list]:
             rel = os.path.relpath(os.path.join(dirpath, name), staging).replace(os.sep, "/")
             if rel not in keep and rel != RESULTS:   # 清单不放在这里：笔记库拷完了再单独推（见 sync_device）
                 os.remove(os.path.join(dirpath, name))
+    _prune_empty_dirs(staging)
     for k in [k for k in sha_cache if k not in keep]:
         del sha_cache[k]
     return files
@@ -519,7 +532,8 @@ class TaskBook:
                     entry["task"] = remote_tasks.parse_task(item.get("task"))
                     entry.update(state="waiting", text="等电脑接手")
                 except remote_tasks.TaskError as e:
-                    entry.update(state="failed", text=f"任务内容有问题：{e}", kind="rejected")
+                    # gone：写的是搬家时进了废纸篓的文件夹（别名表的 trashed），跟 api_v1 一样回 gone
+                    entry.update(state="failed", text=f"任务内容有问题：{e}", kind="gone" if e.kind == "gone" else "rejected")
                 self.tasks[tid] = entry
                 new += 1
         if new:

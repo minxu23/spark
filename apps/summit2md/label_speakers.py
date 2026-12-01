@@ -26,6 +26,7 @@ from typing import Optional
 
 from core import llm_config
 from core import manifest as core_manifest
+from core import layout
 from core import vault as core_vault
 
 from . import pipeline
@@ -838,7 +839,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 1
     files = list(args.file)
     for show in args.show:
-        show_dir = show if os.path.isdir(show) else os.path.join(core_vault.spark_dir(), show)
+        # 节目文件夹名（「Dwarkesh」，在 播客/、会议/、根目录老位置里找，core/layout.resolve_show）、「播客/Dwarkesh」或路径
+        spark = core_vault.spark_dir()
+        show_dir = show if os.path.isdir(show) else os.path.join(spark, *(layout.resolve_show(spark, show) or show).split("/"))
         files += labelled_files(show_dir) if (args.followups or args.fix_roles) else show_files(show_dir)
     if args.followups:
         return run_followups(files, dry_run=args.dry_run)

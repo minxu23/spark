@@ -19,6 +19,7 @@ import os
 from pathlib import Path
 from typing import Callable, ContextManager, Iterable, Optional
 
+from core import layout
 from core import llm_gate
 from core import manifest as core_manifest
 
@@ -74,7 +75,7 @@ def scan(roots: Iterable[str]) -> list[dict]:
                     if core_manifest.awaiting_transcription(row) and eid not in skip}
             if not rows:
                 continue
-            if Path(folder).parent.name == store.TRACK_DIRNAME:
+            if layout.is_track_dir(Path(folder).parent.name):   # 信息/ 或老布局的 信息跟进/ 下的订阅
                 kind = "track"
             else:
                 kind = "series" if manifest.get("content_type") == "series" else "summit"

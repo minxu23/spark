@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import argparse
 import difflib
-import glob
 import os
 import re
 import shutil
@@ -35,6 +34,7 @@ from core import llm as core_llm
 from core import manifest as core_manifest
 from core import llm_config
 from core import annotations as core_notes
+from core import layout
 from core import vault as core_vault
 
 SPEECH_HEADING = "## 演讲稿"
@@ -146,9 +146,12 @@ def episode_date(item: dict) -> str:
 
 
 def scan(spark_dir: str) -> list[dict]:
+    """所有节目文件夹（core/layout.show_dirs：新布局 会议/*、播客/*，老布局 Spark/ 下第一层）里的单集。"""
     found = []
-    for manifest_path in sorted(glob.glob(os.path.join(spark_dir, "*", ".manifest.json"))):
-        show_dir = os.path.dirname(manifest_path)
+    for rel in layout.show_dirs(spark_dir):
+        show_dir = os.path.join(spark_dir, *rel.split("/"))
+        if not os.path.isfile(os.path.join(show_dir, ".manifest.json")):
+            continue
         try:
             manifest = core_manifest.load(show_dir)
         except core_manifest.ManifestCorrupt as e:

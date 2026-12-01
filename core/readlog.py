@@ -62,12 +62,23 @@ def _clean(ev: dict) -> Optional[dict]:
 
 
 def load(since: float = 0.0, until: float = 0.0) -> list[dict]:
+    """读阅读记录。笔记库搬过家（分层，core/vault_moves 的别名表）：path、show 读的时候换成新路径，
+    文件里的老记录不改；手机后来交来的旧路径同样在这里换（三条同步路收进来的都经过这里读）。"""
     try:
         with open(log_path(), encoding="utf-8") as f:
             rows = [json.loads(line) for line in f if line.strip()]
     except (OSError, ValueError):
         return []
-    return [r for r in rows if r.get("at", 0) >= since and (not until or r["at"] < until)]
+    rows = [r for r in rows if isinstance(r, dict) and r.get("at", 0) >= since and (not until or r["at"] < until)]
+    from core import vault_moves
+    moves = vault_moves.load()
+    if vault_moves.is_empty(moves):
+        return rows
+    out = []
+    for r in rows:
+        moved = {k: vault_moves.resolve_moved(r[k], moves) for k in ("path", "show") if isinstance(r.get(k), str)}
+        out.append({**r, **moved} if any(moved[k] != r[k] for k in moved) else r)
+    return out
 
 
 def merge(events: Iterable[dict]) -> int:

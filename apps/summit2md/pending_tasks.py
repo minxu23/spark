@@ -16,6 +16,8 @@ from pathlib import Path
 
 from core import atomic, paths
 from core import manifest as core_manifest
+from core import vault as core_vault
+from core import vault_moves
 from . import pipeline, recording_groups
 
 # 测试用：设成一个路径就只用它（不看 core/paths 的新旧位置，也不拿跨进程锁）。平时是 None。
@@ -140,9 +142,15 @@ def list_pending(root):
             if key(path) not in records:
                 records[key(path)] = dict(path=path, updated_at=manifest.stat().st_mtime)
     items = []
-    for record in records.values():
+    moves = vault_moves.load()
+    vault_root = core_vault.vault_root() if not vault_moves.is_empty(moves) else ""
+    for record in list(records.values()):
         if not os.path.isdir(record['path']):
-            continue
+            # 笔记库搬过家（分层）、迁移工具没改到的旧记录：按别名表找新位置。新位置已经有自己的记录就不重复列
+            moved = vault_moves.resolve_abs(record['path'], vault_root, moves) if vault_root else record['path']
+            if moved == record['path'] or not os.path.isdir(moved) or key(moved) in records:
+                continue
+            record = dict(record, path=moved)
         try:
             item = describe(record)
         except (OSError, ValueError, KeyError, TypeError, core_manifest.ManifestCorrupt):

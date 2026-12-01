@@ -36,6 +36,7 @@ from . import recording_batch, session_types
 from . import output_plan
 from . import transcribe_batch
 from core import sources as core_sources
+from core import layout
 from core import vault as core_vault
 from core import fs_browse
 from core import vault_events
@@ -572,17 +573,28 @@ def _kind(value) -> str:
     return subscriptions_store.normalize_kind(value)
 
 
+_RESERVED_WHAT = {layout.SUMMIT_DIR: "放会议的那一层", layout.SERIES_DIR: "放播客的那一层",
+                  layout.TRACK_DIRNAME: "「信息」订阅", layout.LEGACY_TRACK_DIRNAME: "「信息」订阅",
+                  layout.BRIEF_DIRNAME: "信息简报"}
+
+
 def _podcast_folder_problem(folder: str) -> str | None:
     """Podcast 订阅的文件夹会被 process_job 整个当成节目目录写（manifest、总结、
-    transcripts/）：不能是根目录、家目录，也不能正好是信息跟进那一大块的根。"""
+    transcripts/）：不能是根目录、家目录，也不能正好是 会议/、播客/、信息/（老名 信息跟进/）这几层或简报
+    （core/layout.RESERVED_NAMES）。新布局的 Spark/ 下（有 会议/ 或 播客/）节目要放进 播客/ 或 会议/，
+    不能直接放在 Spark/ 下；老布局照旧放在 Spark/ 下。"""
     folder = os.path.realpath(folder)
     parent = os.path.dirname(folder)
     if parent == folder or os.path.dirname(parent) == parent \
             or folder == os.path.realpath(os.path.expanduser("~")):
         # 根目录、根目录下一层（比如填了 "/" 会变成 /untitled）、家目录
         return f"不能用 {folder} 当节目文件夹"
-    if os.path.basename(folder) == subscriptions_store.TRACK_DIRNAME:
-        return f"「{subscriptions_store.TRACK_DIRNAME}」是「信息」订阅用的文件夹，节目换个名字吧"
+    name = os.path.basename(folder)
+    if name in _RESERVED_WHAT:
+        return f"「{name}」是{_RESERVED_WHAT[name]}用的文件夹，节目换个名字吧"
+    spark = core_vault.spark_dir()
+    if spark and parent == os.path.realpath(spark) and layout.is_layered(parent):
+        return f"节目要放在「{layout.SERIES_DIR}/」或「{layout.SUMMIT_DIR}/」下，不能直接放在 Spark/ 下"
     # 剪藏、随手记（core/clips.py、core/jottings.py）各有自己的文件夹，也不能拿来当节目
     from core import clips as core_clips, jottings as core_jottings
     for taken, what in ((os.path.basename(core_clips.CLIPS_DIR), "剪藏"), (os.path.basename(core_clips.PAPERS_DIR), "论文"),
@@ -590,6 +602,15 @@ def _podcast_folder_problem(folder: str) -> str | None:
         if os.path.basename(folder) == taken:
             return f"「{taken}」是{what}用的文件夹，节目换个名字吧"
     return None
+
+
+def _new_podcast_problem(output_dir: str, name: str) -> str | None:
+    """添加 Podcast 订阅前先查文件夹。原名就是 会议、播客、信息（信息跟进）、简报这几个保留名：直接拒，请用户换个名字
+    （不悄悄改成「播客 2」）。别的按 add() 真正会用的文件夹查：名字先按 §2.6 定（去掉「 - Videos」、
+    重名加「 Podcast」，core/layout.show_name，subscriptions_store.planned）。"""
+    if pipeline.sanitize_filename(name) in _RESERVED_WHAT:
+        return _podcast_folder_problem(os.path.join(output_dir, pipeline.sanitize_filename(name)))
+    return _podcast_folder_problem(subscriptions_store.planned(output_dir, name, "podcast")[1])
 
 
 def _sub_host_name(sub: dict) -> str:
@@ -628,7 +649,7 @@ def api_subscriptions():
     if not name:
         name = result.get("summit_title") or "Untitled"
     if kind == "podcast":
-        problem = _podcast_folder_problem(subscriptions_store.default_folder(output_dir, name, kind))
+        problem = _new_podcast_problem(output_dir, name)
         if problem:
             return jsonify({"error": problem}), 400
     try:
@@ -844,11 +865,17 @@ def api_podcast_candidates():
     taken_urls = {s["url"] for s in subs}
     out, manual = [], []
     try:
-        names = sorted(os.listdir(output_dir))
+        folders = [os.path.join(output_dir, n) for n in sorted(os.listdir(output_dir))]
     except OSError as e:
         return jsonify({"error": f"读不了输出目录：{e}"}), 400
-    for name in names:
-        folder = os.path.join(output_dir, name)
+    if layout.is_layered(output_dir):
+        # 输出目录是分层的 Spark/（设置里自己填的）：播客在 播客/ 下（按名字订阅时 default_folder 会找到它）
+        series = os.path.join(output_dir, layout.SERIES_DIR)
+        folders += [os.path.join(series, n) for n in sorted(os.listdir(series))] if os.path.isdir(series) else []
+    for folder in folders:
+        name = os.path.basename(folder)
+        if name in layout.RESERVED_NAMES:   # 会议/、播客/、信息/（信息跟进/）这几层和剪藏、论文、笔记不是节目
+            continue
         if not os.path.isfile(os.path.join(folder, ".manifest.json")):
             continue
         try:
@@ -862,8 +889,6 @@ def api_podcast_candidates():
         if pipeline.sanitize_filename(name) != name:
             continue
         if os.path.normcase(os.path.realpath(folder)) in taken_folders or url in taken_urls:
-            continue
-        if name == subscriptions_store.TRACK_DIRNAME:
             continue
         item = {"name": name, "url": url, "episodes": len(manifest.get("entries") or {})}
         # 批量导入按行解析时会去掉名称开头的列表符号、末尾的冒号逗号——这种文件夹名
@@ -1273,7 +1298,7 @@ def api_subscriptions_bulk():
                 continue
             final_name = name or result.get("summit_title") or "Untitled"
             if kind == "podcast":
-                problem = _podcast_folder_problem(subscriptions_store.default_folder(output_dir, final_name, kind))
+                problem = _new_podcast_problem(output_dir, final_name)   # 同单条添加
                 if problem:
                     failed.append({"name": final_name, "url": url, "error": problem})
                     continue
@@ -2094,12 +2119,17 @@ jobs_util.REGISTRY.register("transcribe", table=lambda: TRANSCRIBE_JOBS, lock=JO
 
 
 def _transcribe_roots() -> list[str]:
-    """扫哪些目录找等转写的行：会议、节目、信息跟进三个输出目录（设置里可以各设一个），去重。"""
+    """扫哪些目录找等转写的行：会议、节目、信息三个输出目录（设置里可以各设一个），去重。"""
     roots: list[str] = []
     for module in ("summit", "podcast", "track"):
         path = os.path.realpath(_default_output_dir(module))
         if path not in roots:
             roots.append(path)
+    # 新布局（core/layout.is_layered）：会议、播客的默认目录是 Spark/会议、Spark/播客；设置里给信息另填了目录时，
+    # Spark/ 本身也扫一遍（recording_groups.manifest_paths 会往 会议/、播客/ 里多看一层）。scan 按文件夹去重
+    spark = core_vault.spark_dir()
+    if spark and layout.is_layered(spark) and os.path.realpath(spark) not in roots:
+        roots.append(os.path.realpath(spark))
     return roots
 
 

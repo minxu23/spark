@@ -23,6 +23,7 @@ from core import atomic
 from core import clips
 from core import jottings
 from core import vault
+from core import vault_moves
 from core.errors import TaskError
 
 MAX_SAVE_PATH = 300
@@ -64,9 +65,12 @@ def sha(data: bytes) -> str:
 
 def same_version(root: str, rel: str, task: dict, current: bytes) -> bool:
     """电脑上这篇还是手机改之前的某一版：bases 里有它的指纹；或者是迁移前那一版（clips.migrated_from）；
-    或者 base 是手机之前交来的那份、电脑收下时只接回了时间行（clips.same_content）。不看时间。"""
+    或者 base 是手机之前交来的那份、电脑收下时只接回了时间行（clips.same_content）；
+    或者是笔记库搬家（分层）时改写前那一版（core/vault_moves.rewritten_from：别名表的 rewritten）。不看时间。"""
     h = sha(current)
-    return any(b == h or clips.migrated_from(root, rel, b, current) or clips.same_content(root, rel, b, h) for b in bases(task))
+    moves = vault_moves.load()
+    return any(b == h or clips.migrated_from(root, rel, b, current) or clips.same_content(root, rel, b, h)
+               or vault_moves.rewritten_from(rel, b, h, moves) for b in bases(task))
 
 
 def contained(root: str, rel: str, task: dict, current: bytes) -> bool:

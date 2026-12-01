@@ -146,8 +146,17 @@ def output_path(base, title, sanitize, collection=None):
 
 
 def manifest_paths(root):
+    """root 下两层以内的处理记录（节目、会议文件夹和它下面的专题）。root 是分层的 Spark/（有 会议/、播客/，
+    core/layout）时再往容器里多看一层：会议/X/专题 在 root 下第三层。同一个只给一次。"""
+    from core import layout
     root = Path(root)
-    for pattern in ('*/.manifest.json', '*/*/.manifest.json'):
+    patterns = ['*/.manifest.json', '*/*/.manifest.json']
+    patterns += [f'{c}/*/*/.manifest.json' for c in layout.CONTAINERS if (root / c).is_dir()]
+    seen = set()
+    for pattern in patterns:
         for path in root.glob(pattern):
+            if path in seen:
+                continue
+            seen.add(path)
             if not any(p.startswith('.') for p in path.parent.relative_to(root).parts) and not path.parent.is_symlink():
                 yield path

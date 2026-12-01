@@ -275,12 +275,19 @@ def tree():
         for k in [k for k in cache if k not in plain]:
             del cache[k]
     files.sort(key=lambda f: f["path"])
-    return jsonify({
+    out = {
         "version": 1,
         "generated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
         "files": files,
         "deleted": cable_sync.deleted_versions(root, plain),
-    })
+    }
+    # 笔记库搬过家（分层，docs/笔记库分层方案.md §3.3）：带上别名表，新版手机按它改自己排队的任务、已读、待确认的行。
+    # 老版手机不认这一项。没有别名表时不带，回答跟原来一样
+    from core import vault_moves
+    moves = vault_moves.public()
+    if moves:
+        out["moves"] = moves
+    return jsonify(out)
 
 
 def get_file():
@@ -530,6 +537,8 @@ def _apply(op: str, raw: dict, full: str, bases: list[str]):
             search_index.mark_dirty()
         remote_tasks.notify_written(SOURCE, kinds)
     out = {"ok": True, "path": rel, "result": text}
+    if task.get("path") and task["path"] != rel:   # 按别名表换到了新路径（笔记库搬过家）：告诉手机实际写在哪
+        out["actual_path"] = task["path"]
     if task.get("_applied_sha"):
         out["applied_sha"] = task["_applied_sha"]
     if later:
@@ -724,6 +733,11 @@ def post_item():
     out = {"ok": True, "type": kind, "result": text}
     if shown:
         out["path"] = shown
+    key = "folder" if kind in ("track_item", "episode_item") else "path"
+    actual = task.get(key)
+    if isinstance(actual, str) and actual and actual != body.get(key):
+        # 换了位置（别名表、新布局下老版手机的 Spark/<节目>、电脑重定的新节目名）：告诉手机实际写在哪
+        out["actual_path"] = actual
     if kind == "images":
         # 下图联网、不拿锁：交给推送用的同一个下图队列，整件跑 save_images（查文章在不在、记来源表、下图）
         n = _queue_images(root, [{"task": task}])

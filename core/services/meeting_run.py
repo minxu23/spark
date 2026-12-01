@@ -26,6 +26,7 @@ from core import llm as core_llm
 from core import services
 from core import settings as core_settings
 from core import sources as core_sources
+from core import subscriptions_store
 from core.errors import ServiceError
 from core.services import Hook
 
@@ -229,7 +230,13 @@ def start(data: dict) -> dict:
     output_base_dir = os.path.realpath(os.path.abspath(os.path.expanduser(output_base_dir)))
 
     job_id = uuid.uuid4().hex[:12]
-    layout = host.plan_layout(output_base_dir, data.get("summit_title") or "Untitled Summit", entries,
+    title = data.get("summit_title") or "Untitled Summit"
+    if not data.get("collection") and data.get("keep_title") is not True:
+        # 第一次建节目、会议文件夹时名字按 §2.6 定（去掉「 - Videos」，重名时播客加「 Podcast」，core/layout.show_name）；
+        # 文件夹已经有了（重跑、加进已有节目）名字不动。订阅更新、放进已有节目带 keep_title（文件夹是订阅记的那个，
+        # 可能还没建，名字也不能改）。分组大会（collection）的名字由 plan_layout 定
+        title = subscriptions_store.new_show_name(output_base_dir, title, content_type)
+    layout = host.plan_layout(output_base_dir, title, entries,
                               data.get("collection"), content_type, do_topic_summary)
     summit_title, collection, entries = layout["summit_title"], layout["collection"], layout["entries"]
     batch_groups, task_out_dir = layout["batch_groups"], layout["task_out_dir"]

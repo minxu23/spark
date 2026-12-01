@@ -202,6 +202,7 @@ def update_podcast(sub_id: str, data: dict) -> dict:
     payload = {k: data[k] for k in PODCAST_UPDATE_PASSTHROUGH if k in data}
     payload.update({
         "summit_title": os.path.basename(folder),
+        "keep_title": True,   # 写进订阅记的文件夹：还没建、名字带「 - Videos」也不改名（meeting_run 的取名）
         "index_title": index_title,
         "output_dir": os.path.dirname(folder),
         "source_url": sub["url"],

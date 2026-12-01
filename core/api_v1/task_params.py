@@ -13,8 +13,9 @@
 没在白名单里的类型不会走到这里（tasks.SUBMIT_KINDS、tasks.REMOTE_KINDS 先挡）。
 
 E3 加的手机组合任务（字段同手机交给 GitHub Issue 的 spark-task，见 core/remote_tasks.parse_task）：
-- link 的 dest.folder、report 的 scope 是 Spark/ 下一层文件夹的名字（spark_folder）：只许一段，
-  按「Spark/<名字>」过 sandbox.vault_path，原样交名字（parse_task 再查文件夹在不在）。
+- link 的 dest.folder、report 的 scope 是 Spark/ 下的文件夹（spark_folder）：一段名字（老版手机），或者两段、
+  第一段是 会议/播客/信息（老名 信息跟进）这几层（笔记库分层，core/layout），比如「播客/Dwarkesh」。
+  按「Spark/<写法>」过 sandbox.vault_path，原样交写法（parse_task 再过别名表、查文件夹在不在）。
   dest 是对象，只收 kind、folder 两个键。
 - image_cleanup 的 clean、keep、delegate 是笔记库里的图片路径列表（delegate 还可以是 "all"），每一项过 sandbox.vault_path，
   最多 MAX_CLEANUP_LIST 项（同 core/cleanup._check_rels）。
@@ -94,11 +95,14 @@ def path_keys(kind: str) -> dict[str, str]:
 
 
 def _spark_folder(key: str, value: Any) -> None:
-    """Spark/ 下一层文件夹的名字：一段，按 Spark/<名字> 过沙箱。空串和 None 不查（表示没选）。"""
+    """Spark/ 下的文件夹：一段名字，或者「会议/X」「播客/Y」「信息/Z」两段，按 Spark/<写法> 过沙箱。
+    空串和 None 不查（表示没选）。"""
     if value in (None, ""):
         return
-    if not isinstance(value, str) or "/" in value:
-        raise _bad_path(f"{key} 应该是 Spark/ 下一层文件夹的名字")
+    from core import layout
+    parts = value.split("/") if isinstance(value, str) else []
+    if not parts or len(parts) > 2 or (len(parts) == 2 and parts[0] not in (*layout.CONTAINERS, *layout.TRACK_DIRNAMES)):
+        raise _bad_path(f"{key} 应该是 Spark/ 下一层文件夹的名字，或者「播客/节目」「会议/会议名」")
     from core import vault
     sandbox.vault_path(f"{vault.SPARK_DIRNAME}/{value}")
 

@@ -438,6 +438,7 @@ D3 怎么做的（详见下一节「同步接口」）：
 
 - `sha` 是 git blob sha，跟数据线清单、GitHub 上的一样。
 - `deleted` 是墓碑，同数据线清单的 `deleted`。
+- `moves`（笔记库分层搬家以后才有，`core/vault_moves`）：别名表 `{"version", "moved_at", "prefixes": {旧前缀: 新前缀}, "trashed": [进了废纸篓的前缀], "rewritten": {新路径: {"before": [改写前的 SHA-256], "after": 改写后的 SHA-256}}}`，见 docs/笔记库分层方案.md §3.3。没有别名表时不带这一项。老版客户端忽略它。
 
 ### `GET /api/v1/sync/file?path=…`
 
@@ -487,6 +488,7 @@ D3 怎么做的（详见下一节「同步接口」）：
 {"ok": true, "path": "Spark/剪藏/a.md", "result": "<跟数据线结果一样的那句话>", "applied_sha": "<写进去那一版的 blob sha>"}
 ```
 
+- `actual_path`：服务端按别名表（笔记库搬过家）把旧路径换成了新路径时才有，是实际写到的路径。`/sync/item` 的 `track_item`、`episode_item` 换了文件夹（别名表、新布局下老版手机的 `Spark/<节目>`、电脑按取名规则重定的新节目名）时同样带上实际的文件夹。
 - `applied_sha` 只在写了、或者已经是这一版时有。电脑上已经删了、这份是删之前交的（不再建）时，也回 200，没有 `applied_sha`，同数据线的 done。
 
 失败（`kind` 的含义同数据线结果里的 `kind`）：
