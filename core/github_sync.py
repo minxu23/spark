@@ -458,14 +458,16 @@ def after_task() -> None:
 
 def subscribe_vault_events() -> None:
     """登记「笔记库变了」的三个订阅方（spark.py 启动时调）：排一次自动同步、看有没有新内容要补标签、
-    排一次相关推荐重算。跟原来 after_task 做的三件事一样。
+    排一次相关推荐重算。各收哪几种 kind 按 vault_events.ACTIONS：edit 只同步；new 三件都做；remove 同步和重算推荐。
 
-    C7a 里 new/edit/remove 都登记成这三件事；本批只有 new 有人发（C7b 补漏时再按 kind 区分）。
-    订阅方调的时候现查模块属性，测试里 monkeypatch 换掉 _kick_tags 等照样生效。"""
+    订阅方调的时候现查模块属性，测试里 monkeypatch 换掉 _kick_tags 等照样生效。
+    不会转圈：三件事自己写的东西都不发通知（补标签结束、推荐重写后直接调 schedule_sync；推送不写笔记库）。"""
     from core import vault_events
-    vault_events.subscribe("github_sync", lambda kinds, sources: schedule_sync())
-    vault_events.subscribe("tags", lambda kinds, sources: _kick_tags())
-    vault_events.subscribe("related", lambda kinds, sources: _kick_related())
+    vault_events.subscribe("github_sync", lambda kinds, sources: schedule_sync(),
+                           kinds=vault_events.kinds_for("github_sync"))
+    vault_events.subscribe("tags", lambda kinds, sources: _kick_tags(), kinds=vault_events.kinds_for("tags"))
+    vault_events.subscribe("related", lambda kinds, sources: _kick_related(),
+                           kinds=vault_events.kinds_for("related"))
 
 
 def schedule_sync() -> None:

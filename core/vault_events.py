@@ -28,6 +28,23 @@ log = logging.getLogger(__name__)
 
 KINDS = ("new", "edit", "remove")
 
+# 每种 kind 要跟着做哪几件事（C7b，用户定的规则）。订阅方按这张表登记自己收哪几种 kind（kinds_for），
+# 一批里几种 kind 混在一起时，每个订阅方只要这批里有它收的 kind 就跑一次：做的事是各 kind 的并集。
+# - edit：已有笔记的内容改了（划线、批注、改名、补摘要……）→ 只排 GitHub 同步
+# - new：写了一篇新笔记 → 同步 + 补标签 + 相关推荐重算
+# - remove：删掉、移走了一篇 → 同步 + 相关推荐重算
+# 移动（改名、整理到别的文件夹）发 new：新路径上出现一篇；new 要做的事已经包含 remove 的。
+ACTIONS = {
+    "edit": frozenset({"github_sync"}),
+    "new": frozenset({"github_sync", "tags", "related"}),
+    "remove": frozenset({"github_sync", "related"}),
+}
+
+
+def kinds_for(action: str) -> frozenset:
+    """要做 action 这件事的 kind（订阅方登记用）。"""
+    return frozenset(k for k in KINDS if action in ACTIONS[k])
+
 # 所有合法的来源名。加调用点时先在这里登记；tests/test_vault_events.py 要求每个来源都有一条驱动用例。
 SOURCES = frozenset({
     # apps/summit2md/server.py
@@ -52,6 +69,19 @@ SOURCES = frozenset({
     "remote_delete",       # core/remote_tasks.py 手机删掉的复盘
     "remote_track_item",   # core/remote_tasks.py 手机写好的信息跟进、节目
     "legacy",              # github_sync.after_task 过渡用的薄壳
+    # C7b 补上的：
+    "remote_images",       # core/remote_tasks.py 手机交来的图、彻底删除后清掉的图（edit）
+    "cable_save",          # core/cable_sync.py 数据线同步就地收下的存、删、图（按实际写了什么发 kind）
+    "reader_edit",         # apps/reader/server.py 阅读页改一篇：批注、读后感、划线、星标、撤销、改名、删图、补图、会议时间
+    "reader_excerpt",      # apps/reader/server.py 摘录本（第一次写是 new，之后 edit）
+    "reader_delete",       # apps/reader/server.py Mac 应用删一篇文章、复盘（remove）
+    "jotting_save",        # core/jottings.py 随手记新建（new）、修改（edit）
+    "review_save",         # core/review.py 复盘、讨论存成复盘（new；同名覆盖时 edit）
+    "review_followup",     # core/review.py 复盘继续追问（edit）
+    "paper_ask_save",      # core/paper_read.py 论文追问存进本文（edit）
+    "tag_edit",            # core/tags.py 改别名、类别、来源标签（.tags.json，edit）
+    "summit_organize",     # apps/summit2md/server.py 大会录像按专题整理（移动文件，new）
+    "summit_rename",       # apps/summit2md/server.py 节目按播出日期改名（移动文件，new）
 })
 
 WINDOW = 0.2            # 合并窗口（秒）
@@ -95,6 +125,12 @@ def notify(source: str, kind: str = "new") -> None:
         if not _WARNED_OFF:
             _WARNED_OFF = True
             log.warning("vault_events：分发没启动，通知被丢弃（来源 %s）；同步、补标签、推荐重算都不会做", source)
+
+
+def notify_kinds(source: str, kinds: Iterable[str]) -> None:
+    """一次写入里出了几种 kind（比如手机交来的一批既有新建也有修改）：每种发一次。空的什么都不发。"""
+    for k in sorted(set(kinds)):
+        notify(source, k)
 
 
 def subscribe(name: str, fn: Callable[[frozenset, tuple], None], kinds: Iterable[str] = KINDS) -> None:

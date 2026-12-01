@@ -961,28 +961,28 @@ def _save_now(book: TaskBook, guard: Optional[Callable[[], Any]] = None) -> int:
     guard：写笔记库时拿的同步锁（见 _save_one）；不传时不拿锁。"""
     guard = guard or contextlib.nullcontext
     n = 0
-    # 按手机上做的先后（只决定先做哪件；收不收看内容，见 sync_apply.same_version / contained）
-    for tid in book.waiting():
-        task = book.tasks[tid].get("task") or {}
-        if task.get("type") not in ("save", "delete", "purge_images", "images", "track_item", "episode_item"):
-            continue
-        try:
-            text = _save_one(task, guard)
-            book.update(tid, "done", f"完成：{text}", **({"applied_sha": task["_applied_sha"]} if task.get("_applied_sha") else {}))
-            n += 1
-        except remote_tasks.TaskError as e:
-            book.update(tid, "failed", f"没成功：{e}", kind=e.kind)
-        except OSError as e:
-            book.update(tid, "failed", f"没成功：写文件出错：{e}", kind="rejected")
-        except clips.JournalError as e:   # 写文件之前就读不了记录（写之后的已经在 remote_tasks 里接住）：这件失败，同步照常
-            book.update(tid, "failed", f"没成功：{e}", kind="rejected")
+    # 实际写了什么（remote_tasks.vault_kinds）：做完这一轮按种类各发一次「笔记库变了」（core/vault_events）。
+    # 失败的那件写到一半的也算进去（比如文档写好了、记账出错）：多排一次同步不要紧
+    with remote_tasks.vault_kinds() as kinds:
+        # 按手机上做的先后（只决定先做哪件；收不收看内容，见 sync_apply.same_version / contained）
+        for tid in book.waiting():
+            task = book.tasks[tid].get("task") or {}
+            if task.get("type") not in ("save", "delete", "purge_images", "images", "track_item", "episode_item"):
+                continue
+            try:
+                text = _save_one(task, guard)
+                book.update(tid, "done", f"完成：{text}", **({"applied_sha": task["_applied_sha"]} if task.get("_applied_sha") else {}))
+                n += 1
+            except remote_tasks.TaskError as e:
+                book.update(tid, "failed", f"没成功：{e}", kind=e.kind)
+            except OSError as e:
+                book.update(tid, "failed", f"没成功：写文件出错：{e}", kind="rejected")
+            except clips.JournalError as e:   # 写文件之前就读不了记录（写之后的已经在 remote_tasks 里接住）：这件失败，同步照常
+                book.update(tid, "failed", f"没成功：{e}", kind="rejected")
     if n:
         search_index.mark_dirty()   # 同步收进 / 删掉了文件：下一次搜索时全文索引在后台刷新
-        try:
-            from core import related_store
-            related_store.refresh_async()   # 相关推荐在后台重算（Spark/.related.json），不等它
-        except Exception:  # noqa: BLE001
-            pass
+    # 新建：同步、补标签、重算推荐；删掉：同步、重算推荐；只是改了：只同步（vault_events.ACTIONS）
+    remote_tasks.notify_written("cable_save", kinds)
     return n
 
 

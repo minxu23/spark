@@ -215,7 +215,7 @@ def _fill_run(job_id: str, paths: list[str], root: str, ask, held=None) -> None:
             if note:
                 notes.append(note if len(paths) == 1 else f"{os.path.basename(rel)[:-3]}：{note}")
     try:
-        vault_events.notify("track_translate")
+        vault_events.notify("track_translate", "edit")   # 已有的文章补了译文
     except Exception as e:  # noqa: BLE001
         notes.append(f"同步没触发：{e}")
     clip_capture._update(job_id, done=True, done_count=len(paths), phase="翻译好了", warning="；".join(notes))

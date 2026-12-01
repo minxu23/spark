@@ -236,11 +236,19 @@ def test_notes2insight_job_triggers(seen):
 
 
 @pytest.mark.parametrize("typ", ["track_item", "episode_item"])
-def test_remote_task_item_triggers(seen, monkeypatch, typ):
+def test_remote_task_item_triggers(seen, monkeypatch, typ, tmp_path):
     from core import remote_tasks as rt
-    monkeypatch.setattr(rt, "save_track_item", lambda t: "存进了笔记库")
-    monkeypatch.setattr(rt, "save_episode_item", lambda t: "存进了笔记库")
-    assert rt.Runner(lambda *a: (500, None), None)._track_item({"type": typ}) == "存进了笔记库"
+    from core.services import item_save
+    # 换掉登记进来的写法（apps/summit2md/tracking），不换 save_track_item 本身：kind 是它记的（C7b）
+    def saved(*a, **k):
+        rt.wrote("new")   # 真的写法（tracking）在写了文件的地方记
+        return "存进了笔记库"
+    for hook in (item_save.TRACK_ITEM, item_save.EPISODE):
+        monkeypatch.setattr(hook, "get", lambda: saved)
+    monkeypatch.setenv("SPARK_VAULT", str(tmp_path))
+    task = {"type": typ, "folder": "Spark/x", "entry": {}, "summary": {}, "name": "a.md", "content": "",
+            "paragraphs": [], "lang": "zh"}
+    assert rt.Runner(lambda *a: (500, None), None)._track_item(task) == "存进了笔记库"
     _flush_until_one()
     _join()
     assert seen

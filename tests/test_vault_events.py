@@ -203,8 +203,7 @@ def test_来源名和kind校验(monkeypatch, caplog):
 
 # ---------------------------------------------------------------- github_sync 的订阅方
 
-@pytest.mark.parametrize("kind", vault_events.KINDS)
-def test_github_sync订阅方_每批做一次原来after_task的三件事(monkeypatch, kind):
+def _github_subs(monkeypatch):
     from core import github_sync
     done = []
     monkeypatch.setattr(github_sync, "schedule_sync", lambda: done.append("sync"))
@@ -212,11 +211,69 @@ def test_github_sync订阅方_每批做一次原来after_task的三件事(monkey
     monkeypatch.setattr(github_sync, "_kick_related", lambda: done.append("related"))
     github_sync.subscribe_vault_events()
     assert {"github_sync", "tags", "related"} <= set(vault_events.subscribers())
+    return done
+
+
+# 用户定的规则（C7b）：写死在这里，不从 vault_events.ACTIONS 读，改了表这里会报
+RULES = {
+    "edit": ["sync"],
+    "new": ["related", "sync", "tags"],
+    "remove": ["related", "sync"],
+}
+
+
+@pytest.mark.parametrize("kind", vault_events.KINDS)
+def test_github_sync订阅方_按kind做事_同一批只做一次(monkeypatch, kind):
+    done = _github_subs(monkeypatch)
     vault_events.start(thread=False)
     for _ in range(3):
         vault_events.notify("clip_save", kind)
     vault_events.flush()
-    assert sorted(done) == ["related", "sync", "tags"]
+    assert sorted(done) == RULES[kind]
+
+
+def test_ACTIONS和规则一致():
+    names = {"sync": "github_sync", "tags": "tags", "related": "related"}
+    assert {k: sorted(names[a] for a in v) for k, v in RULES.items()} == \
+        {k: sorted(v) for k, v in vault_events.ACTIONS.items()}
+    assert vault_events.kinds_for("tags") == {"new"}
+    assert vault_events.kinds_for("related") == {"new", "remove"}
+    assert vault_events.kinds_for("github_sync") == set(vault_events.KINDS)
+
+
+@pytest.mark.parametrize("kinds, want", [
+    (["edit", "edit"], ["sync"]),
+    (["edit", "remove"], ["related", "sync"]),
+    (["remove", "edit", "new"], ["related", "sync", "tags"]),
+    (["new", "remove"], ["related", "sync", "tags"]),
+    (["edit", "new"], ["related", "sync", "tags"]),
+])
+def test_混合kind合并_做的事是并集_每件只做一次(monkeypatch, kinds, want):
+    done = _github_subs(monkeypatch)
+    vault_events.start(thread=False)
+    for i, k in enumerate(kinds):
+        vault_events.notify("clip_save" if i % 2 else "reader_edit", k)
+    vault_events.flush()
+    assert sorted(done) == want
+
+
+def test_混合kind合并_分发线程窗口里也是并集(monkeypatch):
+    done = _github_subs(monkeypatch)
+    monkeypatch.setattr(vault_events, "WINDOW", 0.3)
+    vault_events.start()
+    vault_events.notify("reader_edit", "edit")
+    vault_events.notify("remote_delete", "remove")
+    vault_events.notify("reader_edit", "edit")
+    assert _wait(lambda: len(done) >= 2)
+    time.sleep(0.4)
+    assert sorted(done) == ["related", "sync"]
+
+
+def test_notify_kinds_每种发一次_空的不发():
+    with vault_events.record() as rec:
+        vault_events.notify_kinds("cable_save", ["remove", "edit", "edit"])
+        vault_events.notify_kinds("cable_save", set())
+    assert rec == [("cable_save", "edit"), ("cable_save", "remove")]
 
 
 def test_after_task薄壳_转调notify_legacy():
@@ -442,23 +499,183 @@ def _runner():
     return rt.Runner(lambda *a: (500, None), None)
 
 
+REVIEW_REL = "output/复盘/复盘_测试.md"
+
+
+def _write(lib, rel, text):
+    full = os.path.join(lib, *rel.split("/"))
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    with open(full, "w", encoding="utf-8") as f:
+        f.write(text)
+    return full
+
+
 def _run_remote_save(env, lib, mp):
-    from core import remote_tasks as rt
-    mp.setattr(rt, "save_file", lambda t: "存好了")
-    assert _runner()._save({"type": "save"}) == "存好了"
+    """真的 save_file：笔记库里没有这篇 → 写新的一篇 → new。"""
+    text = _runner()._save({"type": "save", "path": REVIEW_REL, "content": "# 复盘\n"})
+    assert "存进了笔记库" in text and os.path.isfile(os.path.join(lib, *REVIEW_REL.split("/")))
 
 
-def _run_remote_delete(env, lib, mp):
+def _trash(lib, mp):
     from core import remote_tasks as rt
-    mp.setattr(rt, "delete_file", lambda t: "删好了")
-    assert _runner()._delete({"type": "delete"}) == "删好了"
+    trash = os.path.join(os.path.dirname(lib), "Trash")
+    mp.setattr(rt, "trash_dir", lambda: trash)
+    return trash
+
+
+def _prepare_review(lib, mp):
+    _write(lib, REVIEW_REL, "# 复盘\n")
+    return REVIEW_REL
+
+
+def _run_remote_delete(rel, lib, mp):
+    trash = _trash(lib, mp)
+    assert "移进了废纸篓" in _runner()._delete({"type": "delete", "path": rel})
+    assert os.listdir(trash) == ["复盘_测试.md"]
+
+
+def _hook(mp, hook, fn):
+    mp.setattr(hook, "get", lambda: fn)
+
+
+TRACK_TASK = {"type": "track_item", "folder": "Spark/信息跟进/某源", "entry": {"id": "e1", "title": "一篇"},
+              "summary": {}, "name": "a.md", "content": "# 一篇\n"}
+EPISODE_TASK = {"type": "episode_item", "folder": "Spark/某节目",
+                "entry": {"id": "e1", "title": "一期", "publish_date": "20261115", "url": "https://x/e1",
+                          "duration": 60},
+                "summary": {}, "paragraphs": [(0.0, "你好。")], "lang": "zh"}
+
+
+def _real_item_hooks(mp):
+    """用真的 tracking.save_item / save_episode（它们在真写了文件的地方记 kind）。"""
+    from apps.summit2md import tracking
+    from core.services import item_save
+    _hook(mp, item_save.TRACK_ITEM, tracking.save_item)
+    _hook(mp, item_save.EPISODE, tracking.save_episode)
 
 
 def _run_remote_track_item(env, lib, mp):
-    from core import remote_tasks as rt
-    mp.setattr(rt, "save_track_item", lambda t: "信息存好了")
-    mp.setattr(rt, "save_episode_item", lambda t: "节目存好了")
-    assert _runner()._track_item({"type": "track_item"}) == "信息存好了"
+    import copy
+    _real_item_hooks(mp)
+    assert "存进了笔记库" in _runner()._track_item(copy.deepcopy(TRACK_TASK))
+
+
+ARTICLE = "Spark/剪藏/20261115_a.md"
+
+
+def _prepare_article(lib, mp):
+    _write(lib, ARTICLE, '---\ntitle: "文章"\n---\n\n# 文章\n\n第一句话。第二句话。\n')
+    return ARTICLE
+
+
+def _run_remote_images(rel, lib, mp):
+    task = {"type": "images", "path": rel, "images": {"Spark/剪藏/attachments/x.png": "https://example.com/x.png"}}
+    assert "图片下了 1 张" in _runner()._images(task)
+
+
+class _Book:
+    """cable_sync._save_now 要的任务记录：只要 waiting / tasks / update。"""
+
+    def __init__(self, tasks):
+        self.tasks = {str(i): {"task": t} for i, t in enumerate(tasks)}
+        self.done = {}
+
+    def waiting(self):
+        return list(self.tasks)
+
+    def update(self, tid, state, text, **extra):
+        self.done[tid] = (state, text)
+
+
+def _run_cable_save(env, lib, mp):
+    from core import cable_sync
+    book = _Book([{"type": "save", "path": REVIEW_REL, "content": "# 复盘\n"}])
+    assert cable_sync._save_now(book) == 1, book.done
+
+
+def _flag(lib, rel="剪藏/20261115_a.md", key="starred", on=True):
+    import spark
+    from werkzeug.test import Client
+    return Client(spark.application).post("/read/api/flag", json={"path": rel, "key": key, "on": on})
+
+
+def _run_reader_edit(rel, lib, mp):
+    r = _flag(lib)
+    assert r.status_code == 200, r.get_json()
+
+
+def _run_reader_excerpt(rel, lib, mp):
+    import spark
+    from werkzeug.test import Client
+    mtime = str(os.stat(os.path.join(lib, *rel.split("/"))).st_mtime_ns)
+    r = Client(spark.application).post("/read/api/excerpt", json={"path": rel.split("/", 1)[1], "mtime": mtime,
+                                                                  "text": "第一句话"})
+    assert r.status_code == 200, r.get_json()
+
+
+def _run_reader_delete(rel, lib, mp):
+    import spark
+    from werkzeug.test import Client
+    trash = _trash(lib, mp)
+    r = Client(spark.application).post("/read/api/delete", json={"path": rel.split("/", 1)[1]})
+    assert r.status_code == 200, r.get_json()
+    assert os.listdir(trash) == ["20261115_a.md"]
+
+
+def _run_jotting_save(env, lib, mp):
+    from core import jottings
+    assert jottings.create("想法", "正文").startswith(jottings.DIR + "/")
+
+
+def _run_review_save(env, lib, mp):
+    from core import review
+    path = review._write("reading", "复盘标题", ["时间"], "正文", "复盘_x.md")
+    assert path.startswith(os.path.join(lib, "output"))
+
+
+def _run_review_followup(rel, lib, mp):
+    from core import review
+    mp.setattr(review, "_llm", lambda prompt, max_tokens=0: "答案")
+    review.followup(rel, "问题？")
+
+
+PAPER = "Spark/论文/20261115_p.md"
+
+
+def _prepare_paper(lib, mp):
+    _write(lib, PAPER, '---\ntitle: "论文"\n---\n\n# 论文\n\n正文\n')
+    return PAPER
+
+
+def _run_paper_ask_save(rel, lib, mp):
+    from core import paper_read
+    assert "答" in paper_read.save(rel, [{"q": "问", "a": "答"}])
+
+
+def _run_tag_edit(env, lib, mp):
+    from core import tags
+    tags.set_alias("大语言模型", "大模型")
+    assert tags.load()["aliases"] == {"大语言模型": "大模型"}
+
+
+def _run_summit_organize(env, lib, mp):
+    import pathlib as _pl
+    from apps.summit2md import server
+    src = "https://example.com/summit"
+    mp.setattr(server.recording_guide, "source_url", lambda s: s)
+    mp.setattr(server.recording_guide, "guide_directory", lambda out, s: _pl.Path(lib) / "大会")
+    mp.setattr(server.recording_guide, "_json", lambda p: {"source_url": src})
+    mp.setattr(server.recording_grouping, "validate", lambda *a: {})
+    mp.setattr(server.recording_organizer, "organize", lambda **k: {"files": []})
+    r = server.app.test_client().post("/api/recording_groups", json={"source": src, "output_dir": lib})
+    assert r.status_code == 200, r.get_json()
+
+
+def _run_summit_rename(env, lib, mp):
+    from apps.summit2md import server
+    mp.setattr(server.pipeline, "rename_series_by_date", lambda out, content_type=None: {"renamed": 0})
+    r = server.app.test_client().post("/api/rename_by_date", json={"output_dir": lib})
+    assert r.status_code == 200, r.get_json()
 
 
 def _run_legacy(env, lib, mp):
@@ -485,14 +702,55 @@ DRIVERS = {
     "remote_delete": _run_remote_delete,
     "remote_track_item": _run_remote_track_item,
     "legacy": _run_legacy,
+    "remote_images": _run_remote_images,
+    "cable_save": _run_cable_save,
+    "reader_edit": _run_reader_edit,
+    "reader_excerpt": _run_reader_excerpt,
+    "reader_delete": _run_reader_delete,
+    "jotting_save": _run_jotting_save,
+    "review_save": _run_review_save,
+    "review_followup": _run_review_followup,
+    "paper_ask_save": _run_paper_ask_save,
+    "tag_edit": _run_tag_edit,
+    "summit_organize": _run_summit_organize,
+    "summit_rename": _run_summit_rename,
 }
 
 
-PREPARE = {"clip_refetch": _prepare_stub, "clip_fill": _prepare_clip}   # 驱动前先在记录之外做的准备
+PREPARE = {"clip_refetch": _prepare_stub, "clip_fill": _prepare_clip,   # 驱动前先在记录之外做的准备
+           "remote_delete": _prepare_review, "review_followup": _prepare_review,
+           "remote_images": _prepare_article, "reader_edit": _prepare_article, "reader_excerpt": _prepare_article,
+           "reader_delete": _prepare_article, "paper_ask_save": _prepare_paper}
+
+# 每个来源这次驱动该发的 (kind, ...)。C7a 时全是 new；C7b 按 kind 规则改的写在注释里
+EXPECT = {
+    "summit_job": ["new"], "summit_simple_job": ["new"], "summit_track": ["new"], "summit_transcribe": ["new"],
+    "notes_import": ["new"], "notes_report": ["new"], "notes_deck": ["new"],
+    "clip_save": ["new"], "clip_stub": ["new"], "paper_save": ["new"], "legacy": ["new"],
+    "clip_refetch": ["new"],         # 占位第一次补上正文（C7b 修正：内容是新的）
+    "clip_fill": ["edit"],           # C7b：补摘要、翻译
+    "track_translate": ["edit"],     # C7b：补译文
+    "cleanup": ["edit"],             # C7b：只动图片和 .cleanup.json
+    "remote_save": ["new"],          # 按实际写的：这次是新的一篇
+    "remote_delete": ["remove"],     # C7b：删掉一篇
+    "remote_track_item": ["new"],
+    "remote_images": ["edit"],
+    "cable_save": ["new"],
+    "reader_edit": ["edit"],
+    "reader_excerpt": ["edit", "new"],   # 原文加了高亮（edit），摘录本第一次建（new）
+    "reader_delete": ["remove"],
+    "jotting_save": ["new"],
+    "review_save": ["new"],
+    "review_followup": ["edit"],
+    "paper_ask_save": ["edit"],
+    "tag_edit": ["edit"],
+    "summit_organize": ["new"],
+    "summit_rename": ["new"],
+}
 
 
 def test_每个来源都有驱动用例():
-    assert set(DRIVERS) == set(vault_events.SOURCES)
+    assert set(DRIVERS) == set(vault_events.SOURCES) == set(EXPECT)
 
 
 @pytest.mark.parametrize("source", sorted(vault_events.SOURCES))
@@ -502,15 +760,48 @@ def test_每个来源_真实入口恰好通知1次(source, summit_env, notes_env
         DRIVERS[source](prep, lib, monkeypatch)
         _wait(lambda: rec)           # 有的入口在后台线程的 finally 里发
         time.sleep(0.05)             # 再等一下：不该有第二次
-    assert rec == [(source, "new")]
+    assert rec == [(source, k) for k in EXPECT[source]]
 
 
-def test_episode_item也是remote_track_item(monkeypatch):
-    from core import remote_tasks as rt
-    monkeypatch.setattr(rt, "save_episode_item", lambda t: "节目存好了")
+def test_episode_item也是remote_track_item(monkeypatch, lib, summit_env):
+    import copy
+    _real_item_hooks(monkeypatch)
     with vault_events.record() as rec:
-        assert _runner()._track_item({"type": "episode_item"}) == "节目存好了"
+        assert "存进了笔记库" in _runner()._track_item(copy.deepcopy(EPISODE_TASK))
     assert rec == [("remote_track_item", "new")]
+
+
+@pytest.mark.parametrize("task", [TRACK_TASK, EPISODE_TASK], ids=["track_item", "episode_item"])
+def test_信息和节目_重复交来没写_不发(monkeypatch, lib, summit_env, task):
+    import copy
+    _real_item_hooks(monkeypatch)
+    _runner()._track_item(copy.deepcopy(task))
+    with vault_events.record() as rec:
+        assert "已经有了" in _runner()._track_item(copy.deepcopy(task))
+    assert rec == []
+
+
+def test_节目补上整理稿发edit(monkeypatch, lib, summit_env):
+    import copy
+    from apps.summit2md import tracking
+    _real_item_hooks(monkeypatch)
+    _runner()._track_item(copy.deepcopy(EPISODE_TASK))
+    monkeypatch.setattr(tracking, "_save_episode_speech", lambda *a, **k: a[2].__setitem__(
+        "speech_relative_path", "speech/x.md"))
+    with vault_events.record() as rec:
+        text = _runner()._track_item(dict(copy.deepcopy(EPISODE_TASK), speech={"text": "稿", "mode": "zh"}))
+    assert "补上了整理稿" in text and rec == [("remote_track_item", "edit")]
+
+
+def test_占位之外的重新抓取_force_发edit(lib, monkeypatch):
+    from core import clip_capture
+    rel = _prepare_clip(lib, monkeypatch)
+    with vault_events.record() as rec:
+        job = clip_capture.start_refetch({"path": rel, "force": True,
+                                          "article": _clip_payload(markdown="新的中文正文")["article"]})
+        st = _wait_clip(job["id"])
+    assert st["phase"] == "已补抓", st.get("error")
+    assert rec == [("clip_refetch", "edit")]
 
 
 def test_主题检索不通知(notes_env, lib, monkeypatch):
@@ -680,3 +971,161 @@ def _main_calls(path: pathlib.Path) -> set:
 def test_各app单独启动时也登记订阅方(rel):
     calls = _main_calls(ROOT / rel)
     assert "github_sync.subscribe_vault_events" in calls and "vault_events.start" in calls, calls
+
+
+# ---------------------------------------------------------------- C7b：同一个入口按实际写了什么发 kind
+
+def _rec_of(fn):
+    with vault_events.record() as rec:
+        fn()
+    return rec
+
+
+def test_remote_save_改已有的发edit_一样的不发(lib, monkeypatch):
+    _write(lib, REVIEW_REL, "# 旧\n")
+    rec = _rec_of(lambda: _runner()._save({"type": "save", "path": REVIEW_REL, "content": "# 新\n", "replace": True}))
+    assert rec == [("remote_save", "edit")]
+    rec = _rec_of(lambda: _runner()._save({"type": "save", "path": REVIEW_REL, "content": "# 新\n"}))
+    assert rec == [], "笔记库里已经有了：什么都没写，不发"
+
+
+def test_remote_delete_已经没有了不发(lib, monkeypatch):
+    _trash(lib, monkeypatch)
+    rec = _rec_of(lambda: _runner()._delete({"type": "delete", "path": REVIEW_REL}))
+    assert rec == []
+
+
+def test_remote_purge_images_只挪图片发edit(lib, monkeypatch):
+    from core import cleanup
+    trash = _trash(lib, monkeypatch)
+    monkeypatch.setattr(cleanup, "moves_paused", lambda root: "")
+    _write(lib, "Spark/剪藏/attachments/x.png", "png")
+    task = {"type": "purge_images", "path": ARTICLE, "images": ["Spark/剪藏/attachments/x.png"]}
+    rec = _rec_of(lambda: _runner()._purge_images(task))
+    assert os.listdir(trash) == ["x.png"]
+    assert rec == [("remote_images", "edit")]
+
+
+def test_cable_一批里新建_修改_删除_各发一次(lib, monkeypatch):
+    from core import cable_sync
+    _trash(lib, monkeypatch)
+    _write(lib, "output/复盘/改的.md", "# 旧\n")
+    _write(lib, "output/复盘/删的.md", "# 删\n")
+    book = _Book([
+        {"type": "save", "path": "output/复盘/新的.md", "content": "# 新\n"},
+        {"type": "save", "path": "output/复盘/改的.md", "content": "# 改\n", "replace": True},
+        {"type": "delete", "path": "output/复盘/删的.md"},
+        {"type": "save", "path": "output/复盘/新的.md", "content": "# 新\n"},   # 重复交来：不写
+    ])
+    rec = _rec_of(lambda: cable_sync._save_now(book))
+    assert all(state == "done" for state, _ in book.done.values()), book.done
+    assert rec == [("cable_save", "edit"), ("cable_save", "new"), ("cable_save", "remove")]
+
+
+def test_cable_什么都没写_不发(lib, monkeypatch):
+    from core import cable_sync
+    _write(lib, REVIEW_REL, "# 一样\n")
+    book = _Book([{"type": "save", "path": REVIEW_REL, "content": "# 一样\n"}])
+    rec = _rec_of(lambda: cable_sync._save_now(book))
+    assert book.done["0"][0] == "done" and rec == []
+
+
+def test_cable_不再直接排推荐重算(lib, monkeypatch):
+    """改前 _save_now 收进文件就直接 related_store.refresh_async；现在交给 vault_events 的订阅方（按 kind）。"""
+    from core import cable_sync, related_store
+    called = []
+    monkeypatch.setattr(related_store, "refresh_async", lambda *a, **k: called.append(1))
+    _write(lib, REVIEW_REL, "# 旧\n")
+    book = _Book([{"type": "save", "path": REVIEW_REL, "content": "# 改\n", "replace": True}])
+    rec = _rec_of(lambda: cable_sync._save_now(book))
+    assert rec == [("cable_save", "edit")] and called == []
+
+
+def test_阅读页_没改文件的操作不发(lib, monkeypatch):
+    _prepare_article(lib, monkeypatch)
+    assert _rec_of(lambda: _flag(lib, key="later", on=False)) == [], "本来就不在稍后再读里：文件不动"
+    assert _rec_of(lambda: _flag(lib, key="later", on=True)) == [("reader_edit", "edit")]
+    assert _rec_of(lambda: _flag(lib, key="later", on=True)) == []
+
+
+def test_阅读页_划线_已经划过的不发(lib, monkeypatch):
+    import spark
+    from werkzeug.test import Client
+    full = _write(lib, ARTICLE, '---\ntitle: "文章"\n---\n\n# 文章\n\n一 ==重点== 二\n')
+    c = Client(spark.application)
+
+    def hl():
+        r = c.post("/read/api/highlight", json={"path": "剪藏/20261115_a.md", "text": "重点",
+                                               "mtime": str(os.stat(full).st_mtime_ns)})
+        assert r.status_code == 200, r.get_json()
+    assert _rec_of(hl) == []
+    def unhl():
+        r = c.post("/read/api/highlight", json={"path": "剪藏/20261115_a.md", "text": "重点", "remove": True,
+                                               "mtime": str(os.stat(full).st_mtime_ns)})
+        assert r.status_code == 200, r.get_json()
+    assert _rec_of(unhl) == [("reader_edit", "edit")]
+
+
+def test_阅读页_第二次摘录只发edit(lib, monkeypatch):
+    _prepare_article(lib, monkeypatch)
+    _run_reader_excerpt(ARTICLE, lib, monkeypatch)
+    _write(lib, ARTICLE, '---\ntitle: "文章"\n---\n\n# 文章\n\n第三句话。\n')
+    assert _rec_of(lambda: _run_reader_excerpt(ARTICLE, lib, monkeypatch)) == [("reader_excerpt", "edit")]
+
+
+def test_随手记修改发edit(lib):
+    from core import jottings
+    rel = jottings.create("想法", "正文")
+    full = os.path.join(lib, *rel.split("/"))
+    with open(full, encoding="utf-8") as f:
+        base = jottings.sha256(f.read())
+    assert _rec_of(lambda: jottings.update(rel, "想法", "改过", base)) == [("jotting_save", "edit")]
+
+
+def test_复盘同名覆盖发edit(lib):
+    from core import review
+    review._write("reading", "复盘", [], "一", "复盘_同名.md")
+    assert _rec_of(lambda: review._write("reading", "复盘", [], "二", "复盘_同名.md")) == [("review_save", "edit")]
+
+
+def test_讨论存成复盘发new(lib):
+    from core import discuss
+    rec = _rec_of(lambda: discuss.save("", [{"q": "问", "a": "答"}]))
+    assert rec == [("review_save", "new")]
+
+
+# ---------------------------------------------------------------- C7b：不转圈
+
+def test_订阅方自己写的不再发通知_不转圈(lib, monkeypatch):
+    """三个订阅方真的去写：补标签写 .tags.json（tags.update，补标签任务走的就是它）、重算推荐写 .related.json、
+    同步只排定时器。分发一批 new 之后队列里不该冒出新事件。"""
+    from core import github_sync, related_store, tags
+    _prepare_article(lib, monkeypatch)
+    sync = []
+    monkeypatch.setattr(github_sync, "schedule_sync", lambda: sync.append(1))
+    monkeypatch.setattr(related_store, "_sync_after_write", lambda: sync.append("related"))
+    monkeypatch.setattr(github_sync, "_kick_tags",
+                        lambda: tags.update(lib, lambda d: d["docs"].__setitem__("剪藏/20261115_a.md", ["测试"])))
+    monkeypatch.setattr(github_sync, "_kick_related", lambda: related_store.refresh(lib))
+    github_sync.subscribe_vault_events()
+    vault_events.start(thread=False)
+    with vault_events.record() as rec:
+        vault_events.notify("clip_save", "new")
+        assert vault_events.flush() == 1
+        assert vault_events.flush() == 0, "订阅方写的东西又发了通知"
+    assert rec == [("clip_save", "new")]
+    assert tags.load(lib)["docs"] == {"剪藏/20261115_a.md": ["测试"]}
+    assert os.path.isfile(related_store.path(lib)) and sync == [1]
+
+
+def test_订阅方的模块不发通知():
+    """补标签任务（tags.start_fill / tag_untagged / update）、推荐重算（related_store）、同步（github_sync 推送）
+    不调 vault_events.notify：它们是订阅方，自己发会转圈。tags 里只有人改标签的 _user_update 能发。"""
+    for rel, allowed in (("core/related_store.py", 0), ("core/github_sync.py", 1), ("core/tags.py", 1)):
+        tree = ast.parse((ROOT / rel).read_text(encoding="utf-8"))
+        calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                 and n.func.attr in ("notify", "notify_kinds")]
+        assert len(calls) == allowed, (rel, [c.lineno for c in calls])
+    src = (ROOT / "core/tags.py").read_text(encoding="utf-8")
+    fn = src[src.index("def _user_update"):src.index("def _kick_related")]
+    assert "vault_events.notify(" in fn

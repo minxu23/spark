@@ -467,6 +467,8 @@ def save_images(task: dict, write_guard: Optional[Callable[[], Any]] = None) -> 
                 raise TaskError("路径不在笔记库里")
         clips.record_image_sources(root, images)
     got, failed = clips.download_images(images, root, **_guard_kw(write_guard))
+    if got:
+        _wrote("edit")
     tail = f"（{failed} 张没下成）" if failed else ""
     return f"图片下了 {got} 张：`{task['path']}`{tail}"
 
@@ -488,8 +490,57 @@ def _parse_purge_images(raw: dict) -> dict:
     return out
 
 
-def _to_trash(full: str) -> str:
-    """移进 macOS 的废纸篓（同名的另起「 2」「 3」，不盖掉废纸篓里已有的）。返回移到哪了。"""
+# 「笔记库变了」该发哪种 kind（core/vault_events）：存、删、下图的函数本身不发通知，只把实际写了什么记进
+# 调用方用 vault_kinds() 打开的集合；调用方（GitHub 任务队列的 Runner、数据线同步、阅读页的删除）按集合发，
+# 来源名各用各的。什么都没写（已经是这一版、冲突存了副本、已经没有了）集合是空的，不发。
+_VAULT_KINDS: contextvars.ContextVar[Optional[set]] = contextvars.ContextVar("spark_vault_kinds", default=None)
+
+
+@contextlib.contextmanager
+def vault_kinds():
+    """在这个 with 里调 save_file / delete_file / save_images / purge_images / save_track_item：
+    yield 出来的集合里是实际写进笔记库的 kind（new / edit / remove）。可以嵌套，外层也收得到。"""
+    kinds: set = set()
+    outer = _VAULT_KINDS.get()
+    reset = _VAULT_KINDS.set(kinds)
+    try:
+        yield kinds
+    finally:
+        _VAULT_KINDS.reset(reset)
+        if outer is not None:
+            outer |= kinds
+
+
+def wrote(kind: str) -> None:
+    """记一笔写进笔记库的 kind（没在 vault_kinds() 里时什么都不做）。登记进来的写法（apps/summit2md/tracking
+    的 save_item、save_episode）在真的写了文件的地方调：已经有了、删掉了、等转写这些没写的情况不记。"""
+    got = _VAULT_KINDS.get()
+    if got is not None:
+        got.add(kind)
+
+
+_wrote = wrote
+
+
+def _write_doc(full: str, text: str) -> None:
+    """写一篇文档：原来没有算 new，有算 edit。"""
+    kind = "edit" if os.path.exists(full) else "new"
+    atomic.write_text(full, text)
+    _wrote(kind)
+
+
+def notify_written(source: str, kinds) -> None:
+    """按 vault_kinds() 收到的发通知。通知发不出去不影响任务。"""
+    try:
+        from core import vault_events
+        vault_events.notify_kinds(source, kinds)
+    except Exception:  # noqa: BLE001  同步没排上不影响任务
+        pass
+
+
+def _to_trash(full: str, kind: str = "remove") -> str:
+    """移进 macOS 的废纸篓（同名的另起「 2」「 3」，不盖掉废纸篓里已有的）。返回移到哪了。
+    kind：记进 vault_kinds() 的那种；移走的是文档用 remove，只是图片用 edit。"""
     trash = trash_dir()
     os.makedirs(trash, exist_ok=True)
     stem, ext = os.path.splitext(os.path.basename(full))
@@ -499,6 +550,7 @@ def _to_trash(full: str) -> str:
         dest = os.path.join(trash, f"{stem} {n}{ext}")
         n += 1
     shutil.move(full, dest)
+    _wrote(kind)
     atomic._note_search_index(full)   # 全文索引下一次搜索前去掉它
     return dest
 
@@ -545,7 +597,7 @@ def _purge_images(task: dict) -> str:
     rels = {n: os.path.relpath(p, root).replace(os.sep, "/") for n, p in targets.items()}
     moved = [n for n in sorted(targets) if n not in used and rels[n] not in held]
     for n in moved:
-        _to_trash(targets[n])
+        _to_trash(targets[n], kind="edit")   # 只是图片：同步过去就行，不算删了一篇
     kept = len(targets) - len(moved)
     return f"图片移进了废纸篓 {len(moved)} 张" + (f"，别的文档还在用的 {kept} 张没动" if kept else "") \
         + (f"；这几篇读不了，没查：{'、'.join(skipped[:10])}" if skipped else "")
@@ -772,9 +824,10 @@ def save_episode_item(task: dict) -> str:
     folder = os.path.realpath(os.path.join(root, *task["folder"].split("/")))
     if os.path.commonpath([folder, root]) != root:
         raise TaskError("路径不在笔记库里")
-    return save_episode(folder, task["entry"], task["summary"], task["paragraphs"], task["lang"],
-                                 speech=task.get("speech"), speakers=task.get("speakers"),
-                                 speaker_mode=task.get("speaker_mode"))
+    text = save_episode(folder, task["entry"], task["summary"], task["paragraphs"], task["lang"],
+                        speech=task.get("speech"), speakers=task.get("speakers"),
+                        speaker_mode=task.get("speaker_mode"))
+    return text   # 写没写、算 new 还是 edit 由 tracking.save_episode 自己记（wrote）
 
 
 def save_track_item(task: dict) -> str:
@@ -786,7 +839,8 @@ def save_track_item(task: dict) -> str:
     if os.path.commonpath([folder, root]) != root:
         raise TaskError("路径不在笔记库里")
     images = {k.rsplit("/", 1)[1]: v for k, v in (task.get("images") or {}).items()}   # 来源表里的写法：只要文件名
-    return save_track_item(folder, task["entry"], task["summary"], task["name"], task["content"], images=images)
+    text = save_track_item(folder, task["entry"], task["summary"], task["name"], task["content"], images=images)
+    return text   # 同上：tracking.save_item 真的写了才记 new
 
 
 def _note_path_ok(path: str) -> bool:
@@ -888,7 +942,7 @@ def _write_noted(task: dict, root: str) -> str:
         # 手机那一版还是旧的时间写法：文档头的两行时间、文件头的时间字段用电脑上现在的（core/doctime.carry_time_header）
         written = doctime.carry_time_header(current.decode("utf-8", "replace"), task["content"])
         written = _carry_merged(root, rel, written)
-        atomic.write_text(full, written)
+        _write_doc(full, written)
         # 记下收下的这次：手机下一次改带它本地那份的指纹也认；晚到的祖先认得出已经在里面
         _record_edit(task, root, rel, written, _bases(task) + [_sha(current)])
         _applied(task, full)
@@ -923,7 +977,7 @@ def _create_new(task: dict, root: str, rel: str, full: str) -> str:
     """手机上新建的一篇（new），电脑上还没有：写在手机定的那个名字下，记进修改记录（之后带 bases 的修改认得出）。"""
     os.makedirs(os.path.dirname(full), exist_ok=True)
     written = _carry_merged(root, rel, task["content"])
-    atomic.write_text(full, written)
+    _write_doc(full, written)
     _record_edit(task, root, rel, written, _bases(task))
     _applied(task, full)
     return f"手机上新建的存进了笔记库：`{rel}`" + _journal_note(task)
@@ -996,6 +1050,8 @@ def _images_after_save(pending: dict, write_guard: Optional[Callable[[], Any]] =
     if failed and "signed_url" in pending:   # 小红书的签名地址过期了：重新打开笔记拿新地址补下
         more = clips.refresh_signed_images(images, pending["signed_url"], root, **_guard_kw(write_guard))
         got, failed = got + more, failed - more
+    if got:
+        _wrote("edit")
     tail = f"，图片下了 {got} 张" if got else ""
     tail += f"（{failed} 张没下成）" if failed else ""
     return tail
@@ -1025,7 +1081,7 @@ def _save_file(task: dict) -> str:
         if os.path.commonpath([full, root]) != root:
             raise TaskError("路径不在笔记库里")
         os.makedirs(os.path.dirname(full), exist_ok=True)
-        atomic.write_text(full, task["content"])
+        _write_doc(full, task["content"])
         _applied(task, full)
         return f"更新了笔记库里的：`{rel}`"
     stem, ext = os.path.splitext(rel)
@@ -1045,7 +1101,7 @@ def _save_file(task: dict) -> str:
                 pass
             continue
         os.makedirs(os.path.dirname(full), exist_ok=True)
-        atomic.write_text(full, content)
+        _write_doc(full, content)
         _applied(task, full)
         return f"存进了笔记库：`{cand}`"
     raise TaskError("同名文件太多了，没存")
@@ -1100,7 +1156,7 @@ def _save_clip(task: dict, root: str) -> str:
         raise TaskError(f"电脑上已经没有这篇了（删了或移进了废纸篓），手机上这次修改没存：`{rel}`", kind="gone")
     os.makedirs(os.path.dirname(full), exist_ok=True)
     content = _carry_merged(root, rel, content)
-    atomic.write_text(full, content)
+    _write_doc(full, content)
     _record_edit(task, root, rel, content, _bases(task) + before)
     _applied(task, full)
     if task.get("images"):   # 图片放开 DOC_LOCK 以后再下、记进来源表（save_file）；索引不看图片，照旧在锁里重写
@@ -1247,11 +1303,17 @@ class Runner:
 
     # -- 手机打开文章时下好的图：电脑也下一份
     def _images(self, task: dict) -> str:
-        return save_images(task)
+        with vault_kinds() as kinds:
+            text = save_images(task)
+        notify_written("remote_images", kinds)
+        return text
 
     # -- 手机废纸篓里彻底删除了一篇：只有它用的图片移进废纸篓
     def _purge_images(self, task: dict) -> str:
-        return purge_images(task)
+        with vault_kinds() as kinds:
+            text = purge_images(task)
+        notify_written("remote_images", kinds)
+        return text
 
     # -- 手机上的清理工具：扫描、按人的选择清理（电脑自己再查一遍，见 core/cleanup.py）
     def _cleanup(self, task: dict) -> str:
@@ -1260,32 +1322,23 @@ class Runner:
 
     # -- 手机生成好的复盘、报告，存进笔记库
     def _save(self, task: dict) -> str:
-        text = save_file(task)
-        try:
-            from core import vault_events
-            vault_events.notify("remote_save")   # 开了「任务跑完自动同步」才会同步
-        except Exception:  # noqa: BLE001  同步没排上不影响存文件
-            pass
+        with vault_kinds() as kinds:
+            text = save_file(task)
+        notify_written("remote_save", kinds)   # 新建发 new，改已有的发 edit，什么都没写不发
         return text
 
     # -- 手机上写好的一条信息跟进、一期节目
     def _track_item(self, task: dict) -> str:
-        text = (save_episode_item if task["type"] == "episode_item" else save_track_item)(task)
-        try:
-            from core import vault_events
-            vault_events.notify("remote_track_item")
-        except Exception:  # noqa: BLE001
-            pass
+        with vault_kinds() as kinds:
+            text = (save_episode_item if task["type"] == "episode_item" else save_track_item)(task)
+        notify_written("remote_track_item", kinds)
         return text
 
     # -- 手机上删掉的复盘
     def _delete(self, task: dict) -> str:
-        text = delete_file(task)
-        try:
-            from core import vault_events
-            vault_events.notify("remote_delete")
-        except Exception:  # noqa: BLE001
-            pass
+        with vault_kinds() as kinds:
+            text = delete_file(task)
+        notify_written("remote_delete", kinds)   # 移进了废纸篓发 remove；已经没有了、撤回了不发
         return text
 
     # -- 处理一个链接

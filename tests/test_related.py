@@ -609,10 +609,14 @@ def test_触发点_写标签_任务收尾_数据线收进文件(lib, monkeypatch
         tasks = {"t1": {"task": {"type": "save"}}}
         def waiting(self): return ["t1"]
         def update(self, *a, **k): pass
-    monkeypatch.setattr(cable_sync.remote_tasks, "save_file", lambda task: "存好了")
-    assert cable_sync._save_now(Book()) == 1                    # 出错也不影响同步
+    def saved(task):
+        cable_sync.remote_tasks._wrote("new")   # 收下了手机上新建的一篇（真的写法见 test_vault_events）
+        return "存好了"
+    # C7b：数据线同步不再直接排重算，收下了什么按 kind 发「笔记库变了」，由 related 订阅方排
+    monkeypatch.setattr(cable_sync.remote_tasks, "save_file", saved)
+    assert cable_sync._save_now(Book()) == 1 and vault_events.flush() == 1   # 出错也不影响同步
     monkeypatch.setattr(related_store, "refresh_async", lambda *a, **k: calls.append(a))
-    assert cable_sync._save_now(Book()) == 1 and len(calls) == 3
+    assert cable_sync._save_now(Book()) == 1 and vault_events.flush() == 1 and len(calls) == 3
 
 
 def test_导入时不算():

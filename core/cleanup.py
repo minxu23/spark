@@ -897,7 +897,7 @@ def _trash_verified(root: str, cands: dict[str, dict], rep: dict) -> None:
                 rep["kept"].append({"path": r, "by": c["by"], "reason": "已经没有了，或者不是 attachments/ 里的图片文件"})
                 continue
             try:
-                rt._to_trash(full)
+                rt._to_trash(full, kind="edit")   # 只是图片
             except OSError as e:
                 rep["problems"].append(f"{r}：移进废纸篓失败（{e}）")
                 continue
@@ -1139,7 +1139,7 @@ def start_auto() -> None:
 def _after() -> None:
     try:
         from core import vault_events
-        vault_events.notify("cleanup")   # 开了「任务跑完自动同步」才会同步：手机上看得到结果
+        vault_events.notify("cleanup", "edit")   # 只挪图片、改图片引用、写 .cleanup.json：只排同步，手机上看得到结果
     except Exception:  # noqa: BLE001
         pass
 

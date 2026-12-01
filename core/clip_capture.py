@@ -305,13 +305,14 @@ def _refetch_run(job_id, rel, article, root, force=False):
         _update(job_id, phase='正在保存')
         with clips.DOC_LOCK:   # 重读到写回之间不让别的写（手机交来的存、阅读页的划线）插进来
             latest = _read(full)   # 抓取、写摘要的时候文件可能被改过：在最新的这份上接笔记和标记
-            if not force and not annotations.is_stub(latest):
+            was_stub = annotations.is_stub(latest)
+            if not force and not was_stub:
                 _update(job_id, done=True, error='这篇在补抓时已经有正文了，没覆盖', phase='没覆盖')
                 return
             if _old_feed(rel, latest):
                 _update(job_id, done=True, error='这篇在重新抓取时被改成了旧写法，没覆盖', phase='没覆盖')
                 return
-            if not annotations.is_stub(latest):
+            if not was_stub:
                 if not _body_slot(latest, paper):
                     _update(job_id, done=True, error='这篇的「## 正文」或文末「阅读原文」那一行找不到，没覆盖', phase='没覆盖')
                     return
@@ -330,7 +331,8 @@ def _refetch_run(job_id, rel, article, root, force=False):
         elif summary:
             feed_ledger.patch_file(full, summary=summary)
         _update(job_id, done=True, path=rel, phase='已补抓', warning='；'.join(notes))
-        vault_events.notify('clip_refetch')
+        # 占位第一次补上正文：内容是新的，算 new（补标签、重算推荐）；已有正文的重新抓只换正文一节：edit
+        vault_events.notify('clip_refetch', 'new' if was_stub else 'edit')
     except Exception as e:  # noqa: BLE001
         _update(job_id, done=True, error=str(e), phase='补抓失败')
 
@@ -538,7 +540,7 @@ def _fill_run(job_id, paths, mode, root, held=None):
         for folder in dict.fromkeys(clips.clip_folder(p) for p in paths):   # 补了哪几个文件夹的就重写哪几个的索引
             if folder in clips.CLIP_DIRS:   # 信息文章没有索引（clip_folder 是空串）
                 clips.rebuild_index(root, folder)
-        vault_events.notify('clip_fill')
+        vault_events.notify('clip_fill', 'edit')   # 已有的几篇补了摘要、翻译
     except Exception as e:  # noqa: BLE001
         notes.append(f'索引没更新：{e}')
     _update(job_id, done=True, done_count=len(paths), phase='补好了', warning='；'.join(notes))

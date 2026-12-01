@@ -367,6 +367,18 @@ def _check(title: str, body: str) -> str:
     return b
 
 
+SOURCE = "jotting_save"   # 「笔记库变了」的来源名（core/vault_events）
+
+
+def _notify(kind: str) -> None:
+    """发「笔记库变了」（core/vault_events，只入队）。发不出去不影响保存。"""
+    try:
+        from core import vault_events
+        vault_events.notify(SOURCE, kind)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def create(title: str, body: str, *, root: str = "", now: Optional[datetime] = None) -> str:
     """新建一条，返回相对笔记库的路径。同名的另起 _2、_3。"""
     b = _check(title, body)
@@ -383,6 +395,7 @@ def create(title: str, body: str, *, root: str = "", now: Optional[datetime] = N
     else:
         raise JottingError("同名的太多了，没存")
     atomic.write_text(os.path.join(d, name), render(title, b, now))
+    _notify("new")
     return f"{DIR}/{name}"
 
 
@@ -404,4 +417,5 @@ def update(rel: str, title: str, body: str, base: str, *, root: str = "", now: O
         raise Conflict("这条随手记在别处改过了（手机上或者 Obsidian 里），没有覆盖。你写的字还在框里：先复制下来，再刷新页面看新的版本。")
     new = updated(current, title, b, now or doctime.now())
     atomic.write_text(full, new)
+    _notify("edit")
     return sha256(new)

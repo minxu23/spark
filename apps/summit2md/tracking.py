@@ -494,6 +494,7 @@ def save_item(folder: str, entry: dict, summary: dict, rel: str, content: str, i
             return f"这条在电脑上删掉了（移进了废纸篓），没再建：`{done.get('deleted_path')}`", None
         got = _unique_relpath(folder, rel, {r.get("relative_path") for r in records.values() if r.get("relative_path")})
         atomic.write_text(os.path.join(folder, got), content)
+        _wrote("new")
         records[entry["id"]] = core_manifest.new_row(
             rank=(done or {}).get("rank") or core_manifest.next_rank(records.values()),
             entry={"id": entry["id"], "title": entry.get("title"), "url": entry.get("url"), "duration": 0,
@@ -517,6 +518,13 @@ def save_item(folder: str, entry: dict, summary: dict, rel: str, content: str, i
 
 
 EPISODE_WAITING_NOTE = "这一期在电脑上等转写，转写完会同步到手机"
+
+
+def _wrote(kind: str) -> None:
+    """手机交来的一条真的写进了笔记库：记给 core/remote_tasks.vault_kinds（调用方按它发「笔记库变了」）。
+    已经有了、电脑上删掉了、在等转写都不写，也不记，就不发通知。"""
+    from core import remote_tasks
+    remote_tasks.wrote(kind)
 
 
 def _free_relpath(rel: str, taken: set) -> str:
@@ -551,6 +559,7 @@ def save_episode(folder: str, entry: dict, summary: dict, paragraphs: list[tuple
         if done and done.get("ok"):
             if speech and not done.get("speech_relative_path") and done.get("relative_path"):
                 _save_episode_speech(folder, manifest, done, speech, lang)
+                _wrote("edit")   # 已有的一期补上整理稿
                 return f"补上了整理稿：`{os.path.basename(folder)}/{done['speech_relative_path']}`"
             return f"已经有了：`{done.get('relative_path')}`"
         title = entry.get("title") or eid
@@ -559,6 +568,7 @@ def save_episode(folder: str, entry: dict, summary: dict, paragraphs: list[tuple
             rel = _free_relpath(rel, {r.get("relative_path") for k, r in records.items()
                                       if k != eid and isinstance(r, dict) and r.get("relative_path")})
         os.makedirs(os.path.join(folder, "transcripts"), exist_ok=True)
+        _wrote("new")
         atomic.write_text(os.path.join(folder, rel), pipeline.render_transcript_md(
             entry, os.path.basename(folder), paragraphs, summary, lang, speakers=speakers, speaker_mode=speaker_mode,
             include_summary=False, content_type="series"))

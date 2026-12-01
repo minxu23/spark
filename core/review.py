@@ -679,11 +679,23 @@ def split_title(raw: str) -> tuple[str, str]:
 
 # ---------------------------------------------------------------- 生成
 
+def _notify(source: str, kind: str) -> None:
+    """发「笔记库变了」（core/vault_events，只入队）。发不出去不影响保存。"""
+    try:
+        from core import vault_events
+        vault_events.notify(source, kind)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _write(kind: str, title: str, meta: list[str], body: str, name: str, lead: str = "") -> str:
+    """复盘（run）、讨论存成复盘（core/discuss.save）都从这里写：新的一篇发 new，同名覆盖发 edit。"""
     os.makedirs(out_dir(), exist_ok=True)
     path = os.path.join(out_dir(), name)
     text = f"# {title}\n\n" + "\n".join(f"- {m}" for m in meta) + "\n\n" + (lead + "\n\n" if lead else "") + body.strip() + "\n"
+    existed = os.path.exists(path)
     atomic.write_text(path, text)
+    _notify("review_save", "edit" if existed else "new")
     return path
 
 
@@ -889,4 +901,5 @@ def followup(rel: str, question: str) -> str:
     with open(path, encoding="utf-8") as f:
         latest = f.read()   # 模型回答期间文件可能被改过（比如划了重点），在最新的内容上接
     atomic.write_text(path, with_followup(latest, question, answer))
+    _notify("review_followup", "edit")
     return path

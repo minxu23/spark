@@ -451,6 +451,7 @@ def api_recording_groups():
         with _hold_dir(str(directory)):
             filing = recording_organizer.organize(data=data, output_dir=output_dir,
                                                   materials_roots=(core_settings.output_dir('notes'),))
+        vault_events.notify('summit_organize')   # 按专题挪了文件：新路径上出现的算 new
         result = {'organized_files':filing['files']}
         return jsonify(result)
     except _DirBusy:
@@ -1503,6 +1504,7 @@ def api_rename_by_date():
     try:
         with _hold_dir(output_dir):
             result = pipeline.rename_series_by_date(output_dir, content_type=content_type)
+        vault_events.notify("summit_rename")   # 改名就是挪到新路径：算 new
     except _DirBusy as busy:
         return jsonify({
             "error": "这个目录正有任务在运行，请等它完成或停止后再重命名",

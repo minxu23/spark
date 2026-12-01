@@ -242,6 +242,11 @@ def save(rel: str, turns: Any) -> str:
             text = f.read()
         new = appending(text, turns)
         atomic.write_text(path, new)
+    try:
+        from core import vault_events
+        vault_events.notify("paper_ask_save", "edit")   # 「笔记库变了」：只排同步
+    except Exception:  # noqa: BLE001
+        pass
     return new
 
 

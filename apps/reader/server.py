@@ -2612,6 +2612,15 @@ _LAST_EDIT_LOCK = threading.Lock()
 _LAST_EDIT_MAX = 64
 
 
+def _changed(kind: str = "edit", source: str = "reader_edit") -> None:
+    """阅读页写了笔记库：发「笔记库变了」（core/vault_events，只入队）。edit 只排同步；发不出去不影响保存。"""
+    try:
+        from core import vault_events
+        vault_events.notify(source, kind)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _write_edit(path: str, before: str, after: str) -> None:
     atomic.write_text(path, after)
     _remember_edit(path, before)
@@ -2669,6 +2678,7 @@ def api_note():
         return jsonify({"error": str(e)}), 409 if "改过了" in str(e) else 400
     except OSError as e:
         return jsonify({"error": f"写文件失败：{e}"}), 500
+    _changed()
     return _edited(path, data)
 
 
@@ -2687,6 +2697,7 @@ def api_reflection():
         return jsonify({"error": str(e)}), 409 if "改过了" in str(e) else 400
     except OSError as e:
         return jsonify({"error": f"写文件失败：{e}"}), 500
+    _changed()
     return _edited(path, data)
 
 
@@ -2804,17 +2815,19 @@ def api_flag():
         with core_clips.DOC_LOCK:
             full = _read_utf8(path)
             if key == "starred":
-                atomic.write_text(path, core_notes.with_star(full, on))
+                new = core_notes.with_star(full, on)
             elif key == "later":
-                changed = core_notes.with_later(full, on)
-                if changed != full:   # 已经在稍后再读里再加一次、本来就不在的移出：文件不动
-                    atomic.write_text(path, changed)
+                new = core_notes.with_later(full, on)
             else:
-                atomic.write_text(path, _set_front(full, key, "true" if on else None))
+                new = _set_front(full, key, "true" if on else None)
+            if key != "later" or new != full:   # 已经在稍后再读里再加一次、本来就不在的移出：文件不动
+                atomic.write_text(path, new)
     except AnnotateError as e:
         return jsonify({"error": str(e)}), 400
     except OSError as e:
         return jsonify({"error": f"写文件失败：{e}"}), 500
+    if new != full:
+        _changed()
     out = {"ok": True, "mtime": _mtime(path), key: on}
     if key == "later":
         value = core_notes.later_value(_file_head(path))
@@ -2838,6 +2851,7 @@ def api_undo():
         return jsonify({"error": str(e)}), 400
     except OSError as e:
         return jsonify({"error": f"写文件失败：{e}"}), 500
+    _changed()
     return _edited(path, data)
 
 
@@ -3090,6 +3104,7 @@ def api_retitle():
         return jsonify({"error": str(e)}), 409 if "改过了" in str(e) else 400
     except OSError as e:
         return jsonify({"error": f"写文件失败：{e}"}), 500
+    _changed()   # 只改了名称（文件头和标题行），文件名不变：edit
     return jsonify({"ok": True, "mtime": _mtime(path), "title": title})
 
 
@@ -3112,6 +3127,7 @@ def api_event_dates():
         return jsonify({"error": f"写处理记录失败：{e}"}), 500
     with _EVENT_CACHE_LOCK:
         _EVENT_CACHE.pop(folder, None)
+    _changed()   # 改的是会议文件夹的处理记录（.manifest.json，跟着同步到手机）
     return jsonify({"ok": True, "eventDates": _event_json(r)})
 
 
@@ -3125,11 +3141,13 @@ def api_delete():
         if not _retitle_ok(path):
             raise AnnotateError("只有文章和复盘能删")
         # source=mac：没有手机废纸篓，不会有「彻底删除」来释放图片，清理工具把它用过的图按拿不准算
-        message = remote_tasks.delete_file({"path": _vault_rel(path), "source": "mac"})
+        with remote_tasks.vault_kinds() as kinds:
+            message = remote_tasks.delete_file({"path": _vault_rel(path), "source": "mac"})
     except (AnnotateError, remote_tasks.TaskError) as e:
         return jsonify({"error": str(e)}), 400
     except OSError as e:
         return jsonify({"error": f"移进废纸篓失败：{e}"}), 500
+    remote_tasks.notify_written("reader_delete", kinds)   # 移进了废纸篓发 remove；已经没有了不发
     return jsonify({"ok": True, "message": message})
 
 
@@ -3168,6 +3186,7 @@ def api_clip_image():
         return jsonify({"error": str(e)}), 409 if "改过了" in str(e) else 400
     except OSError as e:
         return jsonify({"error": f"写文件失败：{e}"}), 500
+    _changed()   # 删了图（改了文章）或重下了图（attachments/ 里多了文件）
     return jsonify({"ok": True, "mtime": _mtime(path), "html": _render_body(path, str(data.get("view") or ""))})
 
 
@@ -3185,6 +3204,8 @@ def api_article_images():
         return jsonify({"error": str(e)}), 400
     except OSError as e:
         return jsonify({"error": f"补图失败：{e}"}), 500
+    if result.get("downloaded"):
+        _changed()   # 文章没改，attachments/ 里补下了图：同步过去
     return jsonify({"ok": True, **result})
 
 
@@ -3271,10 +3292,13 @@ def api_highlight():
             else:
                 _highlight(path, str(data.get("mtime") or ""), text, str(data.get("before") or ""))
             _remember_edit(path, before)
+            changed = _read_utf8(path) != before   # 已经整个划过了：_highlight 不写文件
     except AnnotateError as e:
         return jsonify({"error": str(e)}), 409 if "改过了" in str(e) else 400
     except OSError as e:
         return jsonify({"error": f"写文件失败：{e}"}), 500
+    if changed:
+        _changed()
     return jsonify({"ok": True, "mtime": _mtime(path), "html": _render_body(path, str(data.get("view") or ""))})
 
 
@@ -3300,6 +3324,7 @@ def api_deck_highlight():
         if not text or len(text) > MAX_SELECTION_CHARS or slide < 1:
             raise AnnotateError("选中的文字是空的，或者太长了")
         with core_clips.DOC_LOCK:
+            old = _read_utf8(report)
             if data.get("remove"):
                 want = _norm(text)
                 _remove_summary_line(report, lambda ln: bool((m := _DECK_LINE_RE.match(ln)))
@@ -3307,10 +3332,13 @@ def api_deck_highlight():
             else:
                 link = f"{os.path.basename(deck)}#{slide}"
                 _add_summary_line(report, f"- {text}（[演示第 {slide} 页](<{link}>)）")
+            changed = _read_utf8(report) != old   # 已经有这一条、要删的没有：文件不动
     except AnnotateError as e:
         return jsonify({"error": str(e)}), 400
     except OSError as e:
         return jsonify({"error": f"写文件失败：{e}"}), 500
+    if changed:
+        _changed()
     return jsonify({"ok": True, "items": _deck_highlights(report)})
 
 
@@ -3328,6 +3356,8 @@ def api_excerpt():
             raise AnnotateError("选中的文字是空的，或者太长了")
         quote, note = text, ""
         with core_clips.DOC_LOCK:
+            before = _read_utf8(path)
+            excerpts_new = not os.path.isfile(os.path.join(_root(), EXCERPTS_NAME))
             try:
                 quote = _highlight(path, str(data.get("mtime") or ""), text, str(data.get("before") or ""))
             except AnnotateError as e:
@@ -3336,10 +3366,14 @@ def api_excerpt():
                 if "已经高亮过了" not in str(e):
                     note = f"摘录存好了，但没加高亮：{e}"
             saved = _add_excerpt(path, quote, thought)
+            marked = _read_utf8(path) != before
     except AnnotateError as e:
         return jsonify({"error": str(e)}), 409 if "改过了" in str(e) else 400
     except OSError as e:
         return jsonify({"error": f"写文件失败：{e}"}), 500
+    # 摘录本第一次写是一篇新笔记（new），之后是往里加（edit）；原文加了高亮也是 edit。每种只发一次
+    for kind in sorted({"new" if excerpts_new else "edit"} | ({"edit"} if marked else set())):
+        _changed(kind, "reader_excerpt")
     return jsonify({"ok": True, "mtime": _mtime(path), "html": _render_body(path, str(data.get("view") or "")),
                     "note": note, "excerpts_url": _url(saved)})
 

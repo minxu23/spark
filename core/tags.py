@@ -131,6 +131,18 @@ def update(root: str, change: Callable[[dict], None]) -> dict:
     return data
 
 
+def _user_update(root: str, change: Callable[[dict], None]) -> dict:
+    """人在标签页上改的（别名、类别、来源标签）：写好后发「笔记库变了」edit（core/vault_events），只排同步。
+    补标签任务自己写 .tags.json 不走这里（它结束时自己排同步），不发通知。"""
+    data = update(root, change)
+    try:
+        from core import vault_events
+        vault_events.notify("tag_edit", "edit")
+    except Exception:  # noqa: BLE001
+        pass
+    return data
+
+
 def _kick_related(root: str) -> None:
     """标签变了：排一次相关推荐的后台重算（core/related_store），调用方不等，出错也不影响写标签。"""
     try:
@@ -183,12 +195,12 @@ def set_alias(src: str, dst: str, root: str = "") -> dict:
         for k, v in data["aliases"].items():
             if _norm(v) == src:
                 data["aliases"][k] = final
-    return update(root, change)
+    return _user_update(root, change)
 
 
 def remove_alias(src: str, root: str = "") -> dict:
     src = _norm(src)
-    return update(root, lambda data: data["aliases"].pop(src, None))
+    return _user_update(root, lambda data: data["aliases"].pop(src, None))
 
 
 def set_kind(tag: str, kind: str, root: str = "") -> dict:
@@ -202,7 +214,7 @@ def set_kind(tag: str, kind: str, root: str = "") -> dict:
 
     def change(data):
         data["kinds"][resolve(tag, data["aliases"])] = kind
-    return update(root, change)
+    return _user_update(root, change)
 
 
 # ---------------------------------------------------------------- 汇总条目
@@ -265,7 +277,7 @@ def set_source(folder: str, tag: str, root: str = "") -> dict:
             data["sources"][folder] = tag
         else:
             data["sources"].pop(folder, None)
-    return update(root, change)
+    return _user_update(root, change)
 
 
 def _clean_tags(tags, aliases: dict) -> list[str]:
