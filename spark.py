@@ -152,20 +152,15 @@ def api_sync():
     return jsonify(dict(github_sync.status(), remote_tasks=remote_tasks.status()))
 
 
-def _unregistered_jobs() -> int:
-    """还没接进任务注册表的 4 张表（summit2md）里没结束的任务。C3 第 3 小批接进 core/jobs.REGISTRY，接完删掉这个函数。"""
-    tables = (summit_server.JOBS, summit_server.TRACK_JOBS, summit_server.SIMPLE_JOBS, summit_server.TRANSCRIBE_JOBS)
-    return sum(not job.get("done") for table in tables for job in list(table.values()))
-
-
 def _other_jobs() -> int:
     """各模块在跑的任务，不算清理工具（清理工具问本机模型前看它，自己不能挡自己）。
-    剪藏任务位（clips）、补标签（tags）、清理工具（cleanup）、出报告（notes）、复盘（review）从注册表数。"""
-    return _unregistered_jobs() + core_jobs.REGISTRY.active_count(exclude=("cleanup",))
+    全部从任务注册表（core/jobs.REGISTRY）数：剪藏任务位、补标签、清理工具、出报告、复盘，
+    以及 summit2md 的会议/节目（summit）、轻量任务（summit_simple）、信息跟进（track）、转写批次（transcribe）。"""
+    return core_jobs.REGISTRY.active_count(exclude=("cleanup",))
 
 
 def _job_count() -> int:
-    return _unregistered_jobs() + core_jobs.REGISTRY.active_count()
+    return core_jobs.REGISTRY.active_count()
 
 
 def _syncing() -> bool:

@@ -74,6 +74,20 @@ common_static.register(app)
 JOBS: dict[str, dict] = {}
 JOBS_LOCK = threading.Lock()
 ACTIVE_OUTPUT_DIRS: dict[str, str] = {}
+# 任务注册表（core/jobs.REGISTRY）：这个 app 的 4 张任务表各登记成一类，/api/activity 从那里数。
+# 会议/节目（summit，JOBS）、信息跟进（track，TRACK_JOBS）、转写批次（transcribe，TRANSCRIBE_JOBS）
+# 共用 JOBS_LOCK；轻量任务（summit_simple，SIMPLE_JOBS）用 SIMPLE_JOBS_LOCK。
+# table 每次现取（测试会 patch.dict 或整个换掉表）；锁别整个替换，登记时就固定了。
+jobs_util.REGISTRY.register("summit", table=lambda: JOBS, lock=JOBS_LOCK)
+
+
+class _Refused(Exception):
+    """REGISTRY.start 的 admit 不让启动：带着返回给页面的 (内容, 状态码)。"""
+
+    def __init__(self, body: dict, status: int) -> None:
+        super().__init__(body.get("error", ""))
+        self.body = body
+        self.status = status
 
 
 def _conflicting_output_locked(path):
@@ -118,10 +132,21 @@ def _store_corrupt(e):
     return jsonify({"error": str(e)}), 500
 
 
-def _prune_jobs_locked(now: float | None = None) -> None:
-    """限制内存中的历史任务数量；调用方必须持有 JOBS_LOCK。"""
-    jobs_util.prune_finished(JOBS, retention_seconds=JOB_RETENTION_SECONDS,
+def _prune_jobs_locked(now: float | None = None, table: dict | None = None) -> None:
+    """限制内存中的历史任务数量；调用方必须持有 JOBS_LOCK。table 不给就是 JOBS。"""
+    jobs_util.prune_finished(JOBS if table is None else table, retention_seconds=JOB_RETENTION_SECONDS,
                              max_completed=MAX_COMPLETED_JOBS, now=now)
+
+
+def _summit_job(job_id: str) -> jobs_util.JobHandle:
+    return jobs_util.REGISTRY.handle("summit", job_id)
+
+
+def _edit_found(handle: jobs_util.JobHandle, fn, default=None):
+    """状态、停止这类接口用：记录不在表里或是空的（同改前的 `if not job`）返回 default，否则在锁里调 fn(记录)。"""
+    sentinel = object()
+    got = handle.edit(lambda job: fn(job) if job else sentinel, sentinel)
+    return default if got is sentinel else got
 
 
 # ---------------------------------------------------------------------------
@@ -132,10 +157,12 @@ def _prune_jobs_locked(now: float | None = None) -> None:
 SIMPLE_JOBS: dict[str, dict] = {}
 SIMPLE_JOBS_LOCK = threading.Lock()
 SIMPLE_JOB_RETENTION_SECONDS = 3600
+jobs_util.REGISTRY.register("summit_simple", table=lambda: SIMPLE_JOBS, lock=SIMPLE_JOBS_LOCK)
 
 
-def _prune_simple_jobs_locked(now: float | None = None) -> None:
-    jobs_util.prune_finished(SIMPLE_JOBS, retention_seconds=SIMPLE_JOB_RETENTION_SECONDS, now=now)
+def _prune_simple_jobs_locked(now: float | None = None, table: dict | None = None) -> None:
+    jobs_util.prune_finished(SIMPLE_JOBS if table is None else table,
+                             retention_seconds=SIMPLE_JOB_RETENTION_SECONDS, now=now)
 
 
 def _start_simple_job(target, /, *, reserve_dir: str | None = None, **kwargs) -> str | None:
@@ -156,13 +183,16 @@ def _start_simple_job(target, /, *, reserve_dir: str | None = None, **kwargs) ->
             if _conflicting_output_locked(dir_key):
                 return None
             ACTIVE_OUTPUT_DIRS[dir_key] = job_id
-    with SIMPLE_JOBS_LOCK:
-        _prune_simple_jobs_locked()
-        SIMPLE_JOBS[job_id] = job
+    # 锁的顺序同原来：先在 JOBS_LOCK 里占目录、放开，再在 SIMPLE_JOBS_LOCK 里放记录，两把锁不嵌套
+    handle = jobs_util.REGISTRY.start("summit_simple", job_id, job,
+                                      admit=lambda table: _prune_simple_jobs_locked(table=table))
+
+    def set_(**values) -> None:
+        # 记录已经不在表里（测试清了表）就什么都不做
+        handle.edit(lambda rec: rec.update(values))
 
     def stop_flag() -> bool:
-        with SIMPLE_JOBS_LOCK:
-            return job.get("stop_requested", False)
+        return bool(handle.edit(lambda rec: rec.get("stop_requested", False), False))
 
     cfg_dict = kwargs.get("config") if isinstance(kwargs.get("config"), dict) else {}
     gate_backend = kwargs.get("backend") or cfg_dict.get("backend") or ""
@@ -170,28 +200,19 @@ def _start_simple_job(target, /, *, reserve_dir: str | None = None, **kwargs) ->
 
     def on_wait() -> None:
         # 跟 /api/run 那几个入口一样：要等闸门时记一行，状态接口能看到在等什么
-        with SIMPLE_JOBS_LOCK:
-            job["log"].append(f"⏳ {llm_gate.WAIT_MESSAGE}")
+        handle.edit(lambda rec: rec["log"].append(f"⏳ {llm_gate.WAIT_MESSAGE}"))
 
     def run():
         try:
             with llm_gate.hold_for(gate_backend, gate_api_base, stop_flag, on_wait=on_wait):
                 result = target(stop_flag=stop_flag, **kwargs)
-            with SIMPLE_JOBS_LOCK:
-                job["result"] = result
-                job["done"] = True
+            set_(result=result, done=True)
         except pipeline.Stopped:
-            with SIMPLE_JOBS_LOCK:
-                job["stopped"] = True
-                job["done"] = True
+            set_(stopped=True, done=True)
         except pipeline.SummarizeError as e:
-            with SIMPLE_JOBS_LOCK:
-                job["error"] = str(e)
-                job["done"] = True
+            set_(error=str(e), done=True)
         except Exception as e:  # noqa: BLE001
-            with SIMPLE_JOBS_LOCK:
-                job["error"] = f"意外错误：{e}"
-                job["done"] = True
+            set_(error=f"意外错误：{e}", done=True)
         finally:
             if dir_key:
                 with JOBS_LOCK:
@@ -216,24 +237,21 @@ def _start_simple_job(target, /, *, reserve_dir: str | None = None, **kwargs) ->
 
 @app.route("/api/simple_job_status/<job_id>")
 def api_simple_job_status(job_id):
-    with SIMPLE_JOBS_LOCK:
-        job = SIMPLE_JOBS.get(job_id)
-        if not job:
-            return jsonify({"error": "任务不存在"}), 404
-        return jsonify({
-            "done": job["done"], "error": job["error"],
-            "stopped": job["stopped"], "result": job["result"],
-            "log": list(job.get("log") or []),
-        })
+    resp = _edit_found(jobs_util.REGISTRY.handle("summit_simple", job_id), lambda job: jsonify({
+        "done": job["done"], "error": job["error"],
+        "stopped": job["stopped"], "result": job["result"],
+        "log": list(job.get("log") or []),
+    }))
+    if resp is None:
+        return jsonify({"error": "任务不存在"}), 404
+    return resp
 
 
 @app.route("/api/simple_job_stop/<job_id>", methods=["POST"])
 def api_simple_job_stop(job_id):
-    with SIMPLE_JOBS_LOCK:
-        job = SIMPLE_JOBS.get(job_id)
-        if not job:
-            return jsonify({"error": "任务不存在"}), 404
-        job["stop_requested"] = True
+    if not _edit_found(jobs_util.REGISTRY.handle("summit_simple", job_id),
+                       lambda job: job.__setitem__("stop_requested", True) or True, False):
+        return jsonify({"error": "任务不存在"}), 404
     return jsonify({"ok": True})
 
 
@@ -1133,6 +1151,8 @@ _ENTRY_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 TRACK_JOBS: dict[str, dict] = {}
 TRACK_LOG_MAX_LINES = 1000
+# 停止标记是记录里的 stop_requested（同 JobHandle.cancel/should_stop），C4 加暂停续跑时直接用句柄
+jobs_util.REGISTRY.register("track", table=lambda: TRACK_JOBS, lock=JOBS_LOCK)
 
 
 @app.route("/api/track/run", methods=["POST"])
@@ -1178,32 +1198,42 @@ def api_track_run():
     if big:
         job["log"].append(f"这次勾了 {total} 条，会一条条接着处理，要跑很久；可以随时点「停止」，已处理的都已保存，没处理的下次还能勾。"
                           + (f"简报只用发表时间最近的 {MAX_TRACK_ITEMS_PER_JOB} 篇。" if brief else ""))
-    with JOBS_LOCK:
+    def admit(table: dict) -> None:
+        # 在 JOBS_LOCK 里（REGISTRY.start）：先查目录冲突，再占名额，再清旧记录、占目录；次序同原来
         busy = next((_conflicting_output_locked(k) for k in keys if _conflicting_output_locked(k)), None)
         if busy:
             # 占着的是另一批信息跟进的话把它的 id 带回去，页面可以直接接上看进度
-            return jsonify({"error": "有订阅的文件夹正被另一个任务使用，等它结束后再试",
-                            "active_track_job_id": busy if busy in TRACK_JOBS else None}), 409
+            raise _Refused({"error": "有订阅的文件夹正被另一个任务使用，等它结束后再试",
+                            "active_track_job_id": busy if busy in table else None}, 409)
         if not HEAVY_JOBS.try_acquire():
-            return jsonify({"error": HEAVY_JOBS.busy_message()}), 429
-        jobs_util.prune_finished(TRACK_JOBS, retention_seconds=JOB_RETENTION_SECONDS,
+            raise _Refused({"error": HEAVY_JOBS.busy_message()}, 429)
+        jobs_util.prune_finished(table, retention_seconds=JOB_RETENTION_SECONDS,
                                  max_completed=MAX_COMPLETED_JOBS)
-        TRACK_JOBS[job_id] = job
         for k in keys:
             ACTIVE_OUTPUT_DIRS[k] = job_id
 
+    try:
+        handle = jobs_util.REGISTRY.start("track", job_id, job, admit=admit)
+    except _Refused as e:
+        return jsonify(e.body), e.status
+
     def progress(kw: dict) -> None:
-        with JOBS_LOCK:
+        def apply(rec: dict) -> None:
             if kw.get("log"):
-                job["log"].append(kw["log"])
-                del job["log"][:-TRACK_LOG_MAX_LINES]
+                rec["log"].append(kw["log"])
+                del rec["log"][:-TRACK_LOG_MAX_LINES]
             for k in ("stage", "current", "total"):
                 if k in kw:
-                    job[k] = kw[k]
+                    rec[k] = kw[k]
+        handle.edit(apply)   # 记录已经不在表里（测试清了表）就什么都不做
 
     def stop_flag() -> bool:
-        with JOBS_LOCK:
-            return job["stop_requested"]
+        return handle.should_stop()
+
+    def release_dirs_locked() -> None:
+        for k in keys:
+            if ACTIVE_OUTPUT_DIRS.get(k) == job_id:
+                ACTIVE_OUTPUT_DIRS.pop(k, None)
 
     def run() -> None:
         try:
@@ -1215,8 +1245,7 @@ def api_track_run():
                     on_wait=lambda: progress({"log": f"⏳ {llm_gate.WAIT_MESSAGE}"})))
             except pipeline.Stopped:
                 progress({"log": "收到停止指令，这批还没开始（一直在等 Ollama）"})
-                with JOBS_LOCK:
-                    job["result"] = {"stopped": True, "processed": 0, "failed": []}
+                handle.edit(lambda rec: rec.update(result={"stopped": True, "processed": 0, "failed": []}))
                 return
             with gate, core_sources.collect_fetch_warnings(lambda m: progress({"log": f"  ⚠️ {m}"})):
                 result = tracking.run_batch(
@@ -1224,19 +1253,22 @@ def api_track_run():
                     max_chars=max_chars, brief_model=(data.get("overall_model") or "").strip(),
                     make_brief=brief, brief_limit=MAX_TRACK_ITEMS_PER_JOB, stop_flag=stop_flag, progress_cb=progress,
                 )
-            with JOBS_LOCK:
-                job["result"] = result
+            handle.edit(lambda rec: rec.update(result=result))
         except Exception as e:  # noqa: BLE001
-            with JOBS_LOCK:
-                job["error"] = f"意外错误：{e}"
-                job["log"].append(f"❌ 意外错误：{e}")
+            def failed(rec: dict) -> None:
+                rec["error"] = f"意外错误：{e}"
+                rec["log"].append(f"❌ 意外错误：{e}")
+            handle.edit(failed)
         finally:
-            with JOBS_LOCK:
-                job["done"] = True
-                job["finished_at"] = time.time()
-                for k in keys:
-                    if ACTIVE_OUTPUT_DIRS.get(k) == job_id:
-                        ACTIVE_OUTPUT_DIRS.pop(k, None)
+            def close(rec: dict) -> bool:
+                # 标结束和放开目录在同一次加锁里做完（前端一看到 done 就可能对同一目录再起任务）
+                rec["done"] = True
+                rec["finished_at"] = time.time()
+                release_dirs_locked()
+                return True
+            if not handle.edit(close, False):
+                with JOBS_LOCK:   # 记录已经不在表里：目录照样放开（同原来）
+                    release_dirs_locked()
             github_sync.after_task()
             _maybe_auto_transcribe()   # 闸门已经放了；设置里没打开自动转写时什么都不做
 
@@ -1254,12 +1286,12 @@ def api_track_run():
 
 @app.route("/api/track/status/<job_id>")
 def api_track_status(job_id):
-    with JOBS_LOCK:
-        job = TRACK_JOBS.get(job_id)
-        if not job:
-            return jsonify({"error": "任务不存在（服务可能重启过）"}), 404
-        return jsonify({**{k: job[k] for k in ("log", "stage", "current", "total", "done", "error", "result",
-                                               "stop_requested", "selections")}, "brief": job.get("brief", True)})
+    resp = _edit_found(jobs_util.REGISTRY.handle("track", job_id), lambda job: jsonify(
+        {**{k: job[k] for k in ("log", "stage", "current", "total", "done", "error", "result",
+                                "stop_requested", "selections")}, "brief": job.get("brief", True)}))
+    if resp is None:
+        return jsonify({"error": "任务不存在（服务可能重启过）"}), 404
+    return resp
 
 
 @app.route("/api/track/jobs")
@@ -1275,11 +1307,10 @@ def api_track_jobs():
 
 @app.route("/api/track/stop/<job_id>", methods=["POST"])
 def api_track_stop(job_id):
-    with JOBS_LOCK:
-        job = TRACK_JOBS.get(job_id)
-        if not job:
-            return jsonify({"error": "任务不存在"}), 404
-        job["stop_requested"] = True
+    # 不换成 handle.cancel：它会多写 paused、对已结束的任务返回 False；这里原来对已结束的也回 ok
+    if not _edit_found(jobs_util.REGISTRY.handle("track", job_id),
+                       lambda job: job.__setitem__("stop_requested", True) or True, False):
+        return jsonify({"error": "任务不存在"}), 404
     return jsonify({"ok": True})
 
 
@@ -1664,7 +1695,23 @@ def api_rename_by_date():
 
 
 def _run_job(job_id: str, params: dict):
-    job = JOBS[job_id]
+    handle = _summit_job(job_id)
+    # 记录本身：日志文件、输出目录这些启动时就定好的字段从这里读；改记录都走句柄
+    job = handle.edit(lambda rec: rec)
+    if job is None:
+        raise KeyError(job_id)
+
+    def finish(apply=None) -> None:
+        """收尾：apply(记录) 之后标结束、放开目录，在同一次加锁里做完。
+        记录已经不在表里（测试清了表）时照样对这份记录收尾、放开目录（同原来）。"""
+        def close(rec: dict) -> bool:
+            if apply is not None:
+                apply(rec)
+            _mark_done_locked(job_id, rec)
+            return True
+        if not handle.edit(close, False):
+            with JOBS_LOCK:
+                close(job)
 
     def append_log_file(message: str) -> None:
         path = job.get("log_file")
@@ -1678,30 +1725,32 @@ def _run_job(job_id: str, params: dict):
 
     def progress_cb(kw: dict):
         message = kw.get("log")
-        with JOBS_LOCK:
+
+        def apply(rec: dict) -> None:
             if message is not None:
-                job["log"].append(message)
-                job["log"] = job["log"][-500:]
+                rec["log"].append(message)
+                rec["log"] = rec["log"][-500:]
             if "stage" in kw:
-                job["stage"] = kw["stage"]
+                rec["stage"] = kw["stage"]
             if "current" in kw:
-                job["current"] = kw["current"]
+                rec["current"] = kw["current"]
             if "total" in kw:
-                job["total"] = kw["total"]
+                rec["total"] = kw["total"]
+        handle.edit(apply)   # 记录已经不在表里就什么都不做
         if message is not None:
             append_log_file(message)
 
     def stop_flag():
-        with JOBS_LOCK:
-            return job.get("stop_requested", False)
+        return handle.should_stop()
 
     def pause_flag():
-        with JOBS_LOCK:
+        def apply(rec: dict) -> bool:
             # Only the worker polls this at entry boundaries, after saving the current entry.
-            if job.get("pause_after_current") and not job.get("stop_requested"):
-                job["pause_after_current"] = False
-                job["paused"] = True
-            return job.get("paused", False)
+            if rec.get("pause_after_current") and not rec.get("stop_requested"):
+                rec["pause_after_current"] = False
+                rec["paused"] = True
+            return rec.get("paused", False)
+        return handle.edit(apply, False)
 
     # 用的是 Ollama 地址时整个任务占着它的闸门（core/llm_gate）；等的时候能被停掉
     gate = contextlib.ExitStack()
@@ -1713,11 +1762,10 @@ def _run_job(job_id: str, params: dict):
         except pipeline.Stopped:
             message = "收到停止指令，任务还没开始（一直在等 Ollama）"
             progress_cb({"log": message, "stage": "stopped"})
-            with JOBS_LOCK:
-                job["result"] = {"output_dir": job.get("task_out_dir") or params["output_base_dir"],
-                                 "rows": [], "failed_entries": [], "stopped": True,
-                                 "unprocessed_entries": params["entries"], "log_file": job.get("log_file")}
-                _mark_done_locked(job_id, job)
+            finish(lambda rec: rec.update(result={
+                "output_dir": rec.get("task_out_dir") or params["output_base_dir"],
+                "rows": [], "failed_entries": [], "stopped": True,
+                "unprocessed_entries": params["entries"], "log_file": rec.get("log_file")}))
             return
         # 抓取遇到内网地址时的提醒（每个主机一次）写进任务日志，跟其它 ⚠️ 一样显示
         with core_sources.collect_fetch_warnings(lambda m: progress_cb({"log": f"⚠️ {m}"})):
@@ -1758,15 +1806,14 @@ def _run_job(job_id: str, params: dict):
                 progress_cb=progress_cb,
             )
         result["log_file"] = job.get("log_file")
-        with JOBS_LOCK:
-            job["result"] = result
-            _mark_done_locked(job_id, job)
+        finish(lambda rec: rec.update(result=result))
     except Exception as e:  # noqa: BLE001
         message = f"❌ 任务失败：{e}"
-        with JOBS_LOCK:
-            job["error"] = str(e)
-            job["log"].append(message)
-            _mark_done_locked(job_id, job)
+
+        def failed(rec: dict) -> None:
+            rec["error"] = str(e)
+            rec["log"].append(message)
+        finish(failed)
         append_log_file(message)
     finally:
         gate.close()
@@ -1775,9 +1822,11 @@ def _run_job(job_id: str, params: dict):
                 pending_tasks.finish(path, job, job.get("pending_state_path"))
         except (OSError, ValueError) as e:
             append_log_file(f"⚠️ 待完成会议清单更新失败：{type(e).__name__}")
-        with JOBS_LOCK:
-            if not job.get("done"):   # 上面两处都没走到（比如 BaseException），兜底收尾
-                _mark_done_locked(job_id, job)
+        # 上面两处都没走到（比如 BaseException），兜底收尾
+        if not handle.edit(lambda rec: rec.get("done") or _mark_done_locked(job_id, rec) or True, False):
+            with JOBS_LOCK:
+                if not job.get("done"):
+                    _mark_done_locked(job_id, job)
         _maybe_auto_transcribe()   # 闸门已经放了；设置里没打开自动转写时什么都不做
 
 
@@ -2089,19 +2138,24 @@ def _launch_run(data: dict) -> tuple[dict, int]:
         # 只有测试指定了 STATE_PATH 才记下来（任务跑完时测试可能已经换了路径）；平时是 None，收尾时按 core/paths 现定位置
         "pending_state_path": str(pending_tasks.STATE_PATH) if pending_tasks.STATE_PATH else None,
     }
-    with JOBS_LOCK:
-        _prune_jobs_locked()
+    def admit(table: dict) -> None:
+        # 在 JOBS_LOCK 里（REGISTRY.start）：清旧记录、查目录冲突、占名额、占目录，次序同原来
+        _prune_jobs_locked(table=table)
         active_job_id = _conflicting_output_locked(output_key)
         if active_job_id:
-            return {
+            raise _Refused({
                 "error": "同一输出目录已有任务正在运行，请等待其完成或停止后再试",
                 "active_job_id": active_job_id,
-            }, 409
+            }, 409)
         # 名额在这里占：前面同目录冲突的 409 更具体，先报那个
         if not HEAVY_JOBS.try_acquire():
-            return {"error": HEAVY_JOBS.busy_message()}, 429
-        JOBS[job_id] = job
-        ACTIVE_OUTPUT_DIRS[output_key] = job_id
+            raise _Refused({"error": HEAVY_JOBS.busy_message()}, 429)
+        ACTIVE_OUTPUT_DIRS[output_key] = job_id   # 跟放记录在同一次加锁里
+
+    try:
+        jobs_util.REGISTRY.start("summit", job_id, job, admit=admit)
+    except _Refused as e:
+        return e.body, e.status
 
     try:
         os.makedirs(log_dir, exist_ok=True)
@@ -2209,6 +2263,7 @@ def api_retry_pending_meeting(meeting_id):
 # 队列就是处理记录里的等转写行，不另存；同一时间只跑一批。默认手动开始（设置 asr.auto_transcribe 打开才自动）。
 # ---------------------------------------------------------------------------
 TRANSCRIBE_JOBS: dict[str, dict] = {}
+jobs_util.REGISTRY.register("transcribe", table=lambda: TRANSCRIBE_JOBS, lock=JOBS_LOCK)
 
 
 def _transcribe_roots() -> list[str]:
@@ -2221,8 +2276,9 @@ def _transcribe_roots() -> list[str]:
     return roots
 
 
-def _running_transcribe_job_locked() -> str | None:
-    return next((jid for jid, job in TRANSCRIBE_JOBS.items() if not job["done"]), None)
+def _running_transcribe_job_locked(table: dict | None = None) -> str | None:
+    table = TRANSCRIBE_JOBS if table is None else table
+    return next((jid for jid, job in table.items() if not job["done"]), None)
 
 
 def _transcribe_reserve(job_id: str):
@@ -2258,44 +2314,47 @@ def _start_transcribe_batch() -> tuple[dict, int]:
     job_id = uuid.uuid4().hex[:12]
     job = {"log": [], "stage": "queued", "current": 0, "total": total, "done": False, "error": None,
            "result": None, "stop_requested": False, "created_at": time.time()}
-    with JOBS_LOCK:
-        running = _running_transcribe_job_locked()
+    def admit(table: dict) -> None:
+        # 在 JOBS_LOCK 里（REGISTRY.start）：查有没有在跑的批次、占名额、清旧记录，次序同原来
+        running = _running_transcribe_job_locked(table)
         if running:
-            return {"error": "转写批次已经在跑了", "job_id": running}, 409
+            raise _Refused({"error": "转写批次已经在跑了", "job_id": running}, 409)
         if not HEAVY_JOBS.try_acquire():
-            return {"error": HEAVY_JOBS.busy_message()}, 429
-        jobs_util.prune_finished(TRANSCRIBE_JOBS, retention_seconds=JOB_RETENTION_SECONDS,
+            raise _Refused({"error": HEAVY_JOBS.busy_message()}, 429)
+        jobs_util.prune_finished(table, retention_seconds=JOB_RETENTION_SECONDS,
                                  max_completed=MAX_COMPLETED_JOBS)
-        TRANSCRIBE_JOBS[job_id] = job
+
+    try:
+        handle = jobs_util.REGISTRY.start("transcribe", job_id, job, admit=admit)
+    except _Refused as e:
+        return e.body, e.status
 
     def progress(kw: dict) -> None:
-        with JOBS_LOCK:
+        def apply(rec: dict) -> None:
             if kw.get("log"):
-                job["log"].append(kw["log"])
-                del job["log"][:-TRACK_LOG_MAX_LINES]
+                rec["log"].append(kw["log"])
+                del rec["log"][:-TRACK_LOG_MAX_LINES]
             for k in ("stage", "current", "total"):
                 if k in kw:
-                    job[k] = kw[k]
+                    rec[k] = kw[k]
+        handle.edit(apply)   # 记录已经不在表里就什么都不做
 
     def stop_flag() -> bool:
-        with JOBS_LOCK:
-            return job["stop_requested"]
+        return handle.should_stop()
 
     def run() -> None:
         try:
             result = transcribe_batch.run(items, llm=llm, max_chars=max_chars, overall_model=overall_model,
                                           stop_flag=stop_flag, progress_cb=progress,
                                           reserve=_transcribe_reserve(job_id))
-            with JOBS_LOCK:
-                job["result"] = result
+            handle.edit(lambda rec: rec.update(result=result))
         except Exception as e:  # noqa: BLE001
-            with JOBS_LOCK:
-                job["error"] = f"意外错误：{e}"
-                job["log"].append(f"❌ 意外错误：{e}")
+            def failed(rec: dict) -> None:
+                rec["error"] = f"意外错误：{e}"
+                rec["log"].append(f"❌ 意外错误：{e}")
+            handle.edit(failed)
         finally:
-            with JOBS_LOCK:
-                job["done"] = True
-                job["finished_at"] = time.time()
+            handle.edit(lambda rec: rec.update(done=True, finished_at=time.time()))
             github_sync.after_task()
 
     try:
@@ -2342,21 +2401,18 @@ def api_transcribe_queue_start():
 
 @app.route("/api/transcribe_queue/status/<job_id>")
 def api_transcribe_queue_status(job_id):
-    with JOBS_LOCK:
-        job = TRANSCRIBE_JOBS.get(job_id)
-        if not job:
-            return jsonify({"error": "任务不存在（服务可能重启过）"}), 404
-        return jsonify({k: job[k] for k in ("log", "stage", "current", "total", "done", "error", "result",
-                                            "stop_requested")})
+    resp = _edit_found(jobs_util.REGISTRY.handle("transcribe", job_id), lambda job: jsonify(
+        {k: job[k] for k in ("log", "stage", "current", "total", "done", "error", "result", "stop_requested")}))
+    if resp is None:
+        return jsonify({"error": "任务不存在（服务可能重启过）"}), 404
+    return resp
 
 
 @app.route("/api/transcribe_queue/stop/<job_id>", methods=["POST"])
 def api_transcribe_queue_stop(job_id):
-    with JOBS_LOCK:
-        job = TRANSCRIBE_JOBS.get(job_id)
-        if not job:
-            return jsonify({"error": "任务不存在"}), 404
-        job["stop_requested"] = True
+    if not _edit_found(jobs_util.REGISTRY.handle("transcribe", job_id),
+                       lambda job: job.__setitem__("stop_requested", True) or True, False):
+        return jsonify({"error": "任务不存在"}), 404
     return jsonify({"ok": True})
 
 
@@ -2386,24 +2442,23 @@ def api_jobs():
 
 @app.route("/api/status/<job_id>")
 def api_status(job_id):
-    with JOBS_LOCK:
-        job = JOBS.get(job_id)
-        if not job:
-            return jsonify({"error": "任务不存在"}), 404
-        return jsonify(
-            {
-                "log": job["log"],
-                "stage": job["stage"],
-                "current": job["current"],
-                "total": job["total"],
-                "done": job["done"],
-                "error": job["error"],
-                "result": job["result"],
-                "paused": job.get("paused", False),
-                "pause_after_current": job.get("pause_after_current", False),
-                "log_file": job.get("log_file"),
-            }
-        )
+    resp = _edit_found(_summit_job(job_id), lambda job: jsonify(
+        {
+            "log": job["log"],
+            "stage": job["stage"],
+            "current": job["current"],
+            "total": job["total"],
+            "done": job["done"],
+            "error": job["error"],
+            "result": job["result"],
+            "paused": job.get("paused", False),
+            "pause_after_current": job.get("pause_after_current", False),
+            "log_file": job.get("log_file"),
+        }
+    ))
+    if resp is None:
+        return jsonify({"error": "任务不存在"}), 404
+    return resp
 
 
 @app.route("/api/jobs/<job_id>", methods=["DELETE"])
@@ -2421,53 +2476,53 @@ def api_dismiss_job(job_id):
     return jsonify({"ok": True})
 
 
+# 停止、暂停、预约暂停、续跑：各有自己的规则和返回内容（已结束的也能「停止」、要清 pause_after_current），
+# 不换成 JobHandle.cancel/pause/resume，只是取记录走注册表。fn 返回 None 表示照常回 ok。
+_MISSING = object()
+
+
+def _job_command(job_id: str, fn):
+    got = _edit_found(_summit_job(job_id), fn, _MISSING)
+    if got is _MISSING:
+        return jsonify({"error": "任务不存在"}), 404
+    return got or jsonify({"ok": True})
+
+
 @app.route("/api/stop/<job_id>", methods=["POST"])
 def api_stop(job_id):
-    with JOBS_LOCK:
-        job = JOBS.get(job_id)
-        if not job:
-            return jsonify({"error": "任务不存在"}), 404
+    def apply(job: dict):
         job["stop_requested"] = True
         job["pause_after_current"] = False
         job["paused"] = False  # 停止应该能立刻打断暂停中的等待循环
-    return jsonify({"ok": True})
+    return _job_command(job_id, apply)
 
 
 @app.route("/api/pause/<job_id>", methods=["POST"])
 def api_pause(job_id):
-    with JOBS_LOCK:
-        job = JOBS.get(job_id)
-        if not job:
-            return jsonify({"error": "任务不存在"}), 404
+    def apply(job: dict):
         if job["done"]:
             return jsonify({"error": "任务已结束，无法暂停"}), 400
         job["pause_after_current"] = False
         job["paused"] = True
-    return jsonify({"ok": True})
+    return _job_command(job_id, apply)
 
 
 @app.route("/api/pause_after_current/<job_id>", methods=["POST"])
 def api_pause_after_current(job_id):
-    with JOBS_LOCK:
-        job = JOBS.get(job_id)
-        if not job:
-            return jsonify({"error": "任务不存在"}), 404
+    def apply(job: dict):
         if job["done"] or job.get("stop_requested"):
             return jsonify({"error": "任务已结束或正在停止，无法预约暂停"}), 400
         if not job.get("paused"):
             job["pause_after_current"] = True
-    return jsonify({"ok": True})
+    return _job_command(job_id, apply)
 
 
 @app.route("/api/resume/<job_id>", methods=["POST"])
 def api_resume(job_id):
-    with JOBS_LOCK:
-        job = JOBS.get(job_id)
-        if not job:
-            return jsonify({"error": "任务不存在"}), 404
+    def apply(job: dict):
         job["paused"] = False
         job["pause_after_current"] = False
-    return jsonify({"ok": True})
+    return _job_command(job_id, apply)
 
 
 @app.route("/api/readme/<job_id>")

@@ -130,7 +130,8 @@ class JobHandle:
 
     def edit(self, fn: Callable[[dict], Any], default: Any = None) -> Any:
         """在这类任务的锁里对记录调 fn(记录)，返回它的结果；记录不在表里返回 default、不调 fn。
-        给 update 表达不了的改法用（往日志列表里追加一行这类）。fn 里别再拿锁、别调 active_count。"""
+        给 update 表达不了的改法用（往日志列表里追加一行这类）。fn 里别再拿这类任务的锁、别调 active_count；
+        要碰别的锁只能按改前就有的锁顺序（summit2md 收尾时在 JOBS_LOCK 里放开输出目录、排同步定时器）。"""
         with self._kind.lock:
             job = self._kind.table().get(self.id)
             return default if job is None else fn(job)
@@ -189,7 +190,8 @@ class JobRegistry:
 
     锁的规矩：注册表自己的锁只护着「登记了哪些类型」，数数和改记录时只拿那一类任务的锁，
     一次只拿一把、不嵌套。所以别在拿着某类任务的锁时调 active_count（tags 的锁不可重入）。
-    跟 llm_gate、JobSlots、sync_lock 没有交叉：注册表不碰它们，拿着任务锁时也不调它们。"""
+    注册表自己不碰 llm_gate、JobSlots、sync_lock。start 的 admit 在任务锁里跑，可以调别的锁
+    （复盘占 llm_gate 闸门、summit2md 占 HEAVY_JOBS 名额），但只能按改前就有的锁顺序（任务锁在外）。"""
 
     def __init__(self) -> None:
         self._kinds: dict[str, _Kind] = {}

@@ -2,7 +2,8 @@
 
 - 没登记的任务类型不能启动；
 - 接进来的三类（剪藏任务位 clips、补标签 tags、清理工具 cleanup）由注册表数，/api/activity 一个不少、一个不多；
-- /api/activity 返回的字段和值不变（包括 B9 加的 spark_home）。"""
+- /api/activity 返回的字段和值不变（包括 B9 加的 spark_home）；
+- 第 3 小批：summit2md 的 4 张表（summit、summit_simple、track、transcribe）也由注册表数，spark._unregistered_jobs 删掉。"""
 
 import contextlib
 import os
@@ -499,3 +500,286 @@ def test_复盘_任务在跑时记录被删_后台线程不抛(empty_tables, mon
         t.join(5)
     assert threads and not any(t.is_alive() for t in threads)
     assert errors == [] and review_server.JOBS == {}
+
+
+# ---------------------------------------------------------------- C3 第 3 小批：summit2md 的 4 张表
+
+summit_server = spark.summit_server
+SUMMIT_TABLES = ("JOBS", "SIMPLE_JOBS", "TRACK_JOBS", "TRANSCRIBE_JOBS")
+
+
+def _jobs_now():
+    return _client().get("/api/activity").get_json()["jobs"]
+
+
+def test_summit2md_四类都登记了_手工汇总已删除():
+    assert {"summit", "summit_simple", "track", "transcribe"} <= set(jobs.REGISTRY.kinds())
+    assert not hasattr(spark, "_unregistered_jobs")
+
+
+@pytest.mark.parametrize("table_name", SUMMIT_TABLES)
+def test_活动接口_summit2md每类加一个就加一(empty_tables, table_name):
+    table = getattr(summit_server, table_name)
+    assert _jobs_now() == 0
+    table["a"] = {"done": False}
+    assert _jobs_now() == 1
+    table["b"] = {"done": True}
+    assert _jobs_now() == 1
+    table["c"] = {"done": False}
+    assert _jobs_now() == 2
+    # 清理工具看的（_other_jobs）和阅读页看的（busy_jobs）也都数到
+    assert spark._other_jobs() == 2 and spark.reader_server.busy_jobs() == 2
+
+
+@pytest.mark.parametrize("table_name", SUMMIT_TABLES)
+def test_活动接口_表被整个换掉也数得对(empty_tables, monkeypatch, table_name):
+    monkeypatch.setattr(summit_server, table_name, {"x": {"done": False}, "y": {"done": True}})
+    assert _jobs_now() == 1
+
+
+@pytest.fixture
+def summit_env(empty_tables, monkeypatch, tmp_path):
+    """名额换成 2 个、不起后台线程（start 只记下来、不还名额），占的目录从空开始。"""
+    from types import SimpleNamespace
+    slots = jobs.JobSlots(2)
+    started = []
+    monkeypatch.setattr(slots, "start", lambda target, *args: started.append((target, args)))
+    monkeypatch.setattr(summit_server, "HEAVY_JOBS", slots)
+    monkeypatch.setattr(summit_server.github_sync, "after_task", lambda: None)
+    with mock.patch.dict(summit_server.ACTIVE_OUTPUT_DIRS, {}, clear=True):
+        yield SimpleNamespace(slots=slots, started=started, root=str(tmp_path))
+
+
+def _spy_try_acquire(monkeypatch, slots):
+    """记下每次占名额时 JOBS_LOCK 是不是正被拿着（admit 要在锁里跑）。返回 (记录, 原来的 try_acquire)。"""
+    seen, real = [], slots.try_acquire
+
+    def try_acquire():
+        seen.append(summit_server.JOBS_LOCK.locked())
+        return real()
+    monkeypatch.setattr(slots, "try_acquire", try_acquire)
+    return seen, real
+
+
+def _thread_fails(monkeypatch, slots):
+    def boom(target, *args):
+        slots.release()   # 同 JobSlots.start：线程起不来时自己归还名额
+        raise RuntimeError("线程起不来")
+    monkeypatch.setattr(slots, "start", boom)
+
+
+def _run_payload(root, title):
+    return {"summit_title": title, "output_dir": root, "content_type": "series", "backend": "api",
+            "api_key": "k", "do_summary": True,
+            "entries": [{"id": "e1", "title": "e1", "url": "https://x/e1", "source_type": "rss", "duration": 0}]}
+
+
+def test_会议任务_启动走注册表_目录冲突先于名额_拒绝不留痕(summit_env, monkeypatch):
+    client = summit_server.app.test_client()
+    seen, real = _spy_try_acquire(monkeypatch, summit_env.slots)
+    r = client.post("/api/run", json=_run_payload(summit_env.root, "节目A"))
+    assert r.status_code == 200 and _jobs_now() == 1 and summit_env.slots.running == 1
+    assert seen == [True], "admit（查目录、占名额）要在 JOBS_LOCK 里"
+    job_id = r.get_json()["job_id"]
+    assert real()   # 名额占满
+    dirs = dict(summit_server.ACTIVE_OUTPUT_DIRS)
+    # 名额满 + 同目录冲突：报 409（更具体），不报 429
+    r = client.post("/api/run", json=_run_payload(summit_env.root, "节目A"))
+    assert r.status_code == 409 and r.get_json()["active_job_id"] == job_id
+    # 名额满、目录不冲突：429
+    r = client.post("/api/run", json=_run_payload(summit_env.root, "节目B"))
+    assert r.status_code == 429 and r.get_json() == {"error": "已经有 2 个任务在跑，等其中一个结束再开始"}
+    assert summit_env.slots.running == 2 and _jobs_now() == 1
+    assert dict(summit_server.ACTIVE_OUTPUT_DIRS) == dirs and set(summit_server.JOBS) == {job_id}
+
+
+def test_会议任务_建日志失败和线程起不来时回滚(summit_env, monkeypatch):
+    client = summit_server.app.test_client()
+    with mock.patch.object(summit_server.os, "makedirs", side_effect=OSError("没权限")):
+        r = client.post("/api/run", json=_run_payload(summit_env.root, "节目A"))
+    assert r.status_code == 400 and summit_env.slots.running == 0
+    assert summit_server.JOBS == {} and summit_server.ACTIVE_OUTPUT_DIRS == {} and _jobs_now() == 0
+
+    _thread_fails(monkeypatch, summit_env.slots)
+    r = client.post("/api/run", json=_run_payload(summit_env.root, "节目A"))
+    assert r.status_code == 500 and summit_env.slots.running == 0
+    assert summit_server.JOBS == {} and summit_server.ACTIVE_OUTPUT_DIRS == {} and _jobs_now() == 0
+
+
+def test_手机任务经local_call启动的会议任务照样被数到(summit_env):
+    status, body = spark.local_call("POST", "/summit/api/run", _run_payload(summit_env.root, "手机交来的"))
+    assert status == 200 and body["job_id"] in summit_server.JOBS
+    assert _jobs_now() == 1 and spark._other_jobs() == 1
+
+
+def test_会议任务_停止暂停续跑的返回同改前(summit_env):
+    client = summit_server.app.test_client()
+    summit_server.JOBS["j"] = {"done": True, "paused": True, "pause_after_current": True}
+    # 已结束的任务也能「停止」：回 ok，清掉 pause_after_current 和 paused（cancel 会回 False、不清预约暂停）
+    r = client.post("/api/stop/j")
+    assert r.status_code == 200 and r.get_json() == {"ok": True}
+    assert summit_server.JOBS["j"] == {"done": True, "paused": False, "pause_after_current": False,
+                                       "stop_requested": True}
+    r = client.post("/api/pause/j")
+    assert r.status_code == 400 and r.get_json() == {"error": "任务已结束，无法暂停"}
+    assert client.post("/api/resume/j").get_json() == {"ok": True}
+    for path in ("stop", "pause", "pause_after_current", "resume"):
+        r = client.post(f"/api/{path}/没有")
+        assert r.status_code == 404 and r.get_json() == {"error": "任务不存在"}
+    summit_server.JOBS["k"] = {"done": False, "pause_after_current": True}
+    assert client.post("/api/stop/k").get_json() == {"ok": True}
+    assert summit_server.JOBS["k"] == {"done": False, "stop_requested": True, "pause_after_current": False,
+                                       "paused": False}
+
+
+def _track_sub(root, url="https://x/feed"):
+    from apps.summit2md import subscriptions_store
+    return subscriptions_store.add(url=url, name=url, category="测试", output_dir=root, source_type="rss")
+
+
+def _track_body(root, sub):
+    return {"selections": [{"sub_id": sub["id"], "entry_ids": ["e1"]}], "api_key": "k", "output_dir": root}
+
+
+def test_信息跟进_启动走注册表_目录冲突先于名额_拒绝不留痕(summit_env, monkeypatch):
+    from apps.summit2md import subscriptions_store
+    monkeypatch.setattr(subscriptions_store, "STORE_PATH", os.path.join(summit_env.root, "subs.json"))
+    sub, sub2 = _track_sub(summit_env.root), _track_sub(summit_env.root, "https://y/feed")
+    client = summit_server.app.test_client()
+    seen, real = _spy_try_acquire(monkeypatch, summit_env.slots)
+    r = client.post("/api/track/run", json=_track_body(summit_env.root, sub))
+    assert r.status_code == 200 and _jobs_now() == 1 and seen == [True]
+    job_id = r.get_json()["job_id"]
+    assert real()   # 名额占满
+    dirs = dict(summit_server.ACTIVE_OUTPUT_DIRS)
+    r = client.post("/api/track/run", json=_track_body(summit_env.root, sub))
+    assert r.status_code == 409 and r.get_json()["active_track_job_id"] == job_id
+    r = client.post("/api/track/run", json=_track_body(summit_env.root, sub2))
+    assert r.status_code == 429 and r.get_json() == {"error": "已经有 2 个任务在跑，等其中一个结束再开始"}
+    assert summit_env.slots.running == 2 and set(summit_server.TRACK_JOBS) == {job_id}
+    assert dict(summit_server.ACTIVE_OUTPUT_DIRS) == dirs and _jobs_now() == 1
+    # 停止标记是 stop_requested（C4 直接用句柄）；停止接口不多写 paused
+    assert client.post(f"/api/track/stop/{job_id}").get_json() == {"ok": True}
+    assert jobs.REGISTRY.handle("track", job_id).should_stop()
+    assert "paused" not in summit_server.TRACK_JOBS[job_id]
+
+
+def test_信息跟进_线程起不来时回滚(summit_env, monkeypatch):
+    from apps.summit2md import subscriptions_store
+    monkeypatch.setattr(subscriptions_store, "STORE_PATH", os.path.join(summit_env.root, "subs.json"))
+    sub = _track_sub(summit_env.root)
+    _thread_fails(monkeypatch, summit_env.slots)
+    r = summit_server.app.test_client().post("/api/track/run", json=_track_body(summit_env.root, sub))
+    assert r.status_code == 500 and summit_env.slots.running == 0
+    assert summit_server.TRACK_JOBS == {} and summit_server.ACTIVE_OUTPUT_DIRS == {} and _jobs_now() == 0
+
+
+def _transcribe_env(monkeypatch):
+    monkeypatch.setattr(summit_server.transcribe_batch, "scan", lambda roots: [{"rows": [1, 2]}])
+    monkeypatch.setattr(summit_server.llm_config, "resolve", lambda *a, **k: {"backend": "api"})
+
+
+def test_转写批次_启动走注册表_在跑时409先于名额_拒绝不留痕(summit_env, monkeypatch):
+    _transcribe_env(monkeypatch)
+    seen, real = _spy_try_acquire(monkeypatch, summit_env.slots)
+    body, status = summit_server._start_transcribe_batch()
+    assert status == 200 and len(body["job_id"]) == 12 and _jobs_now() == 1 and seen == [True]
+    assert real()   # 名额占满
+    assert summit_server._start_transcribe_batch() == ({"error": "转写批次已经在跑了", "job_id": body["job_id"]}, 409)
+    summit_server.TRANSCRIBE_JOBS[body["job_id"]]["done"] = True
+    assert summit_server._start_transcribe_batch() == ({"error": "已经有 2 个任务在跑，等其中一个结束再开始"}, 429)
+    assert set(summit_server.TRANSCRIBE_JOBS) == {body["job_id"]} and summit_env.slots.running == 2
+
+
+def test_转写批次_线程起不来时回滚(summit_env, monkeypatch):
+    _transcribe_env(monkeypatch)
+    _thread_fails(monkeypatch, summit_env.slots)
+    body, status = summit_server._start_transcribe_batch()
+    assert status == 500 and summit_server.TRANSCRIBE_JOBS == {} and summit_env.slots.running == 0
+
+
+def _run_inline(monkeypatch, slots):
+    """start 改成就地跑 target、跑完归还名额（同 JobSlots.start，只是不起线程）。"""
+    def start(target, *args):
+        try:
+            target(*args)
+        finally:
+            slots.release()
+    monkeypatch.setattr(slots, "start", start)
+
+
+def test_会议任务_后台收尾_标结束放开目录_活动接口回到0(summit_env, monkeypatch):
+    _run_inline(monkeypatch, summit_env.slots)
+    seen = []
+
+    def fake_process_job(**kw):
+        seen.append(_jobs_now())   # 跑的时候算一个
+        return {"output_dir": summit_env.root, "index_path": "", "rows": [], "failed_entries": [],
+                "unprocessed_entries": []}
+    monkeypatch.setattr(summit_server.pipeline, "process_job", fake_process_job)
+    at_finish = []
+    real_finish = summit_server.pending_tasks.finish
+
+    def finish(path, job, state_path=None):
+        # 正常收尾在这之前就标了结束、放了目录（兜底那一步不该是唯一收尾的地方）
+        at_finish.append((job.get("done"), dict(summit_server.ACTIVE_OUTPUT_DIRS)))
+        return real_finish(path, job, state_path)
+    monkeypatch.setattr(summit_server.pending_tasks, "finish", finish)
+    r = summit_server.app.test_client().post("/api/run", json=_run_payload(summit_env.root, "节目A"))
+    assert r.status_code == 200 and seen == [1]
+    assert at_finish == [(True, {})]
+    job = summit_server.JOBS[r.get_json()["job_id"]]
+    assert job["done"] is True and "finished_at" in job and job["error"] is None
+    assert summit_server.ACTIVE_OUTPUT_DIRS == {} and _jobs_now() == 0 and summit_env.slots.running == 0
+
+
+def test_转写批次_后台收尾_标结束_活动接口回到0(summit_env, monkeypatch):
+    _transcribe_env(monkeypatch)
+    _run_inline(monkeypatch, summit_env.slots)
+    seen = []
+
+    def fake_run(items, **kw):
+        seen.append(_jobs_now())
+        kw["progress_cb"]({"log": "转了 2 条", "current": 2})
+        return {"done": 2}
+    monkeypatch.setattr(summit_server.transcribe_batch, "run", fake_run)
+    body, status = summit_server._start_transcribe_batch()
+    assert status == 200 and seen == [1]
+    job = summit_server.TRANSCRIBE_JOBS[body["job_id"]]
+    assert job["done"] is True and "finished_at" in job and job["result"] == {"done": 2}
+    assert job["log"] == ["转了 2 条"] and job["current"] == 2
+    assert _jobs_now() == 0 and summit_env.slots.running == 0
+
+
+def test_轻量任务_启动走注册表_停止和状态同改前(empty_tables, monkeypatch, tmp_path):
+    monkeypatch.setattr(summit_server.github_sync, "after_task", lambda: None)
+    gate = threading.Event()
+
+    def target(stop_flag, **kw):
+        while not gate.wait(0.01):
+            if stop_flag():
+                raise summit_server.pipeline.Stopped()
+        return {"ok": True}
+
+    with mock.patch.dict(summit_server.ACTIVE_OUTPUT_DIRS, {}, clear=True):
+        job_id = summit_server._start_simple_job(target, reserve_dir=str(tmp_path))
+        assert _jobs_now() == 1
+        # 目录被占着：返回 None，不登记
+        assert summit_server._start_simple_job(target, reserve_dir=str(tmp_path)) is None and _jobs_now() == 1
+        client = summit_server.app.test_client()
+        assert client.post(f"/api/simple_job_stop/{job_id}").get_json() == {"ok": True}
+        for _ in range(250):
+            st = client.get(f"/api/simple_job_status/{job_id}").get_json()
+            if st["done"]:
+                break
+            time.sleep(0.02)
+        assert st == {"done": True, "error": None, "stopped": True, "result": None, "log": []}
+        assert _jobs_now() == 0
+        for _ in range(250):
+            if not summit_server.ACTIVE_OUTPUT_DIRS:
+                break
+            time.sleep(0.02)
+        assert summit_server.ACTIVE_OUTPUT_DIRS == {}
+        assert client.get("/api/simple_job_status/没有").status_code == 404
+        assert client.post("/api/simple_job_stop/没有").status_code == 404
+    gate.set()
