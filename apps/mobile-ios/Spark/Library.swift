@@ -268,7 +268,7 @@ struct Episode: Identifiable, Hashable {
         }
         categories = (entry["categories"] as? [Any])?.compactMap { $0 as? String } ?? []
         short = entry["short"] as? Bool == true
-            || (kind == .series && entry["source_type"] == nil && duration > 0 && duration <= EpisodeRunner.shortSeconds)
+            || (kind == .series && !ManifestJSON.present(entry["source_type"]) && duration > 0 && duration <= EpisodeRunner.shortSeconds)
     }
 
     /// 剪藏写法的信息文章：文件头里有的 title、tldr、tags 盖掉处理记录里的（电脑 clips.load_clips 同样文件头优先）
@@ -451,5 +451,15 @@ final class ReadState {
         done.formUnion(todo.map { "\($0.key)\t\($0.value)" })
         UserDefaults.standard.set(Array(read), forKey: "read.ids")
         UserDefaults.standard.set(Array(done).sorted(), forKey: "read.renamesApplied")
+    }
+}
+
+/// 处理记录里的字段「有没有值」：缺这个键、JSON null（读进来是 NSNull）、空字符串都算没有，跟电脑端 Python 的真假判断一致。
+/// 不能写 `entry[k] == nil`：null 会变成 NSNull，那样永远不等于 nil。
+enum ManifestJSON {
+    static func present(_ v: Any?) -> Bool {
+        guard let v, !(v is NSNull) else { return false }
+        if let s = v as? String { return !s.isEmpty }
+        return true
     }
 }
