@@ -88,6 +88,10 @@ struct LibraryView: View {
             // 手机上已经做好、只是还没同步到电脑的内容不算待办
             if state != "done" && !item.isSync { count += 1 }
         }
+        // 交给电脑服务端的（E3）：队里还没交的算待办；没交上的、上次看到没成功的标红。
+        // 交了还在跑的不数：状态只在任务页轮询时更新，这里数会一直挂着旧的
+        count += ServerTasks.queued().count
+        if ServerTasks.loadRecords().contains(where: { $0.id.isEmpty || $0.state == "failed" }) { failed = true }
         badge = (count, failed)
     }
 

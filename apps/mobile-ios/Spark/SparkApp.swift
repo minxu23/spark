@@ -88,6 +88,8 @@ struct RootView: View {
         .task(id: "\(session.connection?.slug ?? "")|\(session.cableOnly)") {
             vault.connect(session.connection)
             ServerStatus.shared.importIfPresent()
+            ServerTaskCenter.shared.install()
+            if session.ready { Task { await ServerTaskCenter.shared.drain(vault: vault) } }   // 服务端离线队列里的任务（E3）
             if session.ready, session.autoSync || session.connection == nil { await syncAndSeed() }
             // 上次没跑完的复盘、报告（App 被关了、被系统打断）接着跑
             if session.ready { jobs.resume(vault: vault) }
@@ -122,6 +124,7 @@ struct RootView: View {
                 // 对账、重拷被拒的 PDF 的输入只有这两个文件，变了就照样走 importCable
                 if vault.importCableIfChanged() { Task { await syncDevices() } }
                 ServerStatus.shared.importIfPresent()
+                Task { await ServerTaskCenter.shared.drain(vault: vault) }   // 回到前台：交服务端离线队列里的任务（E3）
                 jobs.resume(vault: vault)
                 // 分享扩展存进收件箱的剪藏：收进笔记库、写摘要
                 Task { await ClipProcessor.shared.run(vault: vault) }

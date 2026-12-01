@@ -10,7 +10,15 @@
   - 笔记类（notes 的 notes、review 的 paths、notes_search 的 folder）：核对后原样交相对路径
     （服务函数按相对笔记库的路径认这些笔记）。
 - 笔记库的根（notes 的 root）不收：固定是设置里的笔记库，相对路径才有意义。
-没在白名单里的类型不会走到这里（tasks.SUBMIT_KINDS 先挡）。
+没在白名单里的类型不会走到这里（tasks.SUBMIT_KINDS、tasks.REMOTE_KINDS 先挡）。
+
+E3 加的手机组合任务（字段同手机交给 GitHub Issue 的 spark-task，见 core/remote_tasks.parse_task）：
+- link 的 dest.folder、report 的 scope 是 Spark/ 下一层文件夹的名字（spark_folder）：只许一段，
+  按「Spark/<名字>」过 sandbox.vault_path，原样交名字（parse_task 再查文件夹在不在）。
+  dest 是对象，只收 kind、folder 两个键。
+- image_cleanup 的 clean、keep、delegate 是笔记库里的图片路径列表（delegate 还可以是 "all"），每一项过 sandbox.vault_path，
+  最多 MAX_CLEANUP_LIST 项（同 core/cleanup._check_rels）。
+- transcribe 不收参数。
 """
 
 from __future__ import annotations
@@ -33,6 +41,12 @@ _PLAIN = {
     "notes": {"topic", "focus", "source", "depth"},
     "notes_search": {"topic", "date_from", "sense", "senses"},
     "review": {"kind", "days", "months", "topic", "tag"},
+    # E3：手机组合任务（core/services/remote_run）
+    "link": {"url", "dest", "summary_length"},
+    "check": {"subscriptions", "max_new", "summary_length"},
+    "report": {"topic"},
+    "image_cleanup": {"action", "key", "scan_id", "certain", "merge"},
+    "transcribe": set(),
 }
 # 目录参数：换成库内的绝对路径
 _DIRS = {
@@ -49,22 +63,55 @@ _REL = {
 _REL_LISTS = {
     "notes": {"notes"},
     "review": {"paths"},
+    "image_cleanup": {"clean", "keep", "delegate"},
 }
+# Spark/ 下一层文件夹的名字：按 Spark/<名字> 核对后原样交名字
+_SPARK_FOLDERS = {
+    "report": {"scope"},
+}
+# link 的 dest 只收这两个键；folder 是 Spark/ 下一层文件夹的名字
+_DEST_KEYS = {"kind", "folder"}
 
 MAX_LIST = 500
+MAX_CLEANUP_LIST = 5000
 
 
 def allowed(kind: str) -> set[str]:
     return (_PLAIN.get(kind, set()) | _DIRS.get(kind, set()) | _REL.get(kind, set())
-            | _REL_LISTS.get(kind, set()))
+            | _REL_LISTS.get(kind, set()) | _SPARK_FOLDERS.get(kind, set()))
 
 
 def path_keys(kind: str) -> dict[str, str]:
-    """这类任务的路径参数 → 种类（dir / rel / rel_list）。测试用来逐个参数核对。"""
+    """这类任务的路径参数 → 种类（dir / rel / rel_list / spark_folder）。测试用来逐个参数核对。
+    link 的 dest.folder 写成 "dest.folder"。"""
     out = {k: "dir" for k in _DIRS.get(kind, ())}
     out.update({k: "rel" for k in _REL.get(kind, ())})
     out.update({k: "rel_list" for k in _REL_LISTS.get(kind, ())})
+    out.update({k: "spark_folder" for k in _SPARK_FOLDERS.get(kind, ())})
+    if kind == "link":
+        out["dest.folder"] = "spark_folder"
     return out
+
+
+def _spark_folder(key: str, value: Any) -> None:
+    """Spark/ 下一层文件夹的名字：一段，按 Spark/<名字> 过沙箱。空串和 None 不查（表示没选）。"""
+    if value in (None, ""):
+        return
+    if not isinstance(value, str) or "/" in value:
+        raise _bad_path(f"{key} 应该是 Spark/ 下一层文件夹的名字")
+    from core import vault
+    sandbox.vault_path(f"{vault.SPARK_DIRNAME}/{value}")
+
+
+def _check_dest(dest: Any) -> None:
+    if dest is None:
+        return
+    if not isinstance(dest, dict):
+        raise ApiError(400, "invalid_request", "dest 应该是对象：{\"kind\": ..., \"folder\": ...}")
+    extra = sorted(set(dest) - _DEST_KEYS)
+    if extra:
+        raise ApiError(400, "unknown_param", f"dest 不收这些参数：{'、'.join(extra)[:200]}")
+    _spark_folder("dest.folder", dest.get("folder"))
 
 
 def _bad_path(message: str) -> ApiError:
@@ -77,6 +124,9 @@ def check(kind: str, params: dict) -> dict:
     if extra:
         raise ApiError(400, "unknown_param", f"这类任务不收这些参数：{'、'.join(extra)[:200]}")
     out: dict[str, Any] = dict(params)
+    if kind == "link":
+        _check_dest(params.get("dest"))
+    limit = MAX_CLEANUP_LIST if kind == "image_cleanup" else MAX_LIST
     for key, sort in path_keys(kind).items():
         if key not in params:
             continue
@@ -85,9 +135,13 @@ def check(kind: str, params: dict) -> dict:
             out[key] = sandbox.vault_path(value)
         elif sort == "rel":
             sandbox.vault_path(value)
+        elif sort == "spark_folder":
+            _spark_folder(key, value)
         else:
-            if not isinstance(value, list) or len(value) > MAX_LIST:
-                raise _bad_path(f"{key} 应该是相对笔记库的路径列表，最多 {MAX_LIST} 项")
+            if kind == "image_cleanup" and (value in (None, "") or (key == "delegate" and value == "all")):
+                continue
+            if not isinstance(value, list) or len(value) > limit:
+                raise _bad_path(f"{key} 应该是相对笔记库的路径列表，最多 {limit} 项")
             for item in value:
                 sandbox.vault_path(item)
     return out

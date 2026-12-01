@@ -71,10 +71,15 @@ struct TasksView: View {
     @State private var loading = false
     @State private var error: String?
     @State private var adding = false
+    @Environment(\.scenePhase) private var phase
+    /// 电脑服务端上的任务（E3）：已配对时任务直接交给服务端，列表、进度、暂停续跑取消走 /api/v1/tasks
+    private var center: ServerTaskCenter { ServerTaskCenter.shared }
+    @State private var serverNote: String?
 
     var body: some View {
         List {
-            Text(vault.api == nil
+            Text(center.paired ? "已跟电脑配对：新任务直接交给电脑上的 Spark。不在家时先排在手机上，回家连上家里的 Wi-Fi 后自动交。"
+                 : vault.api == nil
                  ? "现在只用数据线同步：添加的任务先存在手机上，下次用数据线接上开着 Spark 的电脑时自动交过去。"
                  : "电脑上的 Spark 开着、并在设置里打开了「手机上添加的任务」时才会接手：手动检查、或按设的间隔定时检查。电脑关着时任务会排着。")
                 .font(.system(size: 13)).foregroundStyle(p.ink2).lineSpacing(3)
@@ -99,6 +104,7 @@ struct TasksView: View {
                     .font(.system(size: 12.5)).foregroundStyle(p.ink2).lineSpacing(3)
                     .listRowBackground(Color.clear).listRowSeparator(.hidden)
             }
+            serverSection
             cableSection
             group("等电脑接手", .waiting)
             group("没成功", .failed)
@@ -115,8 +121,13 @@ struct TasksView: View {
                 Button { adding = true } label: { Label("添加", systemImage: "plus") }
             }
         }
-        .refreshable { await load() }
+        .refreshable { await load(); await center.refresh() }
         .task { await load() }
+        // 服务端任务：只在这一页可见、App 在前台时轮询（间隔不短于 3 秒，见 ServerTaskCenter.poll）
+        .task(id: phase == .active) {
+            guard phase == .active else { return }
+            await center.poll(vault: vault)
+        }
         // 电脑在跑数据线任务时，它推过来的进度只是本地文件：隔几秒重读一下，不花流量
         .task(id: cable.contains { $0.state == "running" || $0.state == "waiting" }) {
             guard cable.contains(where: { $0.state == "running" || $0.state == "waiting" }) else { return }
@@ -126,6 +137,74 @@ struct TasksView: View {
             }
         }
         .sheet(isPresented: $adding, onDismiss: { Task { await load() } }) { NewTaskView() }
+    }
+
+    // MARK: 电脑服务端上的任务（E3，电脑端见 core/services/remote_run.py）
+
+    @ViewBuilder
+    private var serverSection: some View {
+        let rows = center.rows
+        let _ = CrashLog.list("任务页·服务端", rows.map(\.id))
+        if center.paired || !rows.isEmpty {
+            Section {
+                if let problem = center.problem {
+                    Text(problem == ServerTasks.offlineNote ? "不在家或电脑没开：下面是上次看到的样子，排着的任务回家连上后自动交。" : problem)
+                        .font(.system(size: 12.5)).foregroundStyle(p.danger)
+                        .listRowBackground(Color.clear).listRowSeparator(.hidden)
+                }
+                if let serverNote {
+                    Text(serverNote).font(.system(size: 12.5)).foregroundStyle(p.ink2)
+                        .listRowBackground(Color.clear).listRowSeparator(.hidden)
+                }
+                ForEach(rows) { serverRow($0) }
+                if center.paired {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("没有字幕的节目").font(.system(size: 12.5)).foregroundStyle(p.ink2)
+                        Text(center.transcribeText ?? "电脑上没有等转写的节目。没有字幕的节目交给电脑处理后会排在这里。")
+                            .font(.system(size: 13.5)).foregroundStyle(p.ink2).lineSpacing(3)
+                        if center.transcribeCount > 0 {
+                            Button("交给电脑转写") { Task { serverNote = await center.startTranscribe(vault: vault) } }
+                                .font(.system(size: 14)).buttonStyle(.borderless).tapTarget()
+                        }
+                    }
+                    .padding(.vertical, 6)
+                    .listRowBackground(Color.clear).listRowSeparatorTint(p.rule)
+                }
+            } header: {
+                Text("交给电脑服务端的任务").font(.system(size: 13, weight: .semibold)).foregroundStyle(p.ink2).textCase(nil)
+            }
+        }
+    }
+
+    private func serverRow(_ t: ServerTasks.Row) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(t.mine ? t.label : "\(t.label) · 电脑上开始的").font(.system(size: 12.5)).foregroundStyle(p.ink2)
+            Text(Markdown.latinQuotes(t.title)).font(.heading(16)).foregroundStyle(p.ink).lineLimit(2)
+            Text(t.state == "running" && !t.step.isEmpty ? t.step : t.text).font(.system(size: 13.5)).lineSpacing(3)
+                .foregroundStyle(t.state == "failed" ? p.danger : p.ink2)
+            if !t.item.isEmpty, t.state == "running" {
+                Text(Markdown.latinQuotes(t.item)).font(.system(size: 13)).foregroundStyle(p.ink2).lineLimit(2)
+            }
+            if t.state == "running", t.total > 0 {
+                ProgressView(value: Double(max(0, min(t.current, t.total) - 1)), total: Double(t.total)).tint(p.accent)
+            }
+            if t.canPause || t.canResume || t.canCancel || t.source != .server {
+                HStack(spacing: 18) {
+                    if t.canPause { Button { act(t, "pause") } label: { Text("暂停").tapTarget() } }
+                    if t.canResume { Button { act(t, "resume") } label: { Text("续跑").tapTarget() } }
+                    if t.canCancel { Button(role: .destructive) { act(t, "cancel") } label: { Text("取消").tapTarget() } }
+                    if t.source == .failed { Button(role: .destructive) { center.remove(t) } label: { Text("清除").tapTarget() } }
+                    if t.source == .queued { Button(role: .destructive) { center.remove(t) } label: { Text("不交了").tapTarget() } }
+                }
+                .font(.system(size: 14)).buttonStyle(.borderless)
+            }
+        }
+        .padding(.vertical, 6)
+        .listRowBackground(Color.clear).listRowSeparatorTint(p.rule)
+    }
+
+    private func act(_ t: ServerTasks.Row, _ action: String) {
+        Task { serverNote = await center.control(t, action) }
     }
 
     // MARK: 数据线任务（发件箱，电脑端见 core/cable_sync.py）
@@ -411,7 +490,7 @@ struct NewTaskView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(sending ? "提交中…" : (runsHere ? "在手机上做" : (vault.api == nil ? "放进发件箱" : "交给电脑"))) {
+                    Button(sending ? "提交中…" : (runsHere ? "在手机上做" : (ServerTasks.isPaired || vault.api != nil ? "交给电脑" : "放进发件箱"))) {
                         Task { await submit() }
                     }
                     .disabled(sending || !valid)

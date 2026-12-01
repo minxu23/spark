@@ -64,7 +64,11 @@ final class ShareModel {
     let connection = Connection.load()
     /// 没连 GitHub、只用数据线：任务放进发件箱
     let cableOnly = SharedStore.cableOnly
-    var canSend: Bool { connection != nil || cableOnly }
+    var canSend: Bool { connection != nil || cableOnly || paired }
+    /// 主 App 已跟电脑服务端配对（E3）：任务写进服务端离线队列，打开 Spark 时由主 App 交给电脑。扩展自己不联网连服务端
+    var paired: Bool { ServerTasks.isPaired }
+    /// 这次交到了哪：服务端队列 / GitHub / 发件箱（完成时那句话用）
+    var sentTo = ""
     let folders = SharedStore.folders
     let close: () -> Void
 
@@ -179,15 +183,20 @@ final class ShareModel {
         phase = .sending
         do {
             let spec = SparkTask.link(url, dest: dest, length: length)
-            if let connection {
+            if ServerTasks.enqueue(spec) != nil {
+                sentTo = "已排队，打开 Spark 后交给电脑"
+            } else if let connection {
                 do {
                     try await SparkTask.submit(spec, via: GitHub(connection), from: "分享")
+                    sentTo = "已交给电脑"
                 } catch {
                     // GitHub 一时交不上（没网、令牌过期）：先放发件箱，下次接数据线同步时交给电脑
                     try SparkTask.enqueue(spec)
+                    sentTo = "已放进发件箱"
                 }
             } else {
                 try SparkTask.enqueue(spec)
+                sentTo = "已放进发件箱"
             }
             SharedStore.lastDest = dest
             SharedStore.lastLength = length
@@ -269,7 +278,8 @@ struct ShareView: View {
                             }
                             .pickerStyle(.segmented)
                         } header: { Text("小结篇幅") } footer: {
-                            Text(model.connection == nil
+                            Text(model.paired ? "先排在手机上，打开 Spark 时交给电脑（在家里的 Wi-Fi 下）。进度在 Spark 的「任务」里看。"
+                                 : model.connection == nil
                                  ? "先存在手机上，下次接数据线同步时交给电脑。进度在 Spark 的「任务」里看。"
                                  : "电脑上的 Spark 开着、并打开了「手机上添加的任务」时接手处理。进度在 Spark 的「任务」里看。")
                         }
@@ -291,7 +301,7 @@ struct ShareView: View {
                             if model.mode == .clip {
                                 Label((model.isPaper ? "已存为论文" : "已存进剪藏") + model.clipped, systemImage: "checkmark.circle.fill").foregroundStyle(accent)
                             } else {
-                                Label(model.connection == nil ? "已放进发件箱" : "已交给电脑", systemImage: "checkmark.circle.fill")
+                                Label(model.sentTo, systemImage: "checkmark.circle.fill")
                                     .foregroundStyle(accent)
                             }
                         }

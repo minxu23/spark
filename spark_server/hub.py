@@ -16,6 +16,7 @@ from core import github_sync
 from core import jobs as core_jobs
 from core import model_catalog
 from core import paths as core_paths
+from core.services import remote_run
 from core import remote_tasks
 from core import settings as core_settings
 from core import web_guard
@@ -130,8 +131,10 @@ def api_sync():
 def _other_jobs() -> int:
     """各模块在跑的任务，不算清理工具（清理工具问本机模型前看它，自己不能挡自己）。
     全部从任务注册表（core/jobs.REGISTRY）数：剪藏任务位、补标签、清理工具、出报告、复盘，
-    以及 summit2md 的会议/节目（summit）、轻量任务（summit_simple）、信息跟进（track）、转写批次（transcribe）。"""
-    return core_jobs.REGISTRY.active_count(exclude=("cleanup",))
+    以及 summit2md 的会议/节目（summit）、轻量任务（summit_simple）、信息跟进（track）、转写批次（transcribe）。
+    手机交来的组合任务（remote，E3）：清理类的不算（它自己就要等「没有别的任务」，数它就永远等不到）；
+    别的照数，夹在两个子任务之间的空档也算（core/services/remote_run.blocking_count）。"""
+    return core_jobs.REGISTRY.active_count(exclude=("cleanup", remote_run.JOB_KIND)) + remote_run.blocking_count()
 
 
 def _job_count() -> int:

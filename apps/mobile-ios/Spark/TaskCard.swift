@@ -12,6 +12,7 @@ struct RunningTask: Identifiable, Equatable {
     var started: Date?
     var updated: Date?        // 只有数据线任务有：进度是电脑推过来的，可能已经旧了
     var localID: String?      // 手机上跑的：可以停
+    var server = false        // 电脑服务端上的（E3）：任务页里另有一行带暂停、取消，卡片不重复列
 
     /// 手机拔了线，或者电脑上的 Spark 关了：进度不再更新
     func staleMinutes(now: Date) -> Int? {
@@ -28,6 +29,7 @@ struct RunningTask: Identifiable, Equatable {
 
 /// 最新、书架、任务三页共用的一份「现在在跑什么」。隔几秒看一眼手机上的队列和电脑推过来的进度文件，
 /// 都是本地读，不花流量；GitHub 上的任务隔一分钟问一次。
+/// 电脑服务端上的（E3）取 ServerTaskCenter 最近一次读到的，不另外联网（它只在任务页可见时轮询）。
 @MainActor
 @Observable
 final class RunningTasks {
@@ -54,7 +56,7 @@ final class RunningTasks {
             RunningTask(id: $0.id, onPhone: true, title: $0.title, step: $0.status, item: $0.item ?? "",
                         current: $0.current ?? 0, total: $0.total ?? 0, localID: $0.id)
         }
-        var waiting = jobs.jobs.filter { $0.state == .queued }.count + githubQueued
+        var waiting = jobs.jobs.filter { $0.state == .queued }.count + githubQueued + ServerTasks.queued().count
         // 进度文件是字典：按 id 排好再列，内容没变时数组也一样，下面才认得出不用换
         for (id, r) in vault.cableTaskResults().sorted(by: { $0.key < $1.key }) {
             switch r["state"] as? String {
@@ -71,7 +73,7 @@ final class RunningTasks {
             }
         }
         // 每 3 秒看一次：内容没变就不赋值，免得用到它的列表每 3 秒整份重排一次
-        let next = out + github
+        let next = out + github + ServerTaskCenter.shared.runningCards()
         if items != next { items = next }
         if queued != waiting { queued = waiting }
     }
@@ -102,16 +104,20 @@ struct RunningTaskCards: View {
     @Environment(\.palette) private var p
     var link = true
 
+    /// 任务页里服务端的任务另有一行（带暂停、取消），卡片上不重复
+    private var shown: [RunningTask] { link ? running.items : running.items.filter { !$0.server } }
+
     var body: some View {
-        ForEach(Array(running.items.enumerated()), id: \.element.id) { i, t in
+        let items = shown
+        ForEach(Array(items.enumerated()), id: \.element.id) { i, t in
             Group {
                 if link {
                     ZStack {
                         NavigationLink { TasksView() } label: { EmptyView() }.opacity(0)
-                        card(t, last: i == running.items.count - 1)
+                        card(t, last: i == items.count - 1)
                     }
                 } else {
-                    card(t, last: i == running.items.count - 1)
+                    card(t, last: i == items.count - 1)
                 }
             }
             .listRowBackground(Color.clear).listRowSeparator(.hidden)

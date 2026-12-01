@@ -54,6 +54,7 @@ from core.services import item_save
 from core.services import job_control
 from core.services import meeting_run
 from core.services import subscription_run
+from core.services import transcribe_run
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(APP_DIR, "static")
@@ -2125,75 +2126,64 @@ def _transcribe_reserve(job_id: str):
     return reserve
 
 
-def _start_transcribe_batch() -> tuple[dict, int]:
-    """开始一批转写。模型和钥匙用现在的设置。返回 (响应内容, 状态码)。"""
-    items = transcribe_batch.scan(_transcribe_roots())
-    if not items:
-        return {"error": "没有等转写的条目"}, 400
-    try:
-        llm = llm_config.resolve({}, default_backend="api", needs_llm=True)
-    except llm_config.ConfigError as e:
-        return {"error": str(e)}, 400
-    max_chars = core_settings.pick(None, "ai.max_transcript_chars", pipeline.DEFAULT_MAX_TRANSCRIPT_CHARS)
-    overall_model = (core_settings.get(f"ai.overall_models.{llm['backend']}") or "").strip()
-    total = sum(len(item["rows"]) for item in items)
-    job_id = uuid.uuid4().hex[:12]
-    job = {"log": [], "stage": "queued", "current": 0, "total": total, "done": False, "error": None,
-           "result": None, "stop_requested": False, "created_at": time.time()}
-    def admit(table: dict) -> None:
-        # 在 JOBS_LOCK 里（REGISTRY.start）：查有没有在跑的批次、清旧记录，最后占名额。
-        # 名额放在最后占：占了之后 admit 里不再有会抛异常的步骤，不会漏还名额
-        running = _running_transcribe_job_locked(table)
-        if running:
-            raise _Refused({"error": "转写批次已经在跑了", "job_id": running}, 409)
-        jobs_util.prune_finished(table, retention_seconds=JOB_RETENTION_SECONDS,
-                                 max_completed=MAX_COMPLETED_JOBS)
-        if not HEAVY_JOBS.try_acquire():
-            raise _Refused({"error": HEAVY_JOBS.busy_message()}, 429)
+class _TranscribeHost:
+    """core/services/transcribe_run 要的转写批次实现（TranscribeHost）。每个方法现取本模块的全局：
+    测试会换掉 transcribe_batch 的函数、llm_config.resolve、HEAVY_JOBS、_transcribe_roots。"""
 
-    try:
-        handle = jobs_util.REGISTRY.start("transcribe", job_id, job, admit=admit)
-    except _Refused as e:
-        return e.body, e.status
+    def scan(self) -> list:
+        return transcribe_batch.scan(_transcribe_roots())
 
-    def progress(kw: dict) -> None:
-        def apply(rec: dict) -> None:
-            if kw.get("log"):
-                rec["log"].append(kw["log"])
-                del rec["log"][:-TRACK_LOG_MAX_LINES]
-            for k in ("stage", "current", "total"):
-                if k in kw:
-                    rec[k] = kw[k]
-        handle.edit(apply)   # 记录已经不在表里就什么都不做
-
-    def stop_flag() -> bool:
-        return handle.should_stop()
-
-    def run() -> None:
+    def resolve_llm(self) -> dict:
         try:
-            result = transcribe_batch.run(items, llm=llm, max_chars=max_chars, overall_model=overall_model,
-                                          stop_flag=stop_flag, progress_cb=progress,
-                                          reserve=_transcribe_reserve(job_id))
-            handle.edit(lambda rec: rec.update(result=result))
-        except Exception as e:  # noqa: BLE001
-            def failed(rec: dict) -> None:
-                rec["error"] = f"意外错误：{e}"
-                rec["log"].append(f"❌ 意外错误：{e}")
-            handle.edit(failed)
-        finally:
-            handle.edit(lambda rec: rec.update(done=True, finished_at=time.time()))
-            vault_events.notify("summit_transcribe")
+            return llm_config.resolve({}, default_backend="api", needs_llm=True)
+        except llm_config.ConfigError as e:
+            raise ServiceError(str(e)) from None
 
-    try:
-        HEAVY_JOBS.start(run)   # 线程起不来时它会自己归还名额，这里不再还
-    except BaseException as e:
-        # 不管哪种异常都删掉记录：留下一条永远没结束的记录，以后每次开始都会报「已经在跑了」
+    def batch_settings(self, llm: dict) -> dict:
+        return {"max_chars": core_settings.pick(None, "ai.max_transcript_chars", pipeline.DEFAULT_MAX_TRANSCRIPT_CHARS),
+                "overall_model": (core_settings.get(f"ai.overall_models.{llm['backend']}") or "").strip()}
+
+    def running_job(self, table: dict):
+        return _running_transcribe_job_locked(table)
+
+    def prune(self, table: dict) -> None:
+        jobs_util.prune_finished(table, retention_seconds=JOB_RETENTION_SECONDS, max_completed=MAX_COMPLETED_JOBS)
+
+    def slots(self) -> jobs_util.JobSlots:
+        return HEAVY_JOBS
+
+    def log_max_lines(self) -> int:
+        return TRACK_LOG_MAX_LINES
+
+    def run_batch(self, items, llm, settings, stop_flag, progress_cb, job_id):
+        return transcribe_batch.run(items, llm=llm, max_chars=settings["max_chars"],
+                                    overall_model=settings["overall_model"], stop_flag=stop_flag,
+                                    progress_cb=progress_cb, reserve=_transcribe_reserve(job_id))
+
+    def finished(self) -> None:
+        vault_events.notify("summit_transcribe")
+
+    def drop_job(self, job_id: str) -> None:
         with JOBS_LOCK:
             TRANSCRIBE_JOBS.pop(job_id, None)
-        if not isinstance(e, RuntimeError):
-            raise
-        return {"error": f"无法启动后台任务：{e}"}, 500
-    return {"job_id": job_id}, 200
+
+    def asr_problem(self) -> str:
+        return transcribe_batch.local_asr.unavailable_reason()
+
+    def describe(self, items: list) -> dict:
+        return transcribe_batch.describe(items)
+
+
+transcribe_run.register(_TranscribeHost())
+
+
+def _start_transcribe_batch() -> tuple[dict, int]:
+    """开始一批转写（规则在 core/services/transcribe_run.start）。返回 (响应内容, 状态码)。
+    后台线程起不来以外的意外（不是 RuntimeError）照原样抛出。"""
+    try:
+        return transcribe_run.start(), 200
+    except ServiceError as e:
+        return services.to_response(e)
 
 
 def _maybe_auto_transcribe() -> None:
@@ -2234,19 +2224,13 @@ def api_transcribe_queue_start():
 
 @app.route("/api/transcribe_queue/status/<job_id>")
 def api_transcribe_queue_status(job_id):
-    resp = _edit_found(jobs_util.REGISTRY.handle("transcribe", job_id), lambda job: jsonify(
-        {k: job[k] for k in ("log", "stage", "current", "total", "done", "error", "result", "stop_requested")}))
-    if resp is None:
-        return jsonify({"error": "任务不存在（服务可能重启过）"}), 404
-    return resp
+    return _serve(transcribe_run.status, job_id)
 
 
 @app.route("/api/transcribe_queue/stop/<job_id>", methods=["POST"])
 def api_transcribe_queue_stop(job_id):
-    if not _edit_found(jobs_util.REGISTRY.handle("transcribe", job_id),
-                       lambda job: job.__setitem__("stop_requested", True) or True, False):
-        return jsonify({"error": "任务不存在"}), 404
-    return jsonify({"ok": True})
+    # 规则在 core/services/job_control（/api/v1/tasks 的 cancel 也调它）：已结束的也能停，空记录算不存在
+    return _serve(job_control.cancel, "transcribe", job_id)
 
 
 @app.route("/api/jobs")

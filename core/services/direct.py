@@ -19,7 +19,7 @@ import functools
 from typing import Any, Optional
 
 from core import services
-from core.services import meeting_run, notes_run, review_run, subscription_run
+from core.services import meeting_run, notes_run, review_run, subscription_run, transcribe_run
 
 # notes2insight、复盘的路由：get_json(silent=True) or {}，字段类型不对没有转成 400
 _SILENT_500 = {"body_mode": "silent", "bad_field_status": 500}
@@ -92,6 +92,24 @@ class DirectServices:
     def review_progress(self, job_id: str) -> "tuple[int, Any]":
         """GET /review/api/progress/<id>"""
         return _get(review_run.progress, job_id, bad_field_status=500)
+
+    # ---- E3：手机交来的组合任务、转写批次（只有 /api/v1/tasks 用；core/remote_tasks.Runner 不调这几个）
+    def remote_start(self, task_type: str, params: dict) -> "tuple[int, Any]":
+        """POST /api/v1/tasks（link、check、report、image_cleanup）"""
+        from core.services import remote_run   # 延迟导入：remote_run 导入 remote_tasks，remote_tasks 又延迟导入本模块
+        return services.call_direct(lambda body: remote_run.start(task_type, body), params)
+
+    def remote_progress(self, job_id: str) -> "tuple[int, Any]":
+        from core.services import remote_run
+        return _get(remote_run.progress, job_id)
+
+    def transcribe_start(self, body: Optional[dict]) -> "tuple[int, Any]":
+        """POST /summit/api/transcribe_queue/start；/api/v1/ 另外先查语音识别配没配好（require_asr）"""
+        return services.call_direct(lambda _body: transcribe_run.start(require_asr=True), body, body_mode="silent")
+
+    def transcribe_status(self, job_id: str) -> "tuple[int, Any]":
+        """GET /summit/api/transcribe_queue/status/<id>"""
+        return _get(transcribe_run.status, job_id)
 
 
 DIRECT = DirectServices()

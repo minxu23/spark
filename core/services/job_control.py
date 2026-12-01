@@ -6,6 +6,8 @@
 - track（信息跟进，/summit/api/track/stop|pause|resume）：已结束的也能停止；已结束、正在停止、
   过了最后一个暂停点（pause_closed）的不能暂停；续跑总回 ok。
 - notes（出报告、检索、生成演示，/notes/api/stop）：只能停止，只标 stop_requested，不写 paused。
+- transcribe（转写批次，/summit/api/transcribe_queue/stop）：只能停止，只标 stop_requested；已结束的也回 ok。
+- remote（手机交来的组合任务，E3）：规则同 track，没有 pause_closed；子任务由组合任务的线程跟着暂停、停止。
 别的类型（复盘、补标签……）没有这些操作：supports() 返回 False，调了抛 ServiceError（invalid）。
 
 成功返回 {"ok": True}。任务不在表里抛 ServiceError("任务不存在", not_found)。
@@ -71,6 +73,33 @@ def _notes_cancel(job: dict) -> None:
     job["stop_requested"] = True
 
 
+# ---- transcribe：转写批次，只能停止（/summit/api/transcribe_queue/stop）。已结束的也能停，同改前
+
+def _transcribe_cancel(job: dict) -> None:
+    job["stop_requested"] = True
+
+
+# ---- remote：手机交来的组合任务（core/services/remote_run）。规则同信息跟进；
+# 当前子任务（会议、信息跟进……）的暂停、停止由组合任务自己的线程转过去（remote_run._sync_child）
+
+def _remote_cancel(job: dict) -> None:
+    job["stop_requested"] = True
+    job["paused"] = False   # 停在暂停处等着的马上看到停止
+
+
+def _remote_pause(job: dict) -> None:
+    if job.get("done") or job.get("stop_requested"):
+        raise ServiceError("任务已结束或正在停止，无法暂停")
+    job["paused"] = True
+    job["state"] = job["stage"] = "paused"   # 手机看 state：马上显示「暂停了」和续跑按钮，不等线程走到暂停处
+
+
+def _remote_resume(job: dict) -> None:
+    job["paused"] = False
+    if not job.get("done") and job.get("state") == "paused":
+        job["state"] = job["stage"] = "running"
+
+
 # (类型, 操作) → (改记录的函数, 空记录算不算不存在)。
 # summit、track 的旧路由用 _edit_found：记录是空的也回 404；notes 的旧路由直接 edit：只看在不在表里。
 _RULES: dict[tuple[str, str], tuple[Callable[[dict], None], bool]] = {
@@ -81,6 +110,10 @@ _RULES: dict[tuple[str, str], tuple[Callable[[dict], None], bool]] = {
     ("track", PAUSE): (_track_pause, True),
     ("track", RESUME): (_track_resume, True),
     ("notes", CANCEL): (_notes_cancel, False),
+    ("transcribe", CANCEL): (_transcribe_cancel, True),
+    ("remote", CANCEL): (_remote_cancel, True),
+    ("remote", PAUSE): (_remote_pause, True),
+    ("remote", RESUME): (_remote_resume, True),
 }
 
 _VERBS = {PAUSE: "暂停", RESUME: "续跑", CANCEL: "停止"}

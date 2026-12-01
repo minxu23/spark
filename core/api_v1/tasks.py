@@ -8,6 +8,13 @@
 - 暂停、续跑、取消走 core/services/job_control，旧路由也调它。
 列表问 core/jobs.REGISTRY.list_jobs()。幂等键由 app.py 的公共检查处理，这里不管。
 提交的 params 先过 core/api_v1/task_params（白名单、路径沙箱）。详情和错误话里的本机路径由 _scrub 换掉。
+
+E3 加的（手机直连服务端）：
+- 组合任务 link、check、report、image_cleanup（REMOTE_KINDS）：在 core/services/remote_run 里跑，复用 core/remote_tasks 的
+  校验和执行；落在注册表的 remote 类。进度字段同数据线任务结果（cable_sync.PROGRESS_KEYS）加 child。
+- transcribe：开始一批转写（core/services/transcribe_run.start），落在 transcribe 类；语音识别没配好时回 400 asr_unavailable。
+- GET /transcribe-queue：等转写的条数和总时长。
+新类型的进度放在 MORE_PROGRESS，不进 PROGRESS（D2 的那 4 类单独钉着）。
 """
 
 from __future__ import annotations
@@ -18,11 +25,12 @@ from typing import Any, Callable
 from flask import Flask, jsonify, request
 
 from core import jobs
+from core import services as core_services
 from core import vault as core_vault
 from core.api_v1 import task_params
 from core.api_v1.errors import ApiError
 from core.errors import ServiceError
-from core.services import direct, job_control, to_response
+from core.services import direct, job_control, remote_run, to_response, transcribe_run
 
 # 提交的 kind → (DirectServices 的方法名, 任务落在注册表的哪一类)。手机任务用到的启动类接口都在这里。
 # 方法按名字现取：测试换掉服务函数（meeting_run.start 等）时，这里调到的也是换过的。
@@ -34,6 +42,16 @@ SUBMIT_KINDS: dict[str, tuple[str, str]] = {
     "notes_search": ("notes_search", "notes"),       # 按主题检索笔记（/notes/api/search）
     "review": ("review_run", "review"),              # 复盘（/review/api/run）
 }
+
+# E3：手机组合任务。提交的 kind → core/remote_tasks.parse_task 的 type。都落在注册表的 remote 类。
+# 清理叫 image_cleanup：cleanup 是注册表里清理工具自己的计数类型（只计数、不能从这里提交）
+REMOTE_KINDS: dict[str, str] = {
+    "link": "link",                # 处理一个链接
+    "check": "check",              # 检查订阅，新的直接处理
+    "report": "report",            # 按主题自动选材料出报告
+    "image_cleanup": "cleanup",    # 清理工具：扫描、按人的选择清理
+}
+TRANSCRIBE_KIND = "transcribe"     # 开始一批转写（没有字幕的节目）
 
 # 注册表里的类型 → 查进度的 DirectServices 方法名。没有的类型，详情只给摘要。
 PROGRESS = {
@@ -53,6 +71,17 @@ PROGRESS_KEYS = {
               "focus", "note_count"),
     "review": ("kind", "stage", "done", "ok", "error", "result"),
 }
+
+# E3 加的类型：注册表里的类型 → (查进度的 DirectServices 方法名, 给的字段)
+MORE_PROGRESS: dict[str, tuple[str, tuple[str, ...]]] = {
+    remote_run.JOB_KIND: ("remote_progress", (*remote_run.PROGRESS_KEYS, "child")),
+    transcribe_run.JOB_KIND: ("transcribe_status", transcribe_run.STATUS_KEYS),
+}
+
+
+def submit_kinds() -> list[str]:
+    return [*SUBMIT_KINDS, *REMOTE_KINDS, TRANSCRIBE_KIND]
+
 
 # 服务函数回的状态码 → 统一格式的 code
 _CODES = {400: "invalid_request", 404: "task_not_found", 409: "conflict", 429: "busy"}
@@ -133,6 +162,30 @@ def _submit_args(kind: str, params: dict) -> tuple:
     return (params,)
 
 
+def services_call(fn: Callable[[], Any]) -> tuple[int, Any]:
+    """没有请求体的服务函数：返回跟走路由时一样的 (状态码, 内容)。"""
+    return core_services.call_direct(lambda _body: fn(), None, body_mode="silent")
+
+
+def _transcribe_start() -> Any:
+    """开始一批转写。语音识别没配好回 400 asr_unavailable（话是识别后端给的那句），别的错误同 _call。"""
+    status, body = direct.DIRECT.transcribe_start(None)
+    if status == 400 and isinstance(body, dict):
+        problem = _asr_problem()
+        if problem and body.get("error") == problem:
+            raise ApiError(400, "asr_unavailable", _scrub(problem))
+    if status >= 400:
+        _raise_for(status, body)
+    return body
+
+
+def _asr_problem() -> str:
+    try:
+        return transcribe_run.HOST.get().asr_problem()
+    except Exception:  # noqa: BLE001  查不到原因就按普通的 400 回
+        return ""
+
+
 def register(app: Flask) -> None:
     """把任务接口挂到 create_app 做出的应用上（本机入口、设备入口都挂）。"""
 
@@ -142,13 +195,20 @@ def register(app: Flask) -> None:
         if not isinstance(data, dict):
             raise ApiError(400, "bad_request", "请求体应该是 JSON 对象：{\"kind\": ..., \"params\": {...}}")
         kind, params = data.get("kind"), data.get("params", {})
-        if not isinstance(kind, str) or kind not in SUBMIT_KINDS:
-            raise ApiError(400, "unknown_kind", "不认识的任务类型，可用的有：" + "、".join(SUBMIT_KINDS))
+        if not isinstance(kind, str) or kind not in submit_kinds():
+            raise ApiError(400, "unknown_kind", "不认识的任务类型，可用的有：" + "、".join(submit_kinds()))
         if not isinstance(params, dict):
             raise ApiError(400, "bad_request", "params 应该是 JSON 对象")
-        method, job_kind = SUBMIT_KINDS[kind]
         params = task_params.check(kind, params)   # 白名单 + 路径沙箱，先于服务函数
-        body = _call(method, *_submit_args(kind, params))
+        if kind in REMOTE_KINDS:
+            job_kind = remote_run.JOB_KIND
+            body = _call("remote_start", REMOTE_KINDS[kind], params)
+        elif kind == TRANSCRIBE_KIND:
+            job_kind = transcribe_run.JOB_KIND
+            body = _transcribe_start()
+        else:
+            method, job_kind = SUBMIT_KINDS[kind]
+            body = _call(method, *_submit_args(kind, params))
         job_id = body.get("job_id") if isinstance(body, dict) else None
         if not isinstance(job_id, str) or not job_id:
             raise ApiError(500, "internal_error", "服务端出错")
@@ -168,13 +228,25 @@ def register(app: Flask) -> None:
             raise ApiError(404, "task_not_found", "没有这个任务")
         out = _summary(kind, job_id, job)
         method = PROGRESS.get(kind)
+        keys: tuple = PROGRESS_KEYS.get(kind, ())
+        if not method and kind in MORE_PROGRESS:
+            method, keys = MORE_PROGRESS[kind]
         if method:
             progress = _call(method, job_id)
-            keys = PROGRESS_KEYS[kind]
             out["progress"] = {k: progress[k] for k in keys if isinstance(progress, dict) and k in progress}
         else:
             out["progress"] = None
         return jsonify(_scrub(out))
+
+    @app.get("/transcribe-queue")
+    def transcribe_queue():
+        """等转写的条数和总时长：{count, seconds, unknown, text, job_id}。text 是「N 条等转写，共 X 小时」。"""
+        status, info = services_call(transcribe_run.queue)
+        if status >= 400 or not isinstance(info, dict):
+            raise ApiError(500, "internal_error", "服务端出错")
+        running = next((j["id"] for j in jobs.REGISTRY.list_jobs()
+                        if j["kind"] == transcribe_run.JOB_KIND and not j["done"]), None)
+        return jsonify({k: info.get(k) for k in ("count", "seconds", "unknown", "text")} | {"job_id": running})
 
     def _control(action: str) -> Callable[[str, str], Any]:
         def view(kind: str, job_id: str):

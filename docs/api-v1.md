@@ -305,6 +305,78 @@ D3 怎么做的（详见下一节「同步接口」）：
 - 没有这个任务、没有这个类型，回 404 `task_not_found`。
 - 暂停在当前这一条做完后生效。会议任务的「预约暂停」（`pause_after_current`）只在网页上有，这里不提供。
 
+### 手机组合任务、转写批次（E3）
+
+手机直连服务端以后，「处理链接」「检查订阅」「出报告」「清理」不再交给 GitHub Issue 或数据线发件箱，改从 `POST /api/v1/tasks` 提交。复盘用上面已有的 `review` 类型。代码：`core/services/remote_run.py`（组合任务）、`core/services/transcribe_run.py`（转写批次）。
+
+| 提交类型 | 做什么 | 普通字段 | 路径字段 | 落在哪类任务 |
+|---|---|---|---|---|
+| `link` | 处理一个链接 | `url`、`dest`、`summary_length` | `dest.folder`（Spark/ 下一层文件夹名） | `remote` |
+| `check` | 检查订阅，新的直接处理 | `subscriptions`、`max_new`、`summary_length` | 没有 | `remote` |
+| `report` | 按主题自动选材料出报告 | `topic` | `scope`（Spark/ 下一层文件夹名） | `remote` |
+| `image_cleanup` | 清理工具：扫描，或按人的选择清理 | `action`、`key`、`scan_id`、`certain`、`merge` | `clean`、`keep`、`delegate`（图片路径列表；`delegate` 也可以是 `"all"`） | `remote` |
+| `transcribe` | 开始一批转写（没有字幕的节目） | 没有 | 没有 | `transcribe` |
+
+- 字段跟手机交给 GitHub Issue 的 `spark-task` 一样，校验也是同一个函数（`core/remote_tasks.parse_task`）。内容不对回 400 `invalid_request`，`message` 是那个函数的原话（例如「Spark/ 下没有文件夹「X」」）。
+- `dest` 是对象，只收 `kind`、`folder`。多的键回 400 `unknown_param`。
+- 文件夹名只能是一段（不含 `/`），按 `Spark/<名字>` 过「路径规则」一节的沙箱。图片路径每一项都过沙箱，最多 5000 项。不合规回 400 `bad_path`。
+- 清理叫 `image_cleanup`，不叫 `cleanup`：`cleanup` 是注册表里清理工具自己的计数类型，不能从这里提交。
+- 执行用 `core/remote_tasks.Runner`，跟 GitHub、数据线两条路是同一套。没有另写一份。
+
+名额（Busy）：
+
+- 组合任务自己不占重任务名额。它起的子任务（会议、信息跟进、检索、报告、转写）照旧在各自的服务函数里占名额、占 Ollama 闸门。
+- 提交时先看名额，只看不占：`link`、`check` 看 summit2md 的名额，`report` 看 notes2insight 的名额，`image_cleanup` 看清理工具在不在跑。满了回 429 `busy`，`message` 是名额对象的那句话。不记幂等结果。
+- 没跑完的组合任务最多 4 个。多了也回 429 `busy`。
+- 提交成功以后、子任务起来之前名额被占了：任务记成「电脑在忙，稍后自动再试」（`state` 是 `waiting`），等 120 秒从头再跑一遍。等的时候能取消。
+- 手机收到 429 时留在离线队列里，显示「电脑在忙，稍后自动再交」。
+- 清理工具看「有没有别的任务在跑」时，没结束的组合任务照数（夹在两个子任务之间的空档也算），只不数清理类的组合任务自己。
+
+进度：`GET /api/v1/tasks/remote/<id>` 的 `progress` 给这些字段，跟数据线任务结果一样（`core/cable_sync.PROGRESS_KEYS`）：
+
+`title`、`state`、`text`、`updated_at`、`started_at`、`current`、`total`、`step`、`item`、`subject`，另加 `child`（当前子任务 `{"kind", "id"}`，没有是 `null`）。
+
+- `state`：`waiting`（刚收到，或在等名额）、`running`、`paused`、`done`、`failed`、`stopped`。摘要里的 `stage` 跟它一样。
+  暂停接口一回 ok，`state` 就是 `paused`；续跑后写回 `running`（在等名额的写回 `waiting`）。
+  服务重启时没跑完的（摘要里 `stage` 是「中断」）：`state` 给 `failed`，`text` 是中断的原因。
+- `text`：给人看的一句话。完成是「完成：……」，失败是「没成功：……」。意外出错只写「没成功：意外错误，详情看电脑上的日志」，异常原文只进日志。
+- 子任务也会出现在列表里。手机按 `child` 把它跟组合任务对上，不重复显示。
+
+暂停、续跑、取消：
+
+| kind | 暂停 | 续跑 | 取消 |
+|---|---|---|---|
+| `remote` | 已结束、正在停止的不能暂停 | 总是成功 | 已结束的也成功；放开暂停 |
+| `transcribe` | 不支持 | 不支持 | 已结束的也成功（同旧路由 `/summit/api/transcribe_queue/stop`） |
+
+- 组合任务的线程把暂停、续跑、取消转给当前子任务（子任务这类支持才转，最多晚 5 秒）。出报告的子任务只能停不能暂停：暂停在它跑完后生效。
+- 暂停中不起下一个子任务。取消后不再起子任务。
+
+转写批次：
+
+- 走 `core/services/transcribe_run.start`。旧路由 `/summit/api/transcribe_queue/start` 和自动转写也调它，行为不变。
+- 语音识别没配好：回 400 `asr_unavailable`，`message` 是识别后端给的那句（例如「没有配置语音识别……」）。不建记录，不占名额。旧路由不查这一条，照旧开始、在日志里写明原因。
+- 没有等转写的条目：回 400 `invalid_request`「没有等转写的条目」。已经有一批在跑：回 409 `conflict`。名额满：回 429 `busy`。
+- 详情的 `progress`：`log`、`stage`、`current`、`total`、`done`、`error`、`result`、`stop_requested`。
+
+#### `GET /api/v1/transcribe-queue`
+
+```json
+{"count": 3, "seconds": 7200, "unknown": 0, "text": "3 条等转写，共 2.0 小时", "job_id": null}
+```
+
+`job_id` 是正在跑的那一批，没有是 `null`。每次现扫处理记录，客户端别轮询它。
+
+重启：组合任务的记录跟别的任务一样落盘。没跑完的读回来标成「中断」，不会自己再跑。手机上点「重试」用新的幂等键，是一个新任务。
+
+手机端怎么用（E3）：
+
+- 配对以后，任务（`link`、`check`、`report`、`review`、`cleanup`、`transcribe`）写进服务端离线队列（kind 是 `task`），由主 App 交。幂等键是队列那件的 id。分享扩展只写队列，不联网。同步类（含 `images`）走 E2，见「手机端怎么用（E2）」。
+- 任务件只由主 App 的任务发队交（`Shared/ServerTasks.swift`）；同步件只由 E2 的同步发队交。两边互不删、不改写对方的件。
+- 交成功的服务端任务号记在 App Group 的 `Library/Spark/server-tasks.json`。记着的件不再交。
+- 422 `idempotency_key_reused`：换一个新键（payload 的 `idem_key`）马上再交一次；换过键还是 422，整个任务队列停下，这件留着不删。同 E2。
+- 幂等记录落盘、保留 30 天：手机没收到 202 就断了，30 天内用同一个键重交，服务端重放第一次的 202，不会再起一个任务。只有第一次提交还在执行时服务端进程没了，重交才会当成新的。
+
 ### 只读数据接口（D4）
 
 只给阶段 E 的手机用。手机今天读同步来的文件；其中 `.tags.json`、`.related.json` 以点开头，文件同步接口读不到，订阅列表是数据线同步时现写的副本。所以从这里取。代码在 `core/api_v1/library.py`。

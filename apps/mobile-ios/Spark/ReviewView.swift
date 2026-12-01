@@ -399,6 +399,7 @@ struct ReviewView: View {
         for item in Outbox.items() where item.task["type"] as? String == "review" {
             out.append((item.title, (results[item.id]?["text"] as? String) ?? "等下次接数据线同步时交给电脑"))
         }
+        out += ServerTaskCenter.shared.pendingReviews()   // 交给电脑服务端的（E3）
         pending = out
     }
 }

@@ -108,6 +108,7 @@ final class ServerStatus {
         case .success: importProblem = nil
         case .failure(let e): importProblem = e.message
         }
+        ServerTasks.setPaired(ServerPairing.load() != nil)   // 分享扩展按它决定任务进不进服务端队列（E3）
         generation += 1
         if inFlight { recheck = true } else { Task { await refresh() } }
     }
@@ -161,6 +162,7 @@ final class ServerStatus {
         generation += 1
         recheck = false
         ServerPairing.forget()
+        ServerTasks.setPaired(false)   // 以后的任务走原来的路；队里没交的下次发队时交回原来的路（E3）
         importProblem = nil
         state = .unpaired
         checkedAt = nil
