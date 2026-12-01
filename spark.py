@@ -42,6 +42,8 @@ from core import remote_tasks  # noqa: E402
 from core import review  # noqa: E402
 from core import related_store  # noqa: E402
 from core import search_index  # noqa: E402
+from core import services  # noqa: E402
+from core.services import meeting_run  # noqa: E402
 from core import settings as core_settings  # noqa: E402
 from core import web_guard  # noqa: E402
 
@@ -326,8 +328,18 @@ application = DispatcherMiddleware(hub, {
 })
 
 
+# 已经抽成服务函数的接口（决定 6，C6）：手机任务直接调服务函数，不再模拟 HTTP 请求。
+# 返回的 (状态码, 内容) 跟走路由时一样（core/services.call_direct）。全部接口搬完后删掉 local_call。
+_DIRECT_CALLS = {
+    ("POST", "/summit/api/run"): meeting_run.start,
+}
+
+
 def local_call(method: str, path: str, body=None):
     """在本进程里调 Spark 自己的接口（手机任务队列用），跟页面发的请求走同一套校验和任务表。"""
+    direct = _DIRECT_CALLS.get((method, path))
+    if direct is not None:
+        return services.call_direct(direct, body)
     from werkzeug.test import Client
     resp = Client(application).open(path, method=method, json=body)
     return resp.status_code, resp.get_json(silent=True)
