@@ -28,6 +28,7 @@ if _SPARK_ROOT not in _sys.path:
     _sys.path.insert(0, _SPARK_ROOT)
 
 from core import atomic  # noqa: E402
+from core import output_layout  # noqa: E402
 from core import paths as core_paths  # noqa: E402
 from core import track_translate  # noqa: E402
 from core.vault import vault_root as _vault_root  # noqa: E402
@@ -151,6 +152,44 @@ def _save_index(index: dict) -> None:
         atomic.write_json(path, index)
     except OSError:
         pass
+
+
+def _is_reports_root(path: str, root: str) -> bool:
+    """path 是不是笔记库 root 的新布局报告根（Spark/报告）。老布局或不是库根就不是。"""
+    if not output_layout.is_new_layout(root):
+        return False
+    return os.path.realpath(path) == os.path.realpath(os.path.join(root, *output_layout.REPORTS_REL.split("/")))
+
+
+def report_scan_dir(output_dir: str, root: str = "") -> str:
+    """列已有报告、读近期报告用的目录。输出目录就是新布局的报告根（Spark/报告）时，报告在里面的「洞察分析」，
+    不扫简报和复盘；别的情况（老布局的 output/、用户另指的目录）原样返回。"""
+    root = root or _vault_root()
+    if output_dir and _is_reports_root(output_dir, root):
+        return os.path.join(output_dir, output_layout.INSIGHT_DIR)
+    return output_dir
+
+
+def search_exclusions(root: str, output_dir: str):
+    """检索时排除的文件夹（相对库根，同 scan 的 folder）：空串、一个文件夹，或几个文件夹的元组。
+    输出目录在库里就排除它（自己生成的报告不当素材）；输出目录是新布局的报告根时，只排除里面的
+    洞察分析和复盘，信息简报留着当素材（docs/output目录整理方案.md §6 第 2 条）。输出目录不在库里：不排除。"""
+    root = os.path.realpath(os.path.abspath(os.path.expanduser(root)))
+    out = os.path.realpath(os.path.abspath(os.path.expanduser(output_dir)))
+    if out != root and not out.startswith(root + os.sep):
+        return ""
+    rel = os.path.relpath(out, root).replace(os.sep, "/")
+    if rel == ".":
+        return ""
+    if _is_reports_root(out, root):
+        return (f"{rel}/{output_layout.INSIGHT_DIR}", f"{rel}/{output_layout.REVIEW_DIR}")
+    return rel
+
+
+def is_excluded(folder: str, exclude) -> bool:
+    """folder 在不在要排除的文件夹里（exclude 是 search_exclusions 的结果，或老的单个字符串）。"""
+    ex = (exclude,) if isinstance(exclude, str) else tuple(exclude or ())
+    return any(e and (folder == e or folder.startswith(e + "/")) for e in ex)
 
 
 def scan(root: str, *, use_cache: bool = True) -> list[dict]:

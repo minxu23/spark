@@ -20,7 +20,8 @@ Spark 阅读：在浏览器里直接读笔记库 Spark/ 目录下生成的 Markd
 - 摘录追加到 Spark/摘录.md（新的在上面），带出处链接和可选的想法，同时把这段高亮。
 写之前核对页面打开时文件的修改时间，文件在别处（比如 Obsidian）改过就拒绝，免得覆盖。
 
-笔记洞察的报告和演示（库根目录 output/）也在这里读，地址是 /read/r/…，内部路径写成 "@r/…"：
+笔记洞察的报告和演示也在这里读。老布局（库根目录 output/）地址是 /read/r/…，内部路径写成 "@r/…"；
+新布局（Spark/报告/，core/output_layout 现查）报告在 Spark/ 里面，地址是 /read/f/报告/…，老的 /read/r/… 按别名表跳过去：
 - 报告就是 Markdown，跟别的页面一样能换排版、高亮、摘录，高亮汇总在报告自己末尾的「我的高亮」；
 - 演示（.deck.html）原样打开，再注入一段标注脚本：在幻灯片上高亮的句子记进对应报告的
   「我的高亮」（带「演示第 N 页」），打开演示时读回来标上。演示文件本身不改，重新生成也不丢。
@@ -69,7 +70,9 @@ from core import summit_dates
 from core import tags as core_tags
 from core import track_translate as core_track
 from core import readlog as core_readlog
+from core import output_layout
 from core import vault as core_vault
+from core import vault_moves
 from core import web_guard
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -104,6 +107,21 @@ REPORTS = "@r"   # 内部路径里笔记洞察报告目录的前缀
 
 def _reports_root() -> str:
     return core_vault.reports_dir()
+
+
+def _source_copies(folder: str) -> int:
+    """报告文件夹里来源材料副本的篇数（新布局，不进列表、不进检索，篇数里也不算）。"""
+    n = 0
+    for dirpath, dirnames, filenames in os.walk(folder):
+        dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+        n += sum(1 for f in filenames if f.endswith(".md") and not f.startswith(".")
+                 and core_search.is_source_copy(_vault_rel(os.path.join(dirpath, f))))
+    return n
+
+
+def _new_layout() -> bool:
+    """新布局：报告在 Spark/报告/，在 Spark/ 里面，用 /f/报告/… 读，不再有 /r/ 这个第二个根。每次现查。"""
+    return output_layout.is_new_layout(core_vault.vault_root())
 
 
 def _resolve(rel: str) -> str | None:
@@ -144,6 +162,8 @@ def _url(rel: str, *, is_dir: bool = False) -> str:
     sr = request.script_root
     if rel == REPORTS or rel.startswith(REPORTS + "/"):
         tail = rel[len(REPORTS):].strip("/")
+        if _new_layout():   # 内部的 "@r/…" 在新布局里就是 报告/…
+            return _url(f"{output_layout.REPORTS_DIR}/{tail}".strip("/"), is_dir=is_dir)
         return f"{sr}/r/{urllib.parse.quote(tail)}" + ("/" if is_dir and tail else "")
     tail = urllib.parse.quote(rel) + ("/" if is_dir and rel else "")
     return f"{sr}/f/{tail}" if rel else f"{sr}/"
@@ -968,6 +988,8 @@ def _listing(path: str, *, skip: tuple[str, ...] = (), dirs_only: bool = False) 
         if is_reports and not date:
             date = time.strftime("%Y-%m-%d", time.localtime(os.path.getmtime(full)))
         infos[name] = (title, date)
+    if is_reports and _new_layout() and output_layout.is_brief(_vault_rel(path) + "/x.md"):
+        kind = "简报"   # 新布局的 报告/简报/ 里列的是信息简报
     if is_reports:   # 报告名字不带日期前缀：按报告日期、再按修改时间，新的在前
         files.sort(key=lambda n: (infos[n][1], os.path.getmtime(os.path.join(path, n))), reverse=True)
     else:            # 带日期的新的在前；会议的 001_、002_ 按顺序
@@ -1025,10 +1047,13 @@ def index():
         return _page("书架", [("书架", "")],
                      f'<p class="empty">找不到笔记库里的 Spark 目录：{html.escape(root)}</p>'), 404
     shows = []
+    new_layout = _new_layout()
     for name in os.listdir(root):
         full = os.path.join(root, name)
         if name.startswith(".") or name == JOTTINGS_NAME or not os.path.isdir(full):
             continue   # 随手记不是节目：放在最上面的「笔记」那一行
+        if new_layout and name == output_layout.REPORTS_DIR:
+            continue   # 新布局的 Spark/报告/ 不是节目：下面单独排「笔记洞察报告」和「信息简报」两行
         n, latest = _count_md(full)
         folder = _catalog(full)
         if folder is not None:   # 节目、会议：上不上、数量都按 core/catalog
@@ -1050,9 +1075,25 @@ def index():
     reports = _reports_root()
     if os.path.isdir(reports):
         n, latest = _count_md(reports)
-        if n:
-            report_row = (f'<li class="dir"><a href="{html.escape(_url(REPORTS, is_dir=True))}"><span class="name">笔记洞察报告</span>'
-                          f'<span class="count">{n} 篇 · {time.strftime("%Y-%m-%d", time.localtime(latest))} 更新</span></a></li>')
+        brief_row = ""
+        if new_layout:   # 新布局：简报在报告根里面，单独一行，不算进报告篇数
+            n, latest = 0, 0.0
+            for d in (output_layout.INSIGHT_DIR, output_layout.REVIEW_DIR):
+                sub = os.path.join(reports, d)
+                if os.path.isdir(sub):
+                    k, t = _count_md(sub)
+                    n, latest = n + k - _source_copies(sub), max(latest, t)
+            brief = os.path.join(reports, output_layout.BRIEF_DIR)
+            nb, latest_b = _count_md(brief) if os.path.isdir(brief) else (0, 0.0)
+            if nb:
+                brief_row = (f'<li class="dir"><a href="{html.escape(_url(f"{REPORTS}/{output_layout.BRIEF_DIR}", is_dir=True))}">'
+                             f'<span class="name">信息简报</span>'
+                             f'<span class="count">{nb} 篇 · {time.strftime("%Y-%m-%d", time.localtime(latest_b))} 更新</span></a></li>')
+        if n or brief_row:
+            report_row = brief_row
+            if n:
+                report_row = (f'<li class="dir"><a href="{html.escape(_url(REPORTS, is_dir=True))}"><span class="name">笔记洞察报告</span>'
+                              f'<span class="count">{n} 篇 · {time.strftime("%Y-%m-%d", time.localtime(latest))} 更新</span></a></li>') + brief_row
             # 有剪藏时剪藏在第一项、报告第二项
             if shows and shows[0][1] == CLIPS_NAME:
                 first_end = rows.index("</li>") + len("</li>")
@@ -1097,11 +1138,50 @@ def open_path():
 @app.route("/r/")
 @app.route("/r/<path:rel>")
 def view_report(rel: str = ""):
+    if _new_layout():   # 新布局没有这个第二个根：老地址按别名表跳到 /f/报告/…
+        return _legacy_report_redirect(rel)
     if rel.endswith(".deck.html"):
         return _deck_page(rel)
     if ".deck.assets/" in rel or rel.endswith(".deck.assets"):
         return _deck_asset(rel)
     return view(f"{REPORTS}/{rel}")
+
+
+def _legacy_report_target(rel: str) -> str | None:
+    """老地址 /r/<rel>（相对 output/）在新布局里对应的路径（相对 Spark/，不带「Spark/」）；找不到返回 None。
+    先查 vault-moves 别名表（files 精确对照、前缀）；表里没有就按报告根的子目录试：复盘/ 原样，别的放洞察分析/。
+    演示（x.deck.html、x.deck.assets/…）跟着同名的 x.md 走。"""
+    root = core_vault.vault_root()
+    old = f"{core_vault.REPORTS_DIRNAME}/{rel}".rstrip("/")
+    table = vault_moves.load()
+    stem, sep, tail = rel.partition(".deck")
+    guesses = [old]
+    if sep:   # 演示和配图：按同名报告 x.md 的新位置，换掉文件名
+        md_new = vault_moves.resolve_moved(f"{core_vault.REPORTS_DIRNAME}/{stem}.md", table)
+        if md_new != f"{core_vault.REPORTS_DIRNAME}/{stem}.md":
+            guesses.append(md_new.rsplit("/", 1)[0] + "/" + os.path.basename(stem) + sep + tail)
+    cands = []
+    for g in guesses:
+        moved = vault_moves.resolve_moved(g, table)
+        if moved != g:
+            cands.append(moved)
+    sub = [""] if rel.split("/")[0] == output_layout.REVIEW_DIR else [output_layout.INSIGHT_DIR, ""]
+    for d in sub:
+        cands.append("/".join(x for x in (output_layout.SPARK_DIRNAME, output_layout.REPORTS_DIR, d, rel) if x).rstrip("/"))
+    for c in cands:
+        if c.startswith(output_layout.SPARK_DIRNAME + "/") and os.path.exists(os.path.join(root, *c.split("/"))):
+            return c[len(output_layout.SPARK_DIRNAME) + 1:]
+    return None
+
+
+def _legacy_report_redirect(rel: str):
+    if not rel.strip("/"):
+        return redirect(_url(output_layout.REPORTS_DIR, is_dir=True))
+    target = _legacy_report_target(rel.strip("/"))
+    if target is None:
+        abort(404)
+    is_dir = os.path.isdir(os.path.join(_root(), *target.split("/")))
+    return redirect(_url(target, is_dir=is_dir))
 
 
 _ASSET_EXTS = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
@@ -1128,6 +1208,8 @@ def view(rel: str):
     if not path or not os.path.exists(path):
         abort(404)
     rel = _rel(path)
+    if rel.endswith(".deck.html") and os.path.isfile(path) and _new_layout() and _in(path, _reports_root()):
+        return _deck_page_at(rel)   # 新布局：报告在 /f/ 下，演示也走这里（带高亮的脚本）
     if os.path.isdir(path):
         if not request.path.endswith("/"):
             return redirect(_url(rel, is_dir=True))
@@ -1847,14 +1929,22 @@ def _unfiled_items(path: str, read: set[str], show: str = "") -> list[dict]:
 
 def _report_items(read: set[str]) -> list[dict]:
     items = []
+    new_layout = _new_layout()
     for folder, dirs, names in os.walk(_reports_root()):
         dirs[:] = [d for d in dirs if not d.startswith(".") and not d.endswith(".deck.assets")]
         for name in names:
             if name.endswith(".md") and not name.startswith("."):
                 full = os.path.join(folder, name)
+                show = "报告"
+                if new_layout:   # 新布局：简报也在报告根里，show 记「简报」；来源材料副本不列
+                    vrel = _vault_rel(full)
+                    if core_search.is_source_copy(vrel):
+                        continue
+                    if output_layout.is_brief(vrel):
+                        show = "简报"
                 title, date = _file_info(full)
                 date = date or time.strftime("%Y-%m-%d", time.localtime(os.path.getmtime(full)))
-                items.append(_item_json(title, date, [("正文", full)], read, "报告"))
+                items.append(_item_json(title, date, [("正文", full)], read, show))
     items.sort(key=lambda i: i["date"], reverse=True)
     return items
 
@@ -2037,12 +2127,19 @@ def _search_kinds() -> dict[str, str]:
 
 
 def _search_files():
-    for top in (_root(), _reports_root()):
+    new_layout = _new_layout()
+    tops = [_root()]
+    if not _in(os.path.realpath(_reports_root()), _root()):   # 新布局的报告根在 Spark/ 里面，别走两遍
+        tops.append(_reports_root())
+    for top in tops:
         for folder, dirs, names in os.walk(top):
             dirs[:] = [d for d in dirs if not d.startswith(".")]
             for name in names:
                 if name.endswith(".md") and not name.startswith("."):
-                    yield os.path.join(folder, name)
+                    full = os.path.join(folder, name)
+                    if new_layout and core_search.is_source_copy(_vault_rel(full)):
+                        continue   # 报告文件夹里的来源材料副本不进检索（同 core/search_index）
+                    yield full
 
 
 @app.route("/api/search")
@@ -2388,8 +2485,13 @@ def _deck_highlights(report: str) -> list[dict]:
 
 
 def _deck_page(rel: str):
+    return _deck_page_at(f"{REPORTS}/{rel}")
+
+
+def _deck_page_at(internal: str):
+    """演示页：internal 是内部路径（老布局 "@r/x.deck.html"，新布局 "报告/洞察分析/x.deck.html"）。"""
     try:
-        deck, _report = _deck_report(f"{REPORTS}/{rel}")
+        deck, _report = _deck_report(internal)
     except AnnotateError:
         abort(404)
     page = _read_utf8(deck)
@@ -2486,7 +2588,7 @@ def _retitled(text: str, title: str) -> str:
 def _retitle_ok(path: str) -> bool:
     """能改名、能删的：文章（剪藏、论文、信息文章）和复盘（同手机 DocEdit.editable）。"""
     rel = _vault_rel(path)
-    return core_clips.is_article_path(rel) or (rel.startswith(f"{core_vault.REPORTS_DIRNAME}/复盘/") and rel.endswith(".md"))
+    return core_clips.is_article_path(rel) or (output_layout.report_kind(rel) == "review" and rel.endswith(".md"))
 
 
 # ---- 读后感、批注、星标置顶、撤销：都改剪藏自己的文件，写法跟手机 DocEdit 一样，两边看到的是同一份
@@ -2894,8 +2996,8 @@ def _note_origin(rel: str, text: str) -> tuple[str, str, str]:
         return title, str(fm.get("source") or core_clips.kind_name(core_clips.article_folder(rel))), url
     if core_jottings.is_path(rel):
         return title, "随手记", url
-    if parts[0] == core_vault.REPORTS_DIRNAME:
-        return title, "复盘" if len(parts) > 2 and parts[1] == "复盘" else "报告", url
+    if parts[0] == core_vault.REPORTS_DIRNAME or output_layout.is_reports_path(rel):   # output/… 或 Spark/报告/…
+        return title, {"review": "复盘", "brief": "简报"}.get(output_layout.report_kind(rel), "报告"), url
     kind = next((label for d, label in _DRAFT_KINDS.items() if d in parts[1:-1]), "")
     show = _spark_show(parts[1:]) if len(parts) > 2 else ""
     return title, "・".join(x for x in (show, kind) if x), url

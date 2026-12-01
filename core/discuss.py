@@ -18,7 +18,7 @@ import time
 from typing import Any, Optional
 from urllib.parse import quote
 
-from core import layout, review, search_index, tags, vault
+from core import layout, output_layout, review, search_index, tags, vault
 
 MAX_DOCS = 12           # 材料最多几篇
 MAX_PER_DOC = 2         # 同一篇最多留几个片段
@@ -157,6 +157,8 @@ def _origin(rel: str, fields: dict) -> str:
     if fields.get("source"):
         return fields["source"]
     parts = rel.split("/")
+    if parts[0] == vault.SPARK_DIRNAME and output_layout.is_reports_path(rel):   # 新布局 Spark/报告/…
+        return "简报" if output_layout.is_brief(rel) else "报告"
     if parts[0] == vault.SPARK_DIRNAME and len(parts) > 2:
         # 信息订阅（信息/、信息跟进/）给订阅名；新布局的会议/、播客/ 给节目名（规则在 core/layout）
         if (layout.is_track_dir(parts[1]) or parts[1] in layout.CONTAINERS) and len(parts) > 3:
@@ -187,7 +189,8 @@ def _material(info: dict, snippets: list[str]) -> dict:
 
 
 def source_url(rel: str) -> str:
-    """阅读页里打开这篇的地址：Spark/ 下的走 /read/f/，output/ 下的走 /read/r/（同 apps/reader 的 _url）。"""
+    """阅读页里打开这篇的地址：Spark/ 下的（含新布局的 Spark/报告/）走 /read/f/，老布局 output/ 下的走 /read/r/
+    （同 apps/reader 的 _url；新布局里老的 /read/r/ 会跳到新地址）。"""
     head, _, tail = rel.partition("/")
     return f"/read/{'r' if head == vault.REPORTS_DIRNAME else 'f'}/{quote(tail)}"
 

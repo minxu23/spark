@@ -93,6 +93,7 @@ def recent_activity(output_dir: str = "", *, days: int = RECENT_DAYS, now: Optio
         how += "（用户手动选的含义）" if h.get("manual") and h.get("label") else ""
         lines.append(f"{day(h.get('at', now))} 检索「{h['topic']}」{how}")
 
+    output_dir = vault.report_scan_dir(output_dir) if output_dir else output_dir   # 新布局的报告根：看洞察分析里的
     if output_dir and os.path.isdir(output_dir):
         reports = []
         try:

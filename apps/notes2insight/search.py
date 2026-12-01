@@ -567,7 +567,7 @@ def _public_sense(s: dict) -> dict:
 # --------------------------------------------------------------------------
 
 def find(root: str, topic: str, *, backend: str = "cli", api_key: str = "", model: str = "",
-         api_base: str = "", date_from: str = "", folder: str = "", exclude_folder: str = "",
+         api_base: str = "", date_from: str = "", folder: str = "", exclude_folder="",
          candidates: int = DEFAULT_CANDIDATES, do_screen: bool = True,
          timeout: int = 300, progress: ProgressFn = _noop, stop_flag=None,
          activity: Optional[list[str]] = None, sense: Optional[dict] = None,
@@ -589,9 +589,8 @@ def find(root: str, topic: str, *, backend: str = "cli", api_key: str = "", mode
         notes = [n for n in notes if n["date"] and n["date"] >= date_from]
     if folder:
         notes = [n for n in notes if n["folder"] == folder or n["folder"].startswith(folder + "/")]
-    if exclude_folder:
-        notes = [n for n in notes
-                 if not (n["folder"] == exclude_folder or n["folder"].startswith(exclude_folder + "/"))]
+    if exclude_folder:   # 一个文件夹，或几个（vault.search_exclusions）
+        notes = [n for n in notes if not vault.is_excluded(n["folder"], exclude_folder)]
     if not notes:
         return {"topic": topic, "terms": [], "candidates": [], "scanned": 0}
 

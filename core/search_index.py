@@ -91,9 +91,9 @@ def default_vault() -> str:
 
 # 种类按路径推，顺序和手机 ReaderPlace.doc 一样（apps/mobile-ios/Spark/ReaderPlace.swift）：
 # 剪藏、论文（core/clips.clip_folder：剪藏式文件夹）、随手记（Spark/笔记/ 下直接的一篇，core/jottings.DIR）、
-# 复盘（output/复盘/）、总览页（core/annotations.annotatable 为假：节目 / 会议文件夹的总览页、索引、摘录）。
+# 复盘（output/复盘/ 或 Spark/报告/复盘/，core/output_layout）、总览页（core/annotations.annotatable 为假：节目 / 会议文件夹的总览页、索引、摘录）。
 # 再按单集子目录（apps/reader/server.py 的 _KIND_DIRS / _DRAFT_KINDS）：notes 单集小结、speech 整理稿、
-# transcripts 文字记录、topics 专题。最后：output/ 报告；信息/简报/ 简报（core/track_translate.BRIEF_DIRNAME）；
+# transcripts 文字记录、topics 专题。最后：output/ 或 Spark/报告/洞察分析/ 报告；Spark/报告/简报/ 和老位置 信息/简报/ 简报；
 # 信息/<订阅>/x.md 信息文章（core/track_translate.is_article_path）；剩下的是会议资料。
 # 「信息」新老名字（信息、信息跟进）都认，规则在 core/layout。
 KINDS = ("剪藏", "论文", "随手记", "复盘", "总览页", "单集小结", "整理稿", "文字记录", "专题",
@@ -101,20 +101,31 @@ KINDS = ("剪藏", "论文", "随手记", "复盘", "总览页", "单集小结",
 _EPISODE_DIRS = {"notes": "单集小结", "speech": "整理稿", "transcripts": "文字记录", "topics": "专题"}
 
 
+def is_source_copy(rel: str) -> bool:
+    """报告文件夹里的来源材料副本（新布局 Spark/报告/洞察分析/<文件夹>/<子文件夹>/…）：不进检索
+    （docs/output目录整理方案.md §6 第 1 条）。报告自己在文件夹第一层；老布局 output/ 照旧全进。"""
+    from core import output_layout
+    parts = [p for p in rel.split("/") if p]
+    return (len(parts) >= 6 and parts[:3] == [output_layout.SPARK_DIRNAME, output_layout.REPORTS_DIR,
+                                               output_layout.INSIGHT_DIR])
+
+
 def kind_of(rel: str) -> str:
-    from core import annotations, clips, jottings, track_translate
+    from core import annotations, clips, jottings, output_layout, track_translate
     parts = rel.split("/")
     if clips.is_clip_path(rel):
         return clips.kind_name(clips.clip_folder(rel))   # 剪藏、论文
     if rel.startswith(jottings.DIR + "/") and len(parts) == 3:
         return "随手记"
-    if rel.startswith("output/复盘/"):
+    if output_layout.report_kind(rel) == "review":   # output/复盘/ 或 Spark/报告/复盘/
         return "复盘"
     if not annotations.annotatable(rel):
         return "总览页"
     if len(parts) >= 3 and parts[-2] in _EPISODE_DIRS:
         return _EPISODE_DIRS[parts[-2]]
-    if parts[0] == "output":
+    if output_layout.is_brief(rel):   # Spark/报告/简报/ 或老位置 Spark/信息/简报/
+        return "简报"
+    if parts[0] == "output" or output_layout.report_kind(rel) == "insight":
         return "报告"
     if rel.startswith(tuple(d + "/" for d in track_translate.TRACK_DIRS)):
         if len(parts) >= 3 and parts[2] == track_translate.BRIEF_DIRNAME:
@@ -452,7 +463,7 @@ def walk_markdown(vault: str, subdirs: Iterable[str] = SUBDIRS) -> Iterable[tupl
                     try:
                         if e.is_dir(follow_symlinks=False):
                             stack.append((e.path, f"{rel}/{e.name}"))
-                        elif e.name.endswith(".md"):
+                        elif e.name.endswith(".md") and not is_source_copy(f"{rel}/{e.name}"):
                             yield f"{rel}/{e.name}", e.path, e.stat()
                     except OSError:
                         continue
@@ -711,7 +722,8 @@ class SearchIndex:
             full = os.path.abspath(full)
             rel = os.path.relpath(full, self.vault).replace(os.sep, "/")
             parts = rel.split("/")
-            if parts[0] not in self.subdirs or any(p.startswith(".") for p in parts) or not rel.endswith(".md"):
+            if parts[0] not in self.subdirs or any(p.startswith(".") for p in parts) or not rel.endswith(".md") \
+                    or is_source_copy(rel):
                 continue
             row = conn.execute("SELECT id, mtime_ns, size FROM docs WHERE path=?", (rel,)).fetchone()
             try:

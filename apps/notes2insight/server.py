@@ -408,9 +408,8 @@ def api_focus_from_topic():
         try:
             root = _root_dir(data)
             out = _out_dir(data)
-            exclude = os.path.relpath(out, root) if out.startswith(root + os.sep) else ""
-            notes = [n for n in vault.scan(root)
-                     if not (exclude and (n["folder"] == exclude or n["folder"].startswith(exclude + "/")))]
+            exclude = vault.search_exclusions(root, out)
+            notes = [n for n in vault.scan(root) if not vault.is_excluded(n["folder"], exclude)]
             snippets = search.topic_contexts(root, topic, notes)
         except BadDir as e:
             return jsonify({"error": str(e)}), 400
@@ -655,7 +654,7 @@ def _search_worker(job_id: str, params: dict):
             if params["exclude_output"]:
                 out = os.path.abspath(os.path.expanduser(params["output_dir"]))
                 if _within(out, root):
-                    exclude = os.path.relpath(os.path.realpath(out), os.path.realpath(root))
+                    exclude = vault.search_exclusions(root, out) or os.path.relpath(os.path.realpath(out), os.path.realpath(root))
             with llm_gate.hold_for(
                 params["backend"], params["api_base"], stop_flag,
                 on_wait=lambda: progress("wait", 0, 1, f"⏳ {llm_gate.WAIT_MESSAGE}"),
@@ -741,8 +740,9 @@ def api_reports():
     rows = []
     try:
         files = []
-        for name in os.listdir(out_dir):
-            full = os.path.join(out_dir, name)
+        scan_dir = vault.report_scan_dir(out_dir)   # 新布局的报告根：只列洞察分析里的
+        for name in (os.listdir(scan_dir) if scan_dir == out_dir or os.path.isdir(scan_dir) else []):
+            full = os.path.join(scan_dir, name)
             if os.path.isdir(full) and not name.startswith(".") and not os.path.islink(full):
                 files.extend(os.path.join(full, f) for f in os.listdir(full)
                              if f.startswith("技术洞察报告_") and f.endswith(".md"))
