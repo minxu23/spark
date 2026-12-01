@@ -658,10 +658,10 @@ def test_信息跟进_启动走注册表_目录冲突先于名额_拒绝不留�
     assert r.status_code == 429 and r.get_json() == {"error": "已经有 2 个任务在跑，等其中一个结束再开始"}
     assert summit_env.slots.running == 2 and set(summit_server.TRACK_JOBS) == {job_id}
     assert dict(summit_server.ACTIVE_OUTPUT_DIRS) == dirs and _jobs_now() == 1
-    # 停止标记是 stop_requested（C4 直接用句柄）；停止接口不多写 paused
+    # 停止标记是 stop_requested；C4 起信息跟进有 paused 字段，停止时顺带放开暂停（同会议任务）
     assert client.post(f"/api/track/stop/{job_id}").get_json() == {"ok": True}
     assert jobs.REGISTRY.handle("track", job_id).should_stop()
-    assert "paused" not in summit_server.TRACK_JOBS[job_id]
+    assert summit_server.TRACK_JOBS[job_id]["paused"] is False
 
 
 def test_信息跟进_线程起不来时回滚(summit_env, monkeypatch):

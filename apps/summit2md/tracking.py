@@ -597,6 +597,8 @@ class _NetDown(Exception):
 
 # 连着这么多次失败，再探一下网络；探下来确实不通就停下整批
 NET_FAIL_STREAK = 3
+# 暂停中隔多久再看一次「续跑了没、停止了没」（测试会调小）
+PAUSE_POLL_SECONDS = 0.5
 _NET_PROBE_HOSTS = ("www.apple.com", "www.cloudflare.com")
 
 
@@ -1107,19 +1109,38 @@ def run_batch(
     brief_limit: int = 0,
     stop_flag: Optional[Callable[[], bool]] = None,
     progress_cb: Optional[ProgressCB] = None,
+    pause_flag: Optional[Callable[[], bool]] = None,
 ) -> dict:
     """selections: [(订阅, [要处理的条目 id])]。逐条处理，最后出一份本批简报
     （brief_model 非空时简报单独用这个模型）。
     make_brief=False（新内容页的「抓取」）：只逐条存笔记，不出简报——不调模型合成、不写简报文件，
     日志里也不提简报。默认出简报，老的调用方（「抓取并生成简报」、找内容页、手机交来的检查订阅）照旧。
     brief_limit>0：处理成功的条目比它多时，简报只用发表时间最近的这么多篇（几千条放不进一次模型调用）；
-    笔记照样每条都存。"""
+    笔记照样每条都存。
+    pause_flag()：为真时在条目之间停下等（取列表前、每条开始前、出简报前），不打断正在处理的那一条。
+    等的时候让出 Ollama 闸门（同会议任务的 wait_if_paused），停止能打断等待。"""
     def report(**kw):
         if progress_cb:
             progress_cb(kw)
 
     def stopped() -> bool:
         return bool(stop_flag and stop_flag())
+
+    def wait_if_paused() -> bool:
+        """暂停了就在这里等到续跑或停止。真的等过返回 True。"""
+        if not (pause_flag and pause_flag()) or stopped():
+            return False
+        from core import llm_gate
+        report(log="⏸️ 已暂停，等待继续……", stage="paused")
+        with llm_gate.released(
+            stop_flag=stop_flag,
+            on_wait=lambda: report(log=f"⏳ {llm_gate.WAIT_MESSAGE}", stage="paused"),
+        ):
+            while pause_flag() and not stopped():
+                time.sleep(PAUSE_POLL_SECONDS)
+        if not stopped():
+            report(log="▶️ 已继续")
+        return True
 
     total = sum(len(ids) for _, ids in selections)
     done_items: list[dict] = []
@@ -1139,6 +1160,7 @@ def run_batch(
 
     try:
         for sub, ids in selections:
+            wait_if_paused()
             if stopped():
                 raise _Stop
             name = sub.get("name") or ""
@@ -1158,6 +1180,7 @@ def run_batch(
             # 补抓全文的名额按订阅分：一个订阅这一批最多去文章页补抓 SUMMARY_FULLTEXT_PER_BATCH 篇（按处理的先后）
             with sources.fulltext_batch():
                 for eid in ids:
+                    wait_if_paused()   # 条目之间：上一条已经存好
                     if stopped():
                         raise _Stop
                     i += 1
@@ -1209,6 +1232,11 @@ def run_batch(
         network_down = True
         report(log="网络不通，已停下；已处理完的条目都已保存，没处理的下次检查还会出现")
     except (_Stop, pipeline.Stopped):
+        was_stopped = True
+        report(log="收到停止指令，已停止；已处理完的条目都已保存，没处理的下次检查还会出现")
+
+    # 最后一条处理中点的暂停：出简报前也停下等（同会议任务在总的总结前等一次）
+    if not was_stopped and done_items and make_brief and wait_if_paused() and stopped():
         was_stopped = True
         report(log="收到停止指令，已停止；已处理完的条目都已保存，没处理的下次检查还会出现")
 

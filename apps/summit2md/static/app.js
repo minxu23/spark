@@ -1652,16 +1652,22 @@
       if (box.dataset.jobView !== j.id) {
         box.innerHTML = `
           <div class="inbox-head"><span id="inboxJobText"></span><span class="spacer"></span>
+            <button type="button" class="secondary mini" id="inboxPause"></button>
             <button type="button" class="secondary mini" id="inboxStop"></button></div>
           <p class="hint" id="inboxJobNotice" role="status" hidden></p>
           <div class="progress-bar"><div id="inboxJobBar"></div></div>
           <div class="log-box" id="inboxLog" aria-live="off"></div>`;
         box.dataset.jobView = j.id;
       }
-      $("inboxJobText").textContent = trackBatchWords(j.brief).running(j.current, j.total);
+      // 暂停在当前这一条做完后才生效：没停下之前说「这条做完后暂停」
+      const pauseText = !j.paused ? "" : j.stage === "paused" ? "（已暂停）" : "（这条做完后暂停）";
+      $("inboxJobText").textContent = trackBatchWords(j.brief).running(j.current, j.total) + pauseText;
       $("inboxJobNotice").hidden = !j.notice;
       $("inboxJobNotice").textContent = j.notice || "";
       $("inboxJobBar").style.width = `${pct}%`;
+      $("inboxPause").style.display = j.stopping ? "none" : "";
+      $("inboxPause").disabled = !!j.pausing;
+      $("inboxPause").textContent = j.paused ? "继续" : "暂停";
       $("inboxStop").disabled = !!j.stopping;
       $("inboxStop").textContent = j.stopping ? "正在停止…" : "停止";
       const log = $("inboxLog");
@@ -2015,6 +2021,19 @@
       if (IS_PODCAST_SUBS) startPodcastUpdate(); else startInboxRun(false, false);
     } else if (t.closest("#inboxRunBrief")) {
       startInboxRun(false, true);
+    } else if (t.closest("#inboxPause")) {
+      if (!inboxJob || inboxJob.stopping || inboxJob.pausing) return;
+      const job = inboxJob;
+      const action = job.paused ? "resume" : "pause";
+      job.pausing = true;
+      renderInbox();
+      fetch(`api/track/${action}/${job.id}`, { method: "POST" })
+        .then((r) => { if (!r.ok) throw new Error(); job.paused = action === "pause"; })
+        .catch(() => { /* 没送到：按钮还原，下次轮询会带回真实状态 */ })
+        .finally(() => {
+          job.pausing = false;
+          if (inboxJob === job) renderInbox();
+        });
     } else if (t.closest("#inboxStop")) {
       if (!inboxJob || inboxJob.stopping) return;
       const job = inboxJob;

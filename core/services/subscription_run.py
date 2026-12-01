@@ -254,6 +254,7 @@ def track_run(data: dict) -> dict:
         "total": total,
         "brief": brief,   # 刷新页面后接上时，页面靠它说对这一批是哪种
         "done": False, "error": None, "result": None, "stop_requested": False,
+        "paused": False,   # 暂停中为 True（/api/track/pause、/api/track/resume）；条目之间才停下
         "created_at": time.time(),
         # 这一批处理的是哪些条目：页面（包括「找内容」）靠它把这些条目标成"正在处理"，
         # 不让再勾选启动；刷新页面后从 /api/track/jobs 拿回来

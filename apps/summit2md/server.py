@@ -1077,7 +1077,9 @@ _ENTRY_ID_RE = meeting_run.ENTRY_ID_RE   # 规则在 core/services/meeting_run.p
 
 TRACK_JOBS: dict[str, dict] = {}
 TRACK_LOG_MAX_LINES = 1000
-# 停止标记是记录里的 stop_requested（同 JobHandle.cancel/should_stop），C4 加暂停续跑时直接用句柄
+# 停止标记是记录里的 stop_requested、暂停标记是 paused（键名同 JobHandle 和会议任务）。
+# 暂停在条目之间生效（tracking.run_batch 的 pause_flag）；暂停中占着 HEAVY_JOBS 名额和订阅文件夹
+# （后台线程还活着，同 JobSlots 的说明），只让出 Ollama 闸门（同会议任务的 wait_if_paused）。
 jobs_util.REGISTRY.register("track", table=lambda: TRACK_JOBS, lock=JOBS_LOCK)
 
 
@@ -1091,7 +1093,8 @@ def api_track_run():
 def api_track_status(job_id):
     resp = _edit_found(jobs_util.REGISTRY.handle("track", job_id), lambda job: jsonify(
         {**{k: job[k] for k in ("log", "stage", "current", "total", "done", "error", "result",
-                                "stop_requested", "selections")}, "brief": job.get("brief", True)}))
+                                "stop_requested", "selections")}, "brief": job.get("brief", True),
+         "paused": job.get("paused", False)}))
     if resp is None:
         return jsonify({"error": "任务不存在（服务可能重启过）"}), 404
     return resp
@@ -1102,7 +1105,8 @@ def api_track_jobs():
     """还在跑的信息跟进任务——页面刷新后靠这个重新接上进度和停止按钮。"""
     with JOBS_LOCK:
         running = [{"job_id": jid, "created_at": job["created_at"], "current": job["current"],
-                    "total": job["total"], "selections": job["selections"], "brief": job.get("brief", True)}
+                    "total": job["total"], "selections": job["selections"], "brief": job.get("brief", True),
+                    "paused": job.get("paused", False)}
                    for jid, job in TRACK_JOBS.items() if not job["done"]]
     running.sort(key=lambda j: j["created_at"], reverse=True)
     return jsonify({"jobs": running})
@@ -1110,9 +1114,36 @@ def api_track_jobs():
 
 @app.route("/api/track/stop/<job_id>", methods=["POST"])
 def api_track_stop(job_id):
-    # 不换成 handle.cancel：它会多写 paused、对已结束的任务返回 False；这里原来对已结束的也回 ok
-    if not _edit_found(jobs_util.REGISTRY.handle("track", job_id),
-                       lambda job: job.__setitem__("stop_requested", True) or True, False):
+    # 不换成 handle.cancel：它对已结束的任务返回 False；这里原来对已结束的也回 ok。
+    # 同会议任务的停止：顺带放开暂停，暂停中的等待马上看到停止
+    def apply(job: dict) -> bool:
+        job["stop_requested"] = True
+        job["paused"] = False
+        return True
+    if not _edit_found(jobs_util.REGISTRY.handle("track", job_id), apply, False):
+        return jsonify({"error": "任务不存在"}), 404
+    return jsonify({"ok": True})
+
+
+# 暂停、续跑：规则和返回同会议任务的 /api/pause、/api/resume（已结束的不能暂停、续跑总回 ok）；
+# 正在停止的也不让暂停（同 JobHandle.pause）。暂停在当前这一条做完后生效。
+@app.route("/api/track/pause/<job_id>", methods=["POST"])
+def api_track_pause(job_id):
+    def apply(job: dict):
+        if job["done"] or job.get("stop_requested"):
+            return jsonify({"error": "任务已结束或正在停止，无法暂停"}), 400
+        job["paused"] = True
+        return jsonify({"ok": True})
+    resp = _edit_found(jobs_util.REGISTRY.handle("track", job_id), apply)
+    return resp if resp is not None else (jsonify({"error": "任务不存在"}), 404)
+
+
+@app.route("/api/track/resume/<job_id>", methods=["POST"])
+def api_track_resume(job_id):
+    def apply(job: dict) -> bool:
+        job["paused"] = False
+        return True
+    if not _edit_found(jobs_util.REGISTRY.handle("track", job_id), apply, False):
         return jsonify({"error": "任务不存在"}), 404
     return jsonify({"ok": True})
 
@@ -1937,6 +1968,9 @@ class _SubscriptionHost:
         def stop_flag() -> bool:
             return handle.should_stop()
 
+        def pause_flag() -> bool:
+            return handle.is_paused()
+
         def release_dirs_locked() -> None:
             for k in keys:
                 if ACTIVE_OUTPUT_DIRS.get(k) == job_id:
@@ -1960,7 +1994,7 @@ class _SubscriptionHost:
                         summary_length=options["summary_length"], max_chars=options["max_chars"],
                         brief_model=(options["overall_model"] or "").strip(),
                         make_brief=options["brief"], brief_limit=MAX_TRACK_ITEMS_PER_JOB, stop_flag=stop_flag,
-                        progress_cb=progress,
+                        progress_cb=progress, pause_flag=pause_flag,
                     )
                 handle.edit(lambda rec: rec.update(result=result))
             except Exception as e:  # noqa: BLE001
@@ -1972,6 +2006,7 @@ class _SubscriptionHost:
                 def close(rec: dict) -> bool:
                     # 标结束和放开目录在同一次加锁里做完（前端一看到 done 就可能对同一目录再起任务）
                     rec["done"] = True
+                    rec["paused"] = False
                     rec["finished_at"] = time.time()
                     release_dirs_locked()
                     return True
