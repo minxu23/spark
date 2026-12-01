@@ -1726,8 +1726,8 @@
     if (rep.exists === false) {
       notes.push("报告文件已经不在原来的位置了（被移动、改名或删除），下面的路径是生成时写入的位置。");
     } else if (!rep.in_reader) {
-      notes.push("这份报告写在笔记库的 output/ 之外，阅读页只读笔记库里的 Spark/ 和 output/，所以没法在阅读页里打开、高亮。" +
-        "可以下载 .md，或复制路径后在 Obsidian / 编辑器里打开；想用阅读页，把「设置 → 存储与输出」里笔记洞察的报告目录改回笔记库的 output/ 再生成。");
+      notes.push("这份报告写在笔记库的 Spark/ 和 output/ 之外，阅读页只读这两处，所以没法在阅读页里打开、高亮。" +
+        "可以下载 .md，或复制路径后在 Obsidian / 编辑器里打开；想用阅读页，把「设置 → 存储与输出」里笔记洞察的报告目录改回笔记库里的 Spark/报告/洞察分析/（旧库是 output/）再生成。");
     }
     if (deckArt.exists && !deckArt.in_reader && rep.exists !== false) {
       notes.push("演示同样不在阅读页范围里：「打开演示」由笔记洞察直接打开，能翻页、跳来源，但不能高亮。");

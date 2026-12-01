@@ -17,7 +17,7 @@
     { key: "storage.podcast_output_dir", label: "播客：节目文件夹的上级目录",
       hint: "新订阅的节目在下面建一个以节目名命名的文件夹。" + FOLDER_NOTE },
     { key: "storage.track_output_dir", label: "信息：上级目录",
-      hint: "新订阅放在它下面的「信息跟进/订阅名/」里，简报在「信息跟进/简报/」。" + FOLDER_NOTE },
+      hint: "新订阅放在它下面的「信息跟进/订阅名/」里，简报在「Spark/报告/简报/」（旧库是「信息/简报/」）。" + FOLDER_NOTE },
     { key: "storage.notes_output_dir", label: "笔记洞察：报告目录",
       hint: "报告和演示写到这里。阅读页只浏览笔记库里的 Spark/ 和 output/，放到库外的报告不会出现在阅读页里。" + FOLDER_NOTE },
   ];
