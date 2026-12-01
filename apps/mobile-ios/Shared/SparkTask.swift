@@ -3,7 +3,9 @@ import Foundation
 /// 交给电脑的一个任务：拼成 Issue 的标题和正文（正文里一段 ```spark-task JSON，格式见电脑端 core/remote_tasks.py）。
 /// 主 App 的「添加任务」和分享扩展共用。
 enum SparkTask {
-    /// 处理链接放到哪：新建节目、当作会议，或 Spark/ 下已有的文件夹
+    /// 处理链接放到哪：新建节目、当作会议，或书架上已有的节目文件夹。
+    /// show 带的是相对 Spark/ 的路径：老布局里就是节目名（跟以前一样），新布局里是「播客/Y」「会议/X」；
+    /// 老版存下的「名字」也认（SharedStore.resolveDest 换成书架上现在的写法）
     enum Dest: Hashable {
         case newSeries
         case summit
@@ -21,7 +23,7 @@ enum SparkTask {
             switch self {
             case .newSeries: "新建一个节目文件夹"
             case .summit: "作为一场会议处理"
-            case .show(let folder): folder
+            case .show(let folder): (folder as NSString).lastPathComponent
             }
         }
 
@@ -135,6 +137,20 @@ enum SharedStore {
     struct Folder: Codable, Hashable {
         let name: String
         let kind: String     // series / summit
+        /// 相对 Spark/ 的路径（老布局就是 name；新布局「播客/Y」「会议/X」）。老版存的记录没有这一项
+        var rel: String? = nil
+        /// 交给电脑、存进「放到」选择时用的写法
+        var ref: String { rel ?? name }
+    }
+
+    /// 上次选的「放到」换成书架上现在的写法：路径写法对得上就用；老版存的是名字，按名字找到唯一一个（多个时先播客、再会议）；
+    /// 找不到当作新建节目
+    static func resolveDest(_ dest: SparkTask.Dest, folders: [Folder]) -> SparkTask.Dest {
+        guard case .show(let r) = dest else { return dest }
+        if folders.contains(where: { $0.ref == r }) { return dest }
+        let named = folders.filter { $0.name == r }
+        if let f = named.first(where: { $0.kind == "series" }) ?? named.first { return .show(f.ref) }
+        return .newSeries
     }
 
     static var folders: [Folder] {

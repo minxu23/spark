@@ -153,6 +153,9 @@ struct RootView: View {
             readState.markAll(vault.library.allEpisodes.map(\.id))
         }
         readState.applyRenames(Vault.clipRenames())   // 电脑上改过名的剪藏：读过的跟着换成新名字
+        let moves = Vault.storedMoves()
+        readState.applyMoves(moves)                   // 笔记库分层搬过家：读过的节目、会议、订阅跟着换成新路径
+        if !moves.isEmpty { ReadingPositionStore.shared.retarget(moves.resolve) } // 每篇读到哪儿也一样
         DeviceSync.writePrefs(prefs)
         await DeviceSync.run(vault: vault, prefs: prefs, readState: readState)
     }

@@ -34,6 +34,17 @@ final class ReadingPositionStore {
         dirty = true
     }
 
+    /// 笔记搬过家（分层，别名表）：每篇读到哪儿的记录换成新路径。resolve：旧路径 → 新路径；没搬过的原样返回
+    func retarget(_ resolve: (String) -> String) {
+        load()
+        var next = data
+        next.retarget(resolve)
+        guard next != data else { return }
+        data = next
+        dirty = true
+        flush()
+    }
+
     func flush() {
         guard dirty, let bytes = data.encoded() else { return }
         let dir = Fixture.support(URL.applicationSupportDirectory)

@@ -97,7 +97,7 @@ final class ShareModel {
             let name = provider.suggestedName ?? "文档"
             pdfName = name.lowercased().hasSuffix(".pdf") ? name : name + ".pdf"
         }
-        if case .show(let name) = dest, !folders.contains(where: { $0.name == name }) { dest = .newSeries }
+        dest = SharedStore.resolveDest(dest, folders: folders)
         // 视频、播客默认交给电脑（要转写）；文章默认存到剪藏
         let media = ["youtube.com", "youtu.be", "bilibili.com", "podcasts.apple.com", "xiaoyuzhoufm.com", "spotify.com"]
         let host = URL(string: url)?.host()?.lowercased() ?? ""
@@ -265,7 +265,7 @@ struct ShareView: View {
                                 Text(SparkTask.Dest.newSeries.label).tag(SparkTask.Dest.newSeries)
                                 Text(SparkTask.Dest.summit.label).tag(SparkTask.Dest.summit)
                                 ForEach(model.folders, id: \.self) { f in
-                                    Text(f.name).tag(SparkTask.Dest.show(f.name))
+                                    Text(f.name).tag(SparkTask.Dest.show(f.ref))
                                 }
                             }
                             .pickerStyle(.navigationLink)

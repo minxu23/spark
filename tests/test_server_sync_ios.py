@@ -196,7 +196,7 @@ FileHandle.standardOutput.write(try! JSONSerialization.data(withJSONObject: out,
 '''
 
 SOURCES = ["Spark/ServerAPI.swift", "Shared/ServerQueue.swift", "Spark/PendingEdits.swift", "Spark/PDFOutbox.swift",
-           "Spark/ServerSyncCore.swift"]
+           "Spark/ServerSyncCore.swift", "Spark/VaultMoves.swift"]
 
 
 def _probe():

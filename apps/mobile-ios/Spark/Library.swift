@@ -2,7 +2,9 @@ import Foundation
 
 /// 书架：从仓库的文件树和各文件夹的处理记录（.manifest.json）拼出来的节目、会议、订阅和报告。
 /// 跟电脑上阅读页（apps/reader/server.py）同一套认法：一个文件夹一个节目/会议，
-/// 「信息跟进」下面每个子文件夹是一个订阅，output/ 是笔记洞察的报告。
+/// 「信息」（老名字「信息跟进」）下面每个子文件夹是一个订阅，output/ 是笔记洞察的报告。
+/// 两种布局都认（docs/笔记库分层方案.md）：老布局节目在 Spark/<节目>/；新布局在 Spark/会议/<会议>/、Spark/播客/<节目>/，
+/// 容器「会议」「播客」本身不是节目。
 struct Library {
     let shows: [Show]
     let reports: [Doc]
@@ -39,6 +41,18 @@ struct Library {
     static let reportsDir = "output/"
     static let reviewsDir = "output/复盘/"     // 电脑上生成的复盘（core/review.py）
 
+    /// 书架上的一个文件夹（带 Spark/ 的路径）是什么：信息订阅（<信息>/<订阅>，含简报）→ .track；会议/X → .summit、播客/Y → .series；
+    /// 老布局根目录下的节目 → .summit（占位，是会议还是节目由处理记录的 content_type 定，见 Show.load）。
+    /// 不是节目返回 nil（规则在 PathRules.shelfKind，tests/test_layout_ios.py 对着）
+    static func folderKind(_ dir: String) -> Category? {
+        switch PathRules.shelfKind(dir) {
+        case "track": return .track
+        case "series": return .series
+        case "summit", "legacy": return .summit
+        default: return nil
+        }
+    }
+
     /// cache 和 stamp 一起给才起作用：stamp(path) 是这个文件现在的版本戳（Vault.libraryStamp），对得上缓存里的就不再读、不再拆。
     /// 不给时每个文件都读，结果一样。hidden：手机上删了、电脑还没删完的路径（Vault.deletedPending）：信息文章的那一期不列
     static func build(tree: [String: TreeItem], read: (String) -> String?,
@@ -57,11 +71,9 @@ struct Library {
         }
         var shows: [Show] = []
         for dir in folders.keys {
-            let isTrack = dir.hasPrefix(trackDir) && !dir.dropFirst(trackDir.count).contains("/")
-            let isTop = dir.hasPrefix(sparkDir) && !dir.dropFirst(sparkDir.count).contains("/") && dir != "Spark/信息跟进"
-                && !PathRules.clipFolders.contains(dir) && dir != Jottings.folder   // 剪藏、论文、随手记不是节目
-            guard isTrack || isTop else { continue }
-            if let s = Show.load(folder: dir, track: isTrack, files: folders, read: read, cache: cache, stamp: stamp, hidden: hidden) { shows.append(s) }
+            guard let kind = Self.folderKind(dir) else { continue }
+            if let s = Show.load(folder: dir, track: kind == .track, files: folders, read: read, cache: cache, stamp: stamp, hidden: hidden,
+                                 container: kind == .series || kind == .summit ? kind : nil) { shows.append(s) }
         }
         shows.sort { $0.id < $1.id }   // 来自字典遍历：按文件夹路径排好，顺序每次一样
         // output/ 下的报告，和按主题分的一层子文件夹里的（电脑上现在写进 output/<主题>/技术洞察报告_….md）
@@ -116,6 +128,9 @@ struct Show: Identifiable, Hashable {
     /// 各场议程日期（session_date）不在同一天：多天的会议才在每场旁边标日期（建书架时算好，不在每一行里算）
     var multiDay = false
 
+    /// 相对 Spark/ 的路径（老布局就是名字，新布局「播客/Y」「会议/X」「信息/Z」）：交给电脑、选「放到」、报告范围用
+    var rel: String { PathRules.sparkRel(id).flatMap { $0.isEmpty ? nil : $0 } ?? name }
+
     /// 按会议时间排用：开始那天 YYYY-MM-DD（手动填的、议程的优先，没有用视频发布的），不知道是空串
     var eventKey: String { event?.start ?? "" }
 
@@ -136,7 +151,8 @@ struct Show: Identifiable, Hashable {
     func hash(into h: inout Hasher) { h.combine(id) }
 
     static func load(folder: String, track: Bool, files: [String: [String]], read: (String) -> String?,
-                     cache: LibraryCache? = nil, stamp: ((String) -> String)? = nil, hidden: Set<String> = []) -> Show? {
+                     cache: LibraryCache? = nil, stamp: ((String) -> String)? = nil, hidden: Set<String> = [],
+                     container: Category? = nil) -> Show? {
         let cache = stamp == nil ? nil : cache
         let name = (folder as NSString).lastPathComponent
         let manifestPath = "\(folder)/.manifest.json"
@@ -146,7 +162,9 @@ struct Show: Identifiable, Hashable {
         }
         let m = cache.map { $0.manifest(manifestPath, stamp: stamp!(manifestPath), compute: parse) } ?? parse()
         let mine = files[folder] ?? []
-        let kind: Category = track ? .track : ((m["content_type"] as? String) == "series" ? .series : .summit)
+        // 处理记录里写了 content_type 的以它为准；没写的：新布局按放在哪个容器（会议/播客）定，老布局照旧当会议
+        let contentType = m["content_type"] as? String
+        let kind: Category = track ? .track : (contentType == "series" ? .series : contentType == "summit" ? .summit : (container ?? .summit))
         var episodes: [Episode] = []
         for (key, raw) in (m["entries"] as? [String: Any]) ?? [:] {
             // 删掉的信息文章（deleted: true，电脑 core/feed_ledger）不列；它的 ok 本来也是 false，这里再明着跳过一次
@@ -432,12 +450,24 @@ final class ReadState {
     func merge(_ ids: some Sequence<String>) {
         // 别的设备、电脑的阅读记录里可能还是剪藏改名前的路径：换成新名字再记（Vault.clipRenames）
         let renames = Vault.clipRenames()
-        let new = Set(ids.map { renames[$0] ?? $0 }).subtracting(read)
+        // 笔记库搬过家（分层）：别的设备、电脑的阅读记录里可能还是旧的节目文件夹，换成新路径的写法（没搬过家时 resolveID 原样返回）
+        let moves = Vault.storedMoves()
+        let new = Set(ids.map { moves.resolveID(renames[$0] ?? $0) }).subtracting(read)
         guard !new.isEmpty else { return }
         read.formUnion(new)
         UserDefaults.standard.set(Array(read), forKey: "read.ids")
     }
     func isRead(_ id: String) -> Bool { read.contains(id) }
+
+    /// 笔记库搬过家（分层，别名表 moves）：读过的单集（「文件夹#条目 id」）、文档按新路径再记一份。旧的留着不删（对不上也无害）。
+    /// 每次同步后对一遍；没搬过家（空表）什么都不做
+    func applyMoves(_ moves: VaultMoves) {
+        guard !moves.isEmpty else { return }
+        let new = Set(read.map(moves.resolveID)).subtracting(read)
+        guard !new.isEmpty else { return }
+        read.formUnion(new)
+        UserDefaults.standard.set(Array(read), forKey: "read.ids")
+    }
 
     /// 电脑上改过名的剪藏（Vault.clipRenames）：读过的旧路径换成新路径。每条只换一次
     func applyRenames(_ map: [String: String]) {

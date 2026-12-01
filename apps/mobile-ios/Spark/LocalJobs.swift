@@ -126,7 +126,8 @@ final class LocalJobs {
         var left: [Skipped] = []
         var handed = EpisodeRunner.handed
         for s in skipped {
-            let name = (s.folder as NSString).lastPathComponent
+            // 老布局里就是节目名，新布局是「播客/Y」「会议/X」（电脑两种都认）
+            let name = PathRules.sparkRel(s.folder).flatMap { $0.isEmpty ? nil : $0 } ?? (s.folder as NSString).lastPathComponent
             // 链接没处理成（YouTube 要求登录验证、还不知道放哪个节目）时 folder 是空的：交给电脑按频道名新建
             let exists = !s.folder.isEmpty && FileManager.default.fileExists(atPath: Vault.root.appending(path: s.folder).path)
             if (try? await vault.submitTask(SparkTask.link(s.url, dest: exists ? .show(name) : .newSeries, length: "medium"))) == nil {
@@ -240,7 +241,8 @@ final class LocalJobs {
         var untitled = 0
         if let link = job.params["link"] {
             do {
-                let (sub, entries, skippedUntitled) = try await EpisodeRunner.linkTarget(link, folder: job.params["folder"] ?? "")
+                let (sub, entries, skippedUntitled) = try await EpisodeRunner.linkTarget(link, folder: job.params["folder"] ?? "",
+                                                                                   place: EpisodeRunner.LinkPlace.of(vault: vault, lib: lib))
                 untitled = skippedUntitled
                 let done = FeedRunner.processed(lib, folder: sub.folder)
                 fromLink = entries.filter { !done.ids.contains($0.id) }.map { (sub, $0) }
@@ -248,8 +250,11 @@ final class LocalJobs {
             } catch let blocked as YouTubeAccess.LoginRequired {
                 // 还不知道放哪个节目（要从视频信息里取频道名）就被拦了：整个链接留给用户交给电脑
                 let folder = job.params["folder"] ?? ""
+                // 选的是已有节目：用书架上的路径（新布局 Spark/播客/Y）；找不到按名字放在 Spark/ 下（老行为）
+                let known = EpisodeRunner.LinkPlace.of(vault: vault, lib: lib).existing(folder)
                 let skip = Skipped(id: YouTube.videoID(link) ?? link, title: link, url: link,
-                                   folder: folder.isEmpty ? "" : "Spark/\(FeedRunner.sanitize(folder))", reason: blocked.localizedDescription)
+                                   folder: folder.isEmpty ? "" : (known.map { "Spark/" + $0 } ?? "Spark/\(FeedRunner.sanitize(folder))"),
+                                   reason: blocked.localizedDescription)
                 update(id) { $0.state = .done; $0.note = blocked.localizedDescription; $0.skipped = [skip]; $0.item = nil }
                 return
             } catch {
@@ -407,7 +412,7 @@ final class LocalJobs {
         let p = job.params
         if job.kind == "report" {
             let scope = p["scope"] ?? ""
-            let folder = scope.isEmpty ? "" : "Spark/\(scope)"    // 跟电脑端一样：Spark/ 下的一层文件夹
+            let folder = scope.isEmpty ? "" : "Spark/\(scope)"    // 跟电脑端一样：节目文件夹（老布局 Spark/<名>，新布局 Spark/播客/<名>；scope 是相对 Spark/ 的路径）
             return { lib, c, progress in
                 try await ReportRunner.run(topic: p["topic"] ?? "", folder: folder, lib: lib, config: c,
                                            exists: { taken.contains($0) || FileManager.default.fileExists(atPath: lib.url($0).path) },

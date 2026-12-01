@@ -49,6 +49,25 @@ enum ServerSync {
         }
     }
 
+    /// 笔记库搬家（别名表）后：队列里还没试着交过（attempts 为 0）的存、删、图片，路径换成新的。
+    /// 试过的不动：幂等键已经交出去了，改了内容会被电脑认成别的请求；电脑那边认别名表，旧路径也落在新路径上。
+    /// 同一路径串行排队用的 path 也一起换
+    @MainActor
+    static func retarget(_ map: [String: String]) {
+        guard !map.isEmpty, let dir = ServerQueue.appGroupDir else { return }
+        for item in ServerQueue.load(from: dir) where item.kind == .sync && item.attempts == 0 {
+            guard var task = item.payload["task"] as? [String: Any],
+                  ["save", "delete", "purge_images", "images"].contains(task["type"] as? String ?? ""),
+                  let path = task["path"] as? String, let new = map[path] else { continue }
+            task["path"] = new
+            var payload = item.payload
+            payload["task"] = task
+            let next = ServerQueue.Item(id: item.id, kind: item.kind, path: new, payload: payload, created: item.created,
+                                        editedAt: item.editedAt, seq: item.seq, attempts: item.attempts, lastError: item.lastError)
+            try? ServerQueue.write(next, to: dir)
+        }
+    }
+
     /// 从队列里拿掉一件还没交出去的。交队列期间只跳过正在交的那一件（交完照常出队），别的照常拿掉
     @MainActor
     static func drop(_ id: String) {

@@ -91,7 +91,8 @@ struct LocalNotes: Sendable {
         var idx = Index()
         let fm = FileManager.default
         var folders: [String] = []
-        for parent in ["Spark", "Spark/信息跟进"] {
+        // 老布局：Spark/<节目>、Spark/信息跟进/<订阅>；新布局：Spark/会议/<会议>、Spark/播客/<节目>、Spark/信息/<订阅>（没有处理记录的文件夹下面跳过）
+        for parent in ["Spark", "Spark/会议", "Spark/播客", "Spark/信息", "Spark/信息跟进"] {
             for name in (try? fm.contentsOfDirectory(atPath: url(parent).path)) ?? [] where !name.hasPrefix(".") {
                 folders.append("\(parent)/\(name)")
             }

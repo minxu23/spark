@@ -536,7 +536,7 @@ struct NewTaskView: View {
                 Picker("文件夹", selection: $dest) {
                     Text("新建一个节目文件夹").tag("new_series")
                     Text("作为一场会议处理").tag("summit")
-                    ForEach(folders) { Text($0.name).tag("show:" + $0.name) }
+                    ForEach(folders) { Text($0.name).tag("show:" + $0.rel) }
                 }
                 .pickerStyle(.navigationLink)
             }
@@ -683,7 +683,7 @@ struct NewTaskView: View {
         Section {
             Picker("从哪些笔记里找", selection: $scope) {
                 Text("整个笔记库，按主题自动选").tag("")
-                ForEach(folders) { Text("只看「\($0.name)」").tag($0.name) }
+                ForEach(folders) { Text("只看「\($0.name)」").tag($0.rel) }
             }
             .pickerStyle(.navigationLink)
         } footer: {

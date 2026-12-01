@@ -111,7 +111,7 @@ final class Vault {
     func isEager(_ path: String) -> Bool {
         let name = (path as NSString).lastPathComponent
         // 文章图片的来源表（.image-sources.json）：打开文章时按它下缺的图（ArticleImages），只读
-        if name == ".manifest.json" || name == ArticleImages.sourcesName || PathRules.clipFolders.contains(where: { path == "\($0)/.renames.json" }) || path == "Spark/.tags.json" || path == "Spark/.related.json" { return true }   // 改名记录、标签索引、相关推荐同步完就要用
+        if name == ".manifest.json" || name == ArticleImages.sourcesName || PathRules.clipFolders.contains(where: { path == "\($0)/.renames.json" }) || path == "Spark/.tags.json" || path == "Spark/.related.json" || path == VaultMoves.mirrorPath { return true }   // 改名记录、标签索引、相关推荐同步完就要用
         guard name.hasSuffix(".md") else { return false }
         let parts = path.split(separator: "/").map(String.init)
         if parts.contains("transcripts") || parts.contains("speech") {
@@ -137,6 +137,9 @@ final class Vault {
             let items = try await github.tree(commit: head.sha)
             let before = Set(library.allEpisodes.map(\.id))
             var newTree = Dictionary(uniqueKeysWithValues: items.map { ($0.path, $0) })
+            // 笔记库搬过家：镜像里的别名表先下（要靠它换手机上按路径记的东西），再按它换
+            if let mirror = newTree[VaultMoves.mirrorPath], local[mirror.path] != mirror.sha { try await download([mirror]) }
+            let carried = applyMoves(Self.storedMoves(), newTree: newTree)
             keepGenerated(&newTree)
             // 论文 PDF 不进 GitHub（只走数据线）：GitHub 文件树里没有不等于电脑上删了，照上次知道的留着，removeGone 不删
             PDFOutbox.keepCableOnly(old: tree.filter { $0.value.sha != "local" }, into: &newTree)   // "local"：手机上生成、电脑还没有的，keepGenerated 管
@@ -153,7 +156,7 @@ final class Vault {
             try await download(wanted)
             applyClipRenames(&newTree, computer: Set(items.map(\.path)))   // 电脑上改过名的剪藏（刚下的改名记录）
             // 仓库里已经没有的文件：手机上也删掉（removeGone 防着一次删太多、删掉还没同步出去的）
-            let held = removeGone(newTree, source: "GitHub")
+            let held = removeGone(newTree, source: "GitHub", carried: carried)
             pruneEmptyFolders()
             // 还没确认的修改：收下了就放手，盖了就写回
             reconcilePending(&newTree, issues: await issueStatuses(), held: held != nil, cableTree: false)
@@ -170,7 +173,7 @@ final class Vault {
             exportPaperPDFs()
             // 分享扩展里「放到哪」要列的文件夹
             SharedStore.folders = (library.shows(.series) + library.shows(.summit))
-                .map { SharedStore.Folder(name: $0.name, kind: $0.kind.rawValue) }
+                .map { SharedStore.Folder(name: $0.name, kind: $0.kind.rawValue, rel: $0.rel) }
             lastAdded = Set(library.allEpisodes.map(\.id)).subtracting(before).count
             await ReadLog.upload(via: github)
             lastUpdated = before.isEmpty ? 0 : updated
@@ -216,6 +219,10 @@ final class Vault {
             let before = Set(library.allEpisodes.map(\.id))
             var newTree = Dictionary(parsed.files.map { ($0.path, TreeItem(path: $0.path, sha: $0.sha, size: $0.size)) },
                                      uniquingKeysWith: { a, _ in a })
+            // 笔记库搬过家：文件树里带别名表（moves）。手机上按旧路径记的东西换成新路径（没有别名表时什么都不做）
+            Self.rememberMoves(ServerSyncCore.parseMoves(r.body))
+            applyActualFolders()
+            let carried = applyMoves(Self.storedMoves(), newTree: newTree)
             // 要下的：轻量范围里的、之前下过但变了的；手机上删了、电脑还没删的不下
             var wanted = parsed.files.filter { f in
                 !deletedPending.contains(f.path) && (isEager(f.path) || local[f.path] != nil) && local[f.path] != f.sha
@@ -230,7 +237,7 @@ final class Vault {
             settleElsewhereDeleted(newTree, deleted: parsed.deleted)   // 手机上新建、在别的设备上删掉的：移进手机废纸篓
             keepGenerated(&newTree)
             // 电脑上已经没有的文件：手机上也删掉（removeGone 防着一次删太多、删掉还没交出去的）
-            let held = removeGone(newTree, source: "电脑")
+            let held = removeGone(newTree, source: "电脑", carried: carried)
             pruneEmptyFolders()
             reconcilePending(&newTree, issues: await issueStatuses(), held: held != nil, cableTree: true, serverTree: true)
             tree = newTree
@@ -244,7 +251,7 @@ final class Vault {
             rebuildLibrary()
             exportPaperPDFs()
             SharedStore.folders = (library.shows(.series) + library.shows(.summit))
-                .map { SharedStore.Folder(name: $0.name, kind: $0.kind.rawValue) }
+                .map { SharedStore.Folder(name: $0.name, kind: $0.kind.rawValue, rel: $0.rel) }
             lastAdded = before.isEmpty ? 0 : Set(library.allEpisodes.map(\.id)).subtracting(before).count
             lastUpdated = before.isEmpty ? 0 : updated
             pruneServerResults(needed: Set(pending.values.flatMap(\.taskIDs)).union(deletedTasks.values)
@@ -486,7 +493,7 @@ final class Vault {
         rebuildLibrary()
         exportPaperPDFs()
         SharedStore.folders = (library.shows(.series) + library.shows(.summit))
-            .map { SharedStore.Folder(name: $0.name, kind: $0.kind.rawValue) }
+            .map { SharedStore.Folder(name: $0.name, kind: $0.kind.rawValue, rel: $0.rel) }
         lastAdded = before.isEmpty ? 0 : Set(library.allEpisodes.map(\.id)).subtracting(before).count
         lastUpdated = 0
         deferred = 0
@@ -583,11 +590,12 @@ final class Vault {
     /// 2. 一次要删很多（超过 removeAtOnce 个，或者手机上文件的五分之一）多半是电脑那边笔记库没找全、
     ///    硬盘没挂上：这次先不删，下次同步还是这一批才删。返回给人看的提醒
     @discardableResult
-    private func removeGone(_ newTree: [String: TreeItem], source: String) -> String? {
+    private func removeGone(_ newTree: [String: TreeItem], source: String, carried: Set<String> = []) -> String? {
         let unsent = unsentPaths()
         let gone = Set(local.keys.filter { newTree[$0] == nil && !unsent.contains($0) })
         guard !gone.isEmpty else { heldRemovals = []; return nil }
-        if gone.count > Self.removeAtOnce || gone.count * 5 > max(local.count, 1), gone != heldRemovals {
+        // 搬家（别名表）时已经复制到新路径的旧文件：新路径下有一份，不算「少了一大批」，不拿来触发保险
+        if VaultMoves.holdRemovals(gone: gone, carried: carried, localCount: local.count, held: heldRemovals, atOnce: Self.removeAtOnce) {
             heldRemovals = gone
             return "\(source)上少了 \(gone.count) 个文件，像是\(source)上的笔记库没找全。这次先没删手机上的；下次同步还是少这些才删。"
         }
@@ -1201,6 +1209,136 @@ final class Vault {
         appliedRenames.formUnion(map.map { "\($0.key)\t\($0.value)" })
     }
 
+    // MARK: 笔记库搬家（分层，docs/笔记库分层方案.md §3）
+
+    nonisolated private static var movesURL: URL { Fixture.support(URL.applicationSupportDirectory).appending(path: "vault-moves.json") }
+
+    /// 别名表：电脑服务端给的（存在 App 自己的 vault-moves.json）和 GitHub 镜像里的（Spark/.moves.json）合起来。没搬过家是空表。
+    /// 别名表一直留着、不过期：服务端后来的文件树里没有 moves 也不清
+    nonisolated static func storedMoves() -> VaultMoves {
+        let state = VaultMoves.parse(data: try? Data(contentsOf: movesURL))
+        let mirror = VaultMoves.parse(data: try? Data(contentsOf: root.appending(path: VaultMoves.mirrorPath)))
+        return state.merged(with: mirror)
+    }
+
+    /// 服务端文件树里带来的别名表记下来（跟已有的合起来）；空表、没变化不写
+    nonisolated private static func rememberMoves(_ fresh: VaultMoves) {
+        guard !fresh.isEmpty else { return }
+        let have = VaultMoves.parse(data: try? Data(contentsOf: movesURL))
+        let merged = have.merged(with: fresh)
+        guard merged != have, let data = try? JSONSerialization.data(withJSONObject: merged.json, options: [.sortedKeys, .withoutEscapingSlashes]) else { return }
+        try? FileManager.default.createDirectory(at: Fixture.support(URL.applicationSupportDirectory), withIntermediateDirectories: true)
+        try? data.write(to: movesURL, options: .atomic)
+    }
+
+    /// 笔记库搬过家（别名表非空）：手机上按旧路径记的东西换成新路径。每次同步都对一遍（已经换过的不会再动，没有表时什么都不做）：
+    /// 本地文件、待确认的修改、发件箱和服务端离线队列里还没交的存删、手机上新写还没到电脑的、手机上删了还没到电脑的、
+    /// 待补回处理记录的行。进了废纸篓前缀的不动。返回：已经复制到新路径的旧路径（removeGone 可以放心清，不算「少了一大批」）
+    @discardableResult
+    private func applyMoves(_ moves: VaultMoves, newTree: [String: TreeItem]) -> Set<String> {
+        guard !moves.isEmpty else { return [] }
+        var known = Set(local.keys).union(pending.keys).union(generatedPending).union(deletedTasks.keys).union(saveKeys.keys)
+        known.formUnion(Outbox.items().compactMap { $0.task["path"] as? String })
+        known.formUnion(ServerSync.queuedPaths())
+        let renames = moves.renames(of: known, safe: ServerSyncCore.safePath)
+        let carried = carryPaths(renames, newTree: newTree, rewritten: moves.rewritten)
+        // 待补回处理记录的行：按文件夹记的，换成新文件夹（旧文件夹的行并进去，不留着：留着 mergePendingRows 会把旧文件夹写回来）
+        var folders: [String: String] = [:]
+        for f in pendingRows.keys {
+            let n = moves.resolve(f)
+            if n != f, ServerSyncCore.safePath(n), !moves.isTrashed(f) { folders[f] = n }
+        }
+        retargetRows(folders)
+        return carried
+    }
+
+    /// 手机上按路径记的东西换成新路径（别名表、电脑回的 actual_path 共用）。renames：旧路径 → 新路径。
+    /// 本地文件是复制过去的（不挪、不删旧的）；新路径下已经有文件的不盖。待确认记录、发件箱、服务端队列、
+    /// 手机新写的、手机上删的、存的标识都换到新路径。返回复制好（新路径下有文件）的旧路径
+    @discardableResult
+    private func carryPaths(_ renames: [String: String], newTree: [String: TreeItem],
+                            rewritten: [String: VaultMoves.Rewrite] = [:]) -> Set<String> {
+        guard !renames.isEmpty else { return [] }
+        let carried = VaultMoves.carryFiles(renames, in: Self.root, local: &local)
+        let fm = FileManager.default
+        // 旧文件不在手机上的（只有记录，比如待确认的修改内容在记录里）也要换
+        let done = renames.filter { carried.contains($0.key) || !fm.fileExists(atPath: fileURL($0.key).path) }
+        // 待确认的修改：挪到新路径。搬家时改写过的文件，起点那一版（改写前）电脑认作同一版，再带上改写后的指纹；
+        // 文件树里的版本是改写后的：不算「电脑又改过」
+        let moved = PendingEdits.retarget(pending, renames: done)
+        if moved != pending {
+            pending = VaultMoves.adopt(moved, moved: Set(done.values), rewritten: rewritten, treeSHA: { newTree[$0]?.sha })
+        }
+        Self.retargetOutbox(done)
+        ServerSync.retarget(done)
+        // 手机上新写、还没到电脑的：换成新路径（旧的不留着，不然书架上又冒出旧文件夹）
+        var gen = generatedPending
+        for (old, new) in done where gen.contains(old) { gen.remove(old); gen.insert(new) }
+        if gen != generatedPending { generatedPending = gen }
+        var del = deletedTasks
+        for (old, new) in done { if let id = del[old] { del[old] = nil; if del[new] == nil { del[new] = id } } }
+        if del != deletedTasks { deletedTasks = del }
+        var keys = saveKeys
+        for (old, new) in done { if let k = keys[old] { keys[old] = nil; keys[new] = Array(((keys[new] ?? []) + k).suffix(16)) } }
+        if keys != saveKeys { saveKeys = keys }
+        return carried
+    }
+
+    /// 待补回处理记录的行（pending-rows.json，按文件夹记）：文件夹换成新的，同一个新文件夹下的行并在一起
+    private func retargetRows(_ folders: [String: String]) {
+        guard !folders.isEmpty else { return }
+        var all = pendingRows
+        for (old, new) in folders.sorted(by: { $0.key < $1.key }) {
+            guard let rows = all[old] as? [String: Any] else { continue }
+            var into = all[new] as? [String: Any] ?? [:]
+            for (k, v) in rows where into[k] == nil { into[k] = v }
+            all[new] = into
+            all[old] = nil
+        }
+        pendingRows = all
+    }
+
+    /// 电脑回的 track_item、episode_item 结果里带 actual_path（电脑按取名规则、别名表把这一期放进了另一个文件夹）：
+    /// 手机上这个文件夹里的文件、待补回的行换到电脑实际写的文件夹。每个结果只换一次
+    private func applyActualFolders() {
+        let fm = FileManager.default
+        for (id, row) in serverResults() where !actualApplied.contains(id) {
+            guard row["state"] as? String == "done", let actual = row["actual_path"] as? String,
+                  let queued = row["path"] as? String, let type = row["type"] as? String,
+                  ["track_item", "episode_item"].contains(type), ServerSyncCore.safePath(actual) else { continue }
+            actualApplied.insert(id)
+            let old = type == "episode_item" ? queued : (queued as NSString).deletingLastPathComponent
+            guard old != actual, !old.isEmpty else { continue }
+            var renames: [String: String] = [:]
+            for p in local.keys where p.hasPrefix(old + "/") && fm.fileExists(atPath: fileURL(p).path) { renames[p] = actual + String(p.dropFirst(old.count)) }
+            carryPaths(renames, newTree: tree)
+            retargetRows([old: actual])
+        }
+    }
+
+    /// 已经按 actual_path 换过的任务（队列 id）。留最近的 400 个
+    private var actualApplied: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "vault.actualApplied") ?? []) {
+        didSet {
+            if actualApplied.count > 400 { actualApplied = Set(actualApplied.sorted().suffix(400)) }
+            UserDefaults.standard.set(Array(actualApplied).sorted(), forKey: "vault.actualApplied")
+        }
+    }
+
+    /// 同步回来的待确认修改里，电脑说实际写在别的路径（actual_path）的：记录、手机上的文件换到那个路径
+    private func applyActualPaths(_ newTree: inout [String: TreeItem], status: (String) -> PendingEdits.Last) {
+        var renames: [String: String] = [:]
+        for (path, r) in pending {
+            guard let a = r.taskIDs.compactMap({ status($0).actualPath }).last, a != path, ServerSyncCore.safePath(a) else { continue }
+            renames[path] = a
+        }
+        guard !renames.isEmpty else { return }
+        carryPaths(renames, newTree: newTree)
+        for (old, new) in renames where newTree[old]?.sha == "local" {
+            newTree[old] = nil
+            if newTree[new] == nil, let r = pending[new] { newTree[new] = TreeItem(path: new, sha: "local", size: r.content.utf8.count) }
+        }
+    }
+
     // MARK: 手机上改过、还没确认电脑收下的（规则见 PendingEdits）
 
     nonisolated private static var pendingURL: URL { Fixture.support(URL.applicationSupportDirectory).appending(path: "pending-edits.json") }
@@ -1428,6 +1566,7 @@ final class Vault {
             // 没结果：还在发件箱里、服务端离线队列里，或者是 Issue（没查到状态）就当还在等
             return PendingEdits.Last(state: id.hasPrefix("gh:") || inOutbox.contains(id) || queued.contains(id) ? "waiting" : nil)
         }
+        applyActualPaths(&newTree, status: status)   // 电脑说实际写在别的路径（别名表换过）：记录和手机上的文件跟过去
         var records = pending
         var changed = false
         var renamed: [String] = []

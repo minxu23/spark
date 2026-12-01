@@ -36,7 +36,7 @@ struct ReaderPlace: Equatable {
         else if PathRules.isReview(path) { kind = .review }
         else if !PathRules.annotatable(path) { kind = .overview }
         else if path.hasPrefix(PathRules.reportsDir) { kind = .report }
-        else if path.hasPrefix(PathRules.trackDir) { kind = .brief }
+        else if PathRules.isTrackPath(path) { kind = .brief }
         else { kind = .material }
         return ReaderPlace(kind: kind, features: narrowed(ReaderFeatures.of(kind), path: path, keepStar: [.clip, .paper, .paperPDF].contains(kind)))
     }

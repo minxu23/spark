@@ -75,14 +75,18 @@ enum DiscussRunner {
         if PathRules.isJotting(path) { return "随手记" }
         let parts = path.split(separator: "/").map(String.init)
         if parts.count >= 3, let k = ["notes": "单集小结", "speech": "整理稿", "transcripts": "文字记录", "topics": "专题"][parts[parts.count - 2]] { return k }
-        if path.hasPrefix(PathRules.trackDir) { return parts.count >= 3 && parts[2] == "简报" ? "简报" : "信息文章" }
+        if PathRules.isTrackPath(path) { return parts.count >= 3 && parts[2] == "简报" ? "简报" : "信息文章" }
         return "会议资料"
     }
 
     static func origin(_ path: String, clipSource: String) -> String {
         if !clipSource.isEmpty { return clipSource }
         let parts = path.split(separator: "/").map(String.init)
-        if parts.first == "Spark", parts.count > 2 { return parts[1] == "信息跟进" && parts.count > 3 ? parts[2] : parts[1] }
+        if parts.first == "Spark", parts.count > 2 {
+            // 会议/X、播客/Y、信息/Z（老名字 信息跟进/Z）下一层才是节目、订阅名；老布局的 Spark/<节目>/ 就是第二段
+            let layer = PathRules.layerOf(parts.dropFirst().joined(separator: "/"))
+            return ["summit", "series", "track"].contains(layer) && parts.count > 3 ? parts[2] : parts[1]
+        }
         return parts.first == "output" ? "报告" : "笔记库"
     }
 

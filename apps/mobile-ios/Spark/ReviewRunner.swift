@@ -376,7 +376,7 @@ enum ReviewRunner {
             let parts = path.split(separator: "/").map(String.init)
             let d = RX.groups(#"(20\d{2})[-_]?(\d{2})[-_]?(\d{2})"#, stem).map { $0.count == 4 ? "\($0[1])-\($0[2])-\($0[3])" : "" } ?? ""
             let meta = ClipMeta(path: path, title: RX.first(#"(?m)^# +(.+)$"#, body)?.trimmingCharacters(in: .whitespaces) ?? stem,
-                                source: parts[0] == "Spark" && parts.count > 1 ? parts[1] : "报告", url: "", published: "", clipped: d, tags: [], tldr: "", note: "")
+                                source: parts[0] == "Spark" && parts.count > 1 ? (parts.count > 3 && PathRules.containers.contains(parts[1]) ? parts[2] : parts[1]) : "报告", url: "", published: "", clipped: d, tags: [], tldr: "", note: "")
             return PickedItem(meta: meta, summary: "", body: cut(noImg(body), each))
         }.sorted { ($0.meta.clipped, $0.meta.path) < ($1.meta.clipped, $1.meta.path) }
     }

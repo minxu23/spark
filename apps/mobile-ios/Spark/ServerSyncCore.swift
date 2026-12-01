@@ -162,7 +162,8 @@ enum ServerSyncCore {
         switch ServerQueue.classify(.http(status: status, code: code)) {
         case .success:
             let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
-            return PendingEdits.Last(state: "done", appliedSHA: obj?["applied_sha"] as? String)
+            return PendingEdits.Last(state: "done", appliedSHA: obj?["applied_sha"] as? String,
+                                     actualPath: (obj?["actual_path"] as? String).flatMap { safePath($0) ? $0 : nil })
         case .terminal:
             let kind: String
             switch (status, code) {
@@ -385,6 +386,12 @@ enum ServerSyncCore {
         return (list, deleted, obj["generated_at"] as? String ?? "")
     }
 
+    /// GET /sync/tree 回答里的 moves（笔记库分层搬家的别名表，docs/api-v1.md）：没有这一项（没搬过家、老版服务端）是空表
+    static func parseMoves(_ data: Data) -> VaultMoves {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return VaultMoves() }
+        return VaultMoves.parse(obj["moves"])
+    }
+
     /// 批量下载怎么分批：每批最多 maxFiles 个、加起来最多 maxBytes；单个就超过 maxBytes 的另外一个一个下（single）
     static func batches(_ files: [TreeFile], maxFiles: Int = 200, maxBytes: Int = 16 << 20)
         -> (batches: [[TreeFile]], single: [TreeFile]) {
@@ -443,6 +450,7 @@ enum ServerResults {
         var row: [String: Any] = ["state": last.state ?? "done", "text": text, "at": at.timeIntervalSince1970]
         if let a = last.appliedSHA { row["applied_sha"] = a }
         if let k = last.kind { row["kind"] = k }
+        if let a = last.actualPath { row["actual_path"] = a }
         if let type { row["type"] = type }
         if let path { row["path"] = path }
         all[id] = row
@@ -452,7 +460,8 @@ enum ServerResults {
     /// 一条记录 → PendingEdits.Last
     static func last(_ row: [String: Any]) -> PendingEdits.Last? {
         guard let state = row["state"] as? String else { return nil }
-        return PendingEdits.Last(state: state, appliedSHA: row["applied_sha"] as? String, kind: row["kind"] as? String)
+        return PendingEdits.Last(state: state, appliedSHA: row["applied_sha"] as? String, kind: row["kind"] as? String,
+                                 actualPath: row["actual_path"] as? String)
     }
 
     /// 清旧记录（纯函数）：needed 里的（待确认修改、删除、废纸篓、图片任务还指着的）一律留；别的超过 keepSeconds 的清掉，

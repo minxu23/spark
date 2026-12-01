@@ -31,6 +31,17 @@ struct ReadingPositions: Codable, Equatable {
         if docs.count > Self.cap { docs.removeFirst(docs.count - Self.cap) }
     }
 
+    /// 笔记库搬过家（别名表）：记着的路径换成新路径。新路径下已经有记录的，旧的不动（不合并、不丢）
+    mutating func retarget(_ resolve: (String) -> String) {
+        var have = Set(docs.map(\.path))
+        for i in docs.indices {
+            let new = resolve(docs[i].path)
+            guard new != docs[i].path, !have.contains(new) else { continue }
+            have.insert(new)
+            docs[i].path = new
+        }
+    }
+
     /// 记着的位置还能不能用：文章现在有 count 块（页），记的号在里面才用；
     /// 超出了（文章变短了）、在最顶上（0）都当没有
     static func clamp(_ stored: Int?, count: Int) -> Int? {

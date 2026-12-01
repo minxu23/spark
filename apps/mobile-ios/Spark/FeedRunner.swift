@@ -18,10 +18,10 @@ struct Subscription: Codable, Identifiable, Hashable, Sendable {
     var dialogue: Bool? = nil
 
     /// 手机自己能处理的：RSS 的信息跟进，YouTube、Substack、RSS 的节目（没有字幕或文字稿的那几期会提示用户）。
-    /// 节目文件夹只认 Spark/ 下一层，电脑收的时候也这么要求
+    /// 节目文件夹要是个节目文件夹（老布局 Spark/<节目>，新布局 Spark/播客/<节目>、Spark/会议/<会议>），电脑收的时候也这么要求
     var onPhone: Bool {
         if kind == "track" { return source_type == "rss" && !folder.isEmpty }
-        return ["youtube", "substack", "rss"].contains(source_type ?? "") && folder.split(separator: "/").count == 2
+        return ["youtube", "substack", "rss"].contains(source_type ?? "") && PathRules.sparkRel(folder).map(PathRules.isShowFolder) == true
     }
 }
 
@@ -715,9 +715,51 @@ enum EpisodeRunner {
         return .written(item)
     }
 
-    /// 处理链接：单个视频，或者播放列表、频道。folder 为空就用频道名新建一个节目文件夹。
+    /// 处理链接时放哪、新节目叫什么要看书架：新旧布局、已有的节目和订阅（取名规则 PathRules.showName 要它们当 taken）。
+    /// 从 Vault 和订阅列表取（place），纯值，不碰界面
+    struct LinkPlace: Sendable {
+        var layered = false
+        var showRels: [String] = []
+        var subs: [(name: String, folder: String)] = []
+
+        @MainActor
+        static func of(vault: Vault, lib: LocalNotes) -> LinkPlace {
+            LinkPlace(layered: PathRules.isLayered(paths: vault.tree.keys),
+                      showRels: vault.library.shows.compactMap { PathRules.sparkRel($0.id) }.filter { !$0.isEmpty },
+                      subs: FeedRunner.subscriptions(lib).map { (name: $0.name, folder: $0.folder) })
+        }
+
+        /// 已有节目文件夹（相对 Spark/）：ref 可以是路径（播客/Y）或老版存的名字。找不到返回 nil
+        func existing(_ ref: String) -> String? {
+            let r = PathRules.resolveShow(ref, existing: Set(showRels))
+            return r.isEmpty ? nil : r
+        }
+
+        /// 新节目：按 §2.6 取名（去掉「 - Videos」，重名加「 Podcast」「 2」），新布局放进 播客/，老布局放在 Spark/ 下
+        /// （不在老布局里建「播客」「会议」文件夹）。同一个原名上次定过的、文件夹还在，沿用（跟电脑 core/show_names 一样让取名幂等）
+        func newShow(_ raw: String) -> (name: String, folder: String) {
+            let table = UserDefaults.standard.dictionary(forKey: Self.namesKey) as? [String: String] ?? [:]
+            let key = PathRules.nameKey(raw)
+            if let rel = table[key], showRels.contains(rel) { return ((rel as NSString).lastPathComponent, "Spark/" + rel) }
+            let taken = PathRules.takenNames(showRels: showRels, subscriptions: subs)
+            let chosen = PathRules.showName(raw, kind: "podcast", taken: Array(taken)) ?? raw
+            let name = PathRules.sanitize(chosen)
+            let folder = PathRules.newShowFolder(name: name, contentType: "series", layered: layered)
+            if name != PathRules.sanitize(raw) {
+                var next = table
+                next[key] = PathRules.sparkRel(folder)
+                if next.count > 300 { next = Dictionary(uniqueKeysWithValues: Array(next).suffix(200)) }
+                UserDefaults.standard.set(next, forKey: Self.namesKey)
+            }
+            return (name, folder)
+        }
+        private static let namesKey = "link.showNames"
+    }
+
+    /// 处理链接：单个视频，或者播放列表、频道。folder 是放到哪个已有节目（路径或名字），为空就用频道名新建一个节目文件夹
+    /// （place 给出新旧布局和已有的名字，不给时按老布局、没有已有节目）。
     /// 播放列表、频道里没有标题的条目（YouTubeAccess.isUntitled）不列，untitled 是跳过了几个；单个视频照旧
-    static func linkTarget(_ link: String, folder: String) async throws -> (sub: Subscription, entries: [Feed.Entry], untitled: Int) {
+    static func linkTarget(_ link: String, folder: String, place: LinkPlace = LinkPlace()) async throws -> (sub: Subscription, entries: [Feed.Entry], untitled: Int) {
         let hasList = URLComponents(string: link)?.queryItems?.contains { $0.name == "list" } ?? false
         var entries: [Feed.Entry]
         var untitled = 0
@@ -738,9 +780,15 @@ enum EpisodeRunner {
         guard let first = entries.first else {
             throw SparkError(untitled > 0 ? "这个链接里的视频都没有标题（可能是私享、已删除或还没公开的视频），没有可处理的" : "这个链接里没有找到视频")
         }
-        let name = folder.isEmpty ? try await YouTube.video(first.id, link: true, needTracks: false).author : folder
+        let name: String, path: String
+        if let rel = place.existing(folder) {
+            (name, path) = ((rel as NSString).lastPathComponent, "Spark/" + rel)
+        } else {
+            let raw = folder.isEmpty ? try await YouTube.video(first.id, link: true, needTracks: false).author : folder
+            (name, path) = place.newShow(raw)
+        }
         let sub = Subscription(id: "link", name: name, url: link, kind: "podcast", source_type: "youtube", category: nil,
-                               folder: "Spark/\(FeedRunner.sanitize(name))", ignored_ids: [])
+                               folder: path, ignored_ids: [])
         return (sub, entries, untitled)
     }
 }

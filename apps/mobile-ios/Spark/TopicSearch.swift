@@ -160,7 +160,9 @@ enum TopicSearch {
             var groups: [String: [(Sample, String)]] = [:], order: [String] = []
             for r in rows.sorted(by: { $0.0.date > $1.0.date }) {
                 // 按节目 / 来源分组：Spark/Dwarkesh/notes 和 Spark/Dwarkesh/speech 算同一个来源
-                let src = r.0.folder.split(separator: "/").prefix(2).joined(separator: "/")
+                // 会议、播客在新布局下多一层容器（Spark/播客/Y）：来源是前三段；其余（老布局节目、信息订阅）前两段。容器名同 PathRules.containers（这个函数单测时单独摘出来，不能引用它）
+                let seg = r.0.folder.split(separator: "/")
+                let src = seg.prefix(seg.count >= 3 && seg[0] == "Spark" && (seg[1] == "会议" || seg[1] == "播客") ? 3 : 2).joined(separator: "/")
                 if groups[src] == nil { order.append(src) }
                 groups[src, default: []].append(r)
             }

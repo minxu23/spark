@@ -68,6 +68,8 @@ enum PendingEdits {
         var state: String?
         var appliedSHA: String? = nil
         var kind: String? = nil
+        /// 电脑实际写到的路径（笔记库搬过家，按别名表换了位置时才有，docs/api-v1.md 的 actual_path）。跟发出去的路径一样、没换就是 nil
+        var actualPath: String? = nil
     }
 
     /// bases 最多留几个：最早的 keepOldest 个（新建时的那几版，可能走 GitHub 早到了电脑）加最近的。电脑 MAX_BASES 一样
