@@ -357,16 +357,17 @@ struct LibraryView: View {
     @ViewBuilder
     private var trackShelf: some View {
         let shows = vault.library.shows(.track)
-        let briefs = shows.first { $0.name == "简报" }
+        // 简报：新位置 Spark/报告/简报/ 有就用它，没有用老位置 Spark/信息/简报/（docs/output目录整理方案.md §4.3）
+        let briefs = shows.first { $0.id + "/" == PathRules.briefsDirNew } ?? shows.first { $0.name == "简报" }
         let feeds = shows.filter { $0.name != "简报" }
         trackCard(feeds, briefs: briefs?.docs ?? [])
-        // 简报只在这一行进（订阅列表里不放）：点开是简报这个 Show 的页面，跟点订阅一样
+        // 简报只在这一行进（订阅列表里不放）：点开是简报这个 Show 的页面，跟点订阅一样。叫「信息简报」，同电脑阅读页
         if let briefs, !briefs.docs.isEmpty {
             PlainLink(value: briefs) {
                 // 左边的徽章跟订阅行同尺寸，左边对齐
                 HStack(spacing: 12) {
                     sourceBadge("brief")
-                    row("简报", [briefs.countLabel, briefs.latest.isEmpty ? "" : "\(Dates.label(briefs.latest))更新"]
+                    row("信息简报", [briefs.countLabel, briefs.latest.isEmpty ? "" : "\(Dates.label(briefs.latest))更新"]
                             .filter { !$0.isEmpty }.joined(separator: "，"), unread: 0)
                 }
             }
@@ -556,7 +557,7 @@ struct ShowView: View {
     var body: some View {
         List {
             VStack(alignment: .leading, spacing: 6) {
-                Text(show.name).font(.heading(26)).foregroundStyle(p.ink)
+                Text(isBriefs ? "信息简报" : show.name).font(.heading(26)).foregroundStyle(p.ink)
                 Text(meta).font(.system(size: 13.5)).foregroundStyle(p.ink2)
             }
             .listRowBackground(Color.clear).listRowSeparator(.hidden)

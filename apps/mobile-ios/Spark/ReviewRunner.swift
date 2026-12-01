@@ -1,7 +1,7 @@
 import Foundation
 
 /// 手机上生成复盘：跟电脑端 core/review.py 同一套材料、提示词和文件名。
-/// 写出来的文件放在 output/复盘/，下次同步时交给电脑存进笔记库。
+/// 写出来的文件放在复盘目录（老布局 output/复盘/，新布局 Spark/报告/复盘/，见 placed），下次同步时交给电脑存进笔记库。
 enum ReviewRunner {
     static let maxReadItems = 60
     static let maxUnreadItems = 25
@@ -14,6 +14,12 @@ enum ReviewRunner {
         let path: String
         let title: String
         let content: String
+    }
+
+    /// 报告新布局（文件树里有 Spark/报告/.layout）：复盘挪进 Spark/报告/复盘/（文件名不变）；老布局原样
+    static func placed(_ o: Output, newLayout: Bool) -> Output {
+        guard newLayout, o.path.hasPrefix(PathRules.reviewsDir) else { return o }
+        return Output(path: PathRules.reviewsDirNew + o.path.dropFirst(PathRules.reviewsDir.count), title: o.title, content: o.content)
     }
 
     static let style = """

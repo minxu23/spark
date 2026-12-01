@@ -409,6 +409,18 @@ enum ReportRunner {
         return name.isEmpty ? "综合分析" : name
     }
 
+    /// 报告写进哪个文件夹（相对笔记库）。老布局：output/<topicDirectory>；新布局：Spark/报告/洞察分析/<YYYYMMDD 主题>
+    /// （日期取生成当天，按手机时区；主题清洗完是空时用「综合分析」，同 topicDirectory）
+    static func reportDirectory(topic: String, newLayout: Bool, taken: [String], now: Date) -> String {
+        guard newLayout else { return "\(PathRules.insightRoot(newLayout: false))/\(topicDirectory(topic))" }
+        let dayF = DateFormatter()
+        dayF.locale = Locale(identifier: "en_US_POSIX"); dayF.calendar = Calendar(identifier: .gregorian); dayF.dateFormat = "yyyyMMdd"
+        let day = dayF.string(from: now)
+        let name = PathRules.reportFolderName(date: day, topic: topic, taken: taken)
+            ?? PathRules.reportFolderName(date: day, topic: "综合分析", taken: taken) ?? "\(day) \(topicDirectory(topic))"
+        return "\(PathRules.insightRoot(newLayout: true))/\(name)"
+    }
+
     struct Retrieval { let terms: [(String, Int)]; let scanned: Int; let matched: Int; let candidates: Int; let picked: Int; let dropped: [TopicSearch.Candidate] }
 
     static func assemble(topic: String, refs: [Ref], framework: String, title rawTitle: String, subtitle: String,
@@ -475,9 +487,12 @@ enum ReportRunner {
 
     // MARK: 编排
 
-    /// folder：只在这个文件夹里找（相对笔记库，比如 Spark/硅谷101）。exists：这个相对路径手机上已经有文件了没有
+    /// folder：只在这个文件夹里找（相对笔记库，比如 Spark/硅谷101）。exists：这个相对路径手机上已经有文件了没有。
+    /// newLayout：报告是新布局（文件树里有 Spark/报告/.layout）：写进 Spark/报告/洞察分析/「YYYYMMDD 主题」/，
+    /// 跟 reportFolders（已有的报告文件夹名）重名时接「 2」「 3」（docs/output目录整理方案.md §5.2）；老布局照旧写 output/<主题>/
     static func run(topic rawTopic: String, folder: String, lib: LocalNotes, config c: LLM.Config,
-                    exists: @Sendable (String) -> Bool, progress: @escaping TopicSearch.Progress) async throws -> ReviewRunner.Output {
+                    exists: @Sendable (String) -> Bool, newLayout: Bool = false, reportFolders: [String] = [],
+                    progress: @escaping TopicSearch.Progress) async throws -> ReviewRunner.Output {
         let started = Date()
         let topic = rawTopic.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !topic.isEmpty else { throw SparkError("要填一个主题") }
@@ -556,7 +571,7 @@ enum ReportRunner {
         let (content, fname) = assemble(topic: topic, refs: refs, framework: framework, title: title, subtitle: subtitle,
                                         clusters: clusters, sections: sections, elapsed: Date().timeIntervalSince(started),
                                         retrieval: retrieval, c: c)
-        let dir = "output/\(topicDirectory(topic))"
+        let dir = reportDirectory(topic: topic, newLayout: newLayout, taken: reportFolders, now: started)
         var path = "\(dir)/\(fname)"
         if exists(path) {
             let stem = (fname as NSString).deletingPathExtension

@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// 电脑上的清理工具（core/cleanup.py）写进笔记库的 output/.cleanup.json：上次结果、最近一次扫描、待确认几张。
+/// 电脑上的清理工具（core/cleanup.py）写进笔记库的 .cleanup.json（Spark/报告/ 下，老位置 output/ 下）：上次结果、最近一次扫描、待确认几张。
 /// 判断和执行都在电脑上；手机只发起扫描、看报告、交人的选择（任务 type=cleanup），电脑收到后每一张再查一遍。
 struct CleanupInfo: Decodable {
     struct Item: Decodable, Hashable { let path: String; let size: Int? }
@@ -37,7 +37,10 @@ struct CleanupInfo: Decodable {
     let pending: Int?
     let paused: Bool?
 
-    static let path = "output/.cleanup.json"
+    /// 新位置 Spark/报告/.cleanup.json 先读，读不到再读老位置 output/.cleanup.json（过渡期电脑两处都写；docs/output目录整理方案.md §1.3）
+    static let path = "Spark/报告/.cleanup.json"
+    static let legacyPath = "output/.cleanup.json"
+    static let paths = [path, legacyPath]
 }
 
 struct CleanupView: View {
@@ -217,7 +220,11 @@ struct CleanupView: View {
     }
 
     private func load() async {
-        guard let text = try? await vault.text(CleanupInfo.path), let data = text.data(using: .utf8) else {
+        var found: String?
+        for path in CleanupInfo.paths {
+            if let t = try? await vault.text(path) { found = t; break }
+        }
+        guard let text = found, let data = text.data(using: .utf8) else {
             problem = info == nil ? "还没有电脑上的清理结果。电脑上的 Spark 做过一次清理或扫描、同步过来以后这里才有内容。" : nil
             return
         }

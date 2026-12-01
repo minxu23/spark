@@ -434,7 +434,8 @@ enum TopicSearch {
         progress("扫描手机上的笔记")
         var notes = lib.scan()
         if !folder.isEmpty { notes = notes.filter { $0.folder == folder || $0.folder.hasPrefix(folder + "/") } }
-        if excludeOutput { notes = notes.filter { $0.folder != "output" && !$0.folder.hasPrefix("output/") } }
+        // output/、Spark/报告/ 下自己写的报告和复盘不当素材；简报（新老位置）照旧当
+        if excludeOutput { notes = notes.filter { !PathRules.isOwnReport($0.path) } }
         guard !notes.isEmpty else {
             return Result(topic: topic, meaning: "", label: topic, terms: [], scanned: 0, matched: 0, candidates: [],
                           insufficient: "手机上还没有可检索的笔记", askedButPicked: "")

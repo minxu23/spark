@@ -355,9 +355,9 @@ enum PathRules {
         return !rest.isEmpty && !rest.contains("/") && !rest.hasPrefix(".")
     }
 
-    /// 复盘（output/复盘/ 下的 .md，含更深的）
+    /// 复盘（output/复盘/ 或 Spark/报告/复盘/ 下的 .md，含更深的）
     static func isReview(_ path: String) -> Bool {
-        path.hasPrefix(reviewsDir) && path.hasSuffix(".md")
+        inReviewsDir(path) && path.hasSuffix(".md")
     }
 
     /// 能在手机上改名、删的：文章（剪藏、论文、信息文章）和复盘
@@ -377,9 +377,192 @@ enum PathRules {
         return !(parts.count >= 3 && name == parts[parts.count - 2] + ".md")
     }
 
-    /// 手机上能删的：复盘（output/复盘/ 下直接的一篇）、文章（剪藏、论文、信息文章）和随手记
+    /// 手机上能删的：复盘（output/复盘/ 或 Spark/报告/复盘/ 下直接的一篇）、文章（剪藏、论文、信息文章）和随手记
     static func canDelete(_ path: String) -> Bool {
         if isArticle(path) || isJotting(path) { return true }
-        return path.hasPrefix(reviewsDir) && path.hasSuffix(".md") && !path.dropFirst(reviewsDir.count).contains("/")
+        return isShelfReview(path)
+    }
+}
+
+// MARK: 报告（镜像 core/output_layout.py；docs/output目录整理方案.md §2、§4.3、§5.2；tests/test_output_layout_ios.py 两边对一张表）
+//
+// 两种布局都认（过渡期）：
+//     老布局                                  新布局
+//     output/<报告>、output/<文件夹>/          Spark/报告/洞察分析/<报告>、Spark/报告/洞察分析/<YYYYMMDD 主题>/
+//     output/复盘/                            Spark/报告/复盘/
+//     Spark/信息/简报/（或 信息跟进/简报/）     Spark/报告/简报/
+// 新老判断：文件树里有 Spark/报告/.layout 才是新布局（空的、误建的 Spark/报告/ 不算；同电脑端第 2 批）。
+// 写文件的地方按它选目录；书架上列的东西两种位置都认。路径都相对笔记库根目录、用「/」分隔。只看路径字符串，不读磁盘
+
+extension PathRules {
+    static let legacyReportsDirName = "output"
+    static let reportsDirName = "报告"
+    static let insightDirName = "洞察分析"
+    static let briefDirName = trackBriefName      // 简报（同 core/output_layout.BRIEF_DIR）
+    static let reviewDirName = "复盘"
+    /// 新布局报告根（相对库根）
+    static let reportsRel = "Spark/报告"
+    /// 新布局的记号：文件树里有这个文件，才按新布局写
+    static let reportsLayoutMarker = "Spark/报告/.layout"
+    static let insightDirNew = "Spark/报告/洞察分析/"
+    static let briefsDirNew = "Spark/报告/简报/"
+    static let reviewsDirNew = "Spark/报告/复盘/"
+    /// 两种布局的复盘目录（老的在前）
+    static let reviewDirs = [reviewsDir, reviewsDirNew]
+    /// 报告文件夹名的上限（字节）、重名接数字最多到几（同 core/output_layout.FOLDER_MAX_BYTES、MAX_NUMBER）
+    static let reportFolderMaxBytes = 150
+    static let reportFolderMaxNumber = 1000
+
+    // MARK: 新老判断、目录
+
+    /// 新布局：exists(Spark/报告/.layout) 为真。手机上按文件树查：{ tree[$0] != nil }
+    static func isNewReportsLayout(_ exists: (String) -> Bool) -> Bool { exists(reportsLayoutMarker) }
+
+    /// 报告根：新布局「Spark/报告」，老布局「output」
+    static func reportsRoot(newLayout: Bool) -> String { newLayout ? reportsRel : legacyReportsDirName }
+
+    /// 笔记洞察报告的上一级：新布局 Spark/报告/洞察分析，老布局 output 本身
+    static func insightRoot(newLayout: Bool) -> String { newLayout ? "\(reportsRel)/\(insightDirName)" : legacyReportsDirName }
+
+    /// 复盘目录：output/复盘 或 Spark/报告/复盘
+    static func reviewDir(newLayout: Bool) -> String { "\(reportsRoot(newLayout: newLayout))/\(reviewDirName)" }
+
+    /// 信息简报目录：新布局 Spark/报告/简报；老布局 Spark/<信息 或 信息跟进>/简报（trackDirname）
+    static func briefDir(newLayout: Bool, trackDirname: String) -> String {
+        newLayout ? "\(reportsRel)/\(briefDirName)" : "Spark/\(trackDirname)/\(briefDirName)"
+    }
+
+    /// path 在两种布局的复盘目录下（不看后缀）
+    static func inReviewsDir(_ path: String) -> Bool { reviewDirs.contains { path.hasPrefix($0) } }
+
+    // MARK: 只看路径的判断（两种布局都认；同 core/output_layout 的同名函数）
+
+    private static func reportParts(_ rel: String) -> [String] {
+        rel.precomposedStringWithCanonicalMapping.replacingOccurrences(of: "\\", with: "/").split(separator: "/").map(String.init)
+    }
+
+    /// rel 在报告根下：返回报告根下面的各段（可能为空，即报告根本身）；不在返回 nil。点开头的段不算
+    private static func reportTail(_ rel: String) -> [String]? {
+        let p = reportParts(rel)
+        let tail: [String]
+        if p.count >= 2, p[0] == "Spark", p[1] == reportsDirName { tail = Array(p.dropFirst(2)) }
+        else if p.first == legacyReportsDirName { tail = Array(p.dropFirst()) }
+        else { return nil }
+        return tail.contains { $0.hasPrefix(".") } ? nil : tail
+    }
+
+    /// 信息简报（文件或子路径）：Spark/报告/简报/x，或老位置 Spark/信息/简报/x、Spark/信息跟进/简报/x。简报目录本身、点开头的不算
+    static func isBrief(_ rel: String) -> Bool {
+        let p = reportParts(rel)
+        guard p.count >= 4, p[0] == "Spark", !p[3...].contains(where: { $0.hasPrefix(".") }) else { return false }
+        return (p[1] == reportsDirName && p[2] == briefDirName) || (trackNames.contains(p[1]) && p[2] == trackBriefName)
+    }
+
+    /// 报告根下的东西是哪一类：brief、review、insight；不是报告返回空串。老布局 output/ 下除了 复盘/ 都算 insight；
+    /// 新布局只认三个子目录里面的。根目录本身、子目录本身给空串
+    static func reportKind(_ rel: String) -> String {
+        if isBrief(rel) { return "brief" }
+        guard let tail = reportTail(rel), let head = tail.first else { return "" }
+        let new = reportParts(rel).first == "Spark"
+        if head == reviewDirName { return tail.count >= 2 ? "review" : "" }
+        if new { return head == insightDirName && tail.count >= 2 ? "insight" : "" }
+        return "insight"
+    }
+
+    /// 洞察分析报告或复盘（简报不算）
+    static func isReport(_ rel: String) -> Bool { ["insight", "review"].contains(reportKind(rel)) }
+
+    /// rel 在报告根下（含根本身、含简报）：output/…、Spark/报告/…。点开头的不算
+    static func isReportsPath(_ rel: String) -> Bool { reportTail(rel) != nil }
+
+    /// 自己写的报告、复盘：不当讨论和出报告的材料（免得越滚越自我引用）。简报照旧当材料。
+    /// 老布局 output/ 下的一律不当（含点开头的，同原来按文件夹排除）；新布局 Spark/报告/ 下除了简报都不当
+    static func isOwnReport(_ path: String) -> Bool {
+        let p = path.split(separator: "/").map(String.init)
+        if p.first == legacyReportsDirName { return true }
+        return p.count >= 2 && p[0] == "Spark" && p[1] == reportsDirName && !isBrief(path)
+    }
+
+    // MARK: 书架上列哪些
+
+    /// 书架「报告」栏里的一篇报告（.md）。老布局：output/ 下直接的一篇、output/<文件夹>/技术洞察报告_*.md（同原来）；
+    /// 新布局：Spark/报告/洞察分析/ 下两层（单篇、「YYYYMMDD 主题」文件夹里的）。文件夹里再往下的（来源材料副本）不列
+    static func isShelfReport(_ path: String) -> Bool {
+        guard path.hasSuffix(".md") else { return false }
+        if path.hasPrefix(insightDirNew) {
+            let rest = path.dropFirst(insightDirNew.count).split(separator: "/", omittingEmptySubsequences: false)
+            return rest.count <= 2 && !rest.contains { $0.isEmpty || $0.hasPrefix(".") }
+        }
+        guard path.hasPrefix(reportsDir), !path.hasPrefix(reviewsDir) else { return false }
+        let rest = path.dropFirst(reportsDir.count).split(separator: "/")
+        return rest.count == 1 || (rest.count == 2 && rest[1].hasPrefix("技术洞察报告_") && !rest[0].hasPrefix("."))
+    }
+
+    /// 复盘页、书架上列的一篇复盘：两种布局复盘目录下直接的一篇 .md
+    static func isShelfReview(_ path: String) -> Bool {
+        guard path.hasSuffix(".md") else { return false }
+        return reviewDirs.contains { path.hasPrefix($0) && !path.dropFirst($0.count).contains("/") }
+    }
+
+    /// 已有的报告文件夹名（Spark/报告/洞察分析/ 下一层的文件夹），给 reportFolderName 当 taken
+    static func reportFolders<S: Sequence>(paths: S) -> [String] where S.Element == String {
+        var out = Set<String>()
+        for p in paths where p.hasPrefix(insightDirNew) {
+            let rest = p.dropFirst(insightDirNew.count).split(separator: "/", omittingEmptySubsequences: false)
+            if rest.count >= 2, !rest[0].isEmpty { out.insert(String(rest[0])) }
+        }
+        return out.sorted()
+    }
+
+    // MARK: 报告文件夹名「YYYYMMDD 主题」（core/output_layout.folder_name）
+
+    /// 主题的清洗：NFC，去掉首尾空白，控制字符和 <>:"/\|?* 换成 _，再去掉首尾空格和点；清洗完是空串返回 nil
+    static func cleanReportTopic(_ topic: String) -> String? {
+        let u = stripped(Array(topic.precomposedStringWithCanonicalMapping.unicodeScalars))
+        let bad = Set("<>:\"/\\|?*".unicodeScalars)
+        let under: Unicode.Scalar = "_"
+        var a = u.map { $0.value < 0x20 || bad.contains($0) ? under : $0 }[...]
+        while let f = a.first, f == " " || f == "." { a = a.dropFirst() }
+        while let l = a.last, l == " " || l == "." { a = a.dropLast() }
+        return a.isEmpty ? nil : string(Array(a))
+    }
+
+    /// 8 位 YYYYMMDD，而且是存在的日期
+    static func isDate8(_ s: String) -> Bool {
+        guard s.utf8.count == 8, s.utf8.allSatisfy({ (48...57).contains($0) }),
+              let y = Int(s.prefix(4)), let m = Int(s.dropFirst(4).prefix(2)), let d = Int(s.suffix(2)) else { return false }
+        guard y >= 1, (1...12).contains(m), d >= 1 else { return false }
+        let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+        let days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1]
+        return d <= days
+    }
+
+    /// 按字节截到 maxBytes 以内（一个码点一个码点去掉末尾），再去掉末尾的空格和点
+    private static func cutBytes(_ name: String, _ maxBytes: Int) -> String {
+        var u = Array(name.unicodeScalars), bytes = name.utf8.count
+        while bytes > maxBytes, let last = u.popLast() { bytes -= String(last).utf8.count }
+        while let l = u.last, l == " " || l == "." { u.removeLast() }
+        return string(u)
+    }
+
+    /// 比较文件夹名：NFC、不分大小写
+    private static func folderKey(_ name: String) -> String {
+        name.precomposedStringWithCanonicalMapping.lowercased().replacingOccurrences(of: "ß", with: "ss")
+    }
+
+    /// 报告文件夹名「YYYYMMDD 主题」（日期后空一格）：主题按 cleanReportTopic 清洗，整个名字不超过 150 字节（超了截主题）；
+    /// 跟 taken 重名（NFC、不分大小写）时接「 2」「 3」…。日期不对、主题清洗完是空、接到 1000 还重名：返回 nil（电脑上抛 ValueError）
+    static func reportFolderName(date: String, topic: String, taken: [String] = []) -> String? {
+        let day = date.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isDate8(day), let clean = cleanReportTopic(topic) else { return nil }
+        let base = cutBytes("\(day) \(clean)", reportFolderMaxBytes)
+        let keys = Set(taken.map(folderKey))
+        if !keys.contains(folderKey(base)) { return base }
+        for n in 2...reportFolderMaxNumber {
+            let suffix = " \(n)"
+            let name = cutBytes(base, reportFolderMaxBytes - suffix.utf8.count) + suffix
+            if !keys.contains(folderKey(name)) { return name }
+        }
+        return nil
     }
 }

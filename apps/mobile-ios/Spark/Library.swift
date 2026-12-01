@@ -5,6 +5,8 @@ import Foundation
 /// 「信息」（老名字「信息跟进」）下面每个子文件夹是一个订阅，output/ 是笔记洞察的报告。
 /// 两种布局都认（docs/笔记库分层方案.md）：老布局节目在 Spark/<节目>/；新布局在 Spark/会议/<会议>/、Spark/播客/<节目>/，
 /// 容器「会议」「播客」本身不是节目。
+/// 报告也是两种位置都认（docs/output目录整理方案.md §4.3）：老的 output/、Spark/信息/简报/；新的 Spark/报告/洞察分析/、
+/// Spark/报告/简报/、Spark/报告/复盘/（规则在 PathRules 的「报告」一节）。
 struct Library {
     let shows: [Show]
     let reports: [Doc]
@@ -75,15 +77,16 @@ struct Library {
             if let s = Show.load(folder: dir, track: kind == .track, files: folders, read: read, cache: cache, stamp: stamp, hidden: hidden,
                                  container: kind == .series || kind == .summit ? kind : nil) { shows.append(s) }
         }
+        // 新布局的信息简报（Spark/报告/简报/）：不在信息目录下，书架认文件夹认不到，单独当一个叫「简报」的订阅（同老位置 Spark/信息/简报/）
+        let briefsNew = String(PathRules.briefsDirNew.dropLast())
+        if folders[briefsNew] != nil,
+           let s = Show.load(folder: briefsNew, track: true, files: folders, read: read, cache: cache, stamp: stamp, hidden: hidden) { shows.append(s) }
         shows.sort { $0.id < $1.id }   // 来自字典遍历：按文件夹路径排好，顺序每次一样
-        // output/ 下的报告，和按主题分的一层子文件夹里的（电脑上现在写进 output/<主题>/技术洞察报告_….md）
-        let reports = tree.keys.filter { path in
-            guard path.hasPrefix(reportsDir), path.hasSuffix(".md"), !path.hasPrefix(reviewsDir) else { return false }
-            let rest = path.dropFirst(reportsDir.count).split(separator: "/")
-            return rest.count == 1 || (rest.count == 2 && rest[1].hasPrefix("技术洞察报告_") && !rest[0].hasPrefix("."))
-        }
+        // 报告：老布局 output/ 下的和 output/<主题>/技术洞察报告_….md；新布局 Spark/报告/洞察分析/ 下两层（PathRules.isShelfReport）。
+        // 复盘：output/复盘/、Spark/报告/复盘/ 下直接的一篇
+        let reports = tree.keys.filter(PathRules.isShelfReport)
             .map { Doc(path: $0, kind: .report, source: "笔记洞察报告") }
-            + tree.keys.filter { $0.hasPrefix(reviewsDir) && $0.hasSuffix(".md") && !$0.dropFirst(reviewsDir.count).contains("/") }
+            + tree.keys.filter(PathRules.isShelfReview)
             .map { path in
                 // 复盘的标题写在文件第一行，手机上改名改的也是它
                 func heading() -> String { read(path).flatMap { RX.first(#"(?m)^# +(.+)$"#, $0) }?.trimmingCharacters(in: .whitespaces) ?? "" }

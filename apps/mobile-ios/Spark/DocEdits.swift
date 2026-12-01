@@ -335,7 +335,7 @@ extension Vault {
     func saveEdited(path: String, text: String, images: [String: String] = [:], from start: String? = nil) async throws -> Route {
         // 起点：手机上看到的那份（还有没确认的修改时是那份修改，见 PendingEdits）
         let from = start ?? localText(path)
-        let review = path.hasPrefix(Library.reviewsDir)   // 复盘是手机上那一份说了算，不带 bases
+        let review = PathRules.inReviewsDir(path)   // 复盘（output/复盘/、Spark/报告/复盘/）是手机上那一份说了算，不带 bases
         let onMac = tree[path].map { $0.sha != "local" } ?? false
         let previous = pending[path]
         // 先记下这次修改（交不出去、App 被关、同步把文件盖了，手机上这一版都还在）。

@@ -6,6 +6,7 @@ import json
 import os
 import pathlib
 import sys
+import unicodedata
 
 import pytest
 
@@ -63,7 +64,9 @@ out["moves"] = tables.map { raw -> [String: Any] in
     return ["resolve": probes.map { m.resolve($0) }, "trashed": probes.map { m.isTrashed($0) },
             "ids": (input["ids"] as! [String]).map { m.resolveID($0) },
             "rewritten": (input["rewrittenCases"] as! [[String]]).map { m.rewrittenFrom($0[0], base: $0[1], currentSHA: $0[2]) },
-            "empty": m.isEmpty, "prefixes": m.prefixes, "trashedList": m.trashed]
+            "empty": m.isEmpty, "prefixes": m.prefixes, "files": m.files, "trashedList": m.trashed,
+            "renames": m.renames(of: probes, safe: { !$0.contains("..") }),
+            "roundTrip": VaultMoves.parse(m.json) == m, "mergedFiles": VaultMoves().merged(with: m).files]
 }
 // 同步用的纯函数
 if let c = input["sync"] as? [String: Any] {
@@ -155,10 +158,26 @@ TABLES = [TABLE, {}, None, "x", {"prefixes": []}, {"version": 1, "prefixes": {"S
 PROBES = ["Spark/信息跟进/a16z/x.md", "Spark/信息跟进", "Spark/信息跟进/", "Spark/a16z - Videos/notes/x.md", "Spark/a16z - Videos",
           "Spark/Dwarkesh/notes/a.md", "Spark/Dwarkesh", "Spark/Dwarkesh2/a.md", "Spark/A/x.md", "Spark/B/x.md", "Spark/剪藏/a.md",
           "Spark/a16z/1.md", "Spark/a16z", "Spark/Café/a.md", "Spark/Café/a.md", "Spark/x/a.md", "Spark/t/a.md", "", "Spark"]
-# 带 files（docs/output目录整理方案.md §2.2）的表：这一版手机还不认 files，只取认识的键（老手机的行为）
-FILES_TABLE = {"version": 1, "prefixes": {"output/复盘/": "Spark/报告/复盘/"},
-               "files": {"output/a.md": "Spark/报告/洞察分析/20260101 A/a.md", "output/复盘/r.md": "Spark/报告/复盘/x/r.md"}}
-PROBES += ["output/a.md", "output/复盘/r.md", "output/复盘/s.md", "output/b.md"]
+# 带 files（docs/output目录整理方案.md §2.2、§4.1）的表：手机认 files，跟电脑 resolve_moved 一样换
+# （精确对照先于前缀、files 和前缀之间可以链着换、最多 MAX_CHAIN 步、按 NFC 比；写法不合规的项丢掉）
+_NFD_CAFE = unicodedata.normalize("NFD", "output/Café.md")
+FILES_TABLE = {
+    "version": 1,
+    "prefixes": {"output/复盘/": "Spark/报告/复盘/", "Spark/信息/简报/": "Spark/报告/简报/",
+                 "output/Scale/": "Spark/报告/洞察分析/20261018 S/Scale/"},
+    "files": {"output/a.md": "Spark/报告/洞察分析/20260101 A/a.md",
+              "output/复盘/r.md": "Spark/报告/复盘/x/r.md",                 # 精确对照先于前缀
+              "output/c.md": "output/d.md", "output/d.md": "Spark/报告/洞察分析/d.md",   # 链着换
+              "output/loop1.md": "output/loop2.md", "output/loop2.md": "output/loop1.md",   # 成环：换 MAX_CHAIN 步停下
+              _NFD_CAFE: "Spark/报告/洞察分析/Café.md",                       # 键是 NFD：整理成 NFC
+              "Spark/报告/复盘/s.md": "Spark/报告/复盘/s2.md",                # 先按前缀换，再按 files 换
+              "/abs.md": "x.md", "output/dir/": "x.md", "output/same.md": "output/same.md", "output/../x.md": "y.md",
+              "bad\\x.md": "y.md", "output/e.md": 3, "output/f.md": "", "output//g.md": "y.md"},
+}
+PROBES += ["output/a.md", "output/复盘/r.md", "output/复盘/s.md", "output/b.md", "output/c.md", "output/d.md", "output/loop1.md",
+           "output/Café.md", _NFD_CAFE, "Spark/信息/简报/b.md", "Spark/信息/简报", "output/Scale/x/transcript.md", "output/Scale",
+           "output/same.md", "output/e.md", "output/dir"]
+ONLY_FILES = {"files": {"output/x.md": "Spark/报告/洞察分析/x.md"}}   # 只有 files 的表：不是空表
 IDS = ["Spark/Dwarkesh#abc", "Spark/信息跟进/a16z#e1", "Spark/Other#1", "Spark/Dwarkesh/notes/a.md", "Spark/Dwarkesh#a#b", "plain", "#x"]
 REWRITTEN = [["Spark/播客/a16z Podcast/notes/x.md", "a" * 64, "c" * 64], ["Spark/播客/a16z Podcast/notes/x.md", "b" * 64, "c" * 64],
              ["Spark/播客/a16z Podcast/notes/x.md", "a" * 64, "d" * 64], ["Spark/播客/a16z Podcast/notes/y.md", "a" * 64, "c" * 64],
@@ -218,7 +237,8 @@ def swift(tmp_path_factory):
                  {"gone": _ps(1), "carried": [], "local": 100, "held": [], "atOnce": 200}],
         "before": "a" * 64}
     payload = {"sync": sync, "paths": PATHS, "rels": RELS, "classify": CLASSIFY, "names": NAMES, "showName": SHOW_NAME, "resolveShow": RESOLVE,
-               "dirs": DIRS, "disk": DISKS, "tables": TABLES + [FILES_TABLE], "probes": PROBES, "ids": IDS, "rewrittenCases": REWRITTEN}
+               "dirs": DIRS, "disk": DISKS, "tables": TABLES + [FILES_TABLE, ONLY_FILES],
+               "probes": PROBES, "ids": IDS, "rewrittenCases": REWRITTEN}
     out = probe.run(payload)
     out["_root"] = str(root)
     return out
@@ -337,13 +357,31 @@ def test_路径判断(swift):
         assert got[2] == (f"Spark/{show}" if show else None), p
 
 
+def _nfc(s):
+    return unicodedata.normalize("NFC", s)
+
+
+def _py_renames(table):
+    """VaultMoves.renames 的电脑端写法：换出来不一样、写法合规、没进废纸篓的。
+    Swift 的字典把 NFC、NFD 两种写法当同一个键，这里两边的键都整理成 NFC 再比。"""
+    out = {}
+    for p in PROBES:
+        n = vault_moves.resolve_moved(p, table)
+        if p and n != p and ".." not in n and not vault_moves.trashed(p, table):
+            out.setdefault(_nfc(p), _nfc(n))
+    return out
+
+
 def test_别名表对照(swift):
-    for raw, got in zip(TABLES, swift["moves"]):
+    for raw, got in zip(TABLES + [FILES_TABLE, ONLY_FILES], swift["moves"]):
         table = vault_moves.normalize(raw)
         assert got["resolve"] == [vault_moves.resolve_moved(p, table) for p in PROBES], raw
         assert got["trashed"] == [vault_moves.trashed(p, table) for p in PROBES], raw
         assert got["empty"] == vault_moves.is_empty(table)
         assert got["prefixes"] == table["prefixes"] and got["trashedList"] == table["trashed"]
+        assert got["files"] == table["files"] and got["mergedFiles"] == table["files"], raw
+        assert {_nfc(k): _nfc(v) for k, v in got["renames"].items()} == _py_renames(table), raw
+        assert got["roundTrip"], raw
         want_ids = []
         for i in IDS:
             if "#" in i:
@@ -356,15 +394,23 @@ def test_别名表对照(swift):
         assert got["rewritten"] == [vault_moves.rewritten_from(r, b, s, table) for r, b, s in REWRITTEN], raw
 
 
-def test_别名表_带files的表_手机只取认识的键(swift):
-    got = swift["moves"][len(TABLES)]
-    old = vault_moves.normalize({k: v for k, v in FILES_TABLE.items() if k != "files"})
-    assert got["prefixes"] == old["prefixes"] and not got["empty"]
-    assert got["resolve"] == [vault_moves.resolve_moved(p, old) for p in PROBES]
-    # 电脑端认 files：精确对照的那两条换得跟手机不一样（第 4 批手机认 files 后再对齐）
-    new = vault_moves.normalize(FILES_TABLE)
-    assert vault_moves.resolve_moved("output/a.md", new) == "Spark/报告/洞察分析/20260101 A/a.md"
-    assert vault_moves.resolve_moved("output/复盘/r.md", new) == "Spark/报告/复盘/x/r.md"
+def test_别名表_files精确对照_手机和电脑一样(swift):
+    # 手机认 files（第 4 批）：跟电脑 resolve_moved 逐条一样（上面 test_别名表对照 已经整表对过），这里再钉几条题面里的
+    got = dict(zip(PROBES, swift["moves"][len(TABLES)]["resolve"]))
+    table = vault_moves.normalize(FILES_TABLE)
+    assert got["output/a.md"] == "Spark/报告/洞察分析/20260101 A/a.md"
+    assert got["output/复盘/r.md"] == "Spark/报告/复盘/x/r.md"                 # 精确对照先于前缀
+    assert got["output/复盘/s.md"] == "Spark/报告/复盘/s2.md"                  # 前缀换完接着按 files 换
+    assert got["output/c.md"] == "Spark/报告/洞察分析/d.md"                    # files 链着换
+    assert got["output/loop1.md"] == vault_moves.resolve_moved("output/loop1.md", table)   # 成环：换满 MAX_CHAIN 步停下
+    assert got[_NFD_CAFE] == got["output/Café.md"] == "Spark/报告/洞察分析/Café.md"   # NFC、NFD 都认
+    assert got["Spark/信息/简报/b.md"] == "Spark/报告/简报/b.md" and got["Spark/信息/简报"] == "Spark/报告/简报"
+    assert got["output/b.md"] == "output/b.md" and got["output/same.md"] == "output/same.md"
+    # 写法不合规的项丢掉（同 normalize）
+    assert set(table["files"]) == {"output/a.md", "output/复盘/r.md", "output/c.md", "output/d.md", "output/loop1.md", "output/loop2.md",
+                                   "output/Café.md", "Spark/报告/复盘/s.md"}
+    # 只有 files 的表也不是空表
+    assert not swift["moves"][len(TABLES) + 1]["empty"]
 
 
 def test_新节目文件夹(swift):

@@ -74,6 +74,9 @@ final class Vault {
 
     var api: GitHub? { github }
 
+    /// 报告是不是新布局（Spark/报告/）：文件树里有 Spark/报告/.layout 才算（PathRules.isNewReportsLayout）。手机上写复盘、报告按它选目录
+    var newReportsLayout: Bool { PathRules.isNewReportsLayout { tree[$0] != nil } }
+
     // MARK: 状态文件
 
     private struct State: Codable {
@@ -1502,7 +1505,7 @@ final class Vault {
     func pendingTask(_ path: String, _ r: PendingEdits.Record, images: [String: String] = [:]) -> (title: String, task: [String: Any]) {
         var task: [String: Any] = ["type": "save", "path": path, "content": r.content, "replace": true, "edited_at": r.editedAt]
         if PathRules.isArticle(path) { task["images"] = images.merging(r.images) { mine, _ in mine } }   // 记录里存着的原图地址也带上（剪藏、论文、信息文章）
-        task.merge(PendingEdits.taskFields(r, review: path.hasPrefix(Library.reviewsDir))) { _, new in new }
+        task.merge(PendingEdits.taskFields(r, review: PathRules.inReviewsDir(path))) { _, new in new }
         return (title: "更新笔记库：\((path as NSString).lastPathComponent)", task: task)
     }
 

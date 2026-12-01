@@ -75,13 +75,16 @@ enum DiscussRunner {
         if PathRules.isJotting(path) { return "随手记" }
         let parts = path.split(separator: "/").map(String.init)
         if parts.count >= 3, let k = ["notes": "单集小结", "speech": "整理稿", "transcripts": "文字记录", "topics": "专题"][parts[parts.count - 2]] { return k }
+        if PathRules.isBrief(path) { return "简报" }   // Spark/报告/简报/（新）、Spark/信息/简报/（老）
         if PathRules.isTrackPath(path) { return parts.count >= 3 && parts[2] == "简报" ? "简报" : "信息文章" }
         return "会议资料"
     }
 
     static func origin(_ path: String, clipSource: String) -> String {
         if !clipSource.isEmpty { return clipSource }
+        if PathRules.isBrief(path) { return PathRules.briefDirName }   // 新老位置的简报都叫「简报」
         let parts = path.split(separator: "/").map(String.init)
+        if PathRules.isOwnReport(path) { return "报告" }
         if parts.first == "Spark", parts.count > 2 {
             // 会议/X、播客/Y、信息/Z（老名字 信息跟进/Z）下一层才是节目、订阅名；老布局的 Spark/<节目>/ 就是第二段
             let layer = PathRules.layerOf(parts.dropFirst().joined(separator: "/"))
@@ -90,7 +93,7 @@ enum DiscussRunner {
         return parts.first == "output" ? "报告" : "笔记库"
     }
 
-    /// output/ 下自己写的报告和复盘不当材料（同电脑端，免得越滚越自我引用）
+    /// 自己写的报告和复盘（output/、Spark/报告/ 下除了简报）不当材料（同电脑端，免得越滚越自我引用）
     static func search(_ lib: LocalNotes, _ terms: [String], allowed: Set<String>?) -> [Found] {
         let low = terms.map { $0.lowercased() }
         guard !low.isEmpty else { return [] }
@@ -98,7 +101,7 @@ enum DiscussRunner {
         var ranked: [(score: (Int, Int, Int, Int), found: Found)] = []
         for n in lib.scan() {
             if Task.isCancelled { return [] }
-            if n.folder == "output" || n.folder.hasPrefix("output/") { continue }
+            if PathRules.isOwnReport(n.path) { continue }
             if let allowed, !allowed.contains(n.path) { continue }
             guard let text = lib.read(n.path, maxChars: readCap) else { continue }
             let body = text.hasPrefix("---\n") ? String(text[(text.range(of: "\n---\n", range: text.index(text.startIndex, offsetBy: 4)..<text.endIndex)?.upperBound ?? text.startIndex)...]) : text
@@ -132,14 +135,14 @@ enum DiscussRunner {
 
     // MARK: 存成复盘
 
-    /// 写进手机笔记库（output/复盘/），再交给电脑存档。返回给人看的一句话
+    /// 写进手机笔记库的复盘目录（老布局 output/复盘/，新布局 Spark/报告/复盘/），再交给电脑存档。返回给人看的一句话
     @MainActor
     static func save(turns: [DiscussPrompt.SavedTurn], tag: String, config c: LLM.Config, vault: Vault, jobs: LocalJobs) async throws -> String {
         guard let first = turns.first else { throw SparkError("还没有可以存的问答") }
         let now = Date()
         let nameF = DateFormatter(); nameF.dateFormat = "yyyyMMddHHmm"
         let d = DiscussPrompt.document(turns: turns, tag: tag, generated: "\(ReviewLead.zhStamp(now))（在手机上生成，\(c.label)）")
-        var path = "output/复盘/" + DiscussPrompt.fileName(firstQuestion: first.q, stamp: nameF.string(from: now))
+        var path = PathRules.reviewDir(newLayout: vault.newReportsLayout) + "/" + DiscussPrompt.fileName(firstQuestion: first.q, stamp: nameF.string(from: now))
         let base = String(path.dropLast(3))
         var n = 1
         while vault.localText(path) != nil { n += 1; path = "\(base)_\(n).md" }   // 同一分钟存两次：另起一个名字，不盖掉前一份

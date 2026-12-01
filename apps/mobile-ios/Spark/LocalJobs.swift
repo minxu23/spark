@@ -411,23 +411,27 @@ final class LocalJobs {
     private static func work(_ job: Job, taken: Set<String>)
         -> @Sendable (LocalNotes, LLM.Config, @escaping TopicSearch.Progress) async throws -> ReviewRunner.Output {
         let p = job.params
+        // 报告新布局（文件树里有 Spark/报告/.layout）：报告、复盘写进 Spark/报告/ 下；没有照旧写 output/
+        let newLayout = PathRules.isNewReportsLayout { taken.contains($0) }
         if job.kind == "report" {
             let scope = p["scope"] ?? ""
             let folder = scope.isEmpty ? "" : "Spark/\(scope)"    // 跟电脑端一样：节目文件夹（老布局 Spark/<名>，新布局 Spark/播客/<名>；scope 是相对 Spark/ 的路径）
+            let reportFolders = newLayout ? PathRules.reportFolders(paths: taken) : []
             return { lib, c, progress in
                 try await ReportRunner.run(topic: p["topic"] ?? "", folder: folder, lib: lib, config: c,
                                            exists: { taken.contains($0) || FileManager.default.fileExists(atPath: lib.url($0).path) },
-                                           progress: progress)
+                                           newLayout: newLayout, reportFolders: reportFolders, progress: progress)
             }
         }
         return { lib, c, progress in
-            try await ReviewRunner.run(kind: p["kind"] ?? "reading", days: Int(p["days"] ?? "") ?? 7,
-                                       months: Int(p["months"] ?? "") ?? 6, topic: p["topic"] ?? "",
-                                       paths: (p["paths"] ?? "").split(separator: "\n").map(String.init),
-                                       tag: p["tag"] ?? "",
-                                       tagPicks: (try? JSONDecoder().decode([ReviewRunner.TagPick].self, from: Data((p["picks"] ?? "[]").utf8))) ?? [],
-                                       tagTotal: Int(p["total"] ?? "") ?? 0,
-                                       lib: lib, config: c, progress: progress)
+            let out = try await ReviewRunner.run(kind: p["kind"] ?? "reading", days: Int(p["days"] ?? "") ?? 7,
+                                                 months: Int(p["months"] ?? "") ?? 6, topic: p["topic"] ?? "",
+                                                 paths: (p["paths"] ?? "").split(separator: "\n").map(String.init),
+                                                 tag: p["tag"] ?? "",
+                                                 tagPicks: (try? JSONDecoder().decode([ReviewRunner.TagPick].self, from: Data((p["picks"] ?? "[]").utf8))) ?? [],
+                                                 tagTotal: Int(p["total"] ?? "") ?? 0,
+                                                 lib: lib, config: c, progress: progress)
+            return ReviewRunner.placed(out, newLayout: newLayout)
         }
     }
 

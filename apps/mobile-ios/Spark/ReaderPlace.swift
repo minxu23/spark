@@ -35,7 +35,7 @@ struct ReaderPlace: Equatable {
         else if PathRules.isJotting(path) { kind = .jotting }
         else if PathRules.isReview(path) { kind = .review }
         else if !PathRules.annotatable(path) { kind = .overview }
-        else if path.hasPrefix(PathRules.reportsDir) { kind = .report }
+        else if PathRules.isReportsPath(path) { kind = PathRules.isBrief(path) ? .brief : .report }   // output/…、Spark/报告/…（新布局的简报也在这下面）
         else if PathRules.isTrackPath(path) { kind = .brief }
         else { kind = .material }
         return ReaderPlace(kind: kind, features: narrowed(ReaderFeatures.of(kind), path: path, keepStar: [.clip, .paper, .paperPDF].contains(kind)))
@@ -67,7 +67,7 @@ struct ReaderPlace: Equatable {
     }
 
     /// 按路径收窄：不能做笔记的路径关笔记和图片操作；文档的星标跟着笔记走（剪藏例外，照旧）；稍后再读要星标为有、路径又能做笔记；
-    /// 改名称、继续追问、追问要 editable；删除要 canDelete（复盘只有 output/复盘/ 下直接的一篇）
+    /// 改名称、继续追问、追问要 editable；删除要 canDelete（复盘只有 output/复盘/、Spark/报告/复盘/ 下直接的一篇）
     private static func narrowed(_ f: ReaderFeatures, path: String, keepStar: Bool) -> ReaderFeatures {
         var f = f
         // 图片重下和删图挂在笔记上（MDEdit 跟着 DocNotes），不能做笔记就没有

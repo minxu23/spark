@@ -5,7 +5,10 @@ import Foundation
 ///
 /// 来源有两处：电脑服务端 GET /sync/tree 回答里的 `moves`（手机存进 App 自己的 Application Support/vault-moves.json），
 /// 和 GitHub 镜像里的 Spark/.moves.json（出门时读 GitHub 拿到）。格式相同：
-///   {"version": 1, "moved_at": "…", "prefixes": {旧前缀: 新前缀}, "trashed": [前缀], "rewritten": {新路径: {"before": [SHA-256], "after": SHA-256}}}
+///   {"version": 1, "moved_at": "…", "prefixes": {旧前缀: 新前缀}, "files": {旧路径: 新路径}, "trashed": [前缀],
+///    "rewritten": {新路径: {"before": [SHA-256], "after": SHA-256}}}
+/// files 是单个文件的精确对照（docs/output目录整理方案.md §2.2、§4.1：报告一个个换路径，前缀写法表达不了）：
+/// 每一步先查 files（整条路径相等，按 NFC），对不上再按前缀换；换完接着查，最多 maxChain 步（同 core/vault_moves.resolve_moved）。
 /// 路径相对笔记库根目录（「Spark/…」），前缀以「/」结尾。没有、读不出来、格式不对都是空表（行为跟原来一样）。
 /// 这个文件只放规则（不碰界面、磁盘），只用 Foundation，tests 用 swiftc 单独编。
 struct VaultMoves: Equatable {
@@ -16,6 +19,8 @@ struct VaultMoves: Equatable {
 
     var movedAt = ""
     var prefixes: [String: String] = [:]
+    /// 单个文件的旧路径 → 新路径（精确对照，先于前缀）
+    var files: [String: String] = [:]
     var trashed: [String] = []
     var rewritten: [String: Rewrite] = [:]
 
@@ -24,7 +29,7 @@ struct VaultMoves: Equatable {
     /// GitHub 镜像里放别名表的那个文件
     static let mirrorPath = "Spark/.moves.json"
 
-    var isEmpty: Bool { prefixes.isEmpty && trashed.isEmpty && rewritten.isEmpty }
+    var isEmpty: Bool { prefixes.isEmpty && files.isEmpty && trashed.isEmpty && rewritten.isEmpty }
 
     // MARK: 读（整理的规则同 core/vault_moves.normalize）
 
@@ -34,6 +39,12 @@ struct VaultMoves: Equatable {
     static func prefixOK(_ p: Any?) -> Bool {
         guard let p = p as? String, p.hasSuffix("/"), !p.hasPrefix("/"), !p.contains("\\") else { return false }
         return p.dropLast().split(separator: "/", omittingEmptySubsequences: false).allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
+    }
+
+    /// 一个文件路径：相对笔记库、不以「/」开头或结尾、不带空段和「.」「..」段（core/vault_moves._file_ok）
+    static func fileOK(_ p: Any?) -> Bool {
+        guard let p = p as? String, !p.isEmpty, !p.hasPrefix("/"), !p.hasSuffix("/"), !p.contains("\\") else { return false }
+        return p.split(separator: "/", omittingEmptySubsequences: false).allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
     }
 
     private static func isHex64(_ s: String) -> Bool {
@@ -47,6 +58,9 @@ struct VaultMoves: Equatable {
         if let m = obj["moved_at"] as? String { out.movedAt = String(m.prefix(40)) }
         if let pf = obj["prefixes"] as? [String: Any] {
             for (k, v) in pf where prefixOK(k) && prefixOK(v) && nfc(k) != nfc(v as! String) { out.prefixes[nfc(k)] = nfc(v as! String) }
+        }
+        if let fs = obj["files"] as? [String: Any] {
+            for (k, v) in fs where fileOK(k) && fileOK(v) && nfc(k) != nfc(v as! String) { out.files[nfc(k)] = nfc(v as! String) }
         }
         if let t = obj["trashed"] as? [Any] {
             out.trashed = Array(Set(t.compactMap { prefixOK($0) ? nfc($0 as! String) : nil })).sorted()
@@ -69,7 +83,7 @@ struct VaultMoves: Equatable {
 
     /// 存回 JSON（App 自己的 vault-moves.json 用）
     var json: [String: Any] {
-        ["version": 1, "moved_at": movedAt, "prefixes": prefixes, "trashed": trashed,
+        ["version": 1, "moved_at": movedAt, "prefixes": prefixes, "files": files, "trashed": trashed,
          "rewritten": rewritten.mapValues { ["before": $0.before, "after": $0.after] as [String: Any] }]
     }
 
@@ -78,6 +92,7 @@ struct VaultMoves: Equatable {
         var out = self
         if !other.movedAt.isEmpty { out.movedAt = other.movedAt }
         out.prefixes.merge(other.prefixes) { _, new in new }
+        out.files.merge(other.files) { _, new in new }
         out.trashed = Array(Set(trashed).union(other.trashed)).sorted()
         out.rewritten.merge(other.rewritten) { _, new in new }
         return out
@@ -95,12 +110,18 @@ struct VaultMoves: Equatable {
     }
 
     /// 旧路径 → 新路径（相对笔记库）。不在表里的原样返回。文件夹本身（不带末尾「/」）也换，换完也不带「/」。
+    /// 每一步先查 files 精确对照（整条路径相等），对不上再按前缀（最长的）换；换完接着查，最多 maxChain 步（防环）。
     /// 比较按 NFC；没换的原样返回（不改写法）
     func resolve(_ rel: String) -> String {
-        guard !rel.isEmpty, !prefixes.isEmpty else { return rel }
+        guard !rel.isEmpty, !prefixes.isEmpty || !files.isEmpty else { return rel }
         var cur = Self.nfc(rel)
         var changed = false
         for _ in 0..<Self.maxChain {
+            if let f = files[cur] {
+                cur = f
+                changed = true
+                continue
+            }
             guard let p = match(cur, in: prefixes.keys), let new = prefixes[p] else { break }
             cur = cur + "/" == p ? String(new.dropLast()) : new + String(cur.utf8.dropFirst(p.utf8.count))!
             changed = true
