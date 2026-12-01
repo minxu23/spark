@@ -363,7 +363,7 @@ flowchart TD
 
 ### 6.4 开发规则
 
-1. 不碰 git：不 `add`、`commit`、`amend`、`push`，不动暂存区。每批做完把报告写进 `docs/交接/macbook/第N批.md`，由「spark 集成：审核·测试·提交·推送」会话审核和提交；流程和模板见验收标准第五节。
+1. 每批在单独的 git worktree（`~/Developer/spark-neon-b<N>`，从最新的 `origin/main` 建）里开发，不改主工作区的任何文件。不 `add`、`commit`、`amend`、`push`，不动暂存区。报告写在 worktree 的 `docs/交接/macbook/第N批.md`，由「spark 集成：审核·测试·提交·推送」会话审核、合并和提交；流程和模板见验收标准第五节。
 2. 开发和测试用临时笔记库：`HOME`、`SPARK_VAULT` 指向临时目录，服务开在别的端口。不读写真实笔记库和 `~/.spark`。
 3. 删除一律移到废纸篓，不永久删除。
 4. 不显示、不存、不打印任何 API 钥匙和令牌。
