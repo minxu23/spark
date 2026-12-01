@@ -125,6 +125,10 @@ def builtin() -> dict:
             "remote_tasks": "",
             "remote_tasks_minutes": "",
         },
+        # 设备入口（core/api_v1/device.py，决定 8）：局域网、TLS、只有 /api/v1/。默认关，改了要重启服务
+        "device_entry": {
+            "enabled": False,
+        },
     }
 
 
@@ -296,7 +300,7 @@ def _normalize(data: dict, errors: dict) -> dict:
     if not isinstance(data, dict):
         errors["settings"] = "应该是一个对象"
         return out
-    _check_keys(data, ("version", "storage", "ai", "youtube", "asr", "sync"), "", errors)
+    _check_keys(data, ("version", "storage", "ai", "youtube", "asr", "sync", "device_entry"), "", errors)
 
     storage = data.get("storage") or {}
     if not isinstance(storage, dict):
@@ -376,6 +380,13 @@ def _normalize(data: dict, errors: dict) -> dict:
     minutes = sync.get("remote_tasks_minutes")
     out["sync"]["remote_tasks_minutes"] = _clean_choice(str(minutes) if isinstance(minutes, int) else minutes,
                                                         REMOTE_TASKS_MINUTES, "sync.remote_tasks_minutes", errors)
+
+    de = data.get("device_entry") or {}
+    if not isinstance(de, dict):
+        errors["device_entry"] = "应该是一个对象"
+        de = {}
+    _check_keys(de, out["device_entry"].keys(), "device_entry.", errors)
+    out["device_entry"]["enabled"] = _clean_bool(de.get("enabled"), "device_entry.enabled", errors)
     return out
 
 
@@ -685,6 +696,9 @@ def describe() -> dict:
                                            "source": "settings" if rm else "default", "env_var": ""}
     fields["sync.auto"] = {"saved": sa, "value": sa or "（只手动同步）", "default": "",
                            "source": "settings" if sa else "default", "env_var": ""}
+    de = bool(saved["device_entry"]["enabled"])
+    fields["device_entry.enabled"] = {"saved": de, "value": de, "default": False,
+                                      "source": "settings" if de else "default", "env_var": ""}
 
     return {
         "version": CURRENT_VERSION,

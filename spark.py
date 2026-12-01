@@ -34,6 +34,8 @@ from apps.reader import server as reader_server  # noqa: E402
 from apps.review import server as review_server  # noqa: E402
 from apps.summit2md import server as summit_server  # noqa: E402
 from core import cable_sync  # noqa: E402
+from core.api_v1 import app as api_v1  # noqa: E402
+from core.api_v1 import device as device_entry  # noqa: E402
 from core import cleanup  # noqa: E402
 from core import clip_capture  # noqa: E402
 from core import tags as core_tags  # noqa: E402
@@ -332,6 +334,8 @@ application = DispatcherMiddleware(hub, {
     "/notes": notes_server.app,
     "/read": reader_server.app,
     "/review": review_server.app,
+    # 决定 8：本机入口加挂 /api/v1/，防护是本机来源检查，不要求令牌（core/api_v1/app.py）
+    "/api/v1": api_v1.create_app(api_v1.LOCAL),
 })
 
 
@@ -432,6 +436,8 @@ def main() -> None:
         print(f"全文索引没启动：{e}", file=sys.stderr)
     # 相关推荐（Spark/.related.json）：后台看一眼笔记库，有变化就重算；出错只记一行，不影响服务
     related_store.refresh_async()
+    # 设备入口（决定 8）：设置里 device_entry.enabled 开了才起；局域网另一个端口，只有 /api/v1/，走 TLS
+    device_entry.start()
     # 服务被停掉（Mac App 退出、按端口 kill）时：正在推 GitHub 的 git、ssh 自成进程组，不跟着走，要顺手停掉
     import atexit
     import signal
