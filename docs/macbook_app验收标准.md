@@ -107,7 +107,8 @@
 2. **不碰真实数据。** 开发和测试用临时目录：`HOME` 和 `SPARK_VAULT` 指向临时目录，服务开在别的端口。不读写 `~/Documents/Obsidian/minxu`、`~/.spark`，不连 8760 端口上的服务做写操作。
    - **警告：Mac App 现在把端口写死成 8760**（`SparkServer.swift` 的 `static let port = 8760`）。直接运行开发版，会连上正在用的真实服务，读写真实笔记库。
    - 第 2 批开工的第一步：让 `SparkServer.port` 先读环境变量 `SPARK_PORT`，没有才用 8760。这一步配一个单元测试或启动日志截图。
-   - 以后每次运行开发版 App，都带上临时环境：`SPARK_PORT=8771`、`SPARK_HOME`、`SPARK_VAULT`、`HOME` 都指向临时目录。报告里写明用的命令。
+   - **同一步还要改仓库路径。** `SparkServer` 找服务端代码的路径默认是 `~/Developer/spark`，也就是主工作区，不是 worktree；`HOME` 换成临时目录后，这个路径还会落到临时目录里。改成先读环境变量 `SPARK_REPO`，没有再走原来的规则。
+   - 运行开发版 App 的做法：先在 worktree 里用临时环境自己起服务（`bin/spark-server --port 8771`，`SPARK_HOME`、`SPARK_VAULT`、`HOME` 指向临时目录）；再带着 `SPARK_PORT=8771`、`SPARK_REPO=<worktree 路径>` 和同一套临时目录启动 App。App 探到服务已经在跑，就不会自己再起一个。报告里写明用的命令。
    - 第 1 批只改服务端，不运行 Mac App。
 3. **不永久删除文件。** 删除一律移到废纸篓。
 4. **不显示、不存、不打印任何 API 钥匙和令牌。**
