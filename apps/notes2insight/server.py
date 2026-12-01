@@ -45,6 +45,7 @@ from core import vault as core_vault
 from core import services
 from core.errors import ServiceError
 from core.services import notes_run
+from core.services import job_control
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(APP_DIR, "static")
@@ -885,10 +886,8 @@ def api_stop_job(job_id):
     """只支持"停止"，不支持"暂停"——生成演示这类任务里能停的步骤本质是一次
     模型调用，暂停了再恢复跟重新发一次没区别，不给这个假选项。生成报告和生成
     演示的任务都会在每次模型调用前检查 stop_requested。"""
-    # 不用 JobHandle.cancel：它对已结束的任务返回 False、还会多写 paused；这里照旧只标 stop_requested
-    if not _job(job_id).edit(lambda job: job.update(stop_requested=True) or True, False):
-        return jsonify({"error": "任务不存在"}), 404
-    return jsonify({"ok": True})
+    # 规则在 core/services/job_control（/api/v1/tasks 也调它）：只标 stop_requested，不写 paused
+    return _serve(lambda jid: job_control.cancel("notes", jid), job_id)
 
 
 def _job_file(job_id: str, key: str) -> str:

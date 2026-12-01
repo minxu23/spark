@@ -1,6 +1,6 @@
 # `/api/v1/` 接口约定
 
-依据：`docs/电脑端演进方案.md` 决定 8。代码在 `core/api_v1/`。本文写 D1 定下的公共约定。
+依据：`docs/电脑端演进方案.md` 决定 8。代码在 `core/api_v1/`。本文写 D1 定下的公共约定和 D2 的任务接口。
 
 ## 两个入口
 
@@ -73,6 +73,21 @@
 | 422 | `idempotency_key_reused` | 同一个幂等键用在了不同的请求上 |
 | 500 | `internal_error` | 服务端出错 |
 
+任务接口（D2）另用这些 `code`：
+
+| HTTP | code | 什么时候 |
+|---|---|---|
+| 400 | `bad_request` | 提交的请求体不是 JSON 对象，或 `params` 不是对象 |
+| 400 | `unknown_kind` | 提交了不能提交的任务类型 |
+| 400 | `unknown_param` | `params` 里有这类任务白名单以外的键 |
+| 400 | `bad_path` | `params` 里的路径参数不合规或越出笔记库（规则同「路径规则」一节） |
+| 400 | `invalid_request` | 服务函数不接这个请求（例如没勾选内容） |
+| 400 | `unsupported_action` | 这类任务没有这个操作（例如复盘不能暂停） |
+| 400 | `invalid_state` | 任务眼下的状态不允许这个操作（例如已结束的不能暂停） |
+| 404 | `task_not_found` | 没有这个任务，或没有这个任务类型 |
+| 409 | `conflict` | 服务函数报冲突（例如输出目录被别的任务占着） |
+| 429 | `busy` | 重任务名额满了，稍后再提交 |
+
 ## 版本协商
 
 - 客户端每个请求都带 `X-Spark-Client-Version: <正整数>`。这个数是客户端支持的接口格式版本。
@@ -130,6 +145,108 @@
 ```
 
 `entry` 是 `local` 或 `device`。不返回路径、令牌和用户信息。
+
+### 任务接口（D2）
+
+代码在 `core/api_v1/tasks.py`。两个入口都有；设备入口要令牌。不重复实现：
+
+- 提交走 `core/services/direct.DIRECT`，跟手机任务调同一批服务函数，也跟旧路由调同一个服务函数。
+- 详情里的进度走各类任务的状态服务函数。
+- 暂停、续跑、取消走 `core/services/job_control`。旧路由（`/summit/api/stop|pause|resume`、`/summit/api/track/stop|pause|resume`、`/notes/api/stop`）也调它。
+
+任务用 `(kind, id)` 认。`kind` 是任务注册表（`core/jobs.REGISTRY`）里的类型。
+
+#### `POST /api/v1/tasks`：提交
+
+请求体：`{"kind": "<提交类型>", "params": {...}}`。`params` 可以不给，不给就是 `{}`。
+
+`params` 只收白名单里的键。多出来的键回 400 `unknown_param`，服务函数不会被调用。代码：`core/api_v1/task_params.py`。
+
+| 提交类型 | 普通字段 | 路径字段 |
+|---|---|---|
+| `summit` | `entries`、`summit_title`、`content_type`、`source_url`、`do_summary`、`do_speech_script`、`skip_existing`、`summary_length` | `output_dir`（目录） |
+| `podcast_update` | `sub_id`、`entry_ids`、`summary_length` | 没有 |
+| `track` | `selections`、`summary_length`、`brief` | `output_dir`（目录） |
+| `notes` | `topic`、`focus`、`source`、`depth` | `output_dir`（目录）、`notes`（笔记路径列表） |
+| `notes_search` | `topic`、`date_from`、`sense`、`senses` | `output_dir`（目录）、`folder`（笔记库里的文件夹） |
+| `review` | `kind`、`days`、`months`、`topic`、`tag` | `paths`（笔记路径列表） |
+
+- 路径字段都写成相对笔记库的路径，按「路径规则」一节核对（`sandbox.vault_path`）。绝对路径、`~`、`..`、以 `.` 开头的段、指向库外的符号链接，都回 400 `bad_path`。列表里有一项不合规，整个请求就被拒。
+- 目录字段核对后换成库内的绝对路径，再交给服务函数。笔记路径和 `folder` 核对后原样交相对路径，因为服务函数按相对笔记库的路径认笔记。
+- 路径字段不给时，用电脑上设置的默认目录。
+- 不收的字段：模型后端和密钥（`backend`、`api_key`、`api_base`、`model` 等），一律用电脑上的设置。`notes` 的 `root` 也不收，笔记库固定是设置里的那个。`summit` 的 `from_job`、`collection` 也不收。
+- `entries` 里每一条的字段不逐个核对。条目 id 由 `meeting_run.start` 查；标题会被清洗成文件夹名。
+
+| 提交类型 | 服务函数 | 对应的旧路由 | 落在哪类任务 |
+|---|---|---|---|
+| `summit` | `meeting_run.start` | `POST /summit/api/run` | `summit` |
+| `podcast_update` | `subscription_run.update_podcast` | `POST /summit/api/subscriptions/<id>/update` | `summit` |
+| `track` | `subscription_run.track_run` | `POST /summit/api/track/run` | `track` |
+| `notes` | `notes_run.run` | `POST /notes/api/run` | `notes` |
+| `notes_search` | `notes_run.search` | `POST /notes/api/search` | `notes` |
+| `review` | `review_run.run` | `POST /review/api/run` | `review` |
+
+- `podcast_update` 要在 `params` 里给 `sub_id`。
+- 名额满时，`podcast_update` 先回 429，再联网拉单集列表。这一步只查不占；真正占名额仍在启动任务时做。理由：查名额不需要新的状态，比按分钟限次数简单，也不用调阈值。
+- 成功回 202：`{"kind": "summit", "id": "<任务号>"}`，带 `Location: /api/v1/tasks/<kind>/<id>`。
+- 别的类型回 400 `unknown_kind`。
+- 必须带 `Idempotency-Key`。同一个键、同样的请求体只起一个任务，重复提交重放第一次的 202。同一个键换了请求体回 422。
+- 名额满了回 429 `busy`，不记幂等结果。同一个键稍后重试会真的再提交一次。
+- 服务函数出错回 500 `internal_error`，不带异常原文。字段类型不对回 400 `invalid_request`，话是「请求参数格式不对」。
+
+#### `GET /api/v1/tasks`：列表
+
+```json
+{"tasks": [{"kind": "track", "id": "…", "stage": "running", "done": false, "paused": false, "created_at": 1764500000.0}]}
+```
+
+- 列出注册表里有表的各类任务（`cleanup` 只登记了计数，不列）。
+- 没结束的在前。同一组里 `created_at` 新的在前。
+- 只给这 6 个字段。`stage` 没有时取记录里的 `phase`（剪藏任务），都没有是 `null`。
+- 已结束的任务按各类任务原有的规则清掉，清掉以后不再列出。
+
+#### `GET /api/v1/tasks/<kind>/<id>`：详情
+
+列表里那 6 个字段，加 `progress`。`progress` 只给白名单里的字段：
+
+| kind | 给的字段 |
+|---|---|
+| `summit` | `log`、`stage`、`current`、`total`、`done`、`error`、`result`、`paused`、`pause_after_current` |
+| `track` | `log`、`stage`、`current`、`total`、`done`、`error`、`result`、`stop_requested`、`paused`、`brief`、`selections` |
+| `notes` | `kind`、`stage`、`current`、`total`、`message`、`log`、`done`、`ok`、`error`、`result`、`topic`、`focus`、`note_count` |
+| `review` | `kind`、`stage`、`done`、`ok`、`error`、`result` |
+
+- 不返回本机路径。`log_file`、`materials`、`config` 这类字段不给。
+- 留下的字符串里，笔记库里的绝对路径换成相对笔记库的路径；笔记库本身写成 `.`；主目录里的换成 `~/…`。错误的 `message` 也这样换。
+- 笔记库和主目录以外的绝对路径（例如外接盘）不换。
+
+进度来源：
+
+| kind | `progress` 来自 | 等于旧路由 |
+|---|---|---|
+| `summit` | `meeting_run.status` | `GET /summit/api/status/<id>` |
+| `track` | `subscription_run.track_status` | `GET /summit/api/track/status/<id>` |
+| `notes` | `notes_run.progress` | `GET /notes/api/progress/<id>` |
+| `review` | `review_run.progress` | `GET /review/api/progress/<id>` |
+| 别的 | `null` | — |
+
+没有这个任务、没有这个类型，都回 404 `task_not_found`。
+
+#### `POST /api/v1/tasks/<kind>/<id>/pause|resume|cancel`
+
+成功回 `{"ok": true}`。必须带 `Idempotency-Key`。规则跟旧路由一样：
+
+| kind | 暂停 | 续跑 | 取消 |
+|---|---|---|---|
+| `summit` | 已结束的不能暂停 | 总是成功 | 已结束的也成功；放开暂停 |
+| `track` | 已结束、正在停止、过了最后一个暂停点的不能暂停 | 总是成功 | 已结束的也成功；放开暂停 |
+| `notes` | 不支持 | 不支持 | 只标停止，不改暂停 |
+| 别的 | 不支持 | 不支持 | 不支持 |
+
+- 不支持回 400 `unsupported_action`，记录不动。选 400 不选 409：这是请求本身不对，重试也不会变；409 在幂等规则里算暂时性结果，不记。
+- 状态不允许回 400 `invalid_state`，`message` 跟旧路由的话一样。
+- 没有这个任务、没有这个类型，回 404 `task_not_found`。
+- 暂停在当前这一条做完后生效。会议任务的「预约暂停」（`pause_after_current`）只在网页上有，这里不提供。
 
 ## 其他
 

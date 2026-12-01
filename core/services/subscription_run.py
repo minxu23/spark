@@ -54,6 +54,9 @@ class SubscriptionHost(Protocol):
     def podcast_folder_problem(self, folder: str) -> Optional[str]:
         """节目文件夹不能用时返回那句话，能用返回 None。"""
 
+    def heavy_busy(self) -> Optional[str]:
+        """重任务名额满了返回那句话，没满返回 None。只看不占。"""
+
     def podcast_entries(self, sub: dict) -> dict:
         """tracking.podcast_entries：最近的单集。"""
 
@@ -154,6 +157,11 @@ def update_podcast(sub_id: str, data: dict) -> dict:
     problem = host.podcast_folder_problem(folder)
     if problem:
         raise ServiceError(problem + "（在订阅管理里改一下文件夹）")
+    # 名额满了先回 429，不去联网拉单集列表：客户端换着幂等键重试时不会每次都抓一遍外网。
+    # 这里只看不占；没满时照旧在 launch_run 的 admit 里占名额（两步之间被别人占满，那边照样回 429）
+    busy = host.heavy_busy()
+    if busy:
+        raise ServiceError(busy, "busy")
     try:
         entries = host.podcast_entries(sub).get("entries") or []
     except Exception as e:  # noqa: BLE001

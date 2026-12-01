@@ -249,5 +249,21 @@ class JobRegistry:
             kinds = [k for k in self._kinds.values() if k.name not in skip]
         return sum(k.count() for k in kinds)
 
+    def list_jobs(self) -> list[dict]:
+        """有表的各类任务的摘要：kind、id、stage（没有就取 phase）、done、paused、created_at。
+        没结束的在前，同组里 created_at 新的在前。只拷这几个字段，一次只拿一类任务的锁；空记录不列。"""
+        with self._guard:
+            kinds = [k for k in self._kinds.values() if k.table is not None]
+        out: list[dict] = []
+        for k in kinds:
+            with k.lock:
+                for job_id, job in list(k.table().items()):
+                    if job:
+                        out.append({"kind": k.name, "id": job_id, "stage": job.get("stage", job.get("phase")),
+                                    "done": bool(job.get("done")), "paused": bool(job.get("paused")),
+                                    "created_at": job.get("created_at")})
+        out.sort(key=lambda j: (j["done"], -(j["created_at"] if isinstance(j["created_at"], (int, float)) else 0)))
+        return out
+
 
 REGISTRY = JobRegistry()

@@ -51,6 +51,7 @@ from core import settings as core_settings
 from core import services
 from core.errors import ServiceError
 from core.services import item_save
+from core.services import job_control
 from core.services import meeting_run
 from core.services import subscription_run
 
@@ -1096,42 +1097,21 @@ def api_track_jobs():
     return jsonify({"jobs": running})
 
 
+# 停止、暂停、续跑：规则在 core/services/job_control（/api/v1/tasks 也调它）。
+# 暂停同会议任务：已结束、正在停止、过了最后一个暂停点的不能暂停；续跑总回 ok；已结束的也能停止。
 @app.route("/api/track/stop/<job_id>", methods=["POST"])
 def api_track_stop(job_id):
-    # 不换成 handle.cancel：它对已结束的任务返回 False；这里原来对已结束的也回 ok。
-    # 同会议任务的停止：顺带放开暂停，暂停中的等待马上看到停止
-    def apply(job: dict) -> bool:
-        job["stop_requested"] = True
-        job["paused"] = False
-        return True
-    if not _edit_found(jobs_util.REGISTRY.handle("track", job_id), apply, False):
-        return jsonify({"error": "任务不存在"}), 404
-    return jsonify({"ok": True})
+    return _serve(job_control.cancel, "track", job_id)
 
 
-# 暂停、续跑：规则和返回同会议任务的 /api/pause、/api/resume（已结束的不能暂停、续跑总回 ok）；
-# 正在停止的也不让暂停（同 JobHandle.pause）。暂停在当前这一条做完后生效。
 @app.route("/api/track/pause/<job_id>", methods=["POST"])
 def api_track_pause(job_id):
-    def apply(job: dict):
-        if job["done"] or job.get("stop_requested"):
-            return jsonify({"error": "任务已结束或正在停止，无法暂停"}), 400
-        if job.get("pause_closed"):
-            return jsonify({"error": "已经过了最后一个可以暂停的地方，马上就结束"}), 400
-        job["paused"] = True
-        return jsonify({"ok": True})
-    resp = _edit_found(jobs_util.REGISTRY.handle("track", job_id), apply)
-    return resp if resp is not None else (jsonify({"error": "任务不存在"}), 404)
+    return _serve(job_control.pause, "track", job_id)
 
 
 @app.route("/api/track/resume/<job_id>", methods=["POST"])
 def api_track_resume(job_id):
-    def apply(job: dict) -> bool:
-        job["paused"] = False
-        return True
-    if not _edit_found(jobs_util.REGISTRY.handle("track", job_id), apply, False):
-        return jsonify({"error": "任务不存在"}), 404
-    return jsonify({"ok": True})
+    return _serve(job_control.resume, "track", job_id)
 
 
 @app.route("/api/subscriptions/rename_category", methods=["POST"])
@@ -1887,6 +1867,10 @@ class _SubscriptionHost:
     def podcast_folder_problem(self, folder: str):
         return _podcast_folder_problem(folder)
 
+    def heavy_busy(self):
+        # 只看不占：联网拉单集列表之前先挡一次。真正占名额还在 _launch_run 的 admit 里
+        return HEAVY_JOBS.busy_message() if HEAVY_JOBS.running >= HEAVY_JOBS.limit else None
+
     def podcast_entries(self, sub: dict) -> dict:
         return tracking.podcast_entries(sub)
 
@@ -2310,8 +2294,8 @@ def api_dismiss_job(job_id):
     return jsonify({"ok": True})
 
 
-# 停止、暂停、预约暂停、续跑：各有自己的规则和返回内容（已结束的也能「停止」、要清 pause_after_current），
-# 不换成 JobHandle.cancel/pause/resume，只是取记录走注册表。fn 返回 None 表示照常回 ok。
+# 停止、暂停、续跑：规则在 core/services/job_control（/api/v1/tasks 也调它）。
+# 预约暂停只有网页用，留在这里。fn 返回 None 表示照常回 ok。
 _MISSING = object()
 
 
@@ -2324,21 +2308,12 @@ def _job_command(job_id: str, fn):
 
 @app.route("/api/stop/<job_id>", methods=["POST"])
 def api_stop(job_id):
-    def apply(job: dict):
-        job["stop_requested"] = True
-        job["pause_after_current"] = False
-        job["paused"] = False  # 停止应该能立刻打断暂停中的等待循环
-    return _job_command(job_id, apply)
+    return _serve(job_control.cancel, "summit", job_id)
 
 
 @app.route("/api/pause/<job_id>", methods=["POST"])
 def api_pause(job_id):
-    def apply(job: dict):
-        if job["done"]:
-            return jsonify({"error": "任务已结束，无法暂停"}), 400
-        job["pause_after_current"] = False
-        job["paused"] = True
-    return _job_command(job_id, apply)
+    return _serve(job_control.pause, "summit", job_id)
 
 
 @app.route("/api/pause_after_current/<job_id>", methods=["POST"])
@@ -2353,10 +2328,7 @@ def api_pause_after_current(job_id):
 
 @app.route("/api/resume/<job_id>", methods=["POST"])
 def api_resume(job_id):
-    def apply(job: dict):
-        job["paused"] = False
-        job["pause_after_current"] = False
-    return _job_command(job_id, apply)
+    return _serve(job_control.resume, "summit", job_id)
 
 
 @app.route("/api/readme/<job_id>")
