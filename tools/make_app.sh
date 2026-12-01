@@ -1,7 +1,7 @@
 #!/bin/bash
 # 生成 ~/Developer/Spark.app —— Spark 的 Mac 应用。
 #
-# 外壳在 apps/macos：打开就在后台启动 spark.py；侧边栏、文章列表、工具栏是原生的，
+# 外壳在 apps/macos：打开就在后台启动 bin/spark-server；侧边栏、文章列表、工具栏是原生的，
 # 文章和工具页面由这个服务提供，菜单栏看任务状态，任务跑着时不让电脑闲置休眠。
 # 改 Python 不用重新生成，重启服务就行；只有改 apps/macos 或搬动仓库才要重新运行这个脚本。
 #

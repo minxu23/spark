@@ -1,6 +1,6 @@
 import Foundation
 
-/// 管 spark.py 这个进程：端口上已经有 Spark（比如终端里开着的）就直接用，
+/// 管 Spark 服务（bin/spark-server）这个进程：端口上已经有 Spark（比如终端里开着的）就直接用，
 /// 没有才自己启动。只有自己启动的才会在退出时停掉。
 final class SparkServer {
     enum State: Equatable {
@@ -89,8 +89,9 @@ final class SparkServer {
     }
 
     private func spawn() {
-        guard FileManager.default.fileExists(atPath: repo + "/spark.py") else {
-            state = .failed("找不到 \(repo)/spark.py。仓库搬过位置的话，重新运行 tools/make_app.sh。")
+        // 启动入口是 bin/spark-server（D5）；spark.py 只是调同一个入口的兼容壳
+        guard FileManager.default.fileExists(atPath: repo + "/bin/spark-server") else {
+            state = .failed("找不到 \(repo)/bin/spark-server。仓库搬过位置的话，重新运行 tools/make_app.sh。")
             return
         }
         let logs = SparkServer.logURL
@@ -107,7 +108,7 @@ final class SparkServer {
         // 从 Finder 打开的 App 只有系统默认的 PATH，经登录 shell 启动才找得到 python3、ffmpeg 这些
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/zsh")
-        p.arguments = ["-ilc", "exec python3 spark.py"]
+        p.arguments = ["-ilc", "exec python3 bin/spark-server"]
         p.currentDirectoryURL = URL(fileURLWithPath: repo)
         var env = ProcessInfo.processInfo.environment
         env["SPARK_NO_BROWSER"] = "1"
