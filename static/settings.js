@@ -237,12 +237,44 @@
     syncSpecs.forEach((s) => fieldKeys.push(s));
     $("syncFields").replaceChildren(...syncSpecs.map((s) => renderField(s, d)));
 
+    if ($("deviceFields")) {
+      const devSpec = { key: "device_entry.enabled", label: "设备入口", type: "checkbox",
+        checkboxLabel: "开启设备入口",
+        hint: "默认关闭。改了要重启 Spark 才生效。开启后，同一局域网里带令牌的设备能读写笔记库。把令牌交给手机的步骤还没做（以后在数据线同步里加）；这里不显示令牌。" };
+      fieldKeys.push(devSpec);
+      $("deviceFields").replaceChildren(renderField(devSpec, d));
+      renderDeviceStatus(d);
+    }
+
     $("keys").replaceChildren(...d.backends.map((b) => {
       const k = d.keys[b.key] || {};
       const li = node("li");
       li.append(node("b", {}, b.label), node("span", { className: k.set ? "on" : "off" }, k.label || ""));
       return li;
     }));
+  }
+
+  // 设备入口这次进程里的状态：设置开关要重启才生效，所以状态和开关可能不一致
+  function renderDeviceStatus(d) {
+    const box = $("deviceStatus");
+    if (!box) return;
+    const st = d.device_entry_status;
+    const saved = Boolean(getPath(d.settings, "device_entry.enabled"));
+    box.className = "hint";
+    box.replaceChildren();
+    if (!st) return;
+    const port = st.port ? `端口 ${st.port}` : "";
+    if (st.state === "running") {
+      box.append(saved ? `正在运行（${port}）。` : `正在运行（${port}）。设置已关，重启 Spark 后停止。`);
+    } else if (st.state === "failed") {
+      box.className = "hint warn";
+      box.append(`没起来：${st.error || "原因未知"}。主服务不受影响。`);
+    } else {
+      box.append(saved ? "设置已开，重启 Spark 后生效。" : "没开。");
+    }
+    if (st.fingerprint) {
+      box.append(" 证书指纹（SHA-256）：", node("code", { style: "word-break:break-all" }, st.fingerprint));
+    }
   }
 
   function collect() {

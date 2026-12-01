@@ -3,6 +3,7 @@
 证书、私钥、令牌都在临时 SPARK_HOME 里生成。真的 TLS 服务只监听 127.0.0.1 的随机端口，测完关掉。
 """
 
+import errno
 import http.client
 import json
 import logging
@@ -788,3 +789,248 @@ def test_设备入口_端口和监听地址(monkeypatch):
     assert device.host() == "0.0.0.0"
     monkeypatch.setenv(device.PORT_ENV, "9999")
     assert device.port() == 9999
+    monkeypatch.delenv(device.PORT_ENV)
+    assert device.DEFAULT_PORT == 8770 and device.port() == 8770
+
+
+# ---------------------------------------------------------------- 来源过滤（只放行局域网和本机）
+
+LAN_IPS = ["10.0.0.1", "10.255.255.255", "172.16.0.1", "172.31.255.254", "192.168.1.5", "169.254.10.20",
+           "127.0.0.1", "127.8.9.10", "fc00::1", "fd12:3456::1", "fe80::1", "fe80::1%en0", "::1",
+           "::ffff:192.168.1.5", "::ffff:10.1.2.3", "::ffff:127.0.0.1"]
+PUBLIC_IPS = ["8.8.8.8", "1.1.1.1", "172.15.255.255", "172.32.0.1", "192.169.0.1", "11.0.0.1", "100.64.0.1",
+              "0.0.0.0", "255.255.255.255", "224.0.0.1",
+              "2001:4860::8888", "2001:4860:4860::8888", "::", "ff02::1", "fec0::1",
+              "::ffff:8.8.8.8", "::ffff:172.32.0.1", "", "not-an-ip", None, 12345]
+
+
+@pytest.mark.parametrize("ip", LAN_IPS)
+def test_来源过滤_局域网和本机放行(ip):
+    assert device.is_lan_address(ip) is True
+
+
+@pytest.mark.parametrize("ip", PUBLIC_IPS)
+def test_来源过滤_公网和写法不对的拒绝(ip):
+    assert device.is_lan_address(ip) is False
+
+
+def test_来源过滤_IPv4映射的IPv6按IPv4判断():
+    assert device.is_lan_address("::ffff:192.168.0.9") is device.is_lan_address("192.168.0.9") is True
+    assert device.is_lan_address("::ffff:8.8.4.4") is device.is_lan_address("8.8.4.4") is False
+
+
+@needs_openssl
+@pytest.mark.parametrize("addr", [("8.8.8.8", 5555), ("2001:4860::8888", 5555, 0, 0), ("::ffff:8.8.8.8", 1, 0, 0)])
+def test_来源过滤_服务器的判定_公网被拒(home, token, addr):
+    srv = device.make_server("127.0.0.1", 0)
+    try:
+        assert srv.verify_request(None, addr) is False
+        assert srv.verify_request(None, ("192.168.1.2", 5555)) is True
+        assert srv.verify_request(None, ("fe80::2", 5555, 0, 3)) is True
+    finally:
+        srv.server_close()
+
+
+@needs_openssl
+def test_来源过滤_真实TLS服务_本机放行(tls_server, token):
+    status, _, _ = _https(tls_server, "GET", "/api/v1/health", _auth(token))
+    assert status == 200
+
+
+@needs_openssl
+def test_来源过滤_被拒的连接握手前关掉_不占名额(home, token, monkeypatch):
+    """把 127.0.0.1 当成公网地址：连接要在握手前被关掉，名额一次都不占，也不起线程。"""
+    srv = device.make_server("127.0.0.1", 0, max_connections=1, header_deadline=30)
+    acquired = []
+    real_acquire = srv._slots.acquire
+
+    def spy(*a, **k):
+        acquired.append(1)
+        return real_acquire(*a, **k)
+    monkeypatch.setattr(srv._slots, "acquire", spy)
+    monkeypatch.setattr(device, "is_lan_address", lambda ip: False)
+    t = _start(srv)
+    time.sleep(0.3)
+    base = threading.active_count()
+    socks = [socket.create_connection(("127.0.0.1", srv.server_port), timeout=5) for _ in range(5)]
+    try:
+        assert all(_closed_within(s, 2) for s in socks)
+        assert acquired == []
+        assert threading.active_count() <= base
+    finally:
+        for s in socks:
+            s.close()
+    # 恢复判定后，唯一的名额还在，正常请求照常
+    monkeypatch.setattr(device, "is_lan_address", lambda ip: True)
+    try:
+        assert _https(srv, "GET", "/api/v1/health", _auth(token))[0] == 200
+        assert len(acquired) == 1
+    finally:
+        _stop(srv, t)
+
+
+# ---------------------------------------------------------------- 端口被占
+
+@pytest.fixture
+def fresh_status(monkeypatch):
+    monkeypatch.setattr(device, "_status", {"state": "off", "error": "", "port": None})
+    monkeypatch.setattr(device, "_server", None)
+
+
+@needs_openssl
+def test_端口被占_设备入口不起_有日志_不抛错(home, token, fresh_status, monkeypatch, capfd):
+    busy = socket.socket()
+    busy.bind(("127.0.0.1", 0))
+    busy.listen(1)
+    p = busy.getsockname()[1]
+    monkeypatch.setenv(device.HOST_ENV, "127.0.0.1")
+    monkeypatch.setenv(device.PORT_ENV, str(p))
+    try:
+        assert device.start(force=True) is None
+    finally:
+        busy.close()
+    err = capfd.readouterr().err
+    assert f"监听 127.0.0.1:{p} 失败：端口 {p} 被占用" in err and "主服务照常运行" in err
+    st = device.status()
+    assert st["state"] == "failed" and st["port"] == p and "被占用" in st["error"]
+    assert device._server is None
+
+
+def test_设备入口_意外错误也不抛(home, fresh_status, monkeypatch, capfd):
+    def boom(*a, **k):
+        raise RuntimeError("意外")
+    monkeypatch.setattr(device, "make_server", boom)
+    monkeypatch.setenv(device.PORT_ENV, "1")
+    assert device.start(force=True) is None
+    assert device.status()["state"] == "failed"
+    assert "设备入口没启动" in capfd.readouterr().err
+
+
+@needs_openssl
+def test_证书指纹读失败_记进状态_不抛(home, token, fresh_status, monkeypatch, capfd):
+    monkeypatch.setenv(device.HOST_ENV, "127.0.0.1")
+    monkeypatch.setenv(device.PORT_ENV, "0")
+
+    def bad(*a, **k):
+        raise OSError(5, "读不出来")
+    monkeypatch.setattr(credentials, "fingerprint", bad)
+    assert device.start(force=True) is None
+    st = device._status
+    assert st["state"] == "failed" and "读不出来" in st["error"]
+    assert device._server is None
+    assert "设备入口没启动" in capfd.readouterr().err
+
+
+@needs_openssl
+def test_端口被占_真的调spark_main_主服务照常启动(home, fresh_status, monkeypatch, capfd):
+    """设备入口打开、端口被占：spark.main() 不抛，照样走到 run_simple。阻塞和后台启动项都换成替身。"""
+    import atexit
+    import signal as signal_mod
+
+    import spark
+    noop = lambda *a, **k: None   # noqa: E731
+    monkeypatch.setenv("SPARK_NO_BROWSER", "1")
+    monkeypatch.setattr(spark, "_start_vault_events", noop)
+    monkeypatch.setattr(spark.model_catalog, "start_background_refresh", noop)
+    monkeypatch.setattr(spark.remote_tasks, "start", noop)
+    monkeypatch.setattr(spark.cable_sync, "configure", noop)
+    monkeypatch.setattr(spark.cable_sync, "start_auto", noop)
+    monkeypatch.setattr(spark.cleanup, "start_auto", noop)
+    monkeypatch.setattr(spark.review, "configure", noop)
+    monkeypatch.setattr(spark.search_index, "start_background_refresh", noop)
+    monkeypatch.setattr(spark.related_store, "refresh_async", noop)
+    monkeypatch.setattr(atexit, "register", noop)
+    monkeypatch.setattr(signal_mod, "signal", noop)
+    ran = []
+    monkeypatch.setattr(spark, "run_simple", lambda host, port, *a, **k: ran.append((host, port)))
+    assert spark.device_entry is device
+
+    settings.save({"device_entry": {"enabled": True}})
+    busy = socket.socket()
+    busy.bind(("127.0.0.1", 0))
+    busy.listen(1)
+    p = busy.getsockname()[1]
+    monkeypatch.setenv(device.HOST_ENV, "127.0.0.1")
+    monkeypatch.setenv(device.PORT_ENV, str(p))
+    try:
+        spark.main()
+    finally:
+        busy.close()
+    assert ran == [("127.0.0.1", spark.PORT)]
+    assert device._status["state"] == "failed" and device._server is None
+    assert f"端口 {p} 被占用" in capfd.readouterr().err
+
+
+def test_端口被占_主服务的调用点有兜底():
+    import spark
+    src = open(spark.__file__, encoding="utf-8").read()
+    i = src.index("        device_entry.start()")
+    assert src[i - 20:i].strip().endswith("try:")
+    assert "except (Exception, SystemExit)" in src[i:i + 200]
+
+
+@needs_openssl
+def test_端口被占_make_server抛BindError_不是SystemExit(home, token):
+    """werkzeug 绑定失败时会 sys.exit(1)；设备入口要把它换成普通异常，不能带走整个进程。"""
+    busy = socket.socket()
+    busy.bind(("127.0.0.1", 0))
+    busy.listen(1)
+    try:
+        with pytest.raises(device.BindError) as ei:
+            device.make_server("127.0.0.1", busy.getsockname()[1])
+        assert ei.value.errno == errno.EADDRINUSE
+    finally:
+        busy.close()
+
+
+# ---------------------------------------------------------------- 设置页开关
+
+def test_设置接口_开关能存能读回_没有令牌和私钥(home, token, fresh_status):
+    import spark
+    c = Client(spark.application)
+    h = {"Host": "127.0.0.1:8760"}
+    d = c.get("/api/settings", headers=h).get_json()
+    assert d["fields"]["device_entry.enabled"]["value"] is False
+    assert d["device_entry_status"]["state"] == "off"
+    r = c.post("/api/settings", headers={**h, "Origin": "http://127.0.0.1:8760"},
+               json={"settings": {"device_entry": {"enabled": True}}})
+    assert r.status_code == 200, r.get_json()
+    d = r.get_json()
+    assert d["settings"]["device_entry"]["enabled"] is True
+    assert c.get("/api/settings", headers=h).get_json()["fields"]["device_entry.enabled"]["saved"] is True
+    assert settings.load()["device_entry"]["enabled"] is True
+    for raw in (r.get_data(as_text=True), c.get("/api/settings", headers=h).get_data(as_text=True)):
+        assert token not in raw
+        assert "PRIVATE KEY" not in raw
+    assert set(d["device_entry_status"]) == {"state", "error", "port", "fingerprint"}
+    # 关掉也能存
+    r = c.post("/api/settings", headers={**h, "Origin": "http://127.0.0.1:8760"},
+               json={"settings": {"device_entry": {"enabled": False}}})
+    assert r.status_code == 200 and settings.load()["device_entry"]["enabled"] is False
+
+
+def test_设置接口_没证书时不显示指纹_也不生成证书(home, fresh_status):
+    st = settings.describe()["device_entry_status"]
+    assert st["fingerprint"] == ""
+    assert not os.path.exists(credentials.entry_dir())
+
+
+@needs_openssl
+def test_设置接口_有证书时显示指纹_不显示私钥(home, token, fresh_status):
+    credentials.ensure_certificate()
+    raw = json.dumps(settings.describe(), ensure_ascii=False)
+    assert credentials.fingerprint() in raw
+    key = open(credentials.key_path(), encoding="ascii").read()
+    body = "".join(key.strip().splitlines()[1:-1])
+    assert body[:40] not in raw and "PRIVATE KEY" not in raw
+    assert token not in raw
+
+
+def test_设置页_有设备入口开关和说明_不碰令牌():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    js = open(os.path.join(root, "static", "settings.js"), encoding="utf-8").read()
+    html = open(os.path.join(root, "static", "settings.html"), encoding="utf-8").read()
+    assert '"device_entry.enabled"' in js and 'id="deviceFields"' in html
+    assert "重启 Spark" in js and "带令牌的设备能读写笔记库" in js
+    for bad in ("device_token", "key.pem", "/token"):
+        assert bad not in js and bad not in html

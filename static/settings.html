@@ -266,6 +266,13 @@
         <span class="hint" id="syncStatus" role="status" aria-live="polite"></span>
       </div>
     </section>
+    <section aria-labelledby="h-device" id="device">
+      <h2 id="h-device">设备入口</h2>
+      <p class="desc">让同一局域网里的手机通过另一个端口（默认 8770，只走 TLS）读写笔记库。只接受局域网和本机地址的连接。
+        改了要先点下面的「保存设置」，再重启 Spark 才生效。</p>
+      <div id="deviceFields"></div>
+      <p class="hint" id="deviceStatus" role="status"></p>
+    </section>
     <section aria-labelledby="h-cable" id="cable">
       <h2 id="h-cable">数据线同步到手机</h2>
       <p class="desc">不经过 GitHub，把笔记库里的 Spark/ 和 output/ 直接拷进手机上的 Spark 客户端（只拷有变化的文件），同时把手机上添加的任务带回来在这台电脑上跑，结果下次同步带回手机。

@@ -716,7 +716,18 @@ def describe() -> dict:
         "speech_lang_modes": list(SPEECH_LANG_MODES),
         "asr_backends": [{"key": b, "label": ASR_BACKEND_LABELS[b]} for b in ASR_BACKENDS],
         "asr_keys": _asr_key_status(),
+        "device_entry_status": _device_entry_status(),
     }
+
+
+def _device_entry_status() -> dict | None:
+    """设备入口这次进程里的状态和证书指纹（core/api_v1/device.status）。不含令牌和私钥。
+    取不到（比如没装 flask 的环境）就给 None，设置页不显示状态。"""
+    try:
+        from core.api_v1 import device
+        return device.status()
+    except Exception:   # noqa: BLE001  状态只是显示用，取不到不能让设置页打不开
+        return None
 
 
 def app_defaults(app_backend: str, output_modules: tuple[str, ...], output_fallback: str = "") -> dict:

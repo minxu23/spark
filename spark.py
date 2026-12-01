@@ -437,7 +437,11 @@ def main() -> None:
     # 相关推荐（Spark/.related.json）：后台看一眼笔记库，有变化就重算；出错只记一行，不影响服务
     related_store.refresh_async()
     # 设备入口（决定 8）：设置里 device_entry.enabled 开了才起；局域网另一个端口，只有 /api/v1/，走 TLS
-    device_entry.start()
+    # 起不来（端口被占等）只记一行日志，主服务照常起
+    try:
+        device_entry.start()
+    except (Exception, SystemExit) as e:   # noqa: BLE001  start() 自己不抛；这里再兜一层
+        print(f"设备入口没启动：{type(e).__name__}。主服务照常运行", file=sys.stderr)
     # 服务被停掉（Mac App 退出、按端口 kill）时：正在推 GitHub 的 git、ssh 自成进程组，不跟着走，要顺手停掉
     import atexit
     import signal
