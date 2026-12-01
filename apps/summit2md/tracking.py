@@ -646,11 +646,16 @@ def _original_body(entry: dict, paragraphs: list[str], old_text: str, *, llm: di
 BLOCKED_GIVE_UP = 2
 BLOCKED_ERROR_PREFIX = "网站拦截了自动抓取"   # sources.FetchBlocked 的说法；加这个功能之前记下的失败靠它认
 MEMBER_ONLY_NOTE = "Medium 会员文章：订阅源里只有一句简介，全文要会员登录才能看，取不到。不再列进新内容"
+# Medium 预告这一批没轮到补抓全文（每批名额 sources.SUMMARY_FULLTEXT_PER_BATCH）：这次不处理，下次检查时再列出来
+FULLTEXT_DEFERRED_NOTE = "这一批补抓全文的名额已用完，这一篇下一批再取"
 
 
-def _medium_teaser_only(entry: dict) -> bool:
-    """Medium 的订阅源：免费文章带全文，会员文章只带一句简介。链接带 Medium 订阅源的标记、
-    源里的内容又不够当正文的，就是会员文章。"""
+class _PageUnreachable(Exception):
+    """Medium 预告去文章页时网络出错、超时、HTTP 5xx 这类：跟被拦截、打不开一起计数。"""
+
+
+def _medium_entry(entry: dict) -> bool:
+    """Medium 订阅源里的一条：medium.com、*.medium.com，或者链接带 Medium 订阅源的标记（?source=rss-…）。"""
     if entry.get("source_type") != "rss":
         return False
     url = entry.get("url") or ""
@@ -658,7 +663,12 @@ def _medium_teaser_only(entry: dict) -> bool:
     host = (parts.hostname or "").lower()
     # Medium 自有域名的刊物（pub.towardsai.net 这类）：链接带 ?source=rss-…。只认 source 这个参数，utm_source 不算
     from_feed = any(v.startswith("rss-") for v in sources.urllib.parse.parse_qs(parts.query).get("source", []))
-    if not (host == "medium.com" or host.endswith(".medium.com") or from_feed):
+    return host == "medium.com" or host.endswith(".medium.com") or from_feed
+
+
+def _medium_teaser_only(entry: dict) -> bool:
+    """Medium 的订阅源：免费文章带全文，会员文章只带简介——一句话，或者一段末尾像节选的预告。"""
+    if not _medium_entry(entry):
         return False
     html = entry.get("rss_content_html") or ""
     paras = sources._substantial_paragraphs(html)
@@ -750,7 +760,15 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
     got = None
     try:
         if text_source:
-            got = _fetch_article(entry, cache_dir)
+            # Medium 的预告去文章页没取到（被拦截、页面不在、网络出错、超时）：当抓取失败，走下面的失败计数，
+            # 连续 BLOCKED_GIVE_UP 次才不再列出；不算会员墙（2026-12-01 定）。只有取到了页面、正文仍是预告，才记成会员文章
+            try:
+                got = _fetch_article(entry, cache_dir)
+            except sources.urllib.error.URLError as e:
+                if not _medium_teaser_only(entry):
+                    raise
+                why = f"HTTP {e.code}" if isinstance(e, sources.urllib.error.HTTPError) else (getattr(e, "reason", None) or e)
+                raise _PageUnreachable(why) from e
             # 按块分（块里的字不动、代码块不从中间分开）：后面 carry_paragraphs 用空行接回去，跟转换出来的一字不差
             paragraphs = clip_compose.markdown_blocks(got["markdown"]) if got else None
         else:
@@ -768,26 +786,34 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
         return dict(record(False, f"{core_manifest.WAIT_ERROR}（上次识别没成功：{problem}）", None, None,
                            duration=_seconds(entry.get("duration")),
                            **{core_manifest.WAIT_KEY: _track_wait_settings(summary_length)}), waiting=True)
-    except (sources.FetchBlocked, sources.PageGone) as e:
+    except (sources.FetchBlocked, sources.PageGone, _PageUnreachable) as e:
+        unreachable = isinstance(e, _PageUnreachable)
+        message = f"原文链接取不到（{e}），下次再试" if unreachable else str(e)
         before = records.get(eid) or {}
         if before.get("ok"):
-            return record(False, str(e), None, None)   # 以前存成过笔记：原记录不动，也就谈不上「不再列出」
+            return record(False, message, None, None)   # 以前存成过笔记：原记录不动，也就谈不上「不再列出」
         gone = isinstance(e, sources.PageGone)
-        if not gone and _medium_teaser_only(entry):
-            return record(False, MEMBER_ONLY_NOTE, None, None, no_content=True)
-        # 被拦截、文章页不存在合在一起数：都是「这一页现在取不到」
+        # 被拦截、文章页不存在、（Medium 预告）网络出错合在一起数：都是「这一页现在取不到」。
+        # Medium 只有一句简介的也一样数（2026-12-01 定：页面没取到，不算确认是会员墙）
         blocked = int(before.get("blocked_count") or 0) or (
             1 if str(before.get("error") or "").startswith(BLOCKED_ERROR_PREFIX) else 0)
         blocked += 1
         if blocked >= BLOCKED_GIVE_UP:
             why = (f"原文链接连续 {blocked} 次打不开（HTTP {e.code}）" if gone
+                   else f"原文链接连续 {blocked} 次取不到（{e}）" if unreachable
                    else f"网站连续 {blocked} 次拦截了自动抓取")
             return record(False, f"{why}，不再列进新内容", None, None, blocked_count=blocked, no_content=True)
-        return record(False, str(e), None, None, blocked_count=blocked)   # 下次检查时再列出来，可以重试
+        return record(False, message, None, None, blocked_count=blocked)   # 下次检查时再列出来，可以重试
     except Exception as e:  # noqa: BLE001
         return record(False, f"抓取正文失败：{e}", None, None)
     if not paragraphs:
         return record(False, "没有抓到正文（可能是付费墙、需要登录，或者只有简介）", None, None)
+    if text_source and got and got.get(sources.FULLTEXT_SKIPPED_KEY) and _medium_teaser_only(entry):
+        # 这批补抓名额用完、没去文章页：不拿预告存笔记，也不算失败次数；记成失败（不带 no_content），下一批再列出来
+        before = records.get(eid) or {}
+        keep = {"blocked_count": before["blocked_count"]} if before.get("blocked_count") else {}
+        return record(False, FULLTEXT_DEFERRED_NOTE, None, None, **keep)
+    # 会员墙的认法：文章页取到了（没出错，见上），抠出的正文仍是 feed 里的预告（_rss_excerpt_result）
     if (text_source and got and _medium_teaser_only(entry)
             and sources._rss_excerpt_result(entry, got.get("paragraphs") or [])):
         before = records.get(eid) or {}
@@ -888,7 +914,8 @@ def _fetch_article(entry: dict, cache_dir: str) -> Optional[dict]:
     if entry.get("source_type") == "substack":
         got = pipeline.fetch_substack_transcript(entry, cache_dir)
         return {"markdown": "\n\n".join(t for _, t in got["paragraphs"]), "images": {}} if got else None
-    return sources.fetch_source_article(entry, cache_dir)
+    # Medium 预告：去文章页出的错往外抛，由 process_item 计数（不退回预告、不当没有正文）
+    return sources.fetch_source_article(entry, cache_dir, strict_fetch=_medium_teaser_only(entry))
 
 
 def folder_tags(folder: str) -> list[str]:
@@ -1128,53 +1155,55 @@ def run_batch(
                 continue
             renamed = _adopt_moved(sub["folder"], list(by_id.values()))
             tags = folder_tags(sub["folder"])   # 给模型看的已有标签：每个订阅算一次
-            for eid in ids:
-                if stopped():
-                    raise _Stop
-                i += 1
-                eid = renamed.get(eid, eid)   # 勾选之后源里这一篇换了 id：按新的处理
-                entry = by_id.get(eid)
-                if not entry:
-                    # 重试以前失败的条目时，源的列表可能已经翻页把它挤掉了；manifest 里记着它的链接，照样能抓
-                    saved = (_manifest_entries(sub["folder"]).get(eid) or {}).get("entry") or {}
-                    entry = saved if saved.get("url") else None
-                if not entry:
-                    failed.append({"sub_name": name, "id": eid, "title": saved.get("title") or eid,
-                                   "error": "这一条已经不在源的列表里了"})
-                    report(log=f"[{i}/{total}] ⚠️ 已不在「{name}」的列表里，跳过", current=i, total=total)
-                    continue
-                report(log=f"[{i}/{total}] {name}：{entry.get('title')}", stage="item", current=i, total=total)
+            # 补抓全文的名额按订阅分：一个订阅这一批最多去文章页补抓 SUMMARY_FULLTEXT_PER_BATCH 篇（按处理的先后）
+            with sources.fulltext_batch():
+                for eid in ids:
+                    if stopped():
+                        raise _Stop
+                    i += 1
+                    eid = renamed.get(eid, eid)   # 勾选之后源里这一篇换了 id：按新的处理
+                    entry = by_id.get(eid)
+                    if not entry:
+                        # 重试以前失败的条目时，源的列表可能已经翻页把它挤掉了；manifest 里记着它的链接，照样能抓
+                        saved = (_manifest_entries(sub["folder"]).get(eid) or {}).get("entry") or {}
+                        entry = saved if saved.get("url") else None
+                    if not entry:
+                        failed.append({"sub_name": name, "id": eid, "title": saved.get("title") or eid,
+                                       "error": "这一条已经不在源的列表里了"})
+                        report(log=f"[{i}/{total}] ⚠️ 已不在「{name}」的列表里，跳过", current=i, total=total)
+                        continue
+                    report(log=f"[{i}/{total}] {name}：{entry.get('title')}", stage="item", current=i, total=total)
 
-                def translating(n: int, of: int) -> None:
-                    report(log=f"  翻译 {n}/{of}", stage="translate")
-                try:
-                    res = process_item(sub, entry, llm=llm, summary_length=summary_length,
-                                       max_chars=max_chars, stop_flag=stop_flag, translate_progress=translating,
-                                       existing_tags=tags)
-                except pipeline.Stopped:
-                    raise
-                except Exception as e:  # noqa: BLE001
-                    # 这个订阅的 manifest 坏了、笔记写不进去之类：只算这一条失败，
-                    # 不能让整批（连同已经处理完的条目）都没有简报
-                    res = {"ok": False, "error": f"处理失败：{e}"}
-                if res["ok"] and res.get("translate_note"):
-                    title = res["title"] or entry.get("title") or ""
-                    warnings.append(f"{name}：{title}：{res['translate_note']}")
-                    report(log=f"  ⚠️ 翻译：{res['translate_note']}，文章已保存，没译的段落留原文")
-                if res.get("waiting"):
-                    waiting.append({"sub_name": name, "id": eid, "title": entry.get("title")})
-                    report(log=f"  ⏳ {res['error']}")
-                elif res["ok"]:
-                    streak = 0
-                    done_items.append({
-                        "title": res["title"] or entry.get("title") or "", "source_name": name,
-                        "publish_date": entry.get("publish_date"), "summary": res["summary"],
-                        "note_path": os.path.join(sub["folder"], res["relative_path"]),
-                    })
-                else:
-                    failed.append({"sub_name": name, "id": eid, "title": entry.get("title"), "error": res["error"]})
-                    report(log=f"  ⚠️ {res['error']}")
-                    fail_streak()
+                    def translating(n: int, of: int) -> None:
+                        report(log=f"  翻译 {n}/{of}", stage="translate")
+                    try:
+                        res = process_item(sub, entry, llm=llm, summary_length=summary_length,
+                                           max_chars=max_chars, stop_flag=stop_flag, translate_progress=translating,
+                                           existing_tags=tags)
+                    except pipeline.Stopped:
+                        raise
+                    except Exception as e:  # noqa: BLE001
+                        # 这个订阅的 manifest 坏了、笔记写不进去之类：只算这一条失败，
+                        # 不能让整批（连同已经处理完的条目）都没有简报
+                        res = {"ok": False, "error": f"处理失败：{e}"}
+                    if res["ok"] and res.get("translate_note"):
+                        title = res["title"] or entry.get("title") or ""
+                        warnings.append(f"{name}：{title}：{res['translate_note']}")
+                        report(log=f"  ⚠️ 翻译：{res['translate_note']}，文章已保存，没译的段落留原文")
+                    if res.get("waiting"):
+                        waiting.append({"sub_name": name, "id": eid, "title": entry.get("title")})
+                        report(log=f"  ⏳ {res['error']}")
+                    elif res["ok"]:
+                        streak = 0
+                        done_items.append({
+                            "title": res["title"] or entry.get("title") or "", "source_name": name,
+                            "publish_date": entry.get("publish_date"), "summary": res["summary"],
+                            "note_path": os.path.join(sub["folder"], res["relative_path"]),
+                        })
+                    else:
+                        failed.append({"sub_name": name, "id": eid, "title": entry.get("title"), "error": res["error"]})
+                        report(log=f"  ⚠️ {res['error']}")
+                        fail_streak()
     except _NetDown:
         was_stopped = True
         network_down = True

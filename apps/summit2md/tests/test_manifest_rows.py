@@ -839,7 +839,10 @@ def test_process_item_no_content_row(tmp_path):
     sub = {"id": "s", "name": "乙", "folder": str(tmp_path / "信息跟进" / "乙"), "source_type": "rss", "category": "c"}
     item = {"id": "m1", "title": "Member", "url": "https://medium.com/@a/m1", "source_type": "rss",
             "publish_date": "20261106"}
-    with mock.patch.object(tracking, "_fetch_article", side_effect=sources.FetchBlocked("被拦了")), \
+    # 2026-12-01 起被拦截不再第一次就记会员文章；这里改走会员墙那条路（取到了页面，正文仍是预告），记下的行不变
+    teaser = {"markdown": "一句简介。", "images": {}, "paragraphs": [(0.0, "一句简介。")]}
+    with mock.patch.object(tracking, "_fetch_article", return_value=teaser), \
+         mock.patch.object(sources, "_rss_excerpt_result", return_value=True), \
          mock.patch.object(tracking, "_medium_teaser_only", return_value=True):
         assert not tracking.process_item(sub, item, llm=LLM, summary_length="medium", max_chars=20000)["ok"]
     _same(_disk(sub["folder"]), PROCESS_ITEM_NO_CONTENT)

@@ -259,8 +259,11 @@ def test_give_up_rules_unchanged_on_new_path(sub):
     medium = entry("m1", html="<p>一句简介。</p>", url="https://medium.com/@a/post-ede1b29e7f3d")
     with mock.patch.object(sources, "_http_get", side_effect=_fake_get(
             {medium["url"]: urllib.error.HTTPError(medium["url"], 403, "x", {}, None)})):
-        got = tracking.process_item(sub, medium, llm=LLM, summary_length="medium", max_chars=0)
-    assert got["error"] == tracking.MEMBER_ONLY_NOTE and rows(sub)["m1"]["no_content"] is True
+        got = tracking.process_item(sub, dict(medium), llm=LLM, summary_length="medium", max_chars=0)
+        # 2026-12-01 改的期望值：只有一句简介的 Medium 被拦截也走计数，第 2 次才不再列出
+        assert got["error"].startswith(tracking.BLOCKED_ERROR_PREFIX) and "no_content" not in rows(sub)["m1"]
+        got = tracking.process_item(sub, dict(medium), llm=LLM, summary_length="medium", max_chars=0)
+    assert got["error"] == "网站连续 2 次拦截了自动抓取，不再列进新内容" and rows(sub)["m1"]["no_content"] is True
 
 
 # ---------------------------------------------------------------- 重做已有的一条
@@ -515,7 +518,8 @@ def test_body_markdown_strips_script_with_js_angle_brackets(tmp_path):
     assert "const f" not in got["markdown"]
 
 
-def test_medium_long_teaser_with_403_is_rejected_as_member_only(sub):
+def test_medium_long_teaser_with_403_counts_as_blocked(sub):
+    """2026-12-01 改的期望值：带一段预告的 Medium 文章，文章页 403 不算会员墙，走被拦截的计数，连续 2 次才不再列出。"""
     url = "https://pub.towardsai.net/stop-tuning-rag-abc123?source=rss----98111c9905da---4"
     teaser = (
         "<p>Stop tuning chunk size. Chunk on headings, paragraphs and table rows, and the number to tune goes away completely in production systems.</p>"
@@ -524,22 +528,121 @@ def test_medium_long_teaser_with_403_is_rejected_as_member_only(sub):
     e = entry("med1", html=teaser, url=url)
     with mock.patch.object(sources, "_http_get", side_effect=_fake_get({url: urllib.error.HTTPError(url, 403, "x", {}, None)})), \
          mock.patch.object(pipeline, "_cached_summarize", side_effect=AssertionError("会员预告不该调模型")):
-        got = tracking.process_item(sub, e, llm=LLM, summary_length="medium", max_chars=0)
-    assert not got["ok"] and got["error"] == tracking.MEMBER_ONLY_NOTE
-    assert rows(sub)["med1"]["no_content"] is True
+        first = tracking.process_item(sub, dict(e), llm=LLM, summary_length="medium", max_chars=0)
+        assert not first["ok"] and first["error"].startswith(tracking.BLOCKED_ERROR_PREFIX)
+        assert rows(sub)["med1"]["blocked_count"] == 1 and "no_content" not in rows(sub)["med1"]
+        second = tracking.process_item(sub, dict(e), llm=LLM, summary_length="medium", max_chars=0)
+    assert second["error"] == "网站连续 2 次拦截了自动抓取，不再列进新内容"
+    assert rows(sub)["med1"]["no_content"] is True and rows(sub)["med1"]["blocked_count"] == 2
 
 
+MEDIUM_URL = 'https://medium.com/@author/story?source=rss-test'
+# 文章页取到了，正文还是预告那一段：会员墙
+MEMBER_WALL_PAGE = ('<html><body><article><p>' + 'This is a subscriber preview with enough detail to exceed the minimum. ' * 4
+                    + '</p><p>Member-only story.</p></article></body></html>')
+
+
+@pytest.mark.parametrize('page', ['403', 'member_wall'])
 @pytest.mark.parametrize('bare', [True, False])
-def test_medium_teaser_fallback_never_calls_model(sub, bare):
-    url = 'https://medium.com/@author/story?source=rss-test'
+def test_medium_teaser_fallback_never_calls_model(sub, bare, page):
+    url = MEDIUM_URL
     preview = '<p>' + 'This is a subscriber preview with enough detail to exceed the minimum. ' * 4 + '</p>'
     link = '<a href="' + url + '">Continue reading</a>'
     html = preview + (link if bare else '<p>' + link + '</p>')
-    with mock.patch.object(sources, '_http_get', side_effect=_fake_get({url: urllib.error.HTTPError(url, 403, 'x', {}, None)})), \
+    got_page = urllib.error.HTTPError(url, 403, 'x', {}, None) if page == '403' else MEMBER_WALL_PAGE
+    with mock.patch.object(sources, '_http_get', side_effect=_fake_get({url: got_page})), \
          mock.patch.object(pipeline, '_cached_summarize', side_effect=AssertionError('会员预告不该调模型')):
         got = tracking.process_item(sub, entry('bare-medium', html=html, url=url), llm=LLM, summary_length='medium', max_chars=0)
-    assert not got['ok'] and got['error'] == tracking.MEMBER_ONLY_NOTE
-    assert rows(sub)['bare-medium']['no_content'] is True
+    assert not got['ok']
+    if page == '403':   # 2026-12-01 改的期望值：403 走被拦截的计数，第一次不放弃
+        assert got['error'].startswith(tracking.BLOCKED_ERROR_PREFIX)
+        assert 'no_content' not in rows(sub)['bare-medium']
+    else:
+        assert got['error'] == tracking.MEMBER_ONLY_NOTE
+        assert rows(sub)['bare-medium']['no_content'] is True
+
+
+@pytest.mark.parametrize('failure', [
+    urllib.error.HTTPError(MEDIUM_URL, 404, 'x', {}, None),
+    urllib.error.HTTPError(MEDIUM_URL, 500, 'x', {}, None),
+    urllib.error.URLError('timed out'),
+], ids=['404', '500', 'network'])
+@pytest.mark.parametrize('html', [
+    '<p>' + 'This is a subscriber preview with enough detail to exceed the minimum. ' * 4 + '</p><a>Continue reading</a>',
+    '<p>One line teaser.</p>',
+], ids=['preview', 'one_line'])
+def test_medium_teaser_fetch_failure_is_not_member_only(sub, failure, html):
+    """文章页 404、5xx、网络出错/超时：不算会员墙，跟被拦截一起计数（blocked_count），第 2 次才不再列出。"""
+    e = entry('fail-medium', html=html, url=MEDIUM_URL)
+    with mock.patch.object(sources, '_http_get', side_effect=_fake_get({MEDIUM_URL: failure})), \
+         mock.patch.object(pipeline, '_cached_summarize', side_effect=AssertionError('不该调模型')):
+        got = tracking.process_item(sub, dict(e), llm=LLM, summary_length='medium', max_chars=0)
+        assert not got['ok'] and got['error'] != tracking.MEMBER_ONLY_NOTE
+        row = rows(sub)['fail-medium']
+        assert 'no_content' not in row and row['blocked_count'] == 1
+        if getattr(failure, 'code', None) == 404:
+            assert got['error'].startswith('原文链接打不开（HTTP 404）')
+        else:
+            assert got['error'].startswith('原文链接取不到（')
+        second = tracking.process_item(sub, dict(e), llm=LLM, summary_length='medium', max_chars=0)
+    assert second['error'].endswith('，不再列进新内容') and second['error'].startswith('原文链接连续 2 次')
+    assert rows(sub)['fail-medium']['no_content'] is True and rows(sub)['fail-medium']['blocked_count'] == 2
+
+
+def test_non_medium_network_error_unchanged(sub):
+    """不是 Medium 的条目网络出错：照旧（只有一句的：没有抓到正文，不计数）。"""
+    url = 'https://news.example.com/neterr'
+    with mock.patch.object(sources, '_http_get', side_effect=_fake_get({url: urllib.error.URLError('timed out')})):
+        got = tracking.process_item(sub, entry('neterr', html='<p>短</p>', url=url), llm=LLM, summary_length='medium', max_chars=0)
+    assert got['error'].startswith('没有抓到正文') and 'blocked_count' not in rows(sub)['neterr']
+
+
+def test_medium_preview_over_quota_is_deferred_not_saved(sub):
+    """这批补抓名额用完：Medium 预告不存笔记、不计失败次数、不发请求，下一批再列出来。"""
+    html = '<p>' + 'This is a subscriber preview with enough detail to exceed the minimum. ' * 4 + '</p><a>Continue reading</a>'
+    e = entry('defer-medium', html=html, url=MEDIUM_URL)
+    with mock.patch.object(sources, '_http_get', side_effect=AssertionError('名额用完，不该请求')), \
+         mock.patch.object(pipeline, '_cached_summarize', side_effect=AssertionError('不该调模型')), \
+         sources.fulltext_batch(limit=0):
+        got = tracking.process_item(sub, dict(e), llm=LLM, summary_length='medium', max_chars=0)
+    assert not got['ok'] and got['error'] == tracking.FULLTEXT_DEFERRED_NOTE
+    row = rows(sub)['defer-medium']
+    assert 'no_content' not in row and 'blocked_count' not in row and row['relative_path'] is None
+    assert [x['id'] for x in tracking.find_new(dict(sub, kind='track'), [e])] == ['defer-medium']
+    # 下一批有名额：照常去文章页
+    page = '<html><body><article>' + '<p>Full member-free article paragraph with real content for readers.</p>' * 30 + '</article></body></html>'
+    with mock.patch.object(sources, '_http_get', side_effect=_fake_get({MEDIUM_URL: page})):
+        got = process(sub, dict(e), llm_stub([]))
+    assert got['ok']
+
+
+def test_medium_deferral_keeps_blocked_count(sub):
+    html = '<p>' + 'This is a subscriber preview with enough detail to exceed the minimum. ' * 4 + '</p><a>Continue reading</a>'
+    e = entry('keep-medium', html=html, url=MEDIUM_URL)
+    with mock.patch.object(sources, '_http_get', side_effect=_fake_get({MEDIUM_URL: urllib.error.HTTPError(MEDIUM_URL, 403, 'x', {}, None)})):
+        tracking.process_item(sub, dict(e), llm=LLM, summary_length='medium', max_chars=0)
+    with sources.fulltext_batch(limit=0):
+        tracking.process_item(sub, dict(e), llm=LLM, summary_length='medium', max_chars=0)
+    assert rows(sub)['keep-medium']['blocked_count'] == 1 and 'no_content' not in rows(sub)['keep-medium']
+
+
+def test_non_medium_over_quota_uses_feed_text(sub):
+    """不是 Medium 的节选条目名额用完：照现在的做法，用 feed 里的节选存笔记，不发请求。"""
+    url = 'https://news.example.com/overq'
+    html = '<p>' + 'A useful news excerpt with plenty of detail about the event. ' * 4 + '</p><p>Continue reading</p>'
+    with mock.patch.object(sources, '_http_get', side_effect=AssertionError('名额用完，不该请求')), \
+         sources.fulltext_batch(limit=0):
+        got = process(sub, entry('overq', html=html, url=url), llm_stub([]))
+    assert got['ok']
+
+
+def test_non_medium_excerpt_still_falls_back_on_403(sub):
+    """不是 Medium 的节选源：文章页 403 照旧用节选写成笔记（改前的行为）。"""
+    url = 'https://news.example.com/x403'
+    html = '<p>' + 'A useful news excerpt with plenty of detail about the event. ' * 4 + '</p><p>Continue reading</p>'
+    with mock.patch.object(sources, '_http_get', side_effect=_fake_get({url: urllib.error.HTTPError(url, 403, 'x', {}, None)})):
+        got = process(sub, entry('x403', html=html, url=url), llm_stub([]))
+    assert got['ok']
 
 
 @pytest.mark.parametrize('fetch_name', ['fetch_source_text', 'fetch_source_article'])
@@ -561,8 +664,9 @@ def test_cached_rss_excerpt_retries_full_page_and_reuses_full_cache(tmp_path, fe
         assert get.call_count == 2
 
 
-def test_medium_bare_teaser_cannot_overwrite_existing_article(sub):
-    url = 'https://medium.com/@author/story?source=rss-test'
+@pytest.mark.parametrize('page', ['403', 'member_wall'])
+def test_medium_bare_teaser_cannot_overwrite_existing_article(sub, page):
+    url = MEDIUM_URL
     original = process(sub, entry('preserve-medium', url=url), llm_stub([]))
     assert original['ok']
     path = os.path.join(sub['folder'], original['relative_path'])
@@ -570,12 +674,18 @@ def test_medium_bare_teaser_cannot_overwrite_existing_article(sub):
     row_before = rows(sub)['preserve-medium']
     os.remove(os.path.join(sub['folder'], '.cache', 'sources', 'preserve-medium.rss.json'))
     html = '<p>' + 'This preview is only a small part of the full article. ' * 4 + '</p><a>Continue reading</a>'
-    with mock.patch.object(sources, '_http_get', side_effect=_fake_get({url: urllib.error.HTTPError(url, 403, 'x', {}, None)})), \
+    got_page = urllib.error.HTTPError(url, 403, 'x', {}, None) if page == '403' else (
+        '<html><body><article><p>' + 'This preview is only a small part of the full article. ' * 4 + '</p></article></body></html>')
+    with mock.patch.object(sources, '_http_get', side_effect=_fake_get({url: got_page})), \
          mock.patch.object(pipeline, '_cached_summarize', side_effect=AssertionError('会员预告不该调模型')):
         got = tracking.process_item(sub, entry('preserve-medium', html=html, url=url), llm=LLM, summary_length='medium', max_chars=0)
-    assert not got['ok'] and got['error'] == tracking.MEMBER_ONLY_NOTE
+    # 2026-12-01 改的期望值：403 记的是被拦截，不是会员文章；取到页面、仍是预告的才是会员文章
+    want = got['error'] if page == '403' else tracking.MEMBER_ONLY_NOTE
+    assert not got['ok'] and got['error'] == want
+    if page == '403':
+        assert want.startswith(tracking.BLOCKED_ERROR_PREFIX)
     assert open(path, 'rb').read() == before
     after_row = rows(sub)['preserve-medium']
-    assert after_row['last_error'] == tracking.MEMBER_ONLY_NOTE
+    assert after_row['last_error'] == want
     assert {k: v for k, v in after_row.items() if k not in ('last_error', 'updated_at')} == {
         k: v for k, v in row_before.items() if k not in ('last_error', 'updated_at')}

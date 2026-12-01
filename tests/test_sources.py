@@ -1011,39 +1011,144 @@ def test_feed_ua_has_no_user_name_or_repo():
         assert "minxu" not in ua.lower() and "github" not in ua.lower() and "http" not in ua.lower()
 
 
-def test_summary_feed_fulltext_capped_per_batch_and_rest_keep_feed_text(tmp_path):
-    """摘要源一批（一次 fetch_rss_playlist）最多标 SUMMARY_FULLTEXT_PER_BATCH 篇去补抓全文；
-    第 11 篇起不标，处理时照改前的方式用 feed 里的内容，不发网页请求。"""
-    limit = sources.SUMMARY_FULLTEXT_PER_BATCH
-    assert limit == 10
-    n = limit + 2
+def _article_page(tag):
+    return ("<html><body><article>" + "".join(
+        f"<p>Full article {tag} paragraph {i} with plenty of real body text for the reader to enjoy.</p>" for i in range(40))
+        + "</article></body></html>").encode()
+
+
+def _summary_feed_xml(n):
     desc = "One sentence summary of this news article that ends with a period. " * 3
-    # 故意按旧到新排：先标的应该是发表日期最新的，不是 feed 里排前面的
     items = "".join(
         f"<item><title>Post {i}</title><link>https://news.example.com/p{i}</link><guid>https://news.example.com/p{i}</guid>"
         f"<pubDate>{d:02d} Nov 2026 10:00:00 +0000</pubDate><description>{desc}</description></item>"
         for i, d in enumerate(range(1, n + 1)))
-    xml = f"<?xml version='1.0'?><rss version='2.0'><channel><title>T</title>{items}</channel></rss>".encode("utf-8")
-    with mock.patch.object(sources, "_http_get", return_value=xml):
-        pl = sources.fetch_rss_playlist("https://news.example.com/rss.xml")
-    entries = pl["entries"]
-    assert len(entries) == n
-    flagged = [e["title"] for e in entries if e.get("rss_summary_only")]
-    assert len(flagged) == limit
-    assert "Post 0" not in flagged and "Post 1" not in flagged   # 最旧的两篇超出上限
-    over = next(e for e in entries if e["title"] == "Post 0")
-    assert "rss_summary_only" not in over
+    return f"<?xml version='1.0'?><rss version='2.0'><channel><title>T</title>{items}</channel></rss>".encode("utf-8")
 
-    # 超出上限的那篇：不去文章页，正文就是 feed 里的简介
-    with mock.patch.object(sources, "_http_get", side_effect=AssertionError("超出上限，不该补抓")):
-        got = sources.fetch_source_text(dict(over), str(tmp_path / "over"))
-    assert got is not None and [t for _, t in got["paragraphs"]] == [desc.strip()]
 
-    # 上限以内的：照常去文章页探查全文
-    inside = next(e for e in entries if e["title"] == f"Post {n - 1}")
-    page = ("<html><body><article>" + "".join(
-        f"<p>Full article paragraph {i} with plenty of real body text for the reader.</p>" for i in range(12))
-        + "</article></body></html>").encode("utf-8")
-    with mock.patch.object(sources, "_http_get", return_value=page) as fake:
-        got2 = sources.fetch_source_text(dict(inside), str(tmp_path / "inside"))
-    assert fake.called and "Full article paragraph 11" in " ".join(t for _, t in got2["paragraphs"])
+def _excerpt_feed_xml(n):
+    """n 篇「末尾像节选」的长条目（不会被判成摘要源：中位数超过 _SUMMARY_FEED_MEDIAN_MAX），按旧到新排。"""
+    long_text = "A long excerpt sentence about the news story with plenty of words. " * 14
+    items = []
+    for i in range(n):
+        items.append(
+            f"<item><title>Ex {i}</title><link>https://news.example.com/x{i}</link><guid>https://news.example.com/x{i}</guid>"
+            f"<pubDate>{i + 1:02d} Nov 2026 10:00:00 +0000</pubDate>"
+            f"<description><![CDATA[<p>{long_text}</p><p>The post Ex {i} appeared first on News.</p>]]></description></item>")
+    return f"<?xml version='1.0'?><rss version='2.0'><channel><title>T</title>{''.join(items)}</channel></rss>".encode()
+
+
+def test_summary_feed_marks_every_candidate_quota_is_given_at_processing():
+    """2026-12-01 改的期望值：列源时不再按 10 篇截断标记，摘要源的条目都标 rss_summary_only；
+    每批补抓几篇由处理时的名额（fulltext_batch）管。"""
+    with mock.patch.object(sources, "_http_get", return_value=_summary_feed_xml(12)):
+        entries = sources.fetch_rss_playlist("https://news.example.com/rss.xml")["entries"]
+    assert len(entries) == 12 and all(e.get("rss_summary_only") for e in entries)
+    assert not any("rss_fulltext_capped" in e for e in entries)
+
+
+def _fetch_urls(fetch, entries, root):
+    """逐条处理，返回每条有没有去文章页、正文。"""
+    out = []
+    for e in entries:
+        seen = []
+        page = _article_page(e["title"])
+        with mock.patch.object(sources, "_http_get", side_effect=lambda u, **kw: seen.append(u) or page):
+            got = fetch(dict(e), os.path.join(root, e["id"]))
+        out.append((bool(seen), [t for _, t in got["paragraphs"]]))
+    return out
+
+
+def test_fulltext_quota_twelve_in_one_batch_last_two_use_feed(tmp_path):
+    """2026-12-01 定：一批处理 12 篇时，前 10 篇去文章页，第 11、12 篇不去，用 feed 里的内容（节选去掉 appeared first on）。
+    摘要源和「末尾像节选」两条路共用这一个名额。"""
+    with mock.patch.object(sources, "_http_get", return_value=_summary_feed_xml(6)):
+        summary = sources.fetch_rss_playlist("https://news.example.com/rss.xml")["entries"]
+    with mock.patch.object(sources, "_http_get", return_value=_excerpt_feed_xml(6)):
+        excerpt = sources.fetch_rss_playlist("https://news.example.com/rss.xml")["entries"]
+    mixed = [x for pair in zip(summary, excerpt) for x in pair]   # 两条路交错，共 12 篇
+    for name in ("fetch_source_text", "fetch_source_article"):
+        with sources.fulltext_batch():
+            got = _fetch_urls(getattr(sources, name), mixed, str(tmp_path / name))
+        assert [hit for hit, _ in got] == [True] * 10 + [False, False]
+        assert all("Full article" in t[0] for _, t in got[:10])
+        last_summary, last_excerpt = got[10][1], got[11][1]
+        assert last_summary[0].startswith("One sentence summary")
+        assert last_excerpt[0].startswith("A long excerpt sentence")
+        assert not any("appeared first on" in t for t in last_excerpt)
+
+
+def test_fulltext_quota_single_old_entry_still_fetches(tmp_path):
+    """用户只勾一篇旧条目：照常去文章页补抓（名额只按实际处理的条目算）。"""
+    with mock.patch.object(sources, "_http_get", return_value=_excerpt_feed_xml(15)):
+        entries = sources.fetch_rss_playlist("https://news.example.com/rss.xml")["entries"]
+    old = next(e for e in entries if e["title"] == "Ex 2")
+    with sources.fulltext_batch():
+        got = _fetch_urls(sources.fetch_source_article, [old], str(tmp_path))
+    assert got[0][0] is True and "Full article" in got[0][1][0]
+
+
+def test_fulltext_quota_cached_entries_take_no_slot(tmp_path):
+    """已经处理过（缓存里是全文）的条目不占名额。"""
+    with mock.patch.object(sources, "_http_get", return_value=_excerpt_feed_xml(3)):
+        a, b, c = sources.fetch_rss_playlist("https://news.example.com/rss.xml")["entries"]
+    root = str(tmp_path)
+    _fetch_urls(sources.fetch_source_article, [a, b], root)   # 不在批里：先把这两篇的全文存进缓存
+    with sources.fulltext_batch(limit=1):
+        got = _fetch_urls(sources.fetch_source_article, [a, b, c], root)
+    assert [hit for hit, _ in got] == [False, False, True]
+    assert all("Full article" in t[0] for _, t in got)
+
+
+def test_fulltext_quota_unlimited_outside_batch(tmp_path):
+    with mock.patch.object(sources, "_http_get", return_value=_excerpt_feed_xml(12)):
+        entries = sources.fetch_rss_playlist("https://news.example.com/rss.xml")["entries"]
+    got = _fetch_urls(sources.fetch_source_text, entries, str(tmp_path))
+    assert all(hit for hit, _ in got)
+
+
+def test_fulltext_batch_scopes_in_callers(tmp_path):
+    """名额的「一批」：订阅批次里每个订阅一份、一次下载任务一份、链接导入里每个链接一份。"""
+    from apps.summit2md import pipeline, tracking
+    from apps.notes2insight import link_import
+    seen = []
+
+    def fake_item(sub, entry, **kw):
+        seen.append((sub["name"], sources._fulltext_quota.get()))
+        return {"ok": False, "error": "x"}
+    subs = [({"name": n, "folder": str(tmp_path / n)}, ["e1", "e2"]) for n in ("A", "B")]
+    with mock.patch.object(tracking, "list_entries", return_value={"entries": [{"id": "e1", "url": "u1"}, {"id": "e2", "url": "u2"}]}), \
+         mock.patch.object(tracking, "_adopt_moved", return_value={}), \
+         mock.patch.object(tracking, "folder_tags", return_value=[]), \
+         mock.patch.object(tracking, "_network_down", return_value=False), \
+         mock.patch.object(tracking, "process_item", side_effect=fake_item):
+        tracking.run_batch(subs, output_dir=str(tmp_path), llm={}, make_brief=False)
+    quotas = {name: {id(q) for n, q in seen if n == name} for name in ("A", "B")}
+    assert all(q is not None for _, q in seen)
+    assert len(quotas["A"]) == 1 and len(quotas["B"]) == 1 and quotas["A"] != quotas["B"]
+    assert sources._fulltext_quota.get() is None
+
+    # 下载任务：process_job 套着 fulltext_batch（装饰器，每次调用一份新名额）
+    cms = [c.cell_contents for c in (pipeline.process_job.__closure__ or ())]
+    assert any(getattr(getattr(c, "func", None), "__name__", "") == "fulltext_batch" for c in cms)
+
+    per_url = []
+    with mock.patch.object(link_import, "_fetch_entries_for_url",
+                           side_effect=lambda u: ([{"id": u + "1", "source_type": "rss"}, {"id": u + "2", "source_type": "rss"}], "RSS", "")), \
+         mock.patch.object(link_import, "_entry_to_note",
+                           side_effect=lambda d, e, c, l: per_url.append((e["id"][:2], sources._fulltext_quota.get())) or None):
+        link_import._import_each(["u1", "u2"], str(tmp_path), str(tmp_path), [], [], None, lambda: None)
+    (k1, q1), (k2, q1b), (k3, q2), (k4, q2b) = per_url   # 留着对象本身比，免得 id() 被回收后复用
+    assert (k1, k2, k3, k4) == ("u1", "u1", "u2", "u2")
+    assert q1 is not None and q1 is q1b and q2 is q2b and q1 is not q2
+
+
+def test_headings_are_written_bold_not_bracketed():
+    """2026-12-01 定：小标题改回 a191f0c 之前的「**标题**」写法（手机 Markdown.swift 只认整行加粗作小标题）。"""
+    html = "<h2>Section one</h2><p>Body text.</p><div><h3>Nested <em>title</em></h3></div>"
+    texts = [t for _, t in sources._html_to_paragraphs(html)]
+    assert texts == ["**Section one**", "Body text.", "**Nested title**"]
+    assert not any("【" in t for t in texts)
+    # 订阅框前的小标题靠整行加粗认；_block_plain 把 Markdown 标题也写成同样的样子
+    assert sources._is_box_heading(texts[0])
+    assert sources._block_plain("## Section one") == texts[0]

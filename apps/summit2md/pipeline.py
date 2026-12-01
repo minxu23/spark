@@ -5798,6 +5798,8 @@ def _refresh_overall_summary(job: "_Job", manifest: dict, full_rows: list[dict],
     return overall_summary, was_stopped
 
 
+# 一次下载任务是一批：去文章页补抓全文最多 sources.SUMMARY_FULLTEXT_PER_BATCH 篇（按处理的先后）
+@sources.fulltext_batch()
 def process_job(
     *,
     summit_title: str,

@@ -199,13 +199,18 @@ def test_被拦截后抓成了_次数清掉():
     "https://medium.com/@someone/some-post-ede1b29e7f3d",
     "https://someone.medium.com/some-post-ede1b29e7f3d",
 ])
-def test_Medium会员文章_第一次被拦截就不再列出(url):
+def test_Medium只有一句简介_被拦截也要连续两次才不再列出(url):
+    """2026-12-01 改的期望值：页面没取到，不算确认是会员墙；同别的网站一样，连续 2 次被拦截才不再列出。"""
     with tempfile.TemporaryDirectory() as root:
         sub = _track_sub(root)
         entry = {"id": "e1", "title": "一篇", "url": url, "source_type": "rss",
                  "rss_content_html": "<p>一句简介。</p>"}
         got = _process_blocked(sub, dict(entry))
-        assert got["error"] == tracking.MEMBER_ONLY_NOTE
+        assert got["error"].startswith(tracking.BLOCKED_ERROR_PREFIX)
+        row = pipeline._load_manifest(sub["folder"])["entries"]["e1"]
+        assert "no_content" not in row and row["blocked_count"] == 1 and _new(sub, [entry]) == [{"id": "e1"}]
+        got = _process_blocked(sub, dict(entry))
+        assert got["error"] == "网站连续 2 次拦截了自动抓取，不再列进新内容"
         row = pipeline._load_manifest(sub["folder"])["entries"]["e1"]
         assert row["no_content"] is True and _new(sub, [entry]) == []
 

@@ -377,7 +377,7 @@ _PARA_BLOCK_TAGS = ("p", "h1", "h2", "h3", "h4", "li", "pre", "blockquote", "tr"
 
 
 def _html_to_paragraphs(body_html: str) -> list[tuple[float, str]]:
-    """按文档顺序提取文本块；保留嵌套块之间的文字，不重复统计子块。"""
+    """按文档顺序提取文本块；保留嵌套块之间的文字，不重复统计子块。小标题（h1-h4）写成「**标题**」。"""
     soup = BeautifulSoup(body_html, "lxml")
     for junk in soup.find_all(["script", "style", "noscript", "template", "nav"]):
         junk.decompose()
@@ -392,7 +392,7 @@ def _html_to_paragraphs(body_html: str) -> list[tuple[float, str]]:
             pieces.clear()
             if text:
                 if tag.name in ("h1", "h2", "h3", "h4"):
-                    text = f"【{text}】"
+                    text = f"**{text}**"   # 小标题整行加粗：_block_plain、_is_box_heading、手机 Markdown.swift 都按这个认
                 paragraphs.append((0.0, text))
 
         if tag.name == "pre":
@@ -520,10 +520,45 @@ RSS_TIMEOUT = 20
 _SUMMARY_FEED_MIN_ENTRIES = 3
 _SUMMARY_FEED_MEDIAN_MAX = 800
 _SUMMARY_FEED_ITEM_MAX = 1500
-# 摘要源每批最多标这么多篇去文章页补抓全文。「一批」= 一次 fetch_rss_playlist（列一次这个订阅源）：
-# 订阅批次（tracking.run_batch）每个订阅各列一次，下载任务、链接导入也各列一次，所以对每个站每批最多多发这么多个网页请求。
-# 超出的条目不标 rss_summary_only，按改前的方式处理（用 feed 里的内容；末尾像节选的照旧去取全文）。
+# 每批最多这么多篇去文章页补抓全文。两条补抓的路共用这一个名额（2026-12-01 定）：
+# 摘要源（rss_summary_only）和「末尾像节选」（_is_feed_excerpt）。
+# 名额在处理时发（fulltext_batch）：按这一批实际处理、真要去文章页的条目算。读到缓存的、没处理的条目不占。
+# 「一批」：订阅批次（tracking.run_batch）里的一个订阅、一次下载任务（pipeline.process_job）、链接导入里的一个链接。
+# 名额用完后的条目不去文章页，用 feed 里的内容（同取不到全文时：节选去掉「appeared first on」那句）。
 SUMMARY_FULLTEXT_PER_BATCH = 10
+
+
+class _FulltextQuota:
+    def __init__(self, limit: int):
+        self.left = limit
+        self.lock = threading.Lock()
+
+    def take(self) -> bool:
+        with self.lock:
+            if self.left <= 0:
+                return False
+            self.left -= 1
+            return True
+
+
+# 不在任何一批里（单条重做、转写批次逐条处理）：不限
+_fulltext_quota: contextvars.ContextVar[Optional[_FulltextQuota]] = contextvars.ContextVar("fulltext_quota", default=None)
+
+
+@contextlib.contextmanager
+def fulltext_batch(limit: int = SUMMARY_FULLTEXT_PER_BATCH):
+    """一批补抓全文的名额：里面最多 limit 次去文章页补抓（按处理的先后发）。也能当装饰器用，每次调用一份新名额。
+    contextvars 不会自动带进线程池的工作线程：并发处理的调用方要自己带过去。"""
+    token = _fulltext_quota.set(_FulltextQuota(limit))
+    try:
+        yield
+    finally:
+        _fulltext_quota.reset(token)
+
+
+def _take_fulltext_slot() -> bool:
+    quota = _fulltext_quota.get()
+    return quota is None or quota.take()
 
 
 def _site_key(url: str) -> str:
@@ -583,18 +618,16 @@ def fetch_rss_playlist(url: str) -> dict:
     # 许多媒体和博客的 RSS 只给 120–600 字完整句号收尾的简介（Wired / DeepMind / OpenAI / Google AI / jeffgeerling），
     # 末尾既没有省略号也没有 Read more。整份源中位数很短且条目链接指向本站时，标成摘要源去文章页探查全文；
     # 链评博客（daringfireball）链接指向外站，不会被误标。
+    # 标了的条目处理时才去文章页，每批去几篇由 fulltext_batch 的名额管，这里不限
     if len(entries) >= _SUMMARY_FEED_MIN_ENTRIES:
         lens = [sum(len(t) for _, t in _html_to_paragraphs(e["rss_content_html"])) for e in entries]
         median_len = median(lens)
         if median_len <= _SUMMARY_FEED_MEDIAN_MAX:
             feed_site = _site_key(url)
             if feed_site:
-                candidates = [e for e, length in zip(entries, lens)
-                              if length <= _SUMMARY_FEED_ITEM_MAX and _site_key(e["url"]) == feed_site]
-                # 先标发表日期最新的（多数是这次要处理的新条目）；没有日期的排后面，同一天的照 feed 里的顺序
-                candidates.sort(key=lambda e: e.get("publish_date") or "", reverse=True)
-                for e in candidates[:SUMMARY_FULLTEXT_PER_BATCH]:
-                    e["rss_summary_only"] = True
+                for e, length in zip(entries, lens):
+                    if length <= _SUMMARY_FEED_ITEM_MAX and _site_key(e["url"]) == feed_site:
+                        e["rss_summary_only"] = True
 
     return {
         "summit_title": channel_title,
@@ -777,7 +810,11 @@ def fetch_source_text(entry: dict, cache_dir: str) -> Optional[dict]:
             # 页面——退一步直接抓文章页正文兜底。
             paragraphs = _fetch_generic_article_paragraphs(entry["url"])
         elif paragraphs and (_is_feed_excerpt(paragraphs, html) or entry.get("rss_summary_only")):
-            paragraphs = _full_text_for_excerpt(entry.get("url") or "", paragraphs)
+            # 这批补抓全文的名额用完了：不去文章页，用节选，同取不到全文时一样
+            url = entry.get("url") or ""
+            if url and not _take_fulltext_slot():
+                url = ""
+            paragraphs = _full_text_for_excerpt(url, paragraphs)
         lang = entry.get("rss_lang") or _guess_lang(" ".join(t for _, t in (paragraphs or [])))
     elif source_type == "wechat":
         paragraphs = _substantial_paragraphs(entry.get("wechat_content_html") or "")
@@ -826,7 +863,7 @@ def fetch_source_text(entry: dict, cache_dir: str) -> Optional[dict]:
     return result
 
 
-def fetch_source_article(entry: dict, cache_dir: str) -> Optional[dict]:
+def fetch_source_article(entry: dict, cache_dir: str, *, strict_fetch: bool = False) -> Optional[dict]:
     """信息文章写成剪藏写法用的正文：返回 {"markdown", "images", "lang", "paragraphs", "speakers", "speaker_mode"}；
     抓不到正文返回 None。markdown 里图片已是最终写法 ![](attachments/<16hex>.<扩展名>)，images 是 {本地名: 原图地址}
     （core/html_markdown.to_article；这里不下图）。
@@ -834,7 +871,9 @@ def fetch_source_article(entry: dict, cache_dir: str) -> Optional[dict]:
     （_substantial_paragraphs、_is_feed_excerpt、_full_text_for_excerpt 的规则），定下用哪份 HTML 以后再转 Markdown；
     开头重复的标题、末尾的订阅框按 Markdown 块的纯文字算出切点再整块去掉（_trim_markdown_chrome）。
     缓存跟 fetch_source_text 同一个文件，多存 markdown、images；以前存的没有这两项的重新抓。
-    FetchBlocked、PageGone 原样往外抛。"""
+    FetchBlocked、PageGone 原样往外抛。
+    strict_fetch=True（信息跟进的 Medium 预告）：RSS 条目去文章页时出的错都往外抛（FetchBlocked、PageGone、URLError），
+    不退回 feed 里的节选、也不当成没有正文。"""
     source_type = entry.get("source_type")
     entry_meta: dict = {}
     cache_id = entry.get("id") or _stable_id(entry.get("url") or "")
@@ -860,9 +899,10 @@ def fetch_source_article(entry: dict, cache_dir: str) -> Optional[dict]:
         html = entry.get("rss_content_html") or ""
         paragraphs = _substantial_paragraphs(html)
         if paragraphs is None and url:
-            body = _fetch_generic_article_body(url)
+            body = _fetch_generic_article_body(url, raise_network=strict_fetch)
         elif paragraphs and (_is_feed_excerpt(paragraphs, html) or entry.get("rss_summary_only")):
-            body = _full_body_for_excerpt(url, paragraphs, html)
+            body = _full_body_for_excerpt(url, paragraphs, html, fetch=bool(url) and _take_fulltext_slot(),
+                                          strict=strict_fetch)
         elif paragraphs:
             body = {"paragraphs": paragraphs, "html": html, "base": url}
         lang = entry.get("rss_lang") or _guess_lang(" ".join(t for _, t in ((body or {}).get("paragraphs") or [])))
@@ -912,23 +952,36 @@ def fetch_source_article(entry: dict, cache_dir: str) -> Optional[dict]:
     result = {"paragraphs": paragraphs, "markdown": markdown, "images": images,
               "speakers": None, "speaker_mode": None, "lang": lang}
     atomic.write_json(cache_path, {**result, "entry_meta": entry_meta} if entry_meta else result)
+    if body.get(FULLTEXT_SKIPPED_KEY):
+        result[FULLTEXT_SKIPPED_KEY] = True   # 写完缓存再带上：不进缓存
     return result
 
 
-def _full_body_for_excerpt(url: str, excerpt: list, html: str) -> dict:
+def _full_body_for_excerpt(url: str, excerpt: list, html: str, *, fetch: bool = True, strict: bool = False) -> dict:
     """同 _full_text_for_excerpt 的规则，带着正文：文章页抠出来的比节选长 1.5 倍以上用文章页的；
-    不然用节选，去掉「appeared first on」那句（drop_appeared）。"""
+    不然用节选，去掉「appeared first on」那句（drop_appeared）。
+    fetch=False（这批名额用完）：不去文章页，直接用节选，带上 FULLTEXT_SKIPPED_KEY。
+    strict=True：文章页没取到（被拦截、页面不在、网络出错）时把错抛出去，不退回节选。"""
     full = None
-    if url:
+    if url and fetch:
         try:
-            full = _fetch_generic_article_body(url)
+            full = _fetch_generic_article_body(url, raise_network=strict)
         except (FetchBlocked, PageGone):
+            if strict:
+                raise
             full = None
     size = sum(len(t) for _, t in excerpt)
     if full and sum(len(t) for _, t in full["paragraphs"]) >= size * _FULL_TEXT_MIN_RATIO:
         return full
     kept = [p for p in excerpt if not re.search(_APPEARED_RE, p[1], re.IGNORECASE)]
-    return {"paragraphs": kept or excerpt, "html": html, "base": url, "drop_appeared": bool(kept)}
+    body = {"paragraphs": kept or excerpt, "html": html, "base": url, "drop_appeared": bool(kept)}
+    if url and not fetch:
+        body[FULLTEXT_SKIPPED_KEY] = True
+    return body
+
+
+# fetch_source_article 的结果上的这一项：这批补抓名额用完，没去文章页，正文是 feed 里的节选。不写进缓存
+FULLTEXT_SKIPPED_KEY = "fulltext_skipped"
 
 
 _APPEARED_RE = r"(appeared first on|first appeared on)"
@@ -1250,16 +1303,21 @@ def _fetch_generic_article_paragraphs(url: str) -> Optional[list[tuple[float, st
     return body["paragraphs"] if body else None
 
 
-def _fetch_generic_article_body(url: str) -> Optional[dict]:
+def _fetch_generic_article_body(url: str, *, raise_network: bool = False) -> Optional[dict]:
     """同 _fetch_generic_article_paragraphs，多带上正文本身：网页是 {"paragraphs", "html": 挑出的正文容器, "base": 正文所在页},
-    PDF 是 {"paragraphs", "text"}。fetch_source_article 拿 html 转成带图片、链接的 Markdown。"""
+    PDF 是 {"paragraphs", "text"}。fetch_source_article 拿 html 转成带图片、链接的 Markdown。
+    raise_network=True：别的 HTTP 错误、网络错误（URLError）原样抛出，不当成「页面上没有正文」返回 None。"""
     try:
         _meta_raw, body_url, raw = _fetch_article_pages(url)
     except urllib.error.HTTPError as e:
         if e.code in (404, 410):
             raise PageGone(e.code) from e
+        if raise_network:
+            raise
         return None
     except urllib.error.URLError:
+        if raise_network:
+            raise
         return None
     url = body_url or url
     if _looks_like_pdf(url, raw):

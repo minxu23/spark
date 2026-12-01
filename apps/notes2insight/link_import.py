@@ -188,39 +188,41 @@ def _import_each(urls, dest_dir, cache_dir, notes, errors, progress, check_stop)
             errors.append({"name": url, "error": reason})
             continue
         truncated = len(entries) > MAX_ENTRIES_PER_FEED
-        for entry in entries[:MAX_ENTRIES_PER_FEED]:
-            check_stop()
-            try:
-                if entry.get("source_type") == "youtube":
-                    if entry["id"] in seen_youtube:
-                        continue
-                    if progress:
-                        progress("import", n - 1, len(urls), f"抓取或复用 YouTube 字幕：{entry['title']}")
-                    saved, body = youtube_import.prepare(entry, check_stop)
-                    check_stop()
-                    fname = _safe_stem(saved['title']) + f" [{saved['id']}].md"
-                    full = os.path.join(dest_dir, fname)
-                    atomic.write_text(full, body)
-                    st = os.stat(full)
-                    note = {"path": fname, "folder": ".", "name": fname, "title": saved['title'],
-                            "date": _format_publish_date(saved.get('publish_date')), "bytes": st.st_size,
-                            "chars": len(body), "mtime": int(st.st_mtime)}
-                    seen_youtube.add(entry["id"])
+        # 一个链接是一批：去文章页补抓全文最多 sources.SUMMARY_FULLTEXT_PER_BATCH 篇（按导入的先后）
+        with sources.fulltext_batch():
+            for entry in entries[:MAX_ENTRIES_PER_FEED]:
+                check_stop()
+                try:
+                    if entry.get("source_type") == "youtube":
+                        if entry["id"] in seen_youtube:
+                            continue
+                        if progress:
+                            progress("import", n - 1, len(urls), f"抓取或复用 YouTube 字幕：{entry['title']}")
+                        saved, body = youtube_import.prepare(entry, check_stop)
+                        check_stop()
+                        fname = _safe_stem(saved['title']) + f" [{saved['id']}].md"
+                        full = os.path.join(dest_dir, fname)
+                        atomic.write_text(full, body)
+                        st = os.stat(full)
+                        note = {"path": fname, "folder": ".", "name": fname, "title": saved['title'],
+                                "date": _format_publish_date(saved.get('publish_date')), "bytes": st.st_size,
+                                "chars": len(body), "mtime": int(st.st_mtime)}
+                        seen_youtube.add(entry["id"])
+                    else:
+                        note = _entry_to_note(dest_dir, entry, cache_dir, source_label)
+                except Stopped:
+                    raise
+                except Exception as e:  # noqa: BLE001
+                    # 一篇超时/读到一半断开不能让整批导入作废，已经抓到的笔记要留下
+                    errors.append({"name": entry.get("title") or url, "error": f"抓取失败：{e}"})
+                    continue
+                if note:
+                    notes.append(note)
                 else:
-                    note = _entry_to_note(dest_dir, entry, cache_dir, source_label)
-            except Stopped:
-                raise
-            except Exception as e:  # noqa: BLE001
-                # 一篇超时/读到一半断开不能让整批导入作废，已经抓到的笔记要留下
-                errors.append({"name": entry.get("title") or url, "error": f"抓取失败：{e}"})
-                continue
-            if note:
-                notes.append(note)
-            else:
-                errors.append({
-                    "name": entry.get("title") or url,
-                    "error": "没能获取到正文内容（可能是付费墙、需要登录，或者只有简介没有全文）",
-                })
+                    errors.append({
+                        "name": entry.get("title") or url,
+                        "error": "没能获取到正文内容（可能是付费墙、需要登录，或者只有简介没有全文）",
+                    })
         if truncated:
             errors.append({
                 "name": url,
