@@ -92,9 +92,9 @@ JOBS: dict[str, dict] = {}
 JOBS_LOCK = threading.Lock()
 JOB_RETENTION_SECONDS = 24 * 3600
 MAX_COMPLETED_JOBS = 20
-# 生成报告、检索、导入链接这几种要跑好几分钟、一路调模型或抓网页的任务，同时
-# 最多跑这么多个；多了只会互相抢模型额度和网络，谁都跑不快。生成演示只调一次
-# 模型，不占名额。
+# 生成报告、检索、导入链接、生成演示这几种要跑好几分钟、一路调模型或抓网页的任务，同时
+# 最多跑这么多个；多了只会互相抢模型额度和网络，谁都跑不快。生成演示以前只调一次模型、
+# 不占名额；现在先规划再分组并发写稿，要调好几次，也占名额（复用已有演示也占，跑得快、很快就还）。
 MAX_RUNNING_JOBS = 3
 HEAVY_JOBS = jobs_util.JobSlots(MAX_RUNNING_JOBS)
 # 任务注册表（core/jobs.REGISTRY）：报告、检索、导入链接、演示都登记成 notes 这一类；/api/activity 从那里数。
@@ -790,9 +790,15 @@ def api_deck():
     # 演示风格：一句话描述，空着就用默认的瑞士网格（复用已有演示时空着 = 沿用那份演示原来的风格）
     style_desc = str(data.get("style") or "").strip()[:500]
 
-    job_id = _new_job("deck", 3, "演示生成已排队")
-    _job(job_id).update(stop_requested=False)
-    stop_flag = _stop_flag(job_id)
+    if not HEAVY_JOBS.try_acquire():
+        return _busy_response()
+    try:
+        job_id = _new_job("deck", 3, "演示生成已排队")
+        _job(job_id).update(stop_requested=False)
+        stop_flag = _stop_flag(job_id)
+    except BaseException:
+        HEAVY_JOBS.release()   # 名额已经占了、线程还没起：登记任务出意外时还回去，只还这一次
+        raise
 
     def work():
         progress = _progress_fn(job_id)
@@ -863,8 +869,14 @@ def api_deck():
         except Exception as e:
             _finish(job_id, source="notes_deck", ok=False, error=str(e)[:800])
 
-    # 带上调用线程的闸门持有者身份（同 core/jobs.JobSlots.start）
-    threading.Thread(target=llm_gate.carry(work), daemon=True).start()
+    # HEAVY_JOBS.start 带上调用线程的闸门持有者身份，跑完（成功、出错、停止）还名额
+    try:
+        HEAVY_JOBS.start(work)
+    except BaseException:
+        # 线程起不来时 HEAVY_JOBS.start 已经还过名额，这里不再还；只删记录，不留一条永远 queued 的
+        with JOBS_LOCK:
+            JOBS.pop(job_id, None)
+        raise
     return jsonify({"job_id": job_id})
 
 

@@ -181,3 +181,91 @@ class SlotFailurePathTests(unittest.TestCase):
         self.assertEqual(self.slots.running, 0)
         self.assertEqual(leftover, set())
         self.assertEqual(jobs_after, jobs_before)
+
+
+class DeckSlotTests(unittest.TestCase):
+    """生成演示也占 HEAVY_JOBS 名额：跑完还、满了回跟出报告一样的忙、线程起不来只还一次且不留记录。
+    deck.generate 用假的替换，不调模型。"""
+
+    def setUp(self):
+        self.client = server.app.test_client()
+        self.slots = jobs_util.JobSlots(2)
+        p = mock.patch.object(server, "HEAVY_JOBS", self.slots)
+        p.start()
+        self.addCleanup(p.stop)
+        self.gate = threading.Event()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(self.gate.set)   # 先放行后台线程，再删临时目录（addCleanup 倒序执行）
+        self.out = tmp.name
+        self.report = os.path.join(self.out, "报告.md")
+        with open(self.report, "w", encoding="utf-8") as f:
+            f.write("# 标题\n\n## 结论\n正文\n")
+
+    def payload(self):
+        return {"path": self.report, "root": self.out, "output_dir": self.out, "backend": "cli"}
+
+    def wait_until(self, pred, timeout=5):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if pred():
+                return
+            time.sleep(0.01)
+        self.fail("超时")
+
+    def blocking_generate(self, *a, stop_flag=None, **k):
+        while not self.gate.wait(0.01):
+            if stop_flag and stop_flag():
+                raise llm.Stopped()
+        return "<html>ok</html>", {"title": "T", "slides": [], "sources": []}
+
+    def _job_ids(self):
+        with server.JOBS_LOCK:
+            return set(server.JOBS)
+
+    def test_演示占名额_跑完归还(self):
+        with mock.patch.object(server.deck, "generate", side_effect=self.blocking_generate):
+            r = self.client.post("/api/deck", json=self.payload())
+            self.assertEqual(r.status_code, 200, r.get_json())
+            job_id = r.get_json()["job_id"]
+            self.assertEqual(self.slots.running, 1)
+            self.gate.set()
+            self.wait_until(lambda: self.slots.running == 0)
+            self.wait_until(lambda: self.client.get(f"/api/progress/{job_id}").get_json()["done"])
+            self.assertTrue(self.client.get(f"/api/progress/{job_id}").get_json()["ok"])
+
+    def test_名额满了_演示回跟出报告一样的忙(self):
+        with mock.patch.object(pipeline, "run", side_effect=lambda cfg, progress: self.gate.wait(5)):
+            for _ in range(2):
+                self.assertEqual(self.client.post("/api/run", json=_payload()).status_code, 200)
+            report_busy = self.client.post("/api/run", json=_payload())
+            before = self._job_ids()
+            deck_busy = self.client.post("/api/deck", json=self.payload())
+            self.assertEqual(deck_busy.status_code, 429)
+            self.assertEqual(deck_busy.status_code, report_busy.status_code)
+            self.assertEqual(deck_busy.get_json(), report_busy.get_json())
+            self.assertEqual(deck_busy.get_json()["error"], self.slots.busy_message())
+            self.assertEqual(self._job_ids(), before)   # 被拒绝的演示不留记录
+            self.assertEqual(self.slots.running, 2)
+            self.gate.set()
+            self.wait_until(lambda: self.slots.running == 0)
+
+    def test_演示线程起不来_名额只还一次_不留记录(self):
+        self.assertTrue(self.slots.try_acquire())   # 当作另一个任务正占着一个名额
+        before = self._job_ids()
+        with mock.patch.object(jobs_util.threading, "Thread", side_effect=RuntimeError("起不了线程")):
+            r = self.client.post("/api/deck", json=self.payload())
+        with server.JOBS_LOCK:
+            leftover = set(server.JOBS) - before
+            for jid in leftover:
+                server.JOBS.pop(jid, None)
+        self.assertEqual(r.status_code, 500)
+        self.assertEqual(self.slots.running, 1)
+        self.assertEqual(leftover, set())
+        self.slots.release()
+
+    def test_演示登记任务出意外_名额还回去(self):
+        with mock.patch.object(server, "_prune_jobs_locked", side_effect=KeyError("boom")):
+            r = self.client.post("/api/deck", json=self.payload())
+        self.assertEqual(r.status_code, 500)
+        self.assertEqual(self.slots.running, 0)
