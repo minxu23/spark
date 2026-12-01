@@ -103,6 +103,10 @@
 
 1. **不碰 git。** 不 `add`、不 `commit`、不 `amend`、不 `push`，不动暂存区。每批做完按第五节的流程写交接文件，由「spark 集成：审核·测试·提交·推送」会话审核和提交。
 2. **不碰真实数据。** 开发和测试用临时目录：`HOME` 和 `SPARK_VAULT` 指向临时目录，服务开在别的端口。不读写 `~/Documents/Obsidian/minxu`、`~/.spark`，不连 8760 端口上的服务做写操作。
+   - **警告：Mac App 现在把端口写死成 8760**（`SparkServer.swift` 的 `static let port = 8760`）。直接运行开发版，会连上正在用的真实服务，读写真实笔记库。
+   - 第 2 批开工的第一步：让 `SparkServer.port` 先读环境变量 `SPARK_PORT`，没有才用 8760。这一步配一个单元测试或启动日志截图。
+   - 以后每次运行开发版 App，都带上临时环境：`SPARK_PORT=8771`、`SPARK_HOME`、`SPARK_VAULT`、`HOME` 都指向临时目录。报告里写明用的命令。
+   - 第 1 批只改服务端，不运行 Mac App。
 3. **不永久删除文件。** 删除一律移到废纸篓。
 4. **不显示、不存、不打印任何 API 钥匙和令牌。**
 5. **共享文件要两端都构建。** `apps/macos/Sources/Spark/` 里有 9 个文件链到 `apps/mobile-ios/Shared/`。改了其中任何一个，Mac 和 iOS 两边都要构建通过，并在报告里写明。能不改就不改。
