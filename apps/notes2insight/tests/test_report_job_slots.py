@@ -100,3 +100,84 @@ class HeavyJobSlotTests(unittest.TestCase):
                 r = self.client.post("/api/search", json={"topic": "x", "backend": "api", "api_key": "k"})
                 self.assertEqual(r.status_code, 200)
                 self.wait_until(lambda: self.slots.running == 0)
+
+
+class SlotFailurePathTests(unittest.TestCase):
+    """占了名额以后的失败路径：每个名额恰好还一次，不漏还、不多还。"""
+
+    def setUp(self):
+        self.client = server.app.test_client()
+        self.slots = jobs_util.JobSlots(2)
+        p = mock.patch.object(server, "HEAVY_JOBS", self.slots)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def _no_thread(self):
+        # 只在同步的请求里换掉：JobSlots.start 起线程时抛错
+        return mock.patch.object(jobs_util.threading, "Thread", side_effect=RuntimeError("起不了线程"))
+
+    def _job_ids(self):
+        with server.JOBS_LOCK:
+            return set(server.JOBS)
+
+    def test_检索登记任务出意外_名额还回去(self):
+        with mock.patch.object(server, "_prune_jobs_locked", side_effect=KeyError("boom")):
+            r = self.client.post("/api/search", json={"topic": "x", "backend": "api", "api_key": "k"})
+        self.assertEqual(r.status_code, 500)
+        self.assertEqual(self.slots.running, 0)
+
+    def test_导入链接登记任务出意外_名额还回去(self):
+        with mock.patch.object(server, "_prune_jobs_locked", side_effect=KeyError("boom")):
+            r = self.client.post("/api/import_links", json={"text": "https://example.com/a"})
+        self.assertEqual(r.status_code, 500)
+        self.assertEqual(self.slots.running, 0)
+
+    def test_出报告线程起不来_名额回到原值_不留记录(self):
+        before = self._job_ids()
+        with self._no_thread():
+            r = self.client.post("/api/run", json=_payload())
+        self.assertEqual(r.status_code, 500)
+        self.assertEqual(self.slots.running, 0)
+        self.assertEqual(self._job_ids(), before)
+
+    def test_出报告线程起不来_不会还掉别的任务的名额(self):
+        self.assertTrue(self.slots.try_acquire())   # 当作另一个任务正占着一个名额
+        with self._no_thread():
+            r = self.client.post("/api/run", json=_payload())
+        self.assertEqual(r.status_code, 500)
+        self.assertEqual(self.slots.running, 1)
+        self.slots.release()
+
+    def test_检索线程起不来_不会还掉别的任务的名额(self):
+        self.assertTrue(self.slots.try_acquire())
+        before = self._job_ids()
+        with self._no_thread():
+            r = self.client.post("/api/search", json={"topic": "x", "backend": "api", "api_key": "k"})
+        leftover = self._drop_new_jobs(before)
+        self.assertEqual(r.status_code, 500)
+        self.assertEqual(self.slots.running, 1)
+        self.assertEqual(leftover, set())
+        self.slots.release()
+
+    def _drop_new_jobs(self, before):
+        """返回比 before 多出来的记录，并清掉（断言失败时也不留给别的测试）。"""
+        with server.JOBS_LOCK:
+            extra = set(server.JOBS) - before
+            for jid in extra:
+                server.JOBS.pop(jid, None)
+        return extra
+
+    def test_检索线程起不来_不留记录_活动数回到原值(self):
+        import spark
+        from werkzeug.test import Client
+        hub = Client(spark.application)
+        jobs_before = hub.get("/api/activity").get_json()["jobs"]
+        before = self._job_ids()
+        with self._no_thread():
+            r = self.client.post("/api/search", json={"topic": "x", "backend": "api", "api_key": "k"})
+        jobs_after = hub.get("/api/activity").get_json()["jobs"]
+        leftover = self._drop_new_jobs(before)
+        self.assertEqual(r.status_code, 500)
+        self.assertEqual(self.slots.running, 0)
+        self.assertEqual(leftover, set())
+        self.assertEqual(jobs_after, jobs_before)

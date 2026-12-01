@@ -129,8 +129,18 @@ def search(data: Optional[dict]) -> dict:
     slots = host.slots()
     if not slots.try_acquire():
         raise _busy(slots)
-    job_id = host.new_search_job()
-    slots.start(host.search_worker(job_id, params))   # 线程起不来时它自己归还名额
+    try:
+        job_id = host.new_search_job()
+        worker = host.search_worker(job_id, params)
+    except BaseException:
+        slots.release()   # 名额已经占了、线程还没起：登记任务出意外时在这里还，只还这一次
+        raise
+    try:
+        slots.start(worker)
+    except BaseException:
+        # 线程起不来时 slots.start 已经还过名额；这里只删记录，不留一条永远 queued 的（同出报告）
+        host.drop_job(job_id)
+        raise
     return {"job_id": job_id}
 
 
@@ -177,11 +187,16 @@ def run(data: Optional[dict]) -> dict:
     job_id = uuid.uuid4().hex
     try:
         host.register_report_job(job_id, cfg, notes, source, items)
-        slots.start(host.run_report_job, job_id, cfg)   # 线程起不来时它自己归还名额
     except BaseException:
         # 名额已经占了：登记任务时出任何意外都先还回去，不然泄漏够 limit 次就再也起不了任务
         host.drop_job(job_id)
         slots.release()
+        raise
+    try:
+        slots.start(host.run_report_job, job_id, cfg)
+    except BaseException:
+        # 线程起不来时 slots.start 已经还过名额，这里不再还（多还会把别的任务的名额也还掉）
+        host.drop_job(job_id)
         raise
     return {"job_id": job_id}
 

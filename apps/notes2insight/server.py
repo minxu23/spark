@@ -296,7 +296,11 @@ def api_import_links():
     # 前端轮询 /api/progress 看进度，完成后从 /api/result 取回 notes/errors
     if not HEAVY_JOBS.try_acquire():
         return _busy_response()
-    job_id = _new_job("import_links", len(urls), f"准备抓取 {len(urls)} 条链接")
+    try:
+        job_id = _new_job("import_links", len(urls), f"准备抓取 {len(urls)} 条链接")
+    except BaseException:
+        HEAVY_JOBS.release()   # 名额已经占了、线程还没起：登记任务出意外时还回去
+        raise
 
     def work():
         progress = _progress_fn(job_id)
