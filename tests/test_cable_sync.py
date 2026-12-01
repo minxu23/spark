@@ -432,9 +432,9 @@ def test_runner_reports_subject_and_step(env):
 
     calls = iter([(200, {"done": False, "stage": "subtitle", "current": 2, "total": 18, "log": ["[2/18] 下载字幕：第二集"]}),
                   (200, {"done": True, "ok": True})])
-    r = cs.remote_tasks.Runner(lambda m, p, b: next(calls), P(), sleep=lambda s: None)
+    r = cs.remote_tasks.Runner(None, P(), sleep=lambda s: None)
     r.subject = "某节目"
-    r._wait("/x", "处理")
+    r._wait(lambda: next(calls), "处理")
     assert seen == [{"stage": "subtitle", "current": 2, "total": 18, "step": "下载字幕", "item": "第二集", "subject": "某节目"}]
     book = cs._book()
     book.tasks["t1"] = {"title": "处理链接", "state": "running", "text": "", "updated_at": 0}

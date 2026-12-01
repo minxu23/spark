@@ -1,26 +1,27 @@
 """出报告和检索（C6 第 3 小批，从 apps/notes2insight/server.py 的两个路由搬来）。
 
-- search(data)：按主题检索笔记（POST /notes/api/search）。返回 {"job_id"}，结果照旧走 /notes/api/progress、/notes/api/result。
-- run(data)：用勾选的笔记写报告（POST /notes/api/run）。返回 {"job_id"}，进度照旧走 /notes/api/progress。
-- job_state(job_id)：任务记录。复盘（core/review._search）直接调 search 后用它等检索结束、取结果。
+- search(data)：按主题检索笔记（POST /notes/api/search）。返回 {"job_id"}，结果走 progress、result。
+- run(data)：用勾选的笔记写报告（POST /notes/api/run）。返回 {"job_id"}，进度走 progress。
+- progress(job_id)：任务进度（GET /notes/api/progress/<id>，C6 第 5 小批）。
+- result(job_id)：检索、报告的结果（GET /notes/api/result/<id>，C6 第 5 小批）。
 
-网页路由和手机任务（spark.local_call）调同一个函数。成功返回普通的 dict；不接时抛 ServiceError，
+网页路由、手机任务和复盘的主题检索（都经 core/services/direct）调同一个函数。成功返回普通的 dict；不接时抛 ServiceError，
 路由层按 core/services.HTTP_STATUS 转状态码。返回内容、状态码、那句话都跟搬之前一样。
 
 要用 notes2insight 的实现（模型配置、目录检查、整数参数、含义解析、任务表、名额、后台线程）时走 HOST，
 apps/notes2insight/server.py 导入时登记（见 NotesHost）。没登记就调用抛 NotRegistered。
 
 Ollama 闸门：服务函数在调用方的线程里跑，后台线程由名额对象（core/jobs.JobSlots.start）起，
-它带上调用线程的闸门持有者身份（llm_gate.carry）。走 HTTP（werkzeug 也在调用方线程里跑路由）和直接调一样。
+它带上调用线程的闸门持有者身份（llm_gate.carry）。改前手机任务走 werkzeug，也在调用方线程里跑路由，跟现在直接调一样。
 """
 
 from __future__ import annotations
 
-import json
 import uuid
 from typing import Any, Callable, Optional, Protocol
 
 from core import jobs
+from core import services
 from core.errors import ServiceError
 from core.services import Hook
 
@@ -78,6 +79,12 @@ class NotesHost(Protocol):
 
     def drop_job(self, job_id: str) -> None:
         """回滚：从任务表拿掉记录。"""
+
+    def materials_summary(self, job: dict) -> Any:
+        """进度里的材料清单摘要。在任务表的锁里调。"""
+
+    def artifacts(self, md_path: str) -> dict:
+        """报告和它的演示在不在、阅读页打不打得开（结果页的链接用）。每次现查。"""
 
 
 HOST: Hook[NotesHost] = Hook("出报告和检索", "apps/notes2insight/server.py")
@@ -201,11 +208,38 @@ def run(data: Optional[dict]) -> dict:
     return {"job_id": job_id}
 
 
-# ---------------------------------------------------------------- 复盘的主题检索要读的任务记录
+# ---------------------------------------------------------------- 查进度、取结果（C6 第 5 小批）
 
-def job_state(job_id: str) -> Optional[dict]:
-    """出报告这一类任务的记录（过一遍 JSON，同走 HTTP 时调用方拿到的是副本）；不在表里返回 None。
-    复盘的主题检索（core/review._search）用它等检索任务结束、取结果，不再经 local_call。
-    /notes/api/progress、/notes/api/result 两个路由本身留到第 5 小批再抽。"""
-    st = jobs.REGISTRY.handle(JOB_KIND, job_id).snapshot()
-    return None if st is None else json.loads(json.dumps(st))
+def progress(job_id: str) -> dict:
+    """任务进度：记录里除了结果全文、材料全单、检索参数的部分；成功结束的带上结果（不含正文、候选）。
+    报告、演示类任务的结果再带上 artifacts（每次现查：演示可能是后来才生成的，输出目录的设置也可能改过）。
+    任务不在表里抛 ServiceError（404）。返回的是副本。"""
+    host = HOST.get()
+
+    def view(job: dict) -> dict:
+        payload = {k: v for k, v in job.items() if k not in ("result", "materials", "retrieval")}
+        if job.get("materials"):
+            payload["materials"] = host.materials_summary(job)
+        if job.get("done") and job.get("ok") and isinstance(job.get("result"), dict):
+            r = job["result"]
+            payload["result"] = {k: v for k, v in r.items() if k not in ("content", "candidates")}
+        return payload
+
+    payload = services.read_job(JOB_KIND, job_id, view, "任务不存在或已过期")
+    res = payload.get("result")
+    if isinstance(res, dict) and payload.get("kind") in ("report", "deck"):
+        md = res.get("report_path") or res.get("path") or ""
+        if md.endswith(".md"):
+            res["artifacts"] = host.artifacts(md)
+    return payload
+
+
+def result(job_id: str) -> Any:
+    """成功结束的任务的结果（检索的候选、报告的路径等）。没有这个任务、还没结束、没成功都抛 ServiceError（404）。
+    返回的是副本。"""
+    def view(job: dict) -> Any:
+        if not job.get("done") or not job.get("ok"):
+            raise ServiceError("结果尚未就绪", "not_found")
+        return job["result"]
+
+    return services.read_job(JOB_KIND, job_id, view, "结果尚未就绪")

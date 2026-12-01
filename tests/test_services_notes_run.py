@@ -2,9 +2,10 @@
 
 - 路由的返回（状态码、内容、字段）同改前：「路由_」开头的用例只走 HTTP、期望写死，
   在 18d8df7 的导出上跑过一样通过（新旧对照）；
-- 手机任务的 spark.local_call 对 /notes/api/search、/notes/api/run 改成直接调服务函数后，
+- 手机任务的入口（core/services/direct.DIRECT）直接调检索、出报告的服务函数，
   (状态码, 内容) 跟走 HTTP 时一样，含各种拒绝、名额满、字段类型不对；
-- 复盘的主题检索（core/review._search）直接调服务函数，结果跟原来经 local_call 时一样；
+- C6 第 5 小批：查进度 progress、取结果 result 也是服务函数，直接调和走路由一样；
+- 复盘的主题检索（core/review._search）直接调服务函数，结果跟全程走路由时一样；
 - Ollama 闸门：直调时闸门持有者身份照旧带进检索、报告的后台线程（不会等自己占着的闸门）；
 - apps/notes2insight 没登记实现时调用直接报 NotRegistered，不悄悄放行；
 - core/services 不 import apps/。
@@ -29,6 +30,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import spark  # noqa: E402  导入时 apps/notes2insight 把实现登记进来
 from core import jobs, llm_gate, remote_tasks  # noqa: E402
 from core import settings as core_settings  # noqa: E402
+from core.services.direct import DIRECT  # noqa: E402
+from tests.http_services import HTTP, via_http  # noqa: E402
 
 n_server = spark.notes_server
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -302,10 +305,11 @@ def test_没登记就调用_直接报错_不留痕(env, monkeypatch):
         for call in (lambda: notes_run.search(_search_body()), lambda: notes_run.run(_run_body())):
             with pytest.raises(NotRegistered, match="apps/notes2insight"):
                 call()
-        # 手机任务那条路也不吞掉
-        for path, body in (("/notes/api/search", _search_body()), ("/notes/api/run", _run_body())):
+        # 手机任务那条路也不吞掉（查进度要材料摘要、结果页链接，也走登记的实现）
+        for call in (lambda: DIRECT.notes_search(_search_body()), lambda: DIRECT.notes_run(_run_body()),
+                     lambda: DIRECT.notes_progress("x"), lambda: notes_run.progress("x")):
             with pytest.raises(NotRegistered):
-                spark.local_call("POST", path, body)
+                call()
         # 复盘的主题检索也不吞掉
         with pytest.raises(NotRegistered):
             review._search("主题", lambda text: None)
@@ -322,34 +326,29 @@ def test_core_services_notes_run不导入apps():
     assert _apps_imports(ROOT / "core" / "review.py") == []
 
 
-# ================================================================ 手机任务：local_call 直接调服务函数
+# ================================================================ 手机任务：入口直接调服务函数
 
-def _via_http(method, path, body):
-    from werkzeug.test import Client
-    resp = Client(spark.application).open(path, method=method, json=body)
-    return resp.status_code, resp.get_json(silent=True)
+_via_http = via_http
 
 
-def test_local_call_这两条路不再模拟HTTP(env, monkeypatch):
+def test_手机任务入口_这几条路不模拟HTTP(env, monkeypatch):
     from core.services import notes_run
-    assert spark._DIRECT_CALLS[("POST", "/notes/api/search")] is notes_run.search
-    assert spark._DIRECT_CALLS[("POST", "/notes/api/run")] is notes_run.run
+    seen = []
+    for name in ("search", "run", "progress", "result"):
+        real = getattr(notes_run, name)
+        monkeypatch.setattr(notes_run, name, lambda arg, real=real, name=name: seen.append(name) or real(arg))
     import werkzeug.test
 
     def no_http(*a, **kw):
         raise AssertionError("不该再模拟 HTTP 请求")
     monkeypatch.setattr(werkzeug.test, "Client", no_http)
-    status, body = spark.local_call("POST", "/notes/api/search", _search_body())
+    status, body = DIRECT.notes_search(_search_body())
     assert status == 200 and body["job_id"] in n_server.JOBS
-    status, body = spark.local_call("POST", "/notes/api/run", _run_body())
+    assert DIRECT.notes_progress(body["job_id"])[0] == 200
+    assert DIRECT.notes_result(body["job_id"]) == (404, {"error": "结果尚未就绪"})
+    status, body = DIRECT.notes_run(_run_body())
     assert status == 200 and body["job_id"] in n_server.JOBS
-
-
-def test_local_call_轮询类照旧走HTTP():
-    assert spark._direct_call("GET", "/notes/api/progress/abc") is None
-    assert spark._direct_call("GET", "/notes/api/result/abc") is None
-    assert spark._direct_call("GET", "/notes/api/search") is None
-    assert spark._direct_call("POST", "/notes/api/search/x") is None
+    assert seen == ["search", "progress", "result", "run"]   # 调的就是 notes_run 的这几个函数
 
 
 SEARCH_CASES = {
@@ -376,7 +375,7 @@ def _normalize(status, out, env):
     return status, out, jobs_after, env.slots.running, len(env.started)
 
 
-def _run_case(env, path, case_body, call):
+def _run_case(env, path, case_body, services):
     n_server.JOBS.clear()
     env.started.clear()
     while env.slots.running:
@@ -390,25 +389,25 @@ def _run_case(env, path, case_body, call):
         ctx = mock.patch.object(n_server, "_prune_jobs_locked", side_effect=KeyError("boom"))
         body = _run_body()
     with ctx:
-        status, out = call("POST", path, body)
+        status, out = (services.notes_search if path.endswith("search") else services.notes_run)(body)
     return _normalize(status, out, env)
 
 
 @pytest.mark.parametrize("case", list(SEARCH_CASES))
-def test_local_call_检索_直接调和走HTTP_返回一样(env, case):
+def test_手机任务入口_检索_直接调和走HTTP_返回一样(env, case):
     path = "/notes/api/search"
-    direct = _run_case(env, path, SEARCH_CASES[case], spark.local_call)
-    http = _run_case(env, path, SEARCH_CASES[case], _via_http)
+    direct = _run_case(env, path, SEARCH_CASES[case], DIRECT)
+    http = _run_case(env, path, SEARCH_CASES[case], HTTP)
     assert direct == http
     expect = {"名额满": 429, "主题类型不对": 500, "列表": 500, "成功": 200, "成功带含义": 200}.get(case, 400)
     assert direct[0] == expect
 
 
 @pytest.mark.parametrize("case", list(RUN_CASES))
-def test_local_call_出报告_直接调和走HTTP_返回一样(env, case):
+def test_手机任务入口_出报告_直接调和走HTTP_返回一样(env, case):
     path = "/notes/api/run"
-    direct = _run_case(env, path, RUN_CASES[case], spark.local_call)
-    http = _run_case(env, path, RUN_CASES[case], _via_http)
+    direct = _run_case(env, path, RUN_CASES[case], DIRECT)
+    http = _run_case(env, path, RUN_CASES[case], HTTP)
     assert direct == http
     expect = {"名额满": 429, "主题类型不对": 500, "列表": 500, "登记出意外": 500, "成功": 200}.get(case, 400)
     assert direct[0] == expect
@@ -416,9 +415,9 @@ def test_local_call_出报告_直接调和走HTTP_返回一样(env, case):
 
 # ================================================================ 复盘的主题检索
 
-def _old_review_search(topic, call):
-    """改前的 core/review._search：经 local_call（这里是纯 HTTP）走 Runner。"""
-    runner = remote_tasks.Runner(call, SimpleNamespace(update=lambda *a, **k: None, comment_id=0))
+def _old_review_search(topic, services):
+    """改前的 core/review._search：Runner 全程走路由（services 是 tests/http_services.HTTP）。"""
+    runner = remote_tasks.Runner(services, SimpleNamespace(update=lambda *a, **k: None, comment_id=0))
     result = runner._search({"topic": topic})
     if result.get("need_choice"):
         senses = result.get("senses") or []
@@ -457,9 +456,8 @@ REVIEW_CASES = ["一种含义", "几种含义按第一种", "几种含义但没�
 
 
 @pytest.mark.parametrize("case", REVIEW_CASES)
-def test_复盘检索_直接调和原来经local_call_结果一样(live, monkeypatch, case):
+def test_复盘检索_直接调和全程走路由_结果一样(live, monkeypatch, case):
     from core import review
-    monkeypatch.setattr(review, "_CALL", {"fn": None})   # 不再要 local_call
     senses = [{"key": "A", "label": "甲", "terms": [{"term": "ab", "weight": 2}]},
               {"key": "B", "label": "乙", "terms": [{"term": "cd", "weight": 1}]}]
     seen = []
@@ -485,7 +483,7 @@ def test_复盘检索_直接调和原来经local_call_结果一样(live, monkeyp
 
     new = _outcome(lambda: review._search(topic, lambda text: None))
     seen_new, seen[:] = list(seen), []
-    old = _outcome(lambda: _old_review_search(topic, _via_http))
+    old = _outcome(lambda: _old_review_search(topic, HTTP))
     assert new == old
     assert seen_new == seen
     expect = {"检索出错": ("TaskError", "检索笔记：坏了"), "主题空": ("TaskError", "请先填写主题"),
@@ -500,17 +498,84 @@ def test_复盘检索_直接调和原来经local_call_结果一样(live, monkeyp
         assert new[1][1]["sense"] == "A" and seen_new[1]["key"] == "A"
 
 
-def test_job_state_返回副本_改了不影响任务表(env):
+def test_查进度取结果_返回副本_改了不影响任务表(env):
+    from core.errors import ServiceError
     from core.services import notes_run
     job_id = notes_run.search(_search_body())["job_id"]
+    n_server.JOBS[job_id].update(done=True, ok=True, result={"candidates": [{"path": "a.md"}], "senses": []})
     before = json.loads(json.dumps(n_server.JOBS[job_id]))
-    st = notes_run.job_state(job_id)
-    assert st == before
+    st = notes_run.progress(job_id)
+    assert st == {k: v for k, v in before.items() if k != "result"} | {"result": {"senses": []}}
     st["stage"] = "改过"
     st["log"].append("改过")
-    st["new"] = 1
+    st["result"]["new"] = 1
+    res = notes_run.result(job_id)
+    assert res == before["result"]
+    res["candidates"].append("改过")
     assert n_server.JOBS[job_id] == before
-    assert notes_run.job_state("没有") is None
+    for fn in (notes_run.progress, notes_run.result):
+        with pytest.raises(ServiceError) as e:
+            fn("没有")
+        assert e.value.kind == "not_found"
+
+
+PROGRESS_CASES = ["不在", "空记录", "排队中", "检索完", "检索失败", "报告完_带链接", "报告完_演示也在", "报告完_不是md",
+                  "带材料清单", "结果不是dict"]
+
+
+@pytest.mark.parametrize("case", PROGRESS_CASES)
+def test_查进度取结果_直接调和走HTTP_返回一样(env, case):
+    from core.services import notes_run
+    job_id = "没有"
+    report = os.path.join(env.out, "报告.md")
+    if case == "空记录":
+        job_id = "空"
+        n_server.JOBS[job_id] = {}
+    elif case != "不在":
+        job_id = notes_run.search(_search_body())["job_id"] if case in ("排队中", "检索完", "检索失败") \
+            else notes_run.run(_run_body())["job_id"]
+        job = n_server.JOBS[job_id]
+        if case == "检索完":
+            job.update(done=True, ok=True, result={"candidates": [{"path": "a.md", "relevance": 3}], "senses": []})
+        elif case == "检索失败":
+            job.update(done=True, ok=False, error="坏了")
+        elif case.startswith("报告完"):
+            path = report if case != "报告完_不是md" else os.path.join(env.out, "报告.txt")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("# 报告")
+            if case == "报告完_演示也在":
+                with open(report[:-3] + ".deck.html", "w", encoding="utf-8") as f:
+                    f.write("<html></html>")
+            job.update(done=True, ok=True, result={"report_path": path, "content": "全文", "title": "报告"})
+        elif case == "结果不是dict":
+            job.update(done=True, ok=True, result=["a.md"])
+    progress = DIRECT.notes_progress(job_id)
+    result = DIRECT.notes_result(job_id)
+    assert progress == HTTP.notes_progress(job_id)
+    assert result == HTTP.notes_result(job_id)
+    if case in ("不在", "空记录"):
+        assert progress == (404, {"error": "任务不存在或已过期"})
+    else:
+        assert progress[0] == 200
+        assert ("materials" in progress[1]) == bool(n_server.JOBS[job_id].get("materials"))
+    if case == "带材料清单":
+        assert progress[1]["materials"]["count"] == 1
+    if case in ("检索完", "报告完_带链接", "报告完_演示也在", "报告完_不是md", "结果不是dict"):
+        assert result[0] == 200
+    else:
+        assert result == (404, {"error": "结果尚未就绪"})
+    if case == "报告完_带链接":
+        arts = progress[1]["result"]["artifacts"]
+        assert arts["report"]["exists"] is True and arts["deck"]["exists"] is False
+        assert "content" not in progress[1]["result"] and result[1]["content"] == "全文"
+    if case == "报告完_演示也在":
+        assert progress[1]["result"]["artifacts"]["deck"]["exists"] is True
+    if case == "报告完_不是md":
+        assert "artifacts" not in progress[1]["result"]
+    if case == "检索完":
+        assert "candidates" not in progress[1]["result"] and result[1]["candidates"][0]["path"] == "a.md"
+    if case == "结果不是dict":
+        assert "result" not in progress[1] and result == (200, ["a.md"])
 
 
 # ================================================================ Ollama 闸门：直调时持有者身份带进后台线程
@@ -582,7 +647,7 @@ def test_闸门_直调起的任务不等调用方占着的闸门(gate, path):
     body = {"topic": "主题"} if path.endswith("search") else {"notes": ["节目/a.md"], "topic": "主题"}
 
     def job():
-        status, out = spark.local_call("POST", path, body)
+        status, out = (DIRECT.notes_search if path.endswith("search") else DIRECT.notes_run)(body)
         assert status == 200, out
         return _wait_done(out["job_id"])
     job = _under_gate(job)
@@ -598,9 +663,8 @@ def test_闸门_直调起的任务不等调用方占着的闸门(gate, path):
     assert _gate_free()
 
 
-def test_闸门_复盘检索不经local_call也不锁死(gate, monkeypatch):
+def test_闸门_复盘检索直接调服务函数也不锁死(gate, monkeypatch):
     from core import review
-    monkeypatch.setattr(review, "_CALL", {"fn": None})
     cands = _under_gate(lambda: review._search("主题", lambda text: None))
     assert cands == [{"path": "节目/a.md", "relevance": 3}]
     assert gate.found and _gate_free()
@@ -618,7 +682,7 @@ def test_闸门_普通调用方起的任务照旧等别人占着的闸门(gate):
     t.start()
     assert holder_in.wait(2)
     try:
-        status, out = spark.local_call("POST", "/notes/api/search", {"topic": "主题"})
+        status, out = DIRECT.notes_search({"topic": "主题"})
         assert status == 200
         time.sleep(0.2)
         assert gate.found == [] and not n_server.JOBS[out["job_id"]]["done"]

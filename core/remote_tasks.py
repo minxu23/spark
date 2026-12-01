@@ -96,8 +96,13 @@ _BLOCK_RE = re.compile(r"```spark-task[ \t]*\n(.*?)\n```", re.S)
 # 进度评论开头的机器可读状态，手机端解析这一行显示进度
 STATUS_PREFIX = "<!-- spark-status "
 
-# call(method, path, json) -> (status, body)：在本进程里调 Spark 自己的接口（见 spark.py）
-LocalCall = Callable[[str, str, Optional[dict]], "tuple[int, Any]"]
+# 跑任务时调的服务函数入口：core/services/direct.DirectServices（每个方法返回 (状态码, 内容)，同走路由时）。
+# 测试换成假的时照那些方法名实现。
+
+
+def _direct_services() -> Any:
+    from core.services.direct import DIRECT   # 延迟导入：core/review 导入本模块，direct 又经 review_run 导入 core/review
+    return DIRECT
 
 
 # ---------------------------------------------------------------- 设置与仓库
@@ -1199,22 +1204,25 @@ def _progress_text(label: str, st: dict) -> str:
 
 
 class Runner:
-    def __init__(self, call: LocalCall, progress: Progress, sleep=time.sleep):
-        self.call, self.progress, self.sleep = call, progress, sleep
+    def __init__(self, services: Any, progress: Progress, sleep=time.sleep):
+        # services：core/services/direct.DIRECT（测试里换成假的）。只跑存文件、删文件这类任务时用不到它
+        self.services, self.progress, self.sleep = services, progress, sleep
         self.subject = ""      # 进度卡片上的名字：节目或者会议名，比链接好认
 
-    def _post(self, path: str, body: dict) -> Any:
-        status, data = self.call("POST", path, body)
+    @staticmethod
+    def _ok(answer: "tuple[int, Any]") -> Any:
+        """服务函数的 (状态码, 内容)：名额满、文件夹被占着抛 Busy，别的不接抛 TaskError（那句话照原样），接了返回内容。"""
+        status, data = answer
         if status in (409, 429):   # 重任务名额满了，或者要写的文件夹正被别的任务占着
             raise Busy()
         if status >= 400:
             raise TaskError((data or {}).get("error") if isinstance(data, dict) else f"接口返回 {status}")
         return data
 
-    def _wait(self, status_path: str, label: str) -> dict:
-        """轮询一个后台任务直到结束，顺手更新进度评论。返回最后一次的状态。"""
+    def _wait(self, poll: "Callable[[], tuple[int, Any]]", label: str) -> dict:
+        """轮询一个后台任务直到结束，顺手更新进度评论。poll() 返回进度接口的 (状态码, 内容)。返回最后一次的状态。"""
         while True:
-            status, st = self.call("GET", status_path, None)
+            status, st = poll()
             if status >= 400 or not isinstance(st, dict):
                 raise TaskError(f"{label}：查不到任务进度（Spark 可能重启过）")
             if st.get("done"):
@@ -1283,7 +1291,7 @@ class Runner:
     # -- 处理一个链接
     def _link(self, task: dict) -> str:
         self.progress.update("读取链接", force=True)
-        found = self._post("/summit/api/discover", {"url": task["url"]})
+        found = self._ok(self.services.discover({"url": task["url"]}))
         entries = found.get("entries") or []
         if not entries:
             raise TaskError("这个链接里没有找到能处理的内容")
@@ -1311,8 +1319,8 @@ class Runner:
                            content_type="summit" if dest["kind"] == "summit" else "series")
             where = title
         self.subject = where
-        job = self._post("/summit/api/run", payload)
-        st = self._wait(f"/summit/api/status/{job['job_id']}", "处理")
+        job_id = self._ok(self.services.run_meeting(payload))["job_id"]
+        st = self._wait(lambda: self.services.meeting_status(job_id), "处理")
         res = st.get("result") or {}
         failed = len(res.get("failed_entries") or [])
         ok = len(entries) - failed
@@ -1327,7 +1335,7 @@ class Runner:
     def _check(self, task: dict) -> str:
         subs = []
         for kind in ("podcast", "track"):
-            status, items = self.call("GET", f"/summit/api/subscriptions?kind={kind}", None)
+            status, items = self.services.subscriptions(kind)
             if status < 400 and isinstance(items, list):
                 subs += items
         lines, problems = [], []
@@ -1337,7 +1345,7 @@ class Runner:
                 problems.append(f"没有叫「{name}」的订阅")
                 continue
             self.progress.update(f"检查「{name}」", force=True)
-            found = self._post(f"/summit/api/subscriptions/{sub['id']}/check", {})
+            found = self._ok(self.services.check_subscription(sub["id"], {}))
             if found.get("error"):
                 problems.append(f"「{name}」：{found['error']}")
                 continue
@@ -1349,14 +1357,14 @@ class Runner:
             extra = {"summary_length": task["summary_length"]} if task.get("summary_length") else {}
             warned = 0
             if sub.get("kind") == "podcast":
-                job = self._post(f"/summit/api/subscriptions/{sub['id']}/update", {"entry_ids": ids, **extra})
+                job_id = self._ok(self.services.update_podcast(sub["id"], {"entry_ids": ids, **extra}))["job_id"]
                 self.subject = name
-                self._wait(f"/summit/api/status/{job['job_id']}", f"「{name}」")
+                self._wait(lambda: self.services.meeting_status(job_id), f"「{name}」")
             else:
-                job = self._post("/summit/api/track/run",
-                                 {"selections": [{"sub_id": sub["id"], "entry_ids": ids}], **extra})
+                job_id = self._ok(self.services.track_run(
+                    {"selections": [{"sub_id": sub["id"], "entry_ids": ids}], **extra}))["job_id"]
                 self.subject = name
-                st = self._wait(f"/summit/api/track/status/{job['job_id']}", f"「{name}」")
+                st = self._wait(lambda: self.services.track_status(job_id), f"「{name}」")
                 # 外文文章抓取时自动配上译文（tracking.process_item）；有段落没译成的不算失败，提一句
                 warned = len(((st or {}).get("result") or {}).get("warnings") or [])
             more = len(new) - len(ids)
@@ -1386,9 +1394,9 @@ class Runner:
             or [c["path"] for c in cands[:5]]
         if not picked:
             raise TaskError("没有找到相关的笔记")
-        job = self._post("/notes/api/run", {"notes": picked, "topic": task["topic"], "focus": task["topic"],
-                                            "source": "topic"})
-        st = self._wait(f"/notes/api/progress/{job['job_id']}", "写报告")
+        job_id = self._ok(self.services.notes_run({"notes": picked, "topic": task["topic"], "focus": task["topic"],
+                                                   "source": "topic"}))["job_id"]
+        st = self._wait(lambda: self.services.notes_progress(job_id), "写报告")
         res = st.get("result") or {}
         path = res.get("report_path") or res.get("path") or ""
         rel = os.path.relpath(path, vault.vault_root()) if path else "笔记洞察的输出目录"
@@ -1404,15 +1412,15 @@ class Runner:
             body["paths"] = task["paths"]
         if task.get("tag"):
             body["tag"] = task["tag"]
-        job = self._post("/review/api/run", body)
-        st = self._wait(f"/review/api/progress/{job['job_id']}", "复盘")
+        job_id = self._ok(self.services.review_run(body))["job_id"]
+        st = self._wait(lambda: self.services.review_progress(job_id), "复盘")
         rel = (st.get("result") or {}).get("rel") or "output/复盘/"
         return f"复盘写好了：`{rel}`"
 
     def _search(self, body: dict) -> dict:
-        job = self._post("/notes/api/search", body)
-        self._wait(f"/notes/api/progress/{job['job_id']}", "检索笔记")
-        status, result = self.call("GET", f"/notes/api/result/{job['job_id']}", None)
+        job_id = self._ok(self.services.notes_search(body))["job_id"]
+        self._wait(lambda: self.services.notes_progress(job_id), "检索笔记")
+        status, result = self.services.notes_result(job_id)
         if status >= 400 or not isinstance(result, dict):
             raise TaskError("检索结果拿不到")
         return result
@@ -1421,8 +1429,8 @@ class Runner:
 # ---------------------------------------------------------------- 一轮轮询
 
 class Queue:
-    def __init__(self, call: LocalCall, gh_factory=None, sleep=time.sleep):
-        self.call = call
+    def __init__(self, services: Any = None, gh_factory=None, sleep=time.sleep):
+        self.services = services if services is not None else _direct_services()
         self.sleep = sleep
         self._gh_factory = gh_factory or (lambda: GitHub(repo_slug(), token()))
         self._me = ""
@@ -1474,7 +1482,7 @@ class Queue:
         gh.add_label(number, RUNNING_LABEL)
         progress = Progress(gh, number)
         try:
-            text = Runner(self.call, progress, sleep=self.sleep).run(task)
+            text = Runner(self.services, progress, sleep=self.sleep).run(task)
         except Busy:
             # 电脑上正跑着别的大任务：退回等待，过一会儿再来
             gh.remove_label(number, RUNNING_LABEL)
@@ -1535,12 +1543,12 @@ def _check(q: "Queue") -> None:
         _STATE["checking"] = False
 
 
-def start(call: LocalCall) -> None:
-    """spark.py 启动时调一次。所有检查都在这一个线程里做，不会两轮同时跑。
+def start(services: Any = None) -> None:
+    """spark.py 启动时调一次。services 不给就是 core/services/direct.DIRECT。所有检查都在这一个线程里做，不会两轮同时跑。
     定时：按设置的间隔看；手动：只在 trigger() 时看；改了设置不用重启。"""
     if _THREAD["queue"] is not None:
         return
-    q = Queue(call)
+    q = Queue(services)
     _THREAD["queue"] = q
 
     def loop() -> None:

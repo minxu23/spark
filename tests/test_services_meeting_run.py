@@ -4,7 +4,8 @@
 - 路由层按 kind 转状态码，跟改前一样；
 - apps/summit2md 没登记实现时调用直接报 NotRegistered，不悄悄放行；
 - core/services 不 import apps/；
-- 手机任务的 spark.local_call 改成直接调服务函数后，(状态码, 内容) 跟走 HTTP 时一样。"""
+- 手机任务的入口（core/services/direct.DIRECT）直接调服务函数，(状态码, 内容) 跟走 HTTP 时一样；
+- C6 第 5 小批：读链接 discover、查进度 status 也是服务函数，直接调和走路由一样。"""
 
 import ast
 import contextlib
@@ -22,6 +23,8 @@ import spark  # noqa: E402  导入时 apps/summit2md 把实现登记进来
 from core import jobs, services  # noqa: E402
 from core.errors import NotRegistered, ServiceError  # noqa: E402
 from core.services import meeting_run  # noqa: E402
+from core.services.direct import DIRECT  # noqa: E402
+from tests.http_services import HTTP  # noqa: E402
 
 summit_server = spark.summit_server
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -134,9 +137,9 @@ def test_对不上kind的状态码_原样保留状态码和那句话():
     assert services.error_from_response({"error": "x"}, 404).http_status is None
 
 
-def test_local_call_类型错回400时记下堆栈(env, caplog):
+def test_手机任务入口_类型错回400时记下堆栈(env, caplog):
     with caplog.at_level("ERROR", logger="spark.services"):
-        status, body = spark.local_call("POST", "/summit/api/run", {"entries": "abc"})
+        status, body = DIRECT.run_meeting({"entries": "abc"})
     assert status == 400 and body["error"].startswith("请求参数格式不对：AttributeError")
     rec = [r for r in caplog.records if r.name == "spark.services"]
     assert rec and rec[-1].exc_info and rec[-1].exc_info[0] is AttributeError
@@ -181,7 +184,7 @@ def test_没登记就调用_直接报错_不留痕(env):
             meeting_run.start(_payload(env.root))
         # 手机任务那条路也不吞掉
         with pytest.raises(NotRegistered):
-            spark.local_call("POST", "/summit/api/run", _payload(env.root))
+            DIRECT.run_meeting(_payload(env.root))
     assert _untouched(env) and env.started == []
     assert set(meeting_run.start(_payload(env.root))) == {"job_id"}   # 登记回来就好了
 
@@ -226,28 +229,29 @@ def test_导入检查认得出延迟导入(tmp_path):
     assert _apps_imports(f) == ["apps.summit2md", "apps.review"]
 
 
-# ---------------------------------------------------------------- 手机任务：local_call 直接调服务函数
+# ---------------------------------------------------------------- 手机任务：入口直接调服务函数
 
 def _via_http(body):
-    from werkzeug.test import Client
-    resp = Client(spark.application).open("/summit/api/run", method="POST", json=body)
-    return resp.status_code, resp.get_json(silent=True)
+    return HTTP.run_meeting(body)
 
 
-def test_local_call_这条路不再模拟HTTP(env, monkeypatch):
-    assert spark._DIRECT_CALLS[("POST", "/summit/api/run")] is meeting_run.start
+def test_手机任务入口_这条路不模拟HTTP(env, monkeypatch):
+    seen = []
+    real = meeting_run.start
+    monkeypatch.setattr(meeting_run, "start", lambda data: seen.append(data) or real(data))
     import werkzeug.test
 
     def no_http(*a, **kw):
         raise AssertionError("不该再模拟 HTTP 请求")
     monkeypatch.setattr(werkzeug.test, "Client", no_http)
-    status, body = spark.local_call("POST", "/summit/api/run", _payload(env.root))
+    status, body = DIRECT.run_meeting(_payload(env.root))
     assert status == 200 and body["job_id"] in summit_server.JOBS
+    assert len(seen) == 1   # 调的就是 meeting_run.start
 
 
 @pytest.mark.parametrize("case", ["空请求体", "没有条目", "id不合法", "字段类型不对", "原任务不在", "目录冲突", "名额满",
                                   "建日志失败", "线程起不来", "模型配置出错"])
-def test_local_call_直接调和走HTTP_返回一样(env, monkeypatch, case):
+def test_手机任务入口_直接调和走HTTP_返回一样(env, monkeypatch, case):
     body = _payload(env.root)
     patch = contextlib.nullcontext()
     if case == "空请求体":
@@ -277,7 +281,7 @@ def test_local_call_直接调和走HTTP_返回一样(env, monkeypatch, case):
         body = _payload(env.root, backend="openai_compatible", api_key="")
     before =(dict(summit_server.JOBS), dict(summit_server.ACTIVE_OUTPUT_DIRS), env.slots.running)
     with patch:
-        direct = spark.local_call("POST", "/summit/api/run", body)
+        direct = DIRECT.run_meeting(body)
         after_direct = (dict(summit_server.JOBS), dict(summit_server.ACTIVE_OUTPUT_DIRS), env.slots.running)
         http = _via_http(body)
     assert direct == http and direct[0] >= 400
@@ -286,8 +290,8 @@ def test_local_call_直接调和走HTTP_返回一样(env, monkeypatch, case):
         assert direct == (400, {"error": "已选择第三方 OpenAI 兼容 API，但没有填写 API Key"})
 
 
-def test_local_call_成功时两条路返回的字段一样(env):
-    direct = spark.local_call("POST", "/summit/api/run", _payload(env.root, "节目A"))
+def test_手机任务入口_成功时两条路返回的字段一样(env):
+    direct = DIRECT.run_meeting(_payload(env.root, "节目A"))
     http = _via_http(_payload(env.root, "节目B"))
     assert direct[0] == http[0] == 200 and set(direct[1]) == set(http[1]) == {"job_id"}
     a, b = summit_server.JOBS[direct[1]["job_id"]], summit_server.JOBS[http[1]["job_id"]]
@@ -297,10 +301,94 @@ def test_local_call_成功时两条路返回的字段一样(env):
         {k: v for k, v in b["config"].items() if k != "summit_title"}
 
 
-def test_local_call_调用方的请求和服务函数不共用对象(env):
+def test_手机任务入口_调用方的请求和服务函数不共用对象(env):
     body = _payload(env.root)
-    spark.local_call("POST", "/summit/api/run", body)
+    DIRECT.run_meeting(body)
     job = next(iter(summit_server.JOBS.values()))
     body["entries"][0]["title"] = "调用方后来改了"
     assert env.started[0][1][1]["entries"][0]["title"] == "e1"
     assert job["config"]["summit_title"] == "节目A"
+
+
+# ---------------------------------------------------------------- C6 第 5 小批：查进度、读链接
+
+@pytest.mark.parametrize("case", ["不在", "空记录", "在跑", "暂停中", "结束"])
+def test_查进度_直接调和走HTTP_返回一样(env, case):
+    job_id = "没有"
+    if case == "空记录":
+        job_id = "空"
+        summit_server.JOBS[job_id] = {}
+    elif case != "不在":
+        job_id = meeting_run.start(_payload(env.root))["job_id"]
+        job = summit_server.JOBS[job_id]
+        job["log"].append("第一行")
+        if case == "暂停中":
+            job["paused"] = True
+        elif case == "结束":
+            job.update(done=True, result={"output_dir": "/x", "failed_entries": [("a", "b")]})
+    direct = DIRECT.meeting_status(job_id)
+    assert direct == HTTP.meeting_status(job_id)
+    if case in ("不在", "空记录"):
+        assert direct == (404, {"error": "任务不存在"})
+    else:
+        assert direct[0] == 200 and set(direct[1]) == {"log", "stage", "current", "total", "done", "error", "result",
+                                                       "paused", "pause_after_current", "log_file"}
+        assert direct[1]["paused"] is (case == "暂停中")
+
+
+def test_查进度_返回副本_改了不影响任务表(env):
+    job_id = meeting_run.start(_payload(env.root))["job_id"]
+    st = meeting_run.status(job_id)
+    st["log"].append("改过")
+    assert "改过" not in summit_server.JOBS[job_id]["log"]
+    with pytest.raises(ServiceError) as e:
+        meeting_run.status("没有")
+    assert e.value.kind == "not_found"
+
+
+DISCOVER_CASES = ["空请求体", "没有链接", "链接是空白", "链接类型不对", "读不了", "成功", "成功带提醒"]
+
+
+@pytest.mark.parametrize("case", DISCOVER_CASES)
+def test_读链接_直接调和走HTTP_返回一样(env, monkeypatch, case):
+    body = {"url": " https://youtu.be/abc "}
+    if case == "空请求体":
+        body = None
+    elif case == "没有链接":
+        body = {}
+    elif case == "链接是空白":
+        body = {"url": "  "}
+    elif case == "链接类型不对":
+        body = {"url": ["x"]}
+
+    def fetch(url):
+        if case == "读不了":
+            raise RuntimeError("打不开这个链接")
+        if case == "成功带提醒":
+            from core import sources
+            sources._private_address_warning("nas.local", "10.0.0.1")   # 抓取时遇到内网地址：进 warnings
+            return {"entries": [{"id": "a"}], "skipped_untitled": 2}
+        return {"entries": [{"id": "a"}], "summit_title": "节目"}
+    monkeypatch.setattr(summit_server.pipeline, "fetch_playlist", fetch)
+    direct = DIRECT.discover(body)
+    assert direct == HTTP.discover(body)
+    expect = {"空请求体": 400, "没有链接": 400, "链接是空白": 400, "链接类型不对": 400, "读不了": 400}.get(case, 200)
+    assert direct[0] == expect
+    if case == "读不了":
+        assert direct[1] == {"error": "打不开这个链接"}
+    if case == "没有链接":
+        assert direct[1] == {"error": "请输入 YouTube 播放列表或视频链接"}
+    if case == "成功":
+        assert direct[1] == {"entries": [{"id": "a"}], "summit_title": "节目",
+                             "source_url": "https://youtu.be/abc", "warnings": []}
+    if case == "成功带提醒":
+        assert len(direct[1]["warnings"]) == 2 and "nas.local" in direct[1]["warnings"][0]
+        assert direct[1]["warnings"][1] == summit_server.pipeline.untitled_skip_note(2)
+
+
+def test_读链接_没登记就调用_直接报错(env):
+    with _unregistered():
+        with pytest.raises(NotRegistered):
+            meeting_run.discover({"url": "https://youtu.be/abc"})
+        with pytest.raises(NotRegistered):
+            DIRECT.discover({"url": "https://youtu.be/abc"})

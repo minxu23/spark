@@ -4,8 +4,9 @@
 - check(sub_id, data)：检查一条订阅有没有新内容（POST /summit/api/subscriptions/<id>/check）。
 - update_podcast(sub_id, data)：播客订阅的「更新」，交给会议任务那套逐期处理（POST /summit/api/subscriptions/<id>/update）。
 - track_run(data)：信息跟进的一次批量处理（POST /summit/api/track/run）。
+- track_status(job_id)：信息跟进任务的进度（GET /summit/api/track/status/<id>，C6 第 5 小批）。
 
-网页路由和手机任务（spark.local_call）调同一个函数。成功返回普通的 dict/list；不接时抛 ServiceError，
+网页路由和手机任务（core/services/direct）调同一个函数。成功返回普通的 dict/list；不接时抛 ServiceError，
 路由层按 core/services.HTTP_STATUS 转状态码。返回内容、状态码、那句话都跟搬之前一样。
 
 要用 summit2md 的实现（tracking 的抓取和比对、流水线、输出计划、任务表和目录占用、后台线程）时走 HOST，
@@ -24,6 +25,7 @@ from core import jobs
 from core import manifest as core_manifest
 from core import settings as core_settings
 from core import subscriptions_store
+from core import services
 from core.errors import ServiceError
 from core.services import Hook
 
@@ -280,3 +282,13 @@ def track_run(data: dict) -> dict:
             raise
         raise ServiceError(f"无法启动后台任务：{e}", "failed") from e
     return {"job_id": job_id}
+
+
+_TRACK_STATUS_KEYS = ("log", "stage", "current", "total", "done", "error", "result", "stop_requested", "selections")
+
+
+def track_status(job_id: str) -> dict:
+    """信息跟进任务的进度。任务不在表里抛 ServiceError（404）。返回的是副本。"""
+    return services.read_job(TRACK_JOB_KIND, job_id, lambda job: {
+        **{k: job[k] for k in _TRACK_STATUS_KEYS}, "brief": job.get("brief", True),
+        "paused": job.get("paused", False)}, "任务不存在（服务可能重启过）")

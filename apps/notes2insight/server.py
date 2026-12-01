@@ -974,24 +974,8 @@ def api_jobs():
 
 @app.route("/api/progress/<job_id>")
 def api_progress(job_id: str):
-    with JOBS_LOCK:
-        job = JOBS.get(job_id)
-        if not job:
-            return jsonify({"error": "任务不存在或已过期"}), 404
-        payload = {k: v for k, v in job.items() if k not in ("result", "materials", "retrieval")}
-        if job.get("materials"):
-            payload["materials"] = _materials_summary(job)
-        if job.get("done") and job.get("ok") and isinstance(job.get("result"), dict):
-            r = job["result"]
-            payload["result"] = {k: v for k, v in r.items() if k not in ("content", "candidates")}
-    # 结果页的链接要指对文件：报告 / 演示在不在、阅读页打不打得开。每次现查——
-    # 演示可能是后来才生成的，输出目录的设置也可能改过
-    res = payload.get("result")
-    if isinstance(res, dict) and job.get("kind") in ("report", "deck"):
-        md = res.get("report_path") or res.get("path") or ""
-        if md.endswith(".md"):
-            res["artifacts"] = _artifacts(md)
-    return jsonify(payload)
+    # 逻辑在 core/services/notes_run.progress（手机任务、复盘的主题检索也直接调它）；材料摘要、结果页链接由 _NotesHost 提供
+    return _serve(notes_run.progress, job_id)
 
 
 def _reader_reachable(path: str) -> bool:
@@ -1049,11 +1033,8 @@ def api_job_materials(job_id: str):
 
 @app.route("/api/result/<job_id>")
 def api_result(job_id: str):
-    with JOBS_LOCK:
-        job = JOBS.get(job_id)
-        if not job or not job.get("done") or not job.get("ok"):
-            return jsonify({"error": "结果尚未就绪"}), 404
-        return jsonify(job["result"])
+    # 逻辑在 core/services/notes_run.result（手机任务、复盘的主题检索也直接调它）
+    return _serve(notes_run.result, job_id)
 
 
 class _NotesHost:
@@ -1120,6 +1101,12 @@ class _NotesHost:
     def drop_job(self, job_id):
         with JOBS_LOCK:
             JOBS.pop(job_id, None)
+
+    def materials_summary(self, job):
+        return _materials_summary(job)
+
+    def artifacts(self, md_path):
+        return _artifacts(md_path)
 
 
 notes_run.register(_NotesHost())

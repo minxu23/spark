@@ -82,9 +82,6 @@ SYNC_AFTER_TASKS_TRIES = 30     # 任务做完要整个同步一次：正在同�
 SYNC_AFTER_TASKS_WAIT = 10
 AUTO_CHECK_SECONDS = 60         # 一直插着：隔这么久看一眼手机发件箱，手机上新加的任务、剪藏、复盘不用等 10 分钟
 
-LocalCall = Callable[[str, str, Optional[dict]], "tuple[int, Any]"]
-
-
 class CableError(RuntimeError):
     pass
 
@@ -802,12 +799,14 @@ def _apply_pdfs(plan: Optional[list[tuple[str, str, str]]], book: TaskBook, root
 
 _STATE: dict = {"running": False, "phase": "", "last": {}, "worker": False, "checked": {}, "quick": False}
 _LOCK = threading.Lock()
+# 跑手机发来的任务时交给 remote_tasks.Runner 的服务函数入口（core/services/direct.DIRECT）。
+# 是 None（没 configure，比如测试里）时不起后台线程跑任务。
 _CALL: dict = {"fn": None}
 
 
-def configure(call: LocalCall) -> None:
-    """spark.py 启动时把「在本进程里调 Spark 自己的接口」的函数交进来，跑手机发来的任务用。"""
-    _CALL["fn"] = call
+def configure(services: Any) -> None:
+    """spark.py 启动时把服务函数入口（core/services/direct.DIRECT）交进来，跑手机发来的任务用。"""
+    _CALL["fn"] = services
 
 
 _BOOK: dict = {"book": None}

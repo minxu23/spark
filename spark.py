@@ -12,13 +12,10 @@ blueprint——每个 app 收到的仍然是自己原来的 /api/env 这种路�
 
 from __future__ import annotations
 
-import functools
 import os
-import re
 import sys
 import threading
 import time
-import urllib.parse
 import webbrowser
 
 from flask import Flask, jsonify, request, send_from_directory
@@ -44,14 +41,9 @@ from core import jobs as core_jobs  # noqa: E402
 from core import model_catalog  # noqa: E402
 from core import paths as core_paths  # noqa: E402
 from core import remote_tasks  # noqa: E402
-from core import review  # noqa: E402
 from core import related_store  # noqa: E402
 from core import search_index  # noqa: E402
-from core import services  # noqa: E402
-from core.services import meeting_run  # noqa: E402
-from core.services import notes_run  # noqa: E402
-from core.services import review_run  # noqa: E402
-from core.services import subscription_run  # noqa: E402
+from core.services import direct as services_direct  # noqa: E402
 from core import settings as core_settings  # noqa: E402
 from core import vault_events  # noqa: E402
 from core import web_guard  # noqa: E402
@@ -339,70 +331,6 @@ application = DispatcherMiddleware(hub, {
 })
 
 
-# 已经抽成服务函数的接口（决定 6，C6）：手机任务直接调服务函数，不再模拟 HTTP 请求。
-# 返回的 (状态码, 内容) 跟走路由时一样（core/services.call_direct）。全部接口搬完后删掉 local_call。
-_DIRECT_CALLS = {
-    ("POST", "/summit/api/run"): meeting_run.start,
-    ("POST", "/summit/api/track/run"): subscription_run.track_run,
-    ("POST", "/notes/api/search"): notes_run.search,
-    ("POST", "/notes/api/run"): notes_run.run,
-    ("POST", "/review/api/run"): review_run.run,
-}
-
-# _DIRECT_CALLS 里请求体不按 force 读的接口：交给 core/services.call_direct 的参数，跟各自的路由一致。
-# notes2insight 的路由是 get_json(silent=True) or {}，字段类型不对时没有转成 400（走 HTTP 是 500）。
-# 轮询类（/notes/api/progress/<id>、/notes/api/result/<id>）还没抽成服务函数，照旧走 werkzeug（第 5 小批）。
-# 复盘的 /review/api/run 同样是 get_json(silent=True) or {}、字段类型不对时没有转成 400；/review/api/progress/<id> 留到第 5 小批。
-_NOTES_ROUTE = {"body_mode": "silent", "bad_field_status": 500}
-_REVIEW_ROUTE = {"body_mode": "silent", "bad_field_status": 500}
-_DIRECT_CALL_OPTIONS = {
-    ("POST", "/notes/api/search"): _NOTES_ROUTE,
-    ("POST", "/notes/api/run"): _NOTES_ROUTE,
-    ("POST", "/review/api/run"): _REVIEW_ROUTE,
-}
-
-# 路径里带参数（订阅 id、?kind=）的接口：(方法, 路径的正则, 由 (匹配, 查询参数) 做出服务函数, 请求体怎么读)。
-# 请求体怎么读跟各自的路由一致："force" 是 get_json(force=True) or {}，"silent" 是 get_json(silent=True)。
-# 轮询类（/summit/api/status/<id>、/summit/api/track/status/<id>）还没抽成服务函数，照旧走 werkzeug（第 5 小批）。
-_DIRECT_ROUTES = [
-    ("GET", re.compile(r"/summit/api/subscriptions"),
-     lambda m, q: lambda _body: subscription_run.list_subscriptions(q.get("kind")), "silent"),
-    ("POST", re.compile(r"/summit/api/subscriptions/([^/]+)/check"),
-     lambda m, q: functools.partial(subscription_run.check, m[1]), "silent"),
-    ("POST", re.compile(r"/summit/api/subscriptions/([^/]+)/update"),
-     lambda m, q: functools.partial(subscription_run.update_podcast, m[1]), "force"),
-]
-
-
-def _direct_call(method: str, path: str):
-    """这个接口已经抽成服务函数的话，返回 (服务函数, 交给 call_direct 的参数)；没有返回 None。"""
-    fn = _DIRECT_CALLS.get((method, path))
-    if fn is not None:
-        return fn, _DIRECT_CALL_OPTIONS.get((method, path), {"body_mode": "force"})
-    parts = urllib.parse.urlsplit(path)
-    # 同 werkzeug 的 request.args.get：同名参数取第一个，空值也算
-    query = {k: v[0] for k, v in urllib.parse.parse_qs(parts.query, keep_blank_values=True).items()}
-    for m_, pattern, make, body_mode in _DIRECT_ROUTES:
-        if m_ != method:
-            continue
-        # 同 werkzeug：先把路径里的 %xx 解开再分段（解出来的 / 也算分隔）
-        match = pattern.fullmatch(urllib.parse.unquote(parts.path))
-        if match:
-            return make(match, query), {"body_mode": body_mode}
-    return None
-
-
-def local_call(method: str, path: str, body=None):
-    """在本进程里调 Spark 自己的接口（手机任务队列用），跟页面发的请求走同一套校验和任务表。"""
-    direct = _direct_call(method, path)
-    if direct is not None:
-        fn, options = direct
-        return services.call_direct(fn, body, **options)
-    from werkzeug.test import Client
-    resp = Client(application).open(path, method=method, json=body)
-    return resp.status_code, resp.get_json(silent=True)
-
-
 def _start_vault_events() -> None:
     github_sync.subscribe_vault_events()
     vault_events.start()
@@ -420,15 +348,14 @@ def main() -> None:
     # 模型下拉框里的 Anthropic 模型列表每天联网刷新一次
     model_catalog.start_background_refresh()
     # 手机上添加的任务：设置里开了才会去 GitHub 看，没开就空转
-    remote_tasks.start(local_call)
-    # 数据线同步时从手机发件箱收来的任务，也用同一个函数调本进程的接口去跑
-    cable_sync.configure(local_call)
+    # 手机任务直接调服务函数（core/services/direct，决定 6）
+    remote_tasks.start(services_direct.DIRECT)
+    # 数据线同步时从手机发件箱收来的任务，也经同一个入口调服务函数
+    cable_sync.configure(services_direct.DIRECT)
     # 用数据线插上手机就自动同步：带回手机上添加的任务、生成好的复盘和报告、阅读记录
     cable_sync.start_auto()
     # 定期清理：按设置每周或每月一次，只清确定没人用的图片（关了就空转）
     cleanup.start_auto()
-    # 复盘的主题检索已经直接调服务函数（core/services/notes_run），这个参数先留着，C6 第 5 小批统一删
-    review.configure(local_call)
     # 阅读页搜索用的全文索引：后台建或刷新一次（没建好之前搜索照旧逐个文件扫）
     try:
         search_index.start_background_refresh()

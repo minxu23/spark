@@ -344,20 +344,8 @@ def api_dir_plausible():
 
 @app.route("/api/discover", methods=["POST"])
 def api_discover():
-    data = request.get_json(force=True) or {}
-    url = (data.get("url") or "").strip()
-    if not url:
-        return jsonify({"error": "请输入 YouTube 播放列表或视频链接"}), 400
-    try:
-        with core_sources.collect_fetch_warnings() as warns:
-            result = pipeline.fetch_playlist(url)
-    except Exception as e:  # noqa: BLE001
-        return jsonify({"error": str(e)}), 400
-    result.setdefault("source_url", url)
-    # 播放列表里跳过了没有标题的条目（pipeline.is_untitled_entry）：跟抓取提醒一起显示在列表上面
-    note = pipeline.untitled_skip_note(result.get("skipped_untitled") or 0)
-    result["warnings"] = warns.messages + ([note] if note else [])
-    return jsonify(result)
+    # 逻辑在 core/services/meeting_run.discover（手机任务也直接调它）；抓取由 _MeetingRunHost.fetch_playlist 提供
+    return _serve(meeting_run.discover, request.get_json(force=True) or {})
 
 
 @app.route("/api/recording_guide", methods=["POST"])
@@ -1091,13 +1079,8 @@ def api_track_run():
 
 @app.route("/api/track/status/<job_id>")
 def api_track_status(job_id):
-    resp = _edit_found(jobs_util.REGISTRY.handle("track", job_id), lambda job: jsonify(
-        {**{k: job[k] for k in ("log", "stage", "current", "total", "done", "error", "result",
-                                "stop_requested", "selections")}, "brief": job.get("brief", True),
-         "paused": job.get("paused", False)}))
-    if resp is None:
-        return jsonify({"error": "任务不存在（服务可能重启过）"}), 404
-    return resp
+    # 逻辑在 core/services/subscription_run.track_status（手机任务也直接调它）
+    return _serve(subscription_run.track_status, job_id)
 
 
 @app.route("/api/track/jobs")
@@ -1877,6 +1860,12 @@ class _MeetingRunHost:
     def start_worker(self, job_id: str, params: dict) -> None:
         HEAVY_JOBS.start(_run_job, job_id, params)
 
+    def fetch_playlist(self, url: str) -> dict:
+        return pipeline.fetch_playlist(url)
+
+    def untitled_skip_note(self, count: int) -> str:
+        return pipeline.untitled_skip_note(count)
+
 
 # 启动时登记（决定 6）：core/ 不 import apps/，由这里把实现交给服务函数
 meeting_run.register(_MeetingRunHost())
@@ -2297,23 +2286,8 @@ def api_jobs():
 
 @app.route("/api/status/<job_id>")
 def api_status(job_id):
-    resp = _edit_found(_summit_job(job_id), lambda job: jsonify(
-        {
-            "log": job["log"],
-            "stage": job["stage"],
-            "current": job["current"],
-            "total": job["total"],
-            "done": job["done"],
-            "error": job["error"],
-            "result": job["result"],
-            "paused": job.get("paused", False),
-            "pause_after_current": job.get("pause_after_current", False),
-            "log_file": job.get("log_file"),
-        }
-    ))
-    if resp is None:
-        return jsonify({"error": "任务不存在"}), 404
-    return resp
+    # 逻辑在 core/services/meeting_run.status（手机任务也直接调它）
+    return _serve(meeting_run.status, job_id)
 
 
 @app.route("/api/jobs/<job_id>", methods=["DELETE"])

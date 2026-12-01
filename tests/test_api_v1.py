@@ -976,7 +976,6 @@ def test_端口被占_真的调spark_main_主服务照常启动(home, fresh_stat
     monkeypatch.setattr(spark.cable_sync, "configure", noop)
     monkeypatch.setattr(spark.cable_sync, "start_auto", noop)
     monkeypatch.setattr(spark.cleanup, "start_auto", noop)
-    monkeypatch.setattr(spark.review, "configure", noop)
     monkeypatch.setattr(spark.search_index, "start_background_refresh", noop)
     monkeypatch.setattr(spark.related_store, "refresh_async", noop)
     monkeypatch.setattr(atexit, "register", noop)

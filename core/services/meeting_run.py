@@ -1,7 +1,11 @@
 """开一个会议/节目处理任务（C6 第 1 小批，从 apps/summit2md/server.py 的 _launch_run 搬来）。
 
 start(request) 收的就是原来 /summit/api/run 的请求内容，成功返回 {"job_id": ...}，不接时抛 ServiceError。
-网页的 /summit/api/run、podcast 订阅的「更新」、待完成会议的「重试」、手机任务（spark.local_call）都调它。
+网页的 /summit/api/run、podcast 订阅的「更新」、待完成会议的「重试」、手机任务（core/services/direct）都调它。
+
+C6 第 5 小批又搬来两个：
+- discover(data)：读一个链接里有哪些能处理的条目（POST /summit/api/discover）。
+- status(job_id)：会议任务的进度（GET /summit/api/status/<id>）。
 
 这里管：请求的校验、选项的默认值、任务参数和任务记录、登记进任务注册表、写任务日志、出错时回滚。
 会议这类任务特有的部分（原任务快照、模型配置、目录怎么分、名额、续跑清单、后台线程）在 apps/summit2md 里，
@@ -19,7 +23,9 @@ from typing import Any, Optional, Protocol
 
 from core import jobs
 from core import llm as core_llm
+from core import services
 from core import settings as core_settings
+from core import sources as core_sources
 from core.errors import ServiceError
 from core.services import Hook
 
@@ -77,6 +83,12 @@ class MeetingRunHost(Protocol):
 
     def start_worker(self, job_id: str, params: dict) -> None:
         """起后台线程跑任务。起不来抛 RuntimeError（名额它自己已经还了）。"""
+
+    def fetch_playlist(self, url: str) -> dict:
+        """读链接里的条目（pipeline.fetch_playlist）。读不了抛异常，那句话原样给人看。"""
+
+    def untitled_skip_note(self, count: int) -> str:
+        """播放列表里跳过了几条没有标题的条目时的那句提醒；没跳过返回空串。"""
 
 
 HOST: Hook[MeetingRunHost] = Hook("开会议/节目处理任务", "apps/summit2md/server.py")
@@ -311,3 +323,40 @@ def start(data: dict) -> dict:
         host.unregister(job_id, output_key)
         raise ServiceError(f"无法启动后台任务：{e}", "failed") from e
     return {"job_id": job_id}
+
+
+# ---------------------------------------------------------------- 读链接、查进度（C6 第 5 小批）
+
+def discover(data: dict) -> dict:
+    """读一个链接（播放列表、视频、订阅源）里有哪些能处理的条目。data 是原来 /summit/api/discover 的请求内容。
+    读不了抛 ServiceError（400），那句话就是抓取时的错误。抓取提醒和「跳过了没有标题的条目」放进 warnings。"""
+    host = HOST.get()
+    url = (data.get("url") or "").strip()
+    if not url:
+        raise ServiceError("请输入 YouTube 播放列表或视频链接")
+    try:
+        with core_sources.collect_fetch_warnings() as warns:
+            result = host.fetch_playlist(url)
+    except Exception as e:  # noqa: BLE001  同改前的路由：读不了一律 400 和那句话
+        raise ServiceError(str(e)) from e
+    result.setdefault("source_url", url)
+    # 播放列表里跳过了没有标题的条目（pipeline.is_untitled_entry）：跟抓取提醒一起显示在列表上面
+    note = host.untitled_skip_note(result.get("skipped_untitled") or 0)
+    result["warnings"] = warns.messages + ([note] if note else [])
+    return result
+
+
+def status(job_id: str) -> dict:
+    """会议任务的进度。任务不在表里抛 ServiceError（404）。返回的是副本。"""
+    return services.read_job(JOB_KIND, job_id, lambda job: {
+        "log": job["log"],
+        "stage": job["stage"],
+        "current": job["current"],
+        "total": job["total"],
+        "done": job["done"],
+        "error": job["error"],
+        "result": job["result"],
+        "paused": job.get("paused", False),
+        "pause_after_current": job.get("pause_after_current", False),
+        "log_file": job.get("log_file"),
+    }, "任务不存在")

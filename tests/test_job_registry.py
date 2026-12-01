@@ -606,8 +606,9 @@ def test_会议任务_建日志失败和线程起不来时回滚(summit_env, mon
     assert summit_server.JOBS == {} and summit_server.ACTIVE_OUTPUT_DIRS == {} and _jobs_now() == 0
 
 
-def test_手机任务经local_call启动的会议任务照样被数到(summit_env):
-    status, body = spark.local_call("POST", "/summit/api/run", _run_payload(summit_env.root, "手机交来的"))
+def test_手机任务经服务函数入口启动的会议任务照样被数到(summit_env):
+    from core.services.direct import DIRECT
+    status, body = DIRECT.run_meeting(_run_payload(summit_env.root, "手机交来的"))
     assert status == 200 and body["job_id"] in summit_server.JOBS
     assert _jobs_now() == 1 and spark._other_jobs() == 1
 

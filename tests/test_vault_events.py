@@ -655,7 +655,7 @@ def test_spark_main_启动时登记订阅方并开分发线程(monkeypatch):
     for obj, name in [(spark, "run_simple"), (spark.model_catalog, "start_background_refresh"),
                       (spark.remote_tasks, "start"), (spark.cable_sync, "configure"),
                       (spark.cable_sync, "start_auto"), (spark.cleanup, "start_auto"),
-                      (spark.review, "configure"), (spark.search_index, "start_background_refresh"),
+                      (spark.search_index, "start_background_refresh"),
                       (spark.related_store, "refresh_async"), (atexit, "register"), (signal, "signal")]:
         monkeypatch.setattr(obj, name, lambda *a, **k: None)
     assert vault_events.running() is None

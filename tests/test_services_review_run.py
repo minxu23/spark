@@ -2,8 +2,9 @@
 
 - 路由的返回（状态码、内容）同改前：「路由_」开头的用例只走 HTTP、期望写死，
   在 0fb0814 的导出上跑过一样通过（新旧对照）；
-- 手机任务的 spark.local_call 对 /review/api/run 改成直接调服务函数后，(状态码, 内容) 跟走 HTTP 时一样，
+- 手机任务的入口（core/services/direct.DIRECT）直接调 review_run.run，(状态码, 内容) 跟走 HTTP 时一样，
   含各种拒绝、忙、字段类型不对（复盘的路由没把字段类型不对转成 400，走 HTTP 是 500）；
+- C6 第 5 小批：查进度 review_run.progress 也是服务函数，直接调和走路由一样；
 - Ollama 闸门：admit 在调用方线程里占到闸门，后台线程 with 着它跑（持有者身份在后台线程里），跑完放开；
 - apps/review 没登记实现时调用直接报 NotRegistered。
 
@@ -25,6 +26,8 @@ import spark  # noqa: E402  导入时 apps/review 把实现登记进来
 from core import clip_capture, llm_gate  # noqa: E402
 from core import settings as core_settings  # noqa: E402
 from core.errors import NotRegistered, ServiceError  # noqa: E402
+from core.services.direct import DIRECT  # noqa: E402
+from tests.http_services import HTTP  # noqa: E402
 
 r_server = spark.review_server
 _REAL_ONE_AT_A_TIME = r_server._one_at_a_time
@@ -94,7 +97,7 @@ def _wait_done(job_id, deadline=5.0):
 
 
 def _http(body):
-    """走 HTTP（同改前的 local_call）：werkzeug 测试客户端打整个 Spark。"""
+    """走 HTTP：werkzeug 测试客户端打整个 Spark。"""
     resp = Client(spark.application).open("/review/api/run", method="POST", json=body)
     return resp.status_code, resp.get_json(silent=True)
 
@@ -171,22 +174,29 @@ def test_路由_成功_返回任务号_结果同原来(env):
 
 # ================================================================ 直调：跟走 HTTP 一样
 
-def test_local_call_走直调(env):
-    fn, options = spark._direct_call("POST", "/review/api/run")
-    assert fn is spark.review_run.run
-    assert options == {"body_mode": "silent", "bad_field_status": 500}
-    # /review/api/progress/<id> 留到第 5 小批：照旧走 werkzeug
-    assert spark._direct_call("GET", "/review/api/progress/abc") is None
+def test_手机任务入口_调的是review_run(env, monkeypatch):
+    from core.services import review_run
+    seen = []
+    for name in ("run", "progress"):
+        real = getattr(review_run, name)
+        monkeypatch.setattr(review_run, name, lambda arg, real=real, name=name: seen.append(name) or real(arg))
+    monkeypatch.setattr("werkzeug.test.Client.open", lambda *a, **k: pytest.fail("直调不该走 werkzeug"))
+    status, out = DIRECT.review_run({"kind": "tag", "tag": "线"})
+    assert status == 200
+    assert DIRECT.review_progress(out["job_id"])[0] == 200
+    assert seen == ["run", "progress"]
+    env.release.set()
+    _wait_done(out["job_id"])
 
 
 def test_直调与HTTP_拒绝一致(env, monkeypatch):
     for body, _status, _expect in REJECTS:
-        assert spark.local_call("POST", "/review/api/run", body) == _http(body), body
+        assert DIRECT.review_run(body) == _http(body), body
     for body in BAD_FIELDS:
-        assert spark.local_call("POST", "/review/api/run", body) == _http(body) == (500, None), body
+        assert DIRECT.review_run(body) == _http(body) == (500, None), body
     # 直调不经过 werkzeug
     monkeypatch.setattr("werkzeug.test.Client.open", lambda *a, **k: pytest.fail("直调不该走 werkzeug"))
-    assert spark.local_call("POST", "/review/api/run", {"kind": "tag"}) == (400, {"error": "主题综述要指定一个标签"})
+    assert DIRECT.review_run({"kind": "tag"}) == (400, {"error": "主题综述要指定一个标签"})
     assert r_server.JOBS == {} and env.held == []
 
 
@@ -204,14 +214,14 @@ def test_直调与HTTP_拒绝一致(env, monkeypatch):
 def test_直调与HTTP_忙一致_表不动(env, setup, message):
     setup()   # setattr 在 env 的 monkeypatch 之上改：用例结束时 monkeypatch 还原
     before = dict(r_server.JOBS)
-    got = spark.local_call("POST", "/review/api/run", {"kind": "tag", "tag": "线"})
+    got = DIRECT.review_run({"kind": "tag", "tag": "线"})
     assert got == _http({"kind": "tag", "tag": "线"}) == (429, {"error": message})
     assert r_server.JOBS == before
 
 
 def test_直调_成功_任务和结果同HTTP(env):
     body = {"kind": "tag", "tag": "线", "days": 3}
-    status, out = spark.local_call("POST", "/review/api/run", body)
+    status, out = DIRECT.review_run(body)
     assert status == 200 and set(out) == {"job_id"}
     env.release.set()
     direct = _wait_done(out["job_id"])
@@ -229,7 +239,7 @@ def test_直调_成功_任务和结果同HTTP(env):
 
 def test_直调_请求体不共用对象(env):
     body = {"kind": "picked", "paths": ["a.md", "b.md"]}
-    status, out = spark.local_call("POST", "/review/api/run", body)
+    status, out = DIRECT.review_run(body)
     assert status == 200
     body["paths"].append("c.md")
     with r_server.LOCK:
@@ -288,7 +298,7 @@ def test_闸门_直调时后台线程带着闸门跑_跑完放开(gate, monkeypa
         return str(gate.out / "复盘" / "复盘_tag.md")
 
     monkeypatch.setattr(r_server.review, "run", fake_run)
-    status, out = spark.local_call("POST", "/review/api/run", {"kind": "tag", "tag": "线"})
+    status, out = DIRECT.review_run({"kind": "tag", "tag": "线"})
     assert status == 200
     assert not llm_gate.holds(ADDR)   # 调用方（手机任务的线程）自己不留持有者身份
     for _ in range(250):
@@ -298,7 +308,7 @@ def test_闸门_直调时后台线程带着闸门跑_跑完放开(gate, monkeypa
     assert seen.get("holds") is True
     assert not _gate_free()           # 跑的时候别人占不到
     # 本地模型一次只跑一件事：这时再来一份复盘被挡
-    assert spark.local_call("POST", "/review/api/run", {"kind": "tag", "tag": "线"})[0] == 429
+    assert DIRECT.review_run({"kind": "tag", "tag": "线"})[0] == 429
     release.set()
     assert _wait_done(out["job_id"])["ok"] is True
     assert _gate_free()               # 跑完放开
@@ -315,7 +325,7 @@ def test_闸门_别人占着时直调回429_表不动(gate):
     t.start()
     assert holder_in.wait(2), "闸门没放开（上一个用例的复盘没把闸门还回来）"
     try:
-        got = spark.local_call("POST", "/review/api/run", {"kind": "tag", "tag": "线"})
+        got = DIRECT.review_run({"kind": "tag", "tag": "线"})
         assert got == (429, {"error": llm_gate.BUSY_MESSAGE}) and r_server.JOBS == {}
     finally:
         holder_go.set()
@@ -332,7 +342,7 @@ def test_没登记_直调和服务函数都报NotRegistered(env):
         with pytest.raises(NotRegistered, match="生成复盘"):
             review_run.run({"kind": "tag", "tag": "线"})
         with pytest.raises(NotRegistered):
-            spark.local_call("POST", "/review/api/run", {"kind": "tag", "tag": "线"})
+            DIRECT.review_run({"kind": "tag", "tag": "线"})
     finally:
         review_run.register(impl)
     assert r_server.JOBS == {} and env.held == []
@@ -355,3 +365,39 @@ def test_review_run_只依赖core():
         elif isinstance(node, ast.Import):
             mods.update(a.name for a in node.names)
     assert not any(m == "apps" or m.startswith("apps.") or m in ("flask", "werkzeug") for m in mods), mods
+
+
+# ================================================================ C6 第 5 小批：查进度
+
+@pytest.mark.parametrize("case", ["不在", "空记录", "在跑", "结束", "讨论", "缺字段"])
+def test_查进度_直接调和走HTTP_返回一样(env, case):
+    from core.services import review_run
+    job_id = "没有"
+    if case == "空记录":
+        job_id = "空"
+        r_server.JOBS[job_id] = {}
+    elif case == "讨论":
+        job_id = "chat"
+        r_server.JOBS[job_id] = {"done": True, "ok": True, "stage": "", "error": "", "result": {"answer": "答"},
+                                 "kind": "discuss", "finished_at": 0}
+    elif case == "缺字段":
+        job_id = "坏"
+        r_server.JOBS[job_id] = {"done": False, "kind": "tag"}
+    elif case != "不在":
+        job_id = review_run.run({"kind": "tag", "tag": "线"})["job_id"]
+        if case == "结束":
+            env.release.set()
+            _wait_done(job_id)
+    direct = DIRECT.review_progress(job_id)
+    assert direct == HTTP.review_progress(job_id)
+    if case in ("不在", "空记录"):
+        assert direct == (404, {"error": "任务不存在（服务可能重启过）"})
+    elif case == "缺字段":
+        assert direct == (500, None)
+    else:
+        assert direct[0] == 200 and set(direct[1]) == {"done", "ok", "stage", "error", "result", "kind"}
+    if case == "讨论":
+        assert direct[1]["result"] == {"answer": "答"}
+    if case == "在跑":
+        env.release.set()
+        _wait_done(job_id)

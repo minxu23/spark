@@ -2,8 +2,9 @@
 
 - 路由的返回（状态码、内容、字段）同改前：「路由_」开头的用例只走 HTTP、期望写死，
   在 93edafb 的导出上跑过一样通过（新旧对照）；
-- 手机任务的 spark.local_call 对这几条路径改成直接调服务函数后，(状态码, 内容) 跟走 HTTP 时一样，
+- 手机任务的入口（core/services/direct.DIRECT）直接调这几个服务函数，(状态码, 内容) 跟走 HTTP 时一样，
   含各种拒绝、信息批量占目录冲突、简报条数上限；
+- C6 第 5 小批：信息跟进的进度 track_status 也是服务函数，直接调和走路由一样；
 - apps/summit2md 没登记实现时调用直接报 NotRegistered，不悄悄放行；
 - core/services 不 import apps/。"""
 
@@ -21,6 +22,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import spark  # noqa: E402  导入时 apps/summit2md 把实现登记进来
 from core import jobs, subscriptions_store  # noqa: E402
+from core.services.direct import DIRECT  # noqa: E402
+from tests.http_services import via_http  # noqa: E402
 
 summit_server = spark.summit_server
 tracking = summit_server.tracking
@@ -303,12 +306,12 @@ def test_没登记就调用_直接报错_不留痕(env):
             with pytest.raises(NotRegistered, match="apps/summit2md"):
                 call()
         # 手机任务那条路也不吞掉
-        for method, path, body in (("GET", "/summit/api/subscriptions?kind=podcast", None),
-                                   ("POST", f"/summit/api/subscriptions/{sub['id']}/check", {}),
-                                   ("POST", f"/summit/api/subscriptions/{sub['id']}/update", {"api_key": "k"}),
-                                   ("POST", "/summit/api/track/run", _track_body(a))):
+        for call in (lambda: DIRECT.subscriptions("podcast"),
+                     lambda: DIRECT.check_subscription(sub["id"], {}),
+                     lambda: DIRECT.update_podcast(sub["id"], {"api_key": "k"}),
+                     lambda: DIRECT.track_run(_track_body(a))):
             with pytest.raises(NotRegistered):
-                spark.local_call(method, path, body)
+                call()
     assert _state(env) == before and env.started == []
     assert set(subscription_run.track_run(_track_body(a))) == {"job_id"}   # 登记回来就好了
 
@@ -319,17 +322,12 @@ def test_core_services_subscription_run不导入apps():
     assert f.exists() and _apps_imports(f) == []
 
 
-# ================================================================ 手机任务：local_call 直接调服务函数
+# ================================================================ 手机任务：入口直接调服务函数
 
-def _via_http(method, path, body):
-    from werkzeug.test import Client
-    resp = Client(spark.application).open(path, method=method, json=body)
-    return resp.status_code, resp.get_json(silent=True)
+_via_http = via_http
 
 
-def test_local_call_这几条路不再模拟HTTP(env, monkeypatch):
-    from core.services import subscription_run
-    assert spark._DIRECT_CALLS[("POST", "/summit/api/track/run")] is subscription_run.track_run
+def test_手机任务入口_这几条路不模拟HTTP(env, monkeypatch):
     sub, a = _podcast(env), _track(env)
     monkeypatch.setattr(tracking, "check", lambda item, **kw: {"id": item["id"]})
     import werkzeug.test
@@ -338,38 +336,33 @@ def test_local_call_这几条路不再模拟HTTP(env, monkeypatch):
         raise AssertionError("不该再模拟 HTTP 请求")
     monkeypatch.setattr(werkzeug.test, "Client", no_http)
     for kind in ("podcast", "track"):
-        status, items = spark.local_call("GET", f"/summit/api/subscriptions?kind={kind}", None)
+        status, items = DIRECT.subscriptions(kind)
         assert status == 200 and len(items) == 1
-    assert spark.local_call("POST", f"/summit/api/subscriptions/{sub['id']}/check", {}) == (200, {"id": sub["id"]})
-    status, body = spark.local_call("POST", f"/summit/api/subscriptions/{sub['id']}/update", {"api_key": "k"})
+    assert DIRECT.check_subscription(sub["id"], {}) == (200, {"id": sub["id"]})
+    status, body = DIRECT.update_podcast(sub["id"], {"api_key": "k"})
     assert status == 200 and body["job_id"] in summit_server.JOBS
-    status, body = spark.local_call("POST", "/summit/api/track/run", _track_body(a))
+    status, body = DIRECT.track_run(_track_body(a))
     assert status == 200 and body["job_id"] in summit_server.TRACK_JOBS
-
-
-def test_local_call_没抽的路径照旧走HTTP():
-    assert spark._direct_call("GET", "/summit/api/track/status/abc") is None
-    assert spark._direct_call("GET", "/summit/api/status/abc") is None
-    assert spark._direct_call("POST", "/summit/api/subscriptions/check_all") is None
-    assert spark._direct_call("POST", "/summit/api/subscriptions") is None   # 添加订阅还没抽
-    assert spark._direct_call("POST", "/summit/api/subscriptions/a%2Fb/check") is None   # 解开是 a/b，不是一段
-    assert spark._direct_call("GET", "/summit/api/subscriptions/x/check") is None
+    status, body = DIRECT.track_status(body["job_id"])
+    assert status == 200 and body["done"] is False
 
 
 LIST_CASES = ["podcast", "track", "不带kind", "kind空", "kind重复", "存储坏了"]
 
 
 @pytest.mark.parametrize("case", LIST_CASES)
-def test_local_call_订阅列表_直接调和走HTTP_返回一样(env, case):
+def test_手机任务入口_订阅列表_直接调和走HTTP_返回一样(env, case):
     _podcast(env), _track(env)
     path = {"podcast": "/summit/api/subscriptions?kind=podcast", "track": "/summit/api/subscriptions?kind=track",
             "不带kind": "/summit/api/subscriptions", "kind空": "/summit/api/subscriptions?kind=",
             "kind重复": "/summit/api/subscriptions?kind=podcast&kind=track",
             "存储坏了": "/summit/api/subscriptions?kind=podcast"}[case]
+    # 路由按 request.args.get 取 kind：同名参数取第一个，空值也算，没有是 None
+    kind = {"track": "track", "不带kind": None, "kind空": ""}.get(case, "podcast")
     if case == "存储坏了":
         with open(subscriptions_store.STORE_PATH, "w", encoding="utf-8") as f:
             f.write("[1,")
-    direct = spark.local_call("GET", path, None)
+    direct = DIRECT.subscriptions(kind)
     assert direct == _via_http("GET", path, None)
     assert direct[0] == (500 if case == "存储坏了" else 200)
 
@@ -378,12 +371,12 @@ CHECK_CASES = ["没有这条", "空请求体", "空对象", "fresh", "别的形�
 
 
 @pytest.mark.parametrize("case", CHECK_CASES)
-def test_local_call_检查订阅_直接调和走HTTP_返回一样(env, monkeypatch, case):
+def test_手机任务入口_检查订阅_直接调和走HTTP_返回一样(env, monkeypatch, case):
     sub = _podcast(env)
     monkeypatch.setattr(tracking, "check", lambda item, **kw: {"id": item["id"], "fresh": kw["fresh"]})
-    path, body = f"/summit/api/subscriptions/{sub['id']}/check", {}
+    sub_id, body = sub["id"], {}
     if case == "没有这条":
-        path = "/summit/api/subscriptions/没有/check"
+        sub_id = "没有"
     elif case == "空请求体":
         body = None
     elif case == "fresh":
@@ -395,8 +388,8 @@ def test_local_call_检查订阅_直接调和走HTTP_返回一样(env, monkeypat
     elif case == "存储坏了":
         with open(subscriptions_store.STORE_PATH, "w", encoding="utf-8") as f:
             f.write("{")
-    direct = spark.local_call("POST", path, body)
-    assert direct == _via_http("POST", path, body)
+    direct = DIRECT.check_subscription(sub_id, body)
+    assert direct == _via_http("POST", f"/summit/api/subscriptions/{sub_id}/check", body)
     expect = {"没有这条": 404, "检查出错": 500, "存储坏了": 500}.get(case, 200)
     assert direct[0] == expect
     if case == "fresh":
@@ -408,7 +401,7 @@ UPDATE_CASES = ["没有这条", "不是播客", "entry_ids不是列表", "文件
 
 
 @pytest.mark.parametrize("case", UPDATE_CASES)
-def test_local_call_播客更新_直接调和走HTTP_返回一样(env, monkeypatch, case):
+def test_手机任务入口_播客更新_直接调和走HTTP_返回一样(env, monkeypatch, case):
     sub, t = _podcast(env), _track(env)
     sub_id, body = sub["id"], {"api_key": "k", "backend": "api"}
     if case == "没有这条":
@@ -428,7 +421,7 @@ def test_local_call_播客更新_直接调和走HTTP_返回一样(env, monkeypat
     elif case == "字段类型不对":
         body = [1]
     elif case == "目录冲突":
-        spark.local_call("POST", f"/summit/api/subscriptions/{sub_id}/update", dict(body))
+        DIRECT.update_podcast(sub_id, dict(body))
     elif case == "名额满":
         env.slots.try_acquire()
         env.slots.try_acquire()
@@ -442,7 +435,7 @@ def test_local_call_播客更新_直接调和走HTTP_返回一样(env, monkeypat
             f.write("{坏")
     path = f"/summit/api/subscriptions/{sub_id}/update"
     before = _state(env)
-    direct = spark.local_call("POST", path, body)
+    direct = DIRECT.update_podcast(sub_id, body)
     assert _state(env) == before, "拒绝了就不留痕"
     http = _via_http("POST", path, body)
     assert direct == http and direct[0] >= 400
@@ -452,10 +445,10 @@ def test_local_call_播客更新_直接调和走HTTP_返回一样(env, monkeypat
         assert set(direct[1]) == {"error", "active_job_id"}
 
 
-def test_local_call_播客更新_成功时两条路返回的字段一样(env):
+def test_手机任务入口_播客更新_成功时两条路返回的字段一样(env):
     a, b = _podcast(env, "节目A"), _podcast(env, "节目B")
     body = {"api_key": "k", "entry_ids": ["e2", "e1"], "summary_length": "long", "speech_lang_mode": "zh"}
-    direct = spark.local_call("POST", f"/summit/api/subscriptions/{a['id']}/update", body)
+    direct = DIRECT.update_podcast(a["id"], body)
     http = _via_http("POST", f"/summit/api/subscriptions/{b['id']}/update", body)
     assert direct[0] == http[0] == 200 and set(direct[1]) == set(http[1])
     assert direct[1]["count"] == http[1]["count"] == 2
@@ -473,7 +466,7 @@ TRACK_CASES = ["没勾选", "订阅不在", "播客订阅不算", "空请求体"
 
 
 @pytest.mark.parametrize("case", TRACK_CASES)
-def test_local_call_信息批量_直接调和走HTTP_返回一样(env, monkeypatch, case):
+def test_手机任务入口_信息批量_直接调和走HTTP_返回一样(env, monkeypatch, case):
     a, b, p = _track(env), _track(env, "博客B"), _podcast(env)
     body = _track_body(a)
     if case == "没勾选":
@@ -489,11 +482,11 @@ def test_local_call_信息批量_直接调和走HTTP_返回一样(env, monkeypat
     elif case == "模型配置出错":
         body = _track_body(a, backend="openai_compatible", api_key="")
     elif case == "占目录冲突_信息跟进":
-        spark.local_call("POST", "/summit/api/track/run", _track_body(a))
+        DIRECT.track_run(_track_body(a))
     elif case == "占目录冲突_别的任务":
         summit_server.ACTIVE_OUTPUT_DIRS[os.path.normcase(os.path.realpath(a["folder"]))] = "sync:x"
     elif case == "一批里部分冲突":
-        spark.local_call("POST", "/summit/api/track/run", _track_body(b))
+        DIRECT.track_run(_track_body(b))
         body = _track_body(a, b)
     elif case == "名额满":
         env.slots.try_acquire()
@@ -504,7 +497,7 @@ def test_local_call_信息批量_直接调和走HTTP_返回一样(env, monkeypat
         with open(subscriptions_store.STORE_PATH, "w", encoding="utf-8") as f:
             f.write("{")
     before = _state(env)
-    direct = spark.local_call("POST", "/summit/api/track/run", body)
+    direct = DIRECT.track_run(body)
     assert _state(env) == before, "拒绝了就不留痕"
     http = _via_http("POST", "/summit/api/track/run", body)
     assert direct == http and direct[0] >= 400
@@ -518,11 +511,11 @@ def test_local_call_信息批量_直接调和走HTTP_返回一样(env, monkeypat
 
 
 @pytest.mark.parametrize("brief", [True, False])
-def test_local_call_信息批量_条数上限_两条路的任务记录一样(env, monkeypatch, brief):
+def test_手机任务入口_信息批量_条数上限_两条路的任务记录一样(env, monkeypatch, brief):
     monkeypatch.setattr(summit_server, "MAX_TRACK_ITEMS_PER_JOB", 1)
     a, b = _track(env), _track(env, "博客B")
     extra = {} if brief else {"brief": False}
-    direct = spark.local_call("POST", "/summit/api/track/run", _track_body(a, ids=("e1", "e2"), **extra))
+    direct = DIRECT.track_run(_track_body(a, ids=("e1", "e2"), **extra))
     http = _via_http("POST", "/summit/api/track/run", _track_body(b, ids=("e1", "e2"), **extra))
     assert direct[0] == http[0] == 200 and set(direct[1]) == set(http[1]) == {"job_id"}
     ja, jb = summit_server.TRACK_JOBS[direct[1]["job_id"]], summit_server.TRACK_JOBS[http[1]["job_id"]]
@@ -537,9 +530,39 @@ def test_local_call_信息批量_条数上限_两条路的任务记录一样(env
     assert seen == [1, 1]
 
 
-def test_local_call_调用方的请求和服务函数不共用对象(env):
+def test_手机任务入口_调用方的请求和服务函数不共用对象(env):
     a = _track(env)
     body = _track_body(a, ids=("e1",))
-    status, out = spark.local_call("POST", "/summit/api/track/run", body)
+    status, out = DIRECT.track_run(body)
     body["selections"][0]["entry_ids"].append("e9")
     assert summit_server.TRACK_JOBS[out["job_id"]]["selections"][0]["entry_ids"] == ["e1"]
+
+
+# ================================================================ C6 第 5 小批：信息跟进的进度
+
+@pytest.mark.parametrize("case", ["不在", "空记录", "在跑", "暂停中", "结束", "缺字段"])
+def test_信息跟进进度_直接调和走HTTP_返回一样(env, case):
+    a = _track(env)
+    job_id = "没有"
+    if case == "空记录":
+        job_id = "空"
+        summit_server.TRACK_JOBS[job_id] = {}
+    elif case != "不在":
+        job_id = DIRECT.track_run(_track_body(a))[1]["job_id"]
+        job = summit_server.TRACK_JOBS[job_id]
+        if case == "暂停中":
+            job["paused"] = True
+        elif case == "结束":
+            job.update(done=True, result={"warnings": ["译文没译全"]})
+        elif case == "缺字段":
+            del job["selections"]
+    direct = DIRECT.track_status(job_id)
+    assert direct == _via_http("GET", f"/summit/api/track/status/{job_id}", None)
+    if case in ("不在", "空记录"):
+        assert direct == (404, {"error": "任务不存在（服务可能重启过）"})
+    elif case == "缺字段":
+        assert direct == (500, None)
+    else:
+        assert direct[0] == 200 and direct[1]["paused"] is (case == "暂停中")
+        assert set(direct[1]) == {"log", "stage", "current", "total", "done", "error", "result", "stop_requested",
+                                  "selections", "brief", "paused"}

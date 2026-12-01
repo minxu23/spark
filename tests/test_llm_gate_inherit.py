@@ -1,6 +1,6 @@
-"""A3 修复：占着 Ollama 闸门的任务通过 local_call 在本线程里起的任务（JobSlots 等），算同一个持有者。
+"""A3 修复：占着 Ollama 闸门的任务在本线程里直接调服务函数起的任务（JobSlots 等），算同一个持有者。
 
-复现的锁死：复盘（主题来龙去脉）占着闸门，主题检索走 /notes/api/search，检索任务在 JobSlots 起的新线程里
+复现的锁死：复盘（主题来龙去脉）占着闸门，主题检索经 core/services/direct 调 notes_run.search，检索任务在 JobSlots 起的新线程里
 hold_for 同一个地址——新线程没有持有者身份，就等复盘放闸门，复盘又在轮询检索任务，永远等下去。
 
 绝不向真实 Ollama（localhost:11434）发请求；所有等待都有超时，失败时用 stop_flag 把卡住的任务放掉。
@@ -138,8 +138,7 @@ def test_jobslots_job_from_plain_request_still_waits_for_other_holder():
 
 
 def test_review_topic_search_under_gate_does_not_deadlock(tmp_path, monkeypatch):
-    """复盘的主题检索：复盘占着闸门，检索经 spark.local_call 起 Notes2Insight 的检索任务，要能跑完。"""
-    import spark
+    """复盘的主题检索：复盘占着闸门，检索经 core/services/direct 直接调服务函数起 Notes2Insight 的检索任务，要能跑完。"""
     from apps.notes2insight import search as n_search
     from apps.notes2insight import server as n_server
     from core import remote_tasks, review
@@ -149,7 +148,6 @@ def test_review_topic_search_under_gate_does_not_deadlock(tmp_path, monkeypatch)
     monkeypatch.setenv("SPARK_VAULT", str(vault))
     core_settings.save({"ai": {"backend": "ollama", "api_bases": {"ollama": ADDR}, "models": {"ollama": "m"}}})
     monkeypatch.setattr(remote_tasks, "JOB_POLL_SECONDS", 0.02)
-    monkeypatch.setattr(review, "_CALL", {"fn": spark.local_call})
     searched = threading.Event()
 
     def fake_find(root, topic, **kw):

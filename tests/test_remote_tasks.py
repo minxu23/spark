@@ -1,6 +1,7 @@
 """手机上添加的任务（core/remote_tasks.py）。
 
-GitHub 和 Spark 自己的接口都换成假的：不联网、不真跑任务。笔记库用 SPARK_VAULT 指到临时目录。
+GitHub 和服务函数入口（core/services/direct.DirectServices）都换成假的：不联网、不真跑任务。
+笔记库用 SPARK_VAULT 指到临时目录。
 """
 
 import json
@@ -13,6 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core import remote_tasks as rt
 from core import settings
+from core.services.direct import DirectServices
 
 
 def _body(task) -> str:
@@ -60,19 +62,30 @@ class FakeGitHub:
         return json.loads(line[len(rt.STATUS_PREFIX):-len(" -->")]), bodies[-1]
 
 
-class FakeSpark:
-    """按路径返回预设的回应，记下每次调用。"""
+class FakeServices:
+    """假的服务函数入口：方法名同 DirectServices（Runner 调了不存在的方法就报 AttributeError）。
+    answers 的键是方法名，或 (方法名, 第一个参数)（任务号、订阅 id、kind），后者优先；
+    值是 (状态码, 内容)。没预设的回 404。记下每次调用 (方法名, 参数)。"""
 
-    def __init__(self, routes):
-        self.routes = routes
+    def __init__(self, answers):
+        self.answers = answers
         self.calls = []
 
-    def __call__(self, method, path, body):
-        self.calls.append((method, path, body))
-        for key, resp in self.routes.items():
-            if path.startswith(key):
-                return resp(body) if callable(resp) else resp
-        return 404, {"error": "没有这个接口"}
+    def __getattr__(self, name):
+        if name.startswith("_") or not callable(getattr(DirectServices, name, None)):
+            raise AttributeError(name)
+
+        def call(*args):
+            self.calls.append((name, args))
+            for key in ((name, args[0]) if args and isinstance(args[0], str) else None, name):
+                if key in self.answers:
+                    return self.answers[key]
+            return 404, {"error": "没有这个接口"}
+        return call
+
+    def body_of(self, name):
+        """第一次调 name 时交进去的请求内容（最后一个参数）。"""
+        return next(args[-1] for n, args in self.calls if n == name)
 
 
 @pytest.fixture
@@ -87,8 +100,8 @@ def show(tmp_path, monkeypatch):
     return str(folder)
 
 
-def _queue(gh, spark):
-    return rt.Queue(spark, gh_factory=lambda: gh, sleep=lambda s: None)
+def _queue(gh, services):
+    return rt.Queue(services, gh_factory=lambda: gh, sleep=lambda s: None)
 
 
 # ---------------------------------------------------------------- 解析
@@ -129,14 +142,15 @@ def test_link_task_runs_and_closes_issue(show):
     gh = FakeGitHub([{"number": 7, "user": {"login": "minxu23"},
                       "body": _body({"type": "link", "url": "https://youtu.be/abc",
                                      "dest": {"kind": "show", "folder": "Dwarkesh"}})}])
-    spark = FakeSpark({
-        "/summit/api/discover": (200, {"entries": [{"id": "abc"}], "summit_title": "x"}),
-        "/summit/api/run": (200, {"job_id": "j1"}),
-        "/summit/api/status/j1": (200, {"done": True, "error": None,
-                                        "result": {"output_dir": show, "failed_entries": []}}),
+    svc = FakeServices({
+        "discover": (200, {"entries": [{"id": "abc"}], "summit_title": "x"}),
+        "run_meeting": (200, {"job_id": "j1"}),
+        ("meeting_status", "j1"): (200, {"done": True, "error": None,
+                                         "result": {"output_dir": show, "failed_entries": []}}),
     })
-    assert _queue(gh, spark).poll_once() == 1
-    run = next(b for m, p, b in spark.calls if p == "/summit/api/run")
+    assert _queue(gh, svc).poll_once() == 1
+    assert svc.body_of("discover") == {"url": "https://youtu.be/abc"}
+    run = svc.body_of("run_meeting")
     # 放进已有节目：用文件夹自己的名字、类型和来源地址，不拿单集链接覆盖来源
     assert run["summit_title"] == "Dwarkesh" and run["content_type"] == "series"
     assert run["source_url"] == "https://feed" and run["output_dir"] == os.path.dirname(show)
@@ -148,12 +162,12 @@ def test_link_task_runs_and_closes_issue(show):
 def test_job_error_marks_failed(show):
     gh = FakeGitHub([{"number": 3, "user": {"login": "minxu23"},
                       "body": _body({"type": "link", "url": "https://youtu.be/abc"})}])
-    spark = FakeSpark({
-        "/summit/api/discover": (200, {"entries": [{"id": "abc"}], "summit_title": "新节目"}),
-        "/summit/api/run": (200, {"job_id": "j1"}),
-        "/summit/api/status/j1": (200, {"done": True, "error": "YouTube 要求验证不是机器人"}),
+    svc = FakeServices({
+        "discover": (200, {"entries": [{"id": "abc"}], "summit_title": "新节目"}),
+        "run_meeting": (200, {"job_id": "j1"}),
+        ("meeting_status", "j1"): (200, {"done": True, "error": "YouTube 要求验证不是机器人"}),
     })
-    _queue(gh, spark).poll_once()
+    _queue(gh, svc).poll_once()
     assert gh.issues[3]["state"] == "open"
     assert rt.FAILED_LABEL in gh.issues[3]["labels"] and rt.RUNNING_LABEL not in gh.issues[3]["labels"]
     meta, text = gh.last_status(3)
@@ -162,9 +176,9 @@ def test_job_error_marks_failed(show):
 
 def test_bad_task_fails_without_running(show):
     gh = FakeGitHub([{"number": 4, "user": {"login": "minxu23"}, "body": "没有代码块"}])
-    spark = FakeSpark({})
-    _queue(gh, spark).poll_once()
-    assert rt.FAILED_LABEL in gh.issues[4]["labels"] and not spark.calls
+    svc = FakeServices({})
+    _queue(gh, svc).poll_once()
+    assert rt.FAILED_LABEL in gh.issues[4]["labels"] and not svc.calls
 
 
 def test_ignores_other_users_and_failed(show):
@@ -173,19 +187,19 @@ def test_ignores_other_users_and_failed(show):
         {"number": 1, "user": {"login": "someone-else"}, "body": task},
         {"number": 2, "user": {"login": "minxu23"}, "body": task, "labels": [rt.TASK_LABEL, rt.FAILED_LABEL]},
     ])
-    spark = FakeSpark({})
-    assert _queue(gh, spark).poll_once() == 0
-    assert not spark.calls and not gh.comments
+    svc = FakeServices({})
+    assert _queue(gh, svc).poll_once() == 0
+    assert not svc.calls and not gh.comments
 
 
 def test_busy_waits_and_says_so_once(show):
     gh = FakeGitHub([{"number": 5, "user": {"login": "minxu23"},
                       "body": _body({"type": "link", "url": "https://youtu.be/abc"})}])
-    spark = FakeSpark({
-        "/summit/api/discover": (200, {"entries": [{"id": "abc"}], "summit_title": "x"}),
-        "/summit/api/run": (429, {"error": "已经有 1 个任务在跑"}),
+    svc = FakeServices({
+        "discover": (200, {"entries": [{"id": "abc"}], "summit_title": "x"}),
+        "run_meeting": (429, {"error": "已经有 1 个任务在跑"}),
     })
-    q = _queue(gh, spark)
+    q = _queue(gh, svc)
     assert q.poll_once() == 0
     q._busy_until.clear()
     q.poll_once()
@@ -197,7 +211,7 @@ def test_busy_waits_and_says_so_once(show):
 def test_interrupted_task_marked_failed_on_start(show):
     gh = FakeGitHub([{"number": 9, "user": {"login": "minxu23"}, "labels": [rt.TASK_LABEL, rt.RUNNING_LABEL],
                       "body": _body({"type": "link", "url": "https://youtu.be/abc"})}])
-    _queue(gh, FakeSpark({})).poll_once()
+    _queue(gh, FakeServices({})).poll_once()
     assert rt.FAILED_LABEL in gh.issues[9]["labels"]
     assert "重启" in gh.last_status(9)[1]
 
@@ -206,16 +220,17 @@ def test_check_task_limits_new_entries(show):
     gh = FakeGitHub([{"number": 11, "user": {"login": "minxu23"},
                       "body": _body({"type": "check", "subscriptions": ["量子位", "不存在的"], "max_new": 2})}])
     new = [{"id": f"e{i}", "publish_date": f"2026100{i}"} for i in range(1, 5)]
-    spark = FakeSpark({
-        "/summit/api/subscriptions?kind=podcast": (200, []),
-        "/summit/api/subscriptions?kind=track": (200, [{"id": "s1", "name": "量子位", "kind": "track",
-                                                        "folder": "/x/信息跟进/量子位"}]),
-        "/summit/api/subscriptions/s1/check": (200, {"error": None, "new_entries": new}),
-        "/summit/api/track/run": (200, {"job_id": "t1"}),
-        "/summit/api/track/status/t1": (200, {"done": True, "error": None}),
+    svc = FakeServices({
+        ("subscriptions", "podcast"): (200, []),
+        ("subscriptions", "track"): (200, [{"id": "s1", "name": "量子位", "kind": "track",
+                                            "folder": "/x/信息跟进/量子位"}]),
+        ("check_subscription", "s1"): (200, {"error": None, "new_entries": new}),
+        "track_run": (200, {"job_id": "t1"}),
+        ("track_status", "t1"): (200, {"done": True, "error": None}),
     })
-    _queue(gh, spark).poll_once()
-    run = next(b for m, p, b in spark.calls if p == "/summit/api/track/run")
+    _queue(gh, svc).poll_once()
+    assert ("check_subscription", ("s1", {})) in svc.calls
+    run = svc.body_of("track_run")
     assert run["selections"] == [{"sub_id": "s1", "entry_ids": ["e4", "e3"]}]   # 最新的两条
     _meta, text = gh.last_status(11)
     assert "处理了 2 条" in text and "还有 2 条" in text and "不存在的" in text
@@ -226,16 +241,17 @@ def test_report_task_picks_relevant_notes(show):
     gh = FakeGitHub([{"number": 12, "user": {"login": "minxu23"},
                       "body": _body({"type": "report", "topic": "机器人触觉"})}])
     cands = [{"path": "a.md", "relevance": 3}, {"path": "b.md", "relevance": 1}, {"path": "c.md", "relevance": 4}]
-    spark = FakeSpark({
-        "/notes/api/search": (200, {"job_id": "s1"}),
-        "/notes/api/progress/s1": (200, {"done": True, "ok": True}),
-        "/notes/api/result/s1": (200, {"candidates": cands}),
-        "/notes/api/run": (200, {"job_id": "r1"}),
-        "/notes/api/progress/r1": (200, {"done": True, "ok": True,
+    svc = FakeServices({
+        "notes_search": (200, {"job_id": "s1"}),
+        ("notes_progress", "s1"): (200, {"done": True, "ok": True}),
+        ("notes_result", "s1"): (200, {"candidates": cands}),
+        "notes_run": (200, {"job_id": "r1"}),
+        ("notes_progress", "r1"): (200, {"done": True, "ok": True,
                                          "result": {"report_path": os.path.join(os.environ["SPARK_VAULT"], "output", "报告.md")}}),
     })
-    _queue(gh, spark).poll_once()
-    run = next(b for m, p, b in spark.calls if p == "/notes/api/run")
+    _queue(gh, svc).poll_once()
+    assert svc.body_of("notes_search") == {"topic": "机器人触觉"}
+    run = svc.body_of("notes_run")
     assert run["notes"] == ["a.md", "c.md"] and run["source"] == "topic"
     assert "output/报告.md" in gh.last_status(12)[1]
 

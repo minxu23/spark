@@ -200,11 +200,12 @@ def api_run():
 
 @app.route("/api/progress/<job_id>")
 def api_progress(job_id: str):
-    with LOCK:
-        job = JOBS.get(job_id)
-        if not job:
-            return jsonify({"error": "任务不存在（服务可能重启过）"}), 404
-        return jsonify({k: job[k] for k in ("done", "ok", "stage", "error", "result", "kind")})
+    # 逻辑在 core/services/review_run.progress（手机任务也直接调它）；讨论、追问的任务也在这张表里，同一条路查
+    try:
+        return jsonify(review_run.progress(job_id))
+    except ServiceError as e:
+        body, status = services.to_response(e)
+        return jsonify(body), status
 
 
 # ---------------------------------------------------------------- 讨论（core/discuss.py）：任务表和轮询同 /api/run，
