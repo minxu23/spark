@@ -123,6 +123,7 @@ final class Vault {
     func sync() async {
         guard !syncing else { return }
         importCable()
+        await drainServerQueue()   // 交服务端离线队列（ServerSync.swift；没配对时什么都不做）
         guard let github else { return }
         syncing = true
         lastError = nil
@@ -545,44 +546,7 @@ final class Vault {
         return obj["tasks"] as? [String: [String: Any]] ?? [:]
     }
 
-    // MARK: 交任务
-
-    /// 任务怎么交给电脑的
-    enum Route {
-        case github
-        case outbox(String)      // 发件箱里的任务 id，电脑同步时带回的结果按它对上
-        /// 连了 GitHub 却放进了发件箱（太长、或者一时交不上）
-        var fellBack: Bool { if case .outbox = self { true } else { false } }
-    }
-
-    /// 交一个任务给电脑：连了 GitHub 就开 Issue；只用数据线、任务太长、或者 GitHub 一时交不上（没网、令牌过期），
-    /// 就放进发件箱，下次接数据线同步时交——手机上发起的事，不会因为一时连不上就丢了
-    @discardableResult
-    func submitTask(_ spec: (title: String, task: [String: Any])) async throws -> Route {
-        try await submitTaskWithID(spec).route
-    }
-
-    /// 同上，再返回任务的 id：发件箱的 id，或者 gh:<Issue 号>（待确认的修改拿它查电脑做完没有）
-    func submitTaskWithID(_ spec0: (title: String, task: [String: Any])) async throws -> (route: Route, id: String) {
-        let spec = (title: spec0.title, task: noteSaveKey(spec0.task))
-        if let github, SparkTask.fitsIssue(spec.task) {
-            do {
-                let number = try await SparkTask.submit(spec, via: github, from: "手机客户端")
-                return (.github, "gh:\(number)")
-            } catch {}
-        }
-        let id = try SparkTask.enqueue(spec)
-        return (.outbox(id), id)
-    }
-
-    /// 交出去之后给人看的一句话
-    func routeNote(_ route: Route) -> String {
-        switch route {
-        case .github: "已交给电脑。"
-        case .outbox: github == nil ? "已放进发件箱，下次接数据线同步时交给电脑。"
-                                    : "GitHub 这会儿交不上，已放进发件箱，下次接数据线同步时交给电脑。"
-        }
-    }
+    // MARK: 交任务：Route、submitTask、submitTaskWithID、routeNote 在 TaskRouting.swift
 
     // MARK: 手机上生成的复盘和报告
 
