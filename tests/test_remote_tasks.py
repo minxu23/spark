@@ -237,6 +237,61 @@ def test_check_task_limits_new_entries(show):
     assert gh.issues[11]["state"] == "closed"
 
 
+def test_check_progress_has_overall_position():
+    """检查好几个订阅：进度带 part/parts（第几个订阅、一共几个）；current/total 照旧只算当前订阅；
+    换到下一个订阅时清掉上一个的条数。别的任务不带 part/parts。"""
+    seen = []
+
+    class P:
+        def update(self, text, *, force=False, **extra):
+            seen.append(dict(extra, text=text))
+
+    status = {"m1": iter([(200, {"done": False, "stage": "speech", "current": 1, "total": 1,
+                                 "log": ["  正在整理演讲稿：第一集"]}), (200, {"done": True})]),
+              "m2": iter([(200, {"done": False, "stage": "speech", "current": 1, "total": 2,
+                                 "log": ["[1/2] 整理演讲稿：甲"]}),
+                          (200, {"done": False, "stage": "summary", "current": 2, "total": 2,
+                                 "log": ["[2/2] 写小结：乙"]}), (200, {"done": True})])}
+    svc = FakeServices({
+        ("subscriptions", "podcast"): (200, [{"id": "p1", "name": "Huberman Lab", "kind": "podcast"},
+                                             {"id": "p2", "name": "a16z", "kind": "podcast"},
+                                             {"id": "p3", "name": "硅谷101", "kind": "podcast"}]),
+        ("subscriptions", "track"): (200, []),
+        ("check_subscription", "p1"): (200, {"new_entries": [{"id": "a"}]}),
+        ("check_subscription", "p2"): (200, {"new_entries": [{"id": "b"}, {"id": "c"}]}),
+        ("check_subscription", "p3"): (200, {"new_entries": []}),
+        ("update_podcast", "p1"): (200, {"job_id": "m1"}),
+        ("update_podcast", "p2"): (200, {"job_id": "m2"}),
+    })
+    real = svc.__getattr__
+
+    class S:   # meeting_status 按次取（同一个任务先在跑、后做完），别的方法照 svc
+        def __getattr__(self, name):
+            if name == "meeting_status":
+                return lambda job_id: next(status[job_id])
+            return real(name)
+
+    task = {"type": "check", "subscriptions": ["Huberman Lab", "不存在的", "a16z", "硅谷101"], "max_new": 3}
+    rt.Runner(S(), P(), sleep=lambda s: None).run(task)
+    pos = [(e.get("subject"), e.get("part"), e.get("parts"), e.get("current"), e.get("total")) for e in seen]
+    assert pos == [
+        ("Huberman Lab", 1, 4, 0, 0),    # 开始检查第 1 个
+        ("Huberman Lab", 1, 4, 1, 1),    # 第 1 个订阅的第 1/1 条
+        ("a16z", 3, 4, 0, 0),            # 第 2 个没有这个订阅，跳过；第 3 个开始，条数清零
+        ("a16z", 3, 4, 1, 2),
+        ("a16z", 3, 4, 2, 2),
+        ("硅谷101", 4, 4, 0, 0),
+    ]
+    assert seen[3]["text"] == "「a16z」第 1/2 条：整理演讲稿：甲", "text 照旧"
+    assert seen[3]["step"] == "整理演讲稿" and seen[3]["item"] == "甲"
+
+    # 别的任务（处理链接）不带 part/parts
+    seen.clear()
+    calls = iter([(200, {"done": False, "stage": "subtitle", "current": 2, "total": 18}), (200, {"done": True})])
+    rt.Runner(None, P(), sleep=lambda s: None)._wait(lambda: next(calls), "处理")
+    assert "part" not in seen[0] and "parts" not in seen[0]
+
+
 def test_report_task_picks_relevant_notes(show):
     gh = FakeGitHub([{"number": 12, "user": {"login": "minxu23"},
                       "body": _body({"type": "report", "topic": "机器人触觉"})}])

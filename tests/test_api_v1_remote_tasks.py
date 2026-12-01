@@ -199,6 +199,9 @@ def test_check_提交_播客和信息跟进(env, v1, monkeypatch):
     rec = _wait_done(r.get_json()["id"])
     assert rec["state"] == "done" and "「播客」处理了 1 条新内容" in rec["text"] and "「量子位」没有新内容" in rec["text"]
     assert ("update_podcast", ("p1", {"entry_ids": ["a"]})) in fake.calls
+    # 进度里整个任务的位置：最后检查的是第 2 个订阅（一共 2 个）
+    p = v1.get(f"/tasks/remote/{r.get_json()['id']}", headers=HOST).get_json()["progress"]
+    assert (p["part"], p["parts"], p["subject"]) == (2, 2, "量子位")
 
 
 def test_report_提交_检索再写报告(env, v1, monkeypatch):

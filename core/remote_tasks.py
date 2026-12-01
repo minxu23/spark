@@ -1264,6 +1264,12 @@ class Runner:
         # services：core/services/direct.DIRECT（测试里换成假的）。只跑存文件、删文件这类任务时用不到它
         self.services, self.progress, self.sleep = services, progress, sleep
         self.subject = ""      # 进度卡片上的名字：节目或者会议名，比链接好认
+        # 检查订阅勾了几个订阅时，整个任务做到第几个（从 1 数）、一共几个。current/total 只算当前这个订阅里的条数，
+        # 手机靠这两个把进度条算成整个任务的。别的任务不给（parts 是 0）
+        self.part, self.parts = 0, 0
+
+    def _position(self) -> dict:
+        return {"part": self.part, "parts": self.parts} if self.parts else {}
 
     @staticmethod
     def _ok(answer: "tuple[int, Any]") -> Any:
@@ -1292,7 +1298,7 @@ class Runner:
             cur, total = st.get("current") or 0, st.get("total") or 0
             step, item = _progress_parts(st)
             self.progress.update(_progress_text(label, st), stage=st.get("stage") or "", current=cur, total=total,
-                                 step=step, item=item, subject=self.subject)
+                                 step=step, item=item, subject=self.subject, **self._position())
             self.sleep(JOB_POLL_SECONDS)
 
     def run(self, task: dict) -> str:
@@ -1400,12 +1406,17 @@ class Runner:
             if status < 400 and isinstance(items, list):
                 subs += items
         lines, problems = [], []
-        for name in task["subscriptions"]:
+        self.parts = len(task["subscriptions"])
+        for i, name in enumerate(task["subscriptions"], 1):
+            self.part = i
             sub = next((s for s in subs if name in (s.get("name"), os.path.basename(s.get("folder") or ""))), None)
             if not sub:
                 problems.append(f"没有叫「{name}」的订阅")
                 continue
-            self.progress.update(f"检查「{name}」", force=True)
+            # 换到下一个订阅：上一个订阅的条数、步骤清掉，不然进度条按上一个的第几条算
+            self.subject = name
+            self.progress.update(f"检查「{name}」", force=True, current=0, total=0, step="", item="",
+                                 subject=name, **self._position())
             found = self._ok(self.services.check_subscription(sub["id"], {}))
             if found.get("error"):
                 problems.append(f"「{name}」：{found['error']}")

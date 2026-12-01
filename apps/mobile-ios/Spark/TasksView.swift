@@ -178,15 +178,23 @@ struct TasksView: View {
 
     private func serverRow(_ t: ServerTasks.Row) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(t.mine ? t.label : "\(t.label) · 电脑上开始的").font(.system(size: 12.5)).foregroundStyle(p.ink2)
+            HStack(spacing: 8) {
+                // 在跑就转圈：进度条还在 0 时（第一条没做完）也看得出电脑在做
+                if t.state == "running" { ProgressView().controlSize(.small) }
+                Text(t.mine ? t.label : "\(t.label) · 电脑上开始的").font(.system(size: 12.5)).foregroundStyle(p.ink2)
+            }
             Text(Markdown.latinQuotes(t.title)).font(.heading(16)).foregroundStyle(p.ink).lineLimit(2)
             Text(t.state == "running" && !t.step.isEmpty ? t.step : t.text).font(.system(size: 13.5)).lineSpacing(3)
                 .foregroundStyle(t.state == "failed" ? p.danger : p.ink2)
             if !t.item.isEmpty, t.state == "running" {
                 Text(Markdown.latinQuotes(t.item)).font(.system(size: 13)).foregroundStyle(p.ink2).lineLimit(2)
             }
-            if t.state == "running", t.total > 0 {
-                ProgressView(value: Double(max(0, min(t.current, t.total) - 1)), total: Double(t.total)).tint(p.accent)
+            if t.state == "running", let v = TaskProgress.fraction(current: t.current, total: t.total, part: t.part, parts: t.parts) {
+                ProgressView(value: v).tint(p.accent)
+            }
+            if t.state == "running", t.parts > 1 {
+                let pos = TaskProgress.position(current: t.current, total: t.total, part: t.part, parts: t.parts)
+                if !pos.isEmpty { Text(pos).font(.system(size: 12.5)).monospacedDigit().foregroundStyle(p.ink2) }
             }
             if t.canPause || t.canResume || t.canCancel || t.source != .server {
                 HStack(spacing: 18) {

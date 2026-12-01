@@ -9,6 +9,8 @@ struct RunningTask: Identifiable, Equatable {
     let item: String          // 在做哪一条
     var current = 0
     var total = 0
+    var part = 0              // 检查好几个订阅：第几个、一共几个（见 TaskProgress）；没有是 0
+    var parts = 0
     var started: Date?
     var updated: Date?        // 只有数据线任务有：进度是电脑推过来的，可能已经旧了
     var localID: String?      // 手机上跑的：可以停
@@ -21,10 +23,8 @@ struct RunningTask: Identifiable, Equatable {
         return m >= 3 ? m : nil
     }
 
-    /// 已经做完的占多少：第 10 条正在做，算做完 9 条
-    var fraction: Double? {
-        total > 0 ? Double(max(0, min(current, total) - 1)) / Double(total) : nil
-    }
+    /// 已经做完的占多少：第 10 条正在做，算做完 9 条；检查好几个订阅时算整个任务的
+    var fraction: Double? { TaskProgress.fraction(current: current, total: total, part: part, parts: parts) }
 }
 
 /// 最新、书架、任务三页共用的一份「现在在跑什么」。隔几秒看一眼手机上的队列和电脑推过来的进度文件，
@@ -67,6 +67,7 @@ final class RunningTasks {
                 out.append(RunningTask(id: id, onPhone: false, title: subject.isEmpty ? r["title"] as? String ?? "任务" : subject,
                                        step: step.isEmpty ? r["text"] as? String ?? "" : step, item: r["item"] as? String ?? "",
                                        current: r["current"] as? Int ?? 0, total: r["total"] as? Int ?? 0,
+                                       part: r["part"] as? Int ?? 0, parts: r["parts"] as? Int ?? 0,
                                        started: (r["started_at"] as? Double).map { Date(timeIntervalSince1970: $0) },
                                        updated: (r["updated_at"] as? Double).map { Date(timeIntervalSince1970: $0) }))
             default: break
@@ -89,7 +90,8 @@ final class RunningTasks {
             let step = t.status["step"] as? String ?? ""
             out.append(RunningTask(id: "issue-\(issue.number)", onPhone: false, title: subject.isEmpty ? t.subject : subject,
                                    step: step.isEmpty ? t.text : step, item: t.status["item"] as? String ?? "",
-                                   current: t.status["current"] as? Int ?? 0, total: t.status["total"] as? Int ?? 0))
+                                   current: t.status["current"] as? Int ?? 0, total: t.status["total"] as? Int ?? 0,
+                                   part: t.status["part"] as? Int ?? 0, parts: t.status["parts"] as? Int ?? 0))
         }
         if github != out { github = out }
         let n = open.filter { !$0.labelNames.contains("进行中") && !$0.labelNames.contains("失败") }.count
@@ -131,7 +133,7 @@ struct RunningTaskCards: View {
                 ProgressView().controlSize(.small)
                 Text(t.onPhone ? "手机上正在跑" : "电脑上正在跑").font(.system(size: 12.5)).foregroundStyle(p.ink2)
                 Spacer()
-                if t.total > 0 {
+                if t.total > 0, t.parts <= 1 {
                     Text("第 \(t.current) 条，共 \(t.total) 条").font(.system(size: 12.5)).monospacedDigit().foregroundStyle(p.ink2)
                 }
                 if !link, let id = t.localID {
@@ -145,6 +147,10 @@ struct RunningTaskCards: View {
             }
             if let v = t.fraction {
                 ProgressView(value: v).tint(p.accent).padding(.top, 4)
+            }
+            if t.parts > 1 {   // 好几个订阅：进度条算整个任务的，这行说到第几个订阅、这个订阅第几条
+                let pos = TaskProgress.position(current: t.current, total: t.total, part: t.part, parts: t.parts)
+                if !pos.isEmpty { Text(pos).font(.system(size: 12.5)).monospacedDigit().foregroundStyle(p.ink2) }
             }
             let foot = footer(t, last: last)
             if !foot.isEmpty { Text(foot).font(.system(size: 12)).foregroundStyle(p.ink2) }

@@ -334,7 +334,13 @@ D3 怎么做的（详见下一节「同步接口」）：
 
 进度：`GET /api/v1/tasks/remote/<id>` 的 `progress` 给这些字段，跟数据线任务结果一样（`core/cable_sync.PROGRESS_KEYS`）：
 
-`title`、`state`、`text`、`updated_at`、`started_at`、`current`、`total`、`step`、`item`、`subject`，另加 `child`（当前子任务 `{"kind", "id"}`，没有是 `null`）。
+`title`、`state`、`text`、`updated_at`、`started_at`、`current`、`total`、`step`、`item`、`subject`、`part`、`parts`，另加 `child`（当前子任务 `{"kind", "id"}`，没有是 `null`）。
+
+- `current`、`total`：当前子任务里做到第几条、一共几条。检查订阅时只算当前这个订阅。
+- `part`、`parts`：检查订阅（`check`）时，整个任务做到第几个订阅（从 1 数）、一共勾了几个。别的任务是 `0`（数据线结果里没有这两项）。
+  换到下一个订阅时，`current`、`total` 写回 `0`，`subject` 换成这个订阅的名字。
+  手机算整个任务的进度：`((part - 1) + (current - 1) / total) / parts`；`total` 是 `0` 时按 `(part - 1) / parts`。
+  老版手机不认这两项，照旧按 `current`、`total` 画。GitHub 那条路的状态评论里也带这两项。
 
 - `state`：`waiting`（刚收到，或在等名额）、`running`、`paused`、`done`、`failed`、`stopped`。摘要里的 `stage` 跟它一样。
   暂停接口一回 ok，`state` 就是 `paused`；续跑后写回 `running`（在等名额的写回 `waiting`）。

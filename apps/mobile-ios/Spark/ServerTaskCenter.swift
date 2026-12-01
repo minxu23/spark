@@ -221,7 +221,7 @@ final class ServerTaskCenter {
         guard let updated = lastOK else { return [] }
         return rows.filter { $0.source == .server && ($0.state == "running" || $0.state == "paused") && $0.mine }.map {
             RunningTask(id: $0.id, onPhone: false, title: $0.title, step: $0.step.isEmpty ? $0.text : $0.step, item: $0.item,
-                        current: $0.current, total: $0.total, updated: updated, server: true)
+                        current: $0.current, total: $0.total, part: $0.part, parts: $0.parts, updated: updated, server: true)
         }
     }
 

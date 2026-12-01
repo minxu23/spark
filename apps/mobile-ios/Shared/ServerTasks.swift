@@ -371,6 +371,9 @@ enum ServerTasks {
         var jobID = ""
         var current = 0
         var total = 0
+        /// 检查好几个订阅：第几个、一共几个（服务端进度的 part/parts；老版服务端没有，是 0）
+        var part = 0
+        var parts = 0
         var step = ""
         var item = ""
         var mine = true
@@ -482,6 +485,8 @@ enum ServerTasks {
                           mine: rec != nil, at: job.createdAt)
             row.current = d?["current"] as? Int ?? 0
             row.total = d?["total"] as? Int ?? 0
+            row.part = d?["part"] as? Int ?? 0
+            row.parts = d?["parts"] as? Int ?? 0
             row.step = d?["step"] as? String ?? ""
             row.item = d?["item"] as? String ?? ""
             row.canPause = c.pause && live && st != "paused"

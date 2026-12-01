@@ -86,8 +86,9 @@ PROGRESS_PUSH_SECONDS = 30      # 任务跑着时多久把进度推给手机一�
 PUSH_WAIT_SECONDS = 30          # 任务结束时最多等进度推送这么久
 # 做完的任务，任务内容只留这几项：正文（存笔记的全文）已经在笔记库里，记录里不再留一份
 DONE_TASK_KEEP = ("type", "path", "key")
-# 带回手机、显示在进度卡片上的字段
-PROGRESS_KEYS = ("title", "state", "text", "updated_at", "started_at", "current", "total", "step", "item", "subject")
+# 带回手机、显示在进度卡片上的字段。part/parts：检查好几个订阅时做到第几个、一共几个（别的任务没有）
+PROGRESS_KEYS = ("title", "state", "text", "updated_at", "started_at", "current", "total", "step", "item", "subject",
+                 "part", "parts")
 AUTO_POLL_SECONDS = 20          # 多久看一次有没有插着数据线的手机
 AUTO_RESYNC_SECONDS = 10 * 60   # 一直插着：隔这么久整个同步一次（笔记库拷到手机）
 SYNC_AFTER_TASKS_TRIES = 30     # 任务做完要整个同步一次：正在同步别的就等一会儿再试，最多试这么多次

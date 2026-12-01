@@ -116,7 +116,7 @@ def start(task_type: str, params: dict) -> dict:
     now = time.time()
     record = {"type": task["type"], "title": _title(task), "state": "waiting", "stage": "waiting",
               "text": "电脑收到了，马上开始", "created_at": now, "updated_at": now, "started_at": now,
-              "current": 0, "total": 0, "step": "", "item": "", "subject": "",
+              "current": 0, "total": 0, "step": "", "item": "", "subject": "", "part": 0, "parts": 0,
               "done": False, "paused": False, "stop_requested": False, "error": None, "result": None,
               "child": None, "child_paused": False, "child_stopped": False}
 
