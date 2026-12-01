@@ -65,6 +65,11 @@ def _guard_job_store_path(fn):
 
 _core_job_store.default_path = _guard_job_store_path(_core_job_store.default_path)
 
+# /api/v1/ 的幂等记录库（core/api_v1/idempotency，E2）同理：路径若在真的 ~/.spark 里直接抛错。
+import core.api_v1.idempotency as _core_idempotency  # noqa: E402
+
+_core_idempotency.default_path = _guard_job_store_path(_core_idempotency.default_path)
+
 
 @pytest.fixture(autouse=True)
 def _job_store_off():

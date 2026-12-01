@@ -25,6 +25,7 @@ from core import web_guard
 from core.api_v1 import credentials, library, tasks
 from core.api_v1 import sync as sync_api
 from core.api_v1.errors import ApiError, error_response, for_http_status, from_api_error
+from core.api_v1 import idempotency
 from core.api_v1.idempotency import IdempotencyStore, valid_key
 
 LOCAL = "local"
@@ -154,7 +155,8 @@ def create_app(entry: str, *, idempotency_store: IdempotencyStore | None = None)
     app = Flask(f"spark_api_v1_{entry}", static_folder=None)
     app.config["SPARK_ENTRY"] = entry
     app.config["MAX_CONTENT_LENGTH"] = MAX_CONTENT_LENGTH
-    store = idempotency_store or IdempotencyStore()
+    # 不传就落盘：$SPARK_HOME/api-idempotency.sqlite3，按入口分开（E2，见 core/api_v1/idempotency.py）
+    store = idempotency_store or IdempotencyStore(path=idempotency.default_path(), scope=entry)
     app.extensions["spark_idempotency"] = store
 
     @app.before_request

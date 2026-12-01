@@ -6,7 +6,10 @@
   （判断在 core/sync_apply）；
 - 删除（DELETE /sync/file）：拼成 delete 任务，经 remote_tasks.delete_file（移进废纸篓、记墓碑，不直接删）；
 - 附件：论文 PDF 用 cable_sync.receive_pdf，文章图片用 vault_media.receive_image；
-- 阅读记录：cable_sync.readlog_events + readlog.merge。
+- 阅读记录：cable_sync.readlog_events + readlog.merge；
+- 一件发件箱任务（POST /sync/item，E2）：purge_images、images、track_item、episode_item 调 remote_tasks 里
+  数据线同步就地做的同一批函数；save 走推送一篇的同一条路（X-Spark-Edit 放不下时的退路）；
+- 阅读设置（/sync/prefs，E2）：cable_sync.keep_prefs、load_prefs，谁后改用谁的。
 写笔记库的那一步拿笔记库同步锁（core/sync_lock，跟数据线、GitHub 同步互斥）；
 实际写了什么用 remote_tasks.vault_kinds 收，按种类发「笔记库变了」（来源 api_sync）。
 """
@@ -444,7 +447,11 @@ def _image_worker(q: "queue.Queue") -> None:
         kinds: set = set()
         try:
             with remote_tasks.vault_kinds() as kinds:
-                remote_tasks._images_after_save(pending, write_guard=lambda: sync_lock.hold(root, "api"))
+                guard = lambda: sync_lock.hold(root, "api")  # noqa: E731
+                if "task" in pending:   # /sync/item 交来的 images 任务：整件交给 save_images（同数据线的 _save_one）
+                    remote_tasks.save_images(pending["task"], write_guard=guard)
+                else:                   # PUT /sync/file 收下的文章带的图
+                    remote_tasks._images_after_save(pending, write_guard=guard)
         except Exception:  # noqa: BLE001  图没下成不影响已经收下的文章
             log.exception("api/v1 推送后补下图片出错")
         finally:
@@ -468,7 +475,8 @@ def _image_queue() -> "queue.Queue":
 
 
 def _queue_images(root: str, later: list) -> int:
-    """推送收下的文章带的图：放开锁以后交给固定的几个工作线程按地址下（同数据线：下图联网，不拿着同步锁）。
+    """later 里每一项是 save_file 留下的待下的那份（{root, images}），或 {"task": images 任务}（/sync/item）。
+    推送收下的文章带的图：放开锁以后交给固定的几个工作线程按地址下（同数据线：下图联网，不拿着同步锁）。
     队列满了：这一篇的图不下，只把原地址记进来源表（打开文章时按表补下，同 save_file 出错时的做法），记日志。
     返回排上队的有几张图。"""
     import queue as queue_mod
@@ -476,15 +484,16 @@ def _queue_images(root: str, later: list) -> int:
     q = _image_queue()
     queued = 0
     for pending in later:
+        images = (pending.get("task") or pending).get("images") or {}
         try:
             q.put_nowait((root, pending))
-            queued += len(pending.get("images") or {})
+            queued += len(images)
         except queue_mod.Full:
             log.warning("api/v1 下图队列满了（%d 篇），这一篇的 %d 张图这次不下，原地址记进来源表",
-                        IMAGE_QUEUE_MAX, len(pending.get("images") or {}))
+                        IMAGE_QUEUE_MAX, len(images))
             try:
                 with _vault_lock(root):
-                    clips.record_image_sources(pending["root"], pending["images"])
+                    clips.record_image_sources(pending.get("root") or root, images)
             except Exception:  # noqa: BLE001  只是记账
                 log.exception("api/v1 记图片来源表出错")
     return queued
@@ -634,6 +643,129 @@ post_readlog.idempotency_body = False
 post_readlog.idempotency_headers = (HASH_HEADER, "Content-Length")
 
 
+# ---------------------------------------------------------------- 一件发件箱任务（E2）
+
+# /sync/item 收的任务类型：数据线发件箱里非文件推送的那几种，加上 save（X-Spark-Edit 放不下时的退路，
+# 例如几十张图的 images）。别的（link、check、report……）是要电脑跑的任务，走任务接口
+ITEM_TYPES = ("save", "purge_images", "images", "track_item", "episode_item")
+MAX_ITEM_BYTES = 16 * 1024 * 1024   # 一期节目的文字记录加整理稿最多各 150 万字（remote_tasks.MAX_EPISODE_CHARS）
+
+
+def _item_paths(body: dict) -> list[str]:
+    """任务里要过路径沙箱的路径（客户端给的写法）。不是字符串的不在这里管，由 parse_task 拒收（422）。"""
+    kind = body["type"]
+    out: list[str] = []
+
+    def add(v) -> None:
+        if isinstance(v, str):
+            out.append(v)
+
+    if kind in ("save", "purge_images", "images"):
+        add(body.get("path"))
+    if kind == "purge_images" and isinstance(body.get("images"), list):
+        for v in body["images"]:
+            add(v)
+    if kind in ("images", "save", "track_item") and isinstance(body.get("images"), dict):
+        for k in body["images"]:
+            add(k)
+    if kind in ("track_item", "episode_item"):
+        add(body.get("folder"))
+    if kind == "track_item" and isinstance(body.get("folder"), str) and isinstance(body.get("name"), str):
+        add(body["folder"] + "/" + body["name"])
+    return out
+
+
+def post_item():
+    """POST /sync/item：一件发件箱任务（JSON 对象，同数据线发件箱里的 task）。效果跟数据线同步就地做这一件一样：
+    在笔记库同步锁里调 remote_tasks 里同一批函数（cable_sync._save_one 的那张表）。save 走推送一篇的同一条路（_apply）。"""
+    from core import clips, remote_tasks, search_index
+    from core.errors import NotRegistered
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        raise ApiError(400, "bad_request", "请求体应该是一个 JSON 对象（一件发件箱任务）")
+    kind = body.get("type")
+    if kind not in ITEM_TYPES:
+        raise ApiError(400, "unknown_type", f"type 只能是 {' / '.join(ITEM_TYPES)}")
+    checked = [(rel, sandbox.vault_path(rel)) for rel in _item_paths(body)]
+    if kind == "save":
+        if not checked:
+            raise ApiError(400, "bad_path", "save 要带 path")
+        rel, full = checked[0]
+        return _apply("save", dict(body), full, [])
+    root = _root()
+    shown = next((rel for rel, _ in checked), "")
+    kinds: set = set()
+    task: dict = {}
+    text = ""
+    try:
+        with remote_tasks.vault_kinds() as kinds:
+            with _vault_lock(root):
+                for rel, full in checked:
+                    _recheck(rel, full)
+                task = remote_tasks.parse_task(body)
+                if kind == "purge_images":
+                    text = remote_tasks.purge_images(task)
+                elif kind == "track_item":
+                    text = remote_tasks.save_track_item(task)
+                elif kind == "episode_item":
+                    text = remote_tasks.save_episode_item(task)
+    except remote_tasks.TaskError as e:
+        return _task_error(e, "item", shown)
+    except clips.JournalError:
+        return error_response(422, "rejected", "电脑上的修改记录读不了，这次没做")
+    except NotRegistered:
+        log.error("api/v1 /sync/item：%s 的写法没有登记（apps/summit2md 没加载）", kind)
+        return error_response(503, "item_unavailable", "电脑上没加载存这类内容的模块，请稍后再试",
+                              {"Retry-After": "60"})
+    finally:
+        if kinds:
+            search_index.mark_dirty()
+        remote_tasks.notify_written(SOURCE, kinds)
+    out = {"ok": True, "type": kind, "result": text}
+    if shown:
+        out["path"] = shown
+    if kind == "images":
+        # 下图联网、不拿锁：交给推送用的同一个下图队列，整件跑 save_images（查文章在不在、记来源表、下图）
+        n = _queue_images(root, [{"task": task}])
+        out["images_pending"] = n
+        out["result"] = f"图片排进了下载队列 {n} 张：`{task['path']}`" if n else \
+            f"下图队列满了，原地址记进了来源表，打开文章时再下：`{task['path']}`"
+    return jsonify(out)
+
+
+post_item.max_body = MAX_ITEM_BYTES
+
+
+# ---------------------------------------------------------------- 阅读设置（E2）
+
+def get_prefs():
+    """GET /sync/prefs：电脑存着的那份阅读设置（各设备里最后改的）。没有时 prefs 是 null、at 是 0。"""
+    from core import cable_sync
+    got = cable_sync.load_prefs()
+    return jsonify(got or {"prefs": None, "at": 0})
+
+
+def put_prefs():
+    """PUT /sync/prefs {"prefs": {...}, "at": 秒}：谁后改用谁的（规则同数据线，cable_sync.keep_prefs）。
+    回 kept（这份收下了没有）和收完以后电脑上的那份。不写笔记库，不拿同步锁。"""
+    from core import cable_sync
+
+    def no_constant(name):   # NaN、Infinity、-Infinity 不是合法的 JSON 数，不收
+        raise ValueError(name)
+    try:
+        body = json.loads(request.get_data(cache=True) or b"null", parse_constant=no_constant)
+    except ValueError:
+        body = None
+    at = body.get("at") if isinstance(body, dict) else None
+    if not isinstance(body, dict) or not isinstance(body.get("prefs"), dict) \
+            or isinstance(at, bool) or not isinstance(at, (int, float)):
+        raise ApiError(400, "bad_request", '请求体应该是 {"prefs": {...}, "at": 秒}')
+    if len(json.dumps(body)) > cable_sync.PREFS_MAX_CHARS:
+        raise ApiError(400, "bad_request", f"阅读设置太长（超过 {cable_sync.PREFS_MAX_CHARS} 字）")
+    kept = cable_sync.keep_prefs({"prefs": body["prefs"], "at": at})
+    return jsonify({"ok": True, "kept": kept, **(cable_sync.load_prefs() or {"prefs": None, "at": 0})})
+
+
 def register(app) -> None:
     """把同步接口挂到 create_app 做出的应用上（本机入口、设备入口都挂）。"""
     app.add_url_rule("/sync/tree", "sync_tree", tree, methods=["GET"])
@@ -644,3 +776,6 @@ def register(app) -> None:
     app.add_url_rule("/sync/attachment", "sync_attachment", post_attachment, methods=["POST"])
     app.add_url_rule("/sync/readlog", "sync_get_readlog", get_readlog, methods=["GET"])
     app.add_url_rule("/sync/readlog", "sync_post_readlog", post_readlog, methods=["POST"])
+    app.add_url_rule("/sync/item", "sync_item", post_item, methods=["POST"])          # E2
+    app.add_url_rule("/sync/prefs", "sync_get_prefs", get_prefs, methods=["GET"])     # E2
+    app.add_url_rule("/sync/prefs", "sync_put_prefs", put_prefs, methods=["PUT"])     # E2

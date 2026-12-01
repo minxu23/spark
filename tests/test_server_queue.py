@@ -270,13 +270,15 @@ def test_写文件先写临时文件再rename():
     assert body.index("try data.write(to: tmp)") < body.index("rename(")
 
 
-def test_ServerQueue还没接到调用方():
-    """E2.0 只加骨架：除了桩（ServerSync、ServerTasks 的 deliver 签名）没有别处用 ServerQueue。"""
+def test_ServerQueue只在服务端同步那几个文件里用():
+    """E2.0 只加骨架；E2 接上同步（ServerSync.swift 入队、ServerSyncCore.swift 交队列），E3 接任务（ServerTasks.swift）。
+    别的文件不直接碰队列。"""
     root = os.path.join(os.path.dirname(__file__), "..", "apps", "mobile-ios")
     users = []
     for dp, _ds, ns in os.walk(root):
         for n in ns:
-            if n.endswith(".swift") and n not in ("ServerQueue.swift", "ServerSync.swift", "ServerTasks.swift"):
+            if n.endswith(".swift") and n not in ("ServerQueue.swift", "ServerSync.swift", "ServerSyncCore.swift",
+                                                       "ServerTasks.swift"):
                 if "ServerQueue." in open(os.path.join(dp, n), encoding="utf-8").read():
                     users.append(n)
     assert users == []

@@ -10,7 +10,9 @@ import Foundation
 /// 阅读设置：谁后改用谁的。
 /// - GitHub：改了就在同一个 Issue 下发一条 ```spark-prefs 代码块（电脑做复盘时只认 spark-readlog 代码块，不受影响）；
 /// - 数据线：写进 App Group 的 readlog/prefs.json，电脑同步时拉走、留最新的一份，
-///   推回来是笔记库根目录的 .spark-prefs.json（core/cable_sync.py）。
+///   推回来是笔记库根目录的 .spark-prefs.json（core/cable_sync.py）；
+/// - 配对了电脑服务端（E2）：不走 GitHub。同步时把 readlog/prefs.json 交给 PUT /api/v1/sync/prefs、阅读记录交给
+///   POST /api/v1/sync/readlog，拿回来的写成同样的 .spark-readlog.jsonl、.spark-prefs.json（ServerSync.exchange）。
 @MainActor
 enum DeviceSync {
     private static let d = UserDefaults.standard
@@ -31,8 +33,10 @@ enum DeviceSync {
             remotePrefs.append(p)
         }
 
-        // GitHub 上的：只拉上次之后的评论，读过的 id 攒在本地
-        if let api = vault.api, let number = try? await api.readlogIssue() {
+        // GitHub 上的：只拉上次之后的评论，读过的 id 攒在本地。配对了电脑服务端就不走 GitHub：
+        // 阅读记录、阅读设置由服务端同步写进上面那两个文件（ServerSync.exchange）
+        let paired = vault.serverPaired
+        if !paired, let api = vault.api, let number = try? await api.readlogIssue() {
             let since = d.object(forKey: "devsync.since") as? Date
             if let comments = try? await api.allComments(number, since: since) {
                 var ids = Set(d.stringArray(forKey: "devsync.githubRead") ?? [])
@@ -69,12 +73,12 @@ enum DeviceSync {
         if let newest = remotePrefs.max(by: { $0.at < $1.at }) {
             prefs.apply(newest.prefs, at: newest.at)
         }
-        await uploadPrefs(vault: vault, prefs: prefs)
+        if !paired { await uploadPrefs(vault: vault, prefs: prefs) }
     }
 
     /// 这台设备上改过、还没发到 GitHub 的设置：发一条
     static func uploadPrefs(vault: Vault, prefs: ReadPrefs) async {
-        guard let api = vault.api, prefs.changedAt > 0,
+        guard !vault.serverPaired, let api = vault.api, prefs.changedAt > 0,
               prefs.changedAt > d.double(forKey: "devsync.uploadedPrefsAt") else { return }
         let obj: [String: Any] = ["prefs": prefs.snapshot, "at": prefs.changedAt]
         guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]),

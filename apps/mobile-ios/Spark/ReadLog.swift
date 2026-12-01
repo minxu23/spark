@@ -3,7 +3,8 @@ import UIKit
 
 /// 手机上的阅读记录：打开一期的哪种稿子、一篇报告，记一条，给电脑上的复盘用（core/readlog.py）。
 /// 存在 App Group 容器的 Library/Spark/readlog/phone.jsonl（一行一条 JSON），走数据线时电脑直接拉这个文件；
-/// 走 GitHub 时同步完把还没交过的几行发到仓库里带 spark-readlog 标签的 Issue 下面。
+/// 走 GitHub 时同步完把还没交过的几行发到仓库里带 spark-readlog 标签的 Issue 下面；
+/// 配对了电脑服务端（E2）时交给 POST /api/v1/sync/readlog（ServerSync.uploadReadLog，交了几行另记）。
 enum ReadLog {
     private static let dedupSeconds: TimeInterval = 30 * 60
     /// 打开停留这么久才算读过

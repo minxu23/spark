@@ -126,7 +126,8 @@ struct RootView: View {
                 // 分享扩展存进收件箱的剪藏：收进笔记库、写摘要
                 Task { await ClipProcessor.shared.run(vault: vault) }
             }
-            if now == .active, session.connection != nil, session.autoSync, !vault.syncing,
+            // 配对了电脑服务端（E2）也自动同步：不连 GitHub 的手机在家时回到前台就交改动、拉文件
+            if now == .active, session.connection != nil || vault.serverPaired, session.autoSync, !vault.syncing,
                (vault.lastSync.map { Date.now.timeIntervalSince($0) > 300 } ?? true) {
                 Task { await syncAndSeed() }
             }

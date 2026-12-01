@@ -692,21 +692,51 @@ def _keep_prefs(folder: str) -> bool:
     try:
         with open(os.path.join(folder, PREFS), encoding="utf-8") as f:
             new = json.load(f)
-        at = float(new["at"])
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError):
         return False
-    if not isinstance(new.get("prefs"), dict) or len(json.dumps(new)) > 4096:
-        return False
-    path = os.path.join(_spark_home(), "device-prefs.json")
+    return keep_prefs(new)
+
+
+PREFS_MAX_CHARS = 4096
+_PREFS_LOCK = threading.Lock()
+
+
+def _prefs_path() -> str:
+    return os.path.join(_spark_home(), "device-prefs.json")
+
+
+def keep_prefs(new) -> bool:
+    """阅读设置谁后改用谁的：{"prefs": {...}, "at": 秒} 比电脑存着的新（at 更大）就换上，返回换了没有。
+    格式不对、太长（JSON 超过 PREFS_MAX_CHARS 字）不收。数据线（_keep_prefs）和 /api/v1/sync/prefs 共用这一条规则。"""
     try:
-        with open(path, encoding="utf-8") as f:
-            if float(json.load(f).get("at", 0)) >= at:
-                return False
-    except (OSError, ValueError, TypeError, AttributeError):
-        pass
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    atomic.write_json(path, {"prefs": new["prefs"], "at": at})
+        at = float(new["at"])
+    except (ValueError, KeyError, TypeError):
+        return False
+    if not isinstance(new.get("prefs"), dict) or len(json.dumps(new)) > PREFS_MAX_CHARS or at != at:
+        return False
+    path = _prefs_path()
+    with _PREFS_LOCK:
+        try:
+            with open(path, encoding="utf-8") as f:
+                if float(json.load(f).get("at", 0)) >= at:
+                    return False
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        atomic.write_json(path, {"prefs": new["prefs"], "at": at})
     return True
+
+
+def load_prefs() -> Optional[dict]:
+    """电脑存着的那份阅读设置（各设备里最后改的）：{"prefs": {...}, "at": 秒}。没有、坏了给 None。"""
+    try:
+        with open(_prefs_path(), encoding="utf-8") as f:
+            obj = json.load(f)
+        if isinstance(obj, dict) and isinstance(obj.get("prefs"), dict):
+            return {"prefs": obj["prefs"], "at": float(obj.get("at", 0))}
+    except (OSError, ValueError, TypeError):
+        pass
+    return None
 
 
 # ---------------------------------------------------------------- 手机本地收录的论文 PDF

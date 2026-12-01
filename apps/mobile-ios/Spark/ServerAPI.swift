@@ -2,7 +2,7 @@ import Foundation
 import CryptoKit
 import Security
 
-/// 电脑服务端设备入口（`/api/v1/`，见 docs/api-v1.md）的客户端。E1 只调 `health` 和 `info`。
+/// 电脑服务端设备入口（`/api/v1/`，见 docs/api-v1.md）的客户端。E1 调 `health` 和 `info`；E2 的同步用 `send`（ServerSyncCore.swift）。
 ///
 /// - 只按证书指纹认电脑：服务端证书 DER 编码的 SHA-256（64 位小写十六进制）跟数据线同步时拿到的一致才连，
 ///   不走系统的证书信任链。对不上就断开，报「证书不对」。
@@ -139,6 +139,13 @@ struct ServerLinkInfo: Equatable {
     var port: Int
     var hosts: [String]
     var formatVersion: Int = 0
+}
+
+/// send 的返回：状态码、响应体、响应头（键一律小写）
+struct ServerResponse {
+    let status: Int
+    let body: Data
+    let headers: [String: String]
 }
 
 struct ServerInfo: Equatable {
@@ -282,10 +289,57 @@ final class ServerClient {
         try ServerLinkCore.parseInfo(try await get("/api/v1/info"))
     }
 
+    /// 发一个请求（E2 同步用：读写都行），返回任何 HTTP 状态的响应，不按状态码抛错（调用方自己分类）。
+    /// 先试这次连上过的地址（lastHost），再试别的。没有一个地址回了 HTTP 响应：证书不对抛 certMismatch，别的抛 unreachable。
+    /// 写请求换地址重发是安全的：同一个 Idempotency-Key，服务端只执行一次。
+    /// idle：两次收到数据之间最多等多久（服务端可能要等笔记库同步锁，最多 10 秒）；total：整个请求最多多久（传 50MB 的 PDF）。
+    /// 请求体给 body（内存里）或 bodyFile（文件，流式上传）。query 是拼好、编好码的查询串（不带 ?）
+    func send(_ method: String, _ path: String, query: String = "", headers: [String: String] = [:], body: Data? = nil,
+              bodyFile: URL? = nil, idle: TimeInterval = 30, total: TimeInterval = 120) async throws -> ServerResponse {
+        try NetGate.check()      // 样例库模式不联网
+        var sawMismatch = false
+        let order = lastHost.map { h in [h] + hosts.filter { $0 != h } } ?? hosts
+        for host in order {
+            guard hostCheck(host),
+                  let url = ServerLinkCore.url(host: host, port: port, path: query.isEmpty ? path : "\(path)?\(query)") else { continue }
+            var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: idle)
+            req.httpMethod = method
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            req.setValue(String(ServerLinkCore.clientFormatVersion), forHTTPHeaderField: ServerLinkCore.clientVersionHeader)
+            for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+            let pin = ServerPinning(fingerprint: fingerprint)
+            let session = URLSession(configuration: Self.configuration(idle: idle, total: total), delegate: pin, delegateQueue: nil)
+            defer { session.invalidateAndCancel() }
+            let data: Data, resp: URLResponse
+            do {
+                if let bodyFile {
+                    (data, resp) = try await session.upload(for: req, fromFile: bodyFile)
+                } else if let body {
+                    (data, resp) = try await session.upload(for: req, from: body)
+                } else {
+                    (data, resp) = try await session.data(for: req)
+                }
+            } catch {
+                if pin.mismatch { sawMismatch = true }
+                continue     // 连不上、超时、证书不对：换下一个地址
+            }
+            guard let http = resp as? HTTPURLResponse else { continue }
+            lastHost = host
+            var lower: [String: String] = [:]
+            for (k, v) in http.allHeaderFields { if let k = k as? String, let v = v as? String { lower[k.lowercased()] = v } }
+            return ServerResponse(status: http.statusCode, body: data, headers: lower)
+        }
+        throw sawMismatch ? ServerAPIError.certMismatch : ServerAPIError.unreachable
+    }
+
     private static var configuration: URLSessionConfiguration {
+        configuration(idle: ServerLinkCore.connectTimeout, total: ServerLinkCore.requestTimeout)
+    }
+
+    private static func configuration(idle: TimeInterval, total: TimeInterval) -> URLSessionConfiguration {
         let cfg = URLSessionConfiguration.ephemeral     // 不落盘：没有缓存、Cookie、凭据存储
-        cfg.timeoutIntervalForRequest = ServerLinkCore.connectTimeout
-        cfg.timeoutIntervalForResource = ServerLinkCore.requestTimeout
+        cfg.timeoutIntervalForRequest = idle
+        cfg.timeoutIntervalForResource = total
         cfg.waitsForConnectivity = false
         cfg.urlCache = nil
         cfg.httpCookieStorage = nil

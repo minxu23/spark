@@ -27,6 +27,7 @@ extension Vault {
     func submitTaskWithID(_ spec0: (title: String, task: [String: Any])) async throws -> (route: Route, id: String) {
         let spec = (title: spec0.title, task: noteSaveKey(spec0.task))
         if let id = await Self.sendToServer(spec) {
+            kickServerQueue()   // E2：在家时马上交，不用等下一次同步（ServerSync.swift）
             return (.server(id: id), id)
         }
         if let github = api, SparkTask.fitsIssue(spec.task) {
@@ -39,9 +40,10 @@ extension Vault {
         return (.outbox(id), id)
     }
 
-    /// 分派：同步类（Outbox.syncTypes）交给 ServerSync，其余交给 ServerTasks。nil：没交，走原来的路
+    /// 分派：同步类（Outbox.syncTypes，加上 images：手机下好的图让电脑也下一份，走 /sync/item）交给 ServerSync，
+    /// 其余交给 ServerTasks。nil：没交，走原来的路
     static func sendToServer(_ spec: (title: String, task: [String: Any])) async -> String? {
-        if Outbox.syncTypes.contains(spec.task["type"] as? String ?? "") {
+        if ServerSyncCore.types.contains(spec.task["type"] as? String ?? "") {
             return await ServerSync.send(spec)
         }
         return await ServerTasks.send(spec)

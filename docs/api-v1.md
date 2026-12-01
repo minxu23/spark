@@ -124,6 +124,14 @@
 | 507 | `readlog_full` | 电脑上的阅读记录超过总量上限，这次没收 |
 | 503 | `file_changing` | 下载时文件正在被就地改写 |
 
+一件发件箱任务、阅读设置（E2）另外用到的 `code`：
+
+| HTTP | code | 什么时候 |
+|---|---|---|
+| 400 | `unknown_type` | `/sync/item` 的 `type` 不在白名单里 |
+| 400 | `bad_request` | 请求体不是 JSON 对象；阅读设置格式不对或太长 |
+| 503 | `item_unavailable` | 电脑上没加载存信息跟进、节目的模块（不记幂等结果，稍后重试） |
+
 ## 版本协商
 
 - 客户端每个请求都带 `X-Spark-Client-Version: <正整数>`。这个数是客户端支持的接口格式版本。
@@ -147,7 +155,7 @@
 - 同一个键、不同的请求：回 422。
 - 第一次还在执行时又来：回 409，code 是 `idempotency_in_progress`。客户端稍后再试。
 - 第一次执行回了 5xx，或暂时性结果（408、409、423、425、429）：不记结果。客户端可以用同一个键重试。
-- 记录存在内存里，24 小时过期，最多 10000 条。服务重启后记录清空。
+- 已完成的结果落盘（E2）：`SPARK_HOME/api-idempotency.sqlite3`（SQLite，WAL），两个入口分开记。30 天过期，每个入口最多 10000 条，超了先删最早到期的。服务重启后照样重放。「执行中」只在内存里：进程没了，重启后同一个键当成新的照常执行。库文件坏了挪开（`.corrupt-<时间>`，不删）再新建；打不开、写不进只记日志，退回只存内存。代码：`core/api_v1/idempotency.py`。
 - 版本、鉴权、来源检查没通过的请求不登记。
 
 ## 路径规则
@@ -446,16 +454,57 @@ D3 怎么做的（详见下一节「同步接口」）：
 ### 已知限制
 
 - 图片名可以被抢占：图片按原地址起名，接口不按内容核对文件名，只核对文件头和扩展名，而且只新建。客户端可以先放上一张名字对、内容不是那张的图，之后真的那张就放不上了。
-- 幂等键存在内存里。服务重启后用同一个键重放一次冲突，会再存一份冲突副本。
+- 幂等记录 30 天过期（E2 起落盘，重启不丢）。过期以后用同一个键重放一次冲突，会再存一份冲突副本。
 - 文件树里，库内指向库外的符号链接会带出目标文件的 `sha` 和 `size`（跟数据线清单一样）。下载接口不给它的内容（路径沙箱拒绝）。
 - 下图用的 User-Agent、图片文件头的检查都沿用数据线的做法，接口没有另加。
 - `/api/v1/subscriptions` 原样返回订阅 url。带私密令牌的订阅链接只靠设备入口令牌保护。数据线同步也会把这些地址写到手机上。用户 2026-12-01 决定接受现状。
 
 ### 跟数据线的差别
 
-- 数据线按任务 id 记账（`cable-tasks.json`），同一个任务不会做第二遍。接口靠幂等键，存在内存里，服务重启后清空。重启后重放：内容已经收下的算做过；冲突的会再存一份冲突副本。
+- 数据线按任务 id 记账（`cable-tasks.json`），同一个任务不会做第二遍。接口靠幂等键，记录落盘（E2），30 天内重放原样返回；过期以后再交：内容已经收下的算做过；冲突的会再存一份冲突副本。
 - 数据线拉论文 PDF 时，电脑上已有同名文件就不拉、直接算收下。接口收到的是内容，先校验再看同名文件：内容跟文件名对不上时拒收。
-- 数据线的 `images`、`purge_images`、`track_item`、`episode_item` 任务，D3 没有对应的接口。
+- 数据线的 `images`、`purge_images`、`track_item`、`episode_item` 任务走 `POST /sync/item`（E2，见下一节）。
+
+## 同步接口（E2）：一件发件箱任务、阅读设置
+
+代码在 `core/api_v1/sync.py`（`post_item`、`get_prefs`、`put_prefs`）。两个入口都挂，设备入口要令牌。写请求要 `Idempotency-Key` 和版本头，错误格式同上。
+
+### `POST /api/v1/sync/item`：一件发件箱任务
+
+请求体是一个 JSON 对象，就是数据线发件箱里那件的 `task`（`{"type": …, …}`），上限 16 MB。
+
+| `type` | 做什么（跟数据线同步就地做这一件一样） |
+|---|---|
+| `purge_images` | `remote_tasks.purge_images`：手机彻底删除了一篇，没人用的图移进废纸篓 |
+| `images` | `remote_tasks.save_images`：手机下好的图电脑也按地址下一份。交给推送用的同一个下图队列，响应里 `images_pending` 是排上队的张数；队列满了只记来源表 |
+| `track_item` | `remote_tasks.save_track_item`：手机写好的一条信息跟进 |
+| `episode_item` | `remote_tasks.save_episode_item`：手机写好的一期节目 |
+| `save` | 同 `PUT /sync/file`（同一个 `_apply`）。只在 `X-Spark-Edit` 放不下时用（例如几十张图的 `images`）。成功、冲突的响应跟 PUT 一样 |
+
+- 别的 `type`（`delete`、`link`、`check`……）回 400 `unknown_type`。删除走 `DELETE /sync/file`，要电脑跑的任务走任务接口。
+- 路径都过路径沙箱：`path`、`folder`、`folder/name`、`images` 的键（`purge_images` 是列表里的每一项）。有一个越界整个请求 400 `bad_path`，什么都不做。拿到同步锁后再核对一次。
+- 在笔记库同步锁里调上表的函数（规则在 `core/remote_tasks`、`core/sync_apply`，不另写一份）。锁被占同 PUT：503 `sync_busy`。
+- 成功：200，`{"ok": true, "type": …, "path": …, "result": "<跟数据线结果一样的那句话>"}`。
+- 失败：内容不合规 422 `rejected`；修改记录读不了 422 `rejected`；`save` 的冲突同 PUT（409，记幂等结果）。
+- 重放：`track_item`、`episode_item` 按条目 id 认，已经有了的不再写（「已经有了」），换了幂等键再交也不会重复记行。同一个键原样重放第一次的响应，不再执行。
+
+### `GET /api/v1/sync/prefs`、`PUT /api/v1/sync/prefs`：阅读设置
+
+- GET：电脑存着的那份（各设备里最后改的），`{"prefs": {...}, "at": <秒>}`；没有时 `{"prefs": null, "at": 0}`。数据线带给手机的 `.spark-prefs.json` 也是这一份。
+- PUT：请求体 `{"prefs": {...}, "at": <秒>}`，JSON 最长 4096 字。`NaN`、`Infinity` 不收（400）。谁后改用谁的：`at` 比电脑存着的大才换上，一样大不换。规则跟数据线同一个函数（`cable_sync.keep_prefs`）。回 `{"ok": true, "kept": <换上了没有>, "prefs": …, "at": …}`（收完以后电脑上的那份）。不写笔记库，不拿同步锁。
+- 格式不对、太长：400 `bad_request`。
+
+### 手机端怎么用（E2）
+
+代码：`apps/mobile-ios/Spark/ServerSyncCore.swift`（拼请求、认结果、交队列）、`ServerSync.swift`（跟 App 打交道）。
+
+- 配对以后，新的同步类改动（存、删、彻底删除的图片、手机下好的图、信息跟进、节目）只写进服务端离线队列（`Shared/ServerQueue.swift`），不再进 GitHub 或发件箱。配对前已交出去的 GitHub 任务和发件箱任务照旧由原来的路走完。
+- 交队列：先传论文 PDF（`POST /sync/attachment`），再按 `ServerQueue.ready` 的顺序交，同一路径串行。存 → `PUT /sync/file`（`base`、`bases` 放 `If-Match`，其余字段放 `X-Spark-Edit`，非 ASCII 写成 `\uXXXX`）；`X-Spark-Edit` 超过 60000 字时整件改走 `POST /sync/item`。删 → `DELETE /sync/file`。其余 → `POST /sync/item`。幂等键是队列里那件的 id。
+- 422 `idempotency_key_reused` 不算终结：换一个新的幂等键再交一次（队列 id 不变）；换过一次还是 422 就整队停，不删。
+- 只交同步类的件；任务件由任务发队（E3）自己交。
+- 结果：成功、终结的失败写进 App 的 `Application Support/server-results.json`，出队。200 → done（带 `applied_sha`）；409 `conflict`/`taken`、410、422、其余终结 4xx → failed（`kind` 同数据线）。暂时性的（连不上、503、507、429、5xx）留着；401、`client_too_old`、证书不对整队停。待确认修改按这份结果对账，状态机不变。
+- 拉内容：已配对时同步用 `/sync/tree`、`/sync/files`、`/sync/file`，不用 GitHub 的树。先交队列，再拉树，再对账（全量树，同数据线清单）。连不上时不拉树、不删任何文件。
+- 阅读记录 `POST/GET /sync/readlog`，阅读设置 `/sync/prefs`，订阅列表 `GET /api/v1/subscriptions`，拿回来的写成跟数据线一样的 `.spark-readlog.jsonl`、`.spark-prefs.json`、`.spark-subscriptions.json`。
 
 ## 其他
 

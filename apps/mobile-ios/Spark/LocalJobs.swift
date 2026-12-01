@@ -20,7 +20,7 @@ final class LocalJobs {
         var state: State = .queued
         var status = "排队中"
         var path: String?                // 写好的文件在笔记库里的路径
-        var outbox: String?              // 交给电脑时放进了发件箱：那个任务的 id（等接数据线）
+        var outbox: String?              // 交给电脑时放进了发件箱（等接数据线）或服务端离线队列：那个任务的 id
         var viaGitHub = false
         var deliverError: String?
         var note: String?                // 检查订阅：做完了说一句结果
@@ -445,7 +445,10 @@ final class LocalJobs {
             update(id) { j in
                 j.state = .done
                 j.deliverError = nil
-                if case .outbox(let oid) = route { j.outbox = oid } else { j.viaGitHub = true }
+                switch route {
+                case .outbox(let oid), .server(let oid): j.outbox = oid   // 结果按这个 id 对上（发件箱或服务端，Vault.taskResults）
+                case .github: j.viaGitHub = true
+                }
             }
         } catch {
             update(id) { $0.state = .failed; $0.deliverError = error.localizedDescription }
@@ -516,7 +519,7 @@ struct LocalJobRows: View {
     var hideRunning = false           // 任务页上在跑的那件已经在进展卡片里了
 
     var body: some View {
-        let results = vault.cableTaskResults()
+        let results = vault.taskResults()   // 数据线带回的加上服务端的（E2）
         let rows = jobs.jobs.filter { (kind == nil || $0.kind == kind) && !(hideRunning && $0.running) }
         ForEach(rows) { job in
             let line = jobs.line(job, results: results)

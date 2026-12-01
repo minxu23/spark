@@ -26,7 +26,7 @@ final class Vault {
     /// 上一次同步多出来的单集（给「最新」顶上那句提示用）
     private(set) var lastAdded = 0
     private(set) var lastUpdated = 0
-    /// 上一次同步是从哪来的：GitHub 或数据线
+    /// 上一次同步是从哪来的：GitHub、数据线或电脑服务端
     private(set) var lastSource = "GitHub"
     private var lastCable: String?
 
@@ -123,7 +123,11 @@ final class Vault {
     func sync() async {
         guard !syncing else { return }
         importCable()
-        await drainServerQueue()   // 交服务端离线队列（ServerSync.swift；没配对时什么都不做）
+        // 配对了电脑服务端：只走服务端（先交离线队列，再拉服务端的文件树），不再用 GitHub 的树，也不跟它混用
+        if let link = ServerPairing.load() {
+            await syncViaServer(link)
+            return
+        }
         guard let github else { return }
         syncing = true
         lastError = nil
@@ -174,6 +178,130 @@ final class Vault {
         } catch {
             lastError = error.localizedDescription
         }
+    }
+
+    // MARK: 经电脑服务端同步（阶段 E2；交队列、结果、阅读记录在 ServerSync.swift，请求在 ServerSyncCore.swift）
+
+    /// 配对以后的同步：先交离线队列里的改动，再拉服务端的文件树、下变了的文件，再对账（文件树是全量的，同数据线清单）。
+    /// 连不上服务端：不拉树、不删任何文件，队列留着，回家连上再交。
+    /// 文件树里的 sha 跟 GitHub、数据线清单是同一种 blob sha：已经下过的不重下
+    private func syncViaServer(_ link: ServerLinkInfo) async {
+        syncing = true   // 先占住：下面要 await，挂起时再来的 sync() 不会重进
+        lastError = nil
+        defer { syncing = false; Task { await runImagePurge(); exportPaperPDFs() } }
+        // 后台单独交队列的那一次还没完：等它交完再交（同一件不会同时交两次）
+        for _ in 0..<600 where ServerSync.draining { try? await Task.sleep(for: .milliseconds(100)) }
+        guard !ServerSync.draining else { lastError = "上一次交给电脑的还没完，稍后再同步"; return }
+        let client = ServerClient(link, preferred: ServerPairing.lastHost)
+        do {
+            _ = try await client.health()
+        } catch {
+            lastError = (error as? ServerAPIError)?.message ?? ServerAPIError.unreachable.message
+            return
+        }
+        ServerPairing.lastHost = client.lastHost
+        ServerSync.draining = true
+        let report = await runServerQueue(client)
+        ServerSync.draining = false
+        let halt = ServerSync.haltMessage(report)
+        // 证书不对、令牌不对：读也读不了，这次到此为止；版本过低只拦写，文件树照拉
+        if report.halted == .certMismatch || { if case .http(401, _)? = report.halted { return true }; return false }() {
+            lastError = halt
+            return
+        }
+        do {
+            let r = try await client.send("GET", "/api/v1/sync/tree", headers: ["Accept": "application/json"], idle: 60, total: 300)
+            guard r.status == 200 else { throw ServerLinkCore.parseError(status: r.status, body: r.body) }
+            guard let parsed = ServerSyncCore.parseTree(r.body) else { throw ServerAPIError.badResponse }
+            let before = Set(library.allEpisodes.map(\.id))
+            var newTree = Dictionary(parsed.files.map { ($0.path, TreeItem(path: $0.path, sha: $0.sha, size: $0.size)) },
+                                     uniquingKeysWith: { a, _ in a })
+            // 要下的：轻量范围里的、之前下过但变了的；手机上删了、电脑还没删的不下
+            var wanted = parsed.files.filter { f in
+                !deletedPending.contains(f.path) && (isEager(f.path) || local[f.path] != nil) && local[f.path] != f.sha
+            }
+            let hold = holdLazy
+            deferred = hold ? wanted.filter { isLazy($0.path) }.count : 0
+            if hold { wanted.removeAll { isLazy($0.path) } }
+            let updated = wanted.filter { local[$0.path] != nil }.count
+            progress = (0, wanted.count)
+            try await downloadFromServer(wanted, client: client)
+            applyClipRenames(&newTree, computer: Set(newTree.keys))   // 电脑上改过名的剪藏（刚下的改名记录）
+            settleElsewhereDeleted(newTree, deleted: parsed.deleted)   // 手机上新建、在别的设备上删掉的：移进手机废纸篓
+            keepGenerated(&newTree)
+            // 电脑上已经没有的文件：手机上也删掉（removeGone 防着一次删太多、删掉还没交出去的）
+            let held = removeGone(newTree, source: "电脑")
+            pruneEmptyFolders()
+            reconcilePending(&newTree, issues: await issueStatuses(), held: held != nil, cableTree: true, serverTree: true)
+            tree = newTree
+            mergePendingRows()
+            lastSync = .now
+            lastSource = "电脑服务端"
+            headDate = ISO8601DateFormatter().date(from: parsed.generated) ?? headDate
+            purgeTrash()
+            lastError = held ?? halt ?? Self.pendingProblem ?? report.lastTransient.map { "有改动这次没交上，下次同步再交：\($0)" }
+            saveState()
+            rebuildLibrary()
+            exportPaperPDFs()
+            SharedStore.folders = (library.shows(.series) + library.shows(.summit))
+                .map { SharedStore.Folder(name: $0.name, kind: $0.kind.rawValue) }
+            lastAdded = before.isEmpty ? 0 : Set(library.allEpisodes.map(\.id)).subtracting(before).count
+            lastUpdated = before.isEmpty ? 0 : updated
+            pruneServerResults(needed: Set(pending.values.flatMap(\.taskIDs)).union(deletedTasks.values)
+                .union(trash.map(\.deleteTaskID)).union(imageTasks.keys))
+        } catch {
+            lastError = (error as? ServerAPIError)?.message ?? error.localizedDescription
+            return
+        }
+        await ServerSync.exchange(client)   // 阅读记录、阅读设置、订阅列表
+        // 对账时重交的（resubmit、换名字重交）这次同步还占着，排进队列后没交：同步结束后再交一次
+        if !ServerSync.queuedIDs().isEmpty { kickServerQueue() }
+    }
+
+    /// 从服务端下文件：小的按批（POST /sync/files），单个就很大的一个一个下（GET /sync/file）。
+    /// 只写这一批要的路径；电脑上刚没了、读的时候在变的跳过（下次同步再下）
+    private func downloadFromServer(_ items: [ServerSyncCore.TreeFile], client: ServerClient) async throws {
+        let plan = ServerSyncCore.batches(items)
+        for batch in plan.batches {
+            let asked = Set(batch.map(\.path))
+            let body = try JSONSerialization.data(withJSONObject: ["paths": batch.map(\.path)])
+            let headers = ["Content-Type": "application/json", "Accept": "application/json",
+                           "Idempotency-Key": UUID().uuidString.lowercased()]
+            let r = try await client.send("POST", "/api/v1/sync/files", headers: headers, body: body, idle: 60, total: 600)
+            guard r.status == 200 else { throw ServerLinkCore.parseError(status: r.status, body: r.body) }
+            for f in ServerSyncCore.parseFiles(r.body) where asked.contains(f.path) {
+                try write(f.data, to: f.path)
+                local[f.path] = f.sha
+            }
+            progress.done += batch.count
+            saveState()
+        }
+        for f in plan.single {
+            _ = try await downloadOneFromServer(f.path, client: client)
+            progress.done += 1
+        }
+    }
+
+    /// 从服务端下一个文件，写进手机那份笔记库。电脑上没有（404）给 nil
+    private func downloadOneFromServer(_ path: String, client: ServerClient) async throws -> Data? {
+        let r = try await client.send("GET", "/api/v1/sync/file", query: "path=\(ServerSyncCore.encode(path))", idle: 60, total: 600)
+        if r.status == 404 { return nil }
+        guard r.status == 200 else { throw ServerLinkCore.parseError(status: r.status, body: r.body) }
+        try write(r.body, to: path)
+        local[path] = r.headers["x-spark-blob-sha"] ?? ServerSyncCore.blobSHA(r.body)
+        if let h = client.lastHost { ServerPairing.lastHost = h }
+        return r.body
+    }
+
+    /// 单独交完队列以后：按结果对一遍待确认修改（文件树没换：同数据线只来了任务结果，cableTree 是 false）
+    func settleAfterServerDrain() {
+        var t = tree
+        if reconcilePending(&t, cableTree: false) { tree = t; saveState(); rebuildLibrary() }
+    }
+
+    /// 交服务端时出的问题（停队列、PDF 没收）：同步状态里显示
+    func noteServerProblem(_ message: String) {
+        lastError = message
     }
 
     private func download(_ items: [TreeItem]) async throws {
@@ -259,6 +387,18 @@ final class Vault {
         guard let item = tree[path] else {
             if let t = localText(path) { return t }
             throw SparkError("仓库里没有这个文件，可能电脑上还没同步上来")
+        }
+        // 配对了电脑服务端：从服务端下（不在家时连不上，手机上有旧版本就先看旧的）
+        if let link = ServerPairing.load() {
+            do {
+                guard let data = try await downloadOneFromServer(path, client: ServerClient(link, preferred: ServerPairing.lastHost))
+                else { throw SparkError("电脑上已经没有这个文件了") }
+                saveState()
+                return String(decoding: data, as: UTF8.self)
+            } catch {
+                if let t = localText(path) { return t }
+                throw error
+            }
         }
         guard let github else { throw SparkError("还没连接笔记库") }
         let data = try await github.blob(item.sha)
@@ -399,6 +539,7 @@ final class Vault {
         let candidates = generatedPending.filter { newTree[$0] == nil && Self.canDelete($0) && FileManager.default.fileExists(atPath: fileURL($0).path) }
         var busy = Set(pending.keys).union(deletedPending)
         for item in Outbox.items() { if let p = item.task["path"] as? String { busy.insert(p) } }
+        busy.formUnion(ServerSync.queuedPaths())   // 服务端离线队列里有它的任务
         let onlyPhone = Dictionary(uniqueKeysWithValues: candidates.map { ($0, diskText($0).map(PendingEdits.sha256)) })
         let d = ElsewhereDeleted.decide(onlyPhone: onlyPhone, deleted: deleted, busy: busy)
         strandedPaths = Set(d.stranded)
@@ -464,7 +605,7 @@ final class Vault {
         for item in Outbox.items() where item.isSync {
             if let p = item.task["path"] as? String { out.insert(p) }
         }
-        return out
+        return out.union(ServerSync.queuedPaths())   // 服务端离线队列里还没交的
     }
 
     /// 手机上写好、电脑还没记进处理记录的条目：{文件夹: {条目 id: 记录}}。
@@ -623,6 +764,12 @@ final class Vault {
     func fileURL(forDownloading path: String) async -> URL? {
         let url = fileURL(path)
         if FileManager.default.fileExists(atPath: url.path) { return url }
+        if let link = ServerPairing.load() {   // 配对了电脑服务端：从服务端下
+            guard tree[path] != nil,
+                  (try? await downloadOneFromServer(path, client: ServerClient(link, preferred: ServerPairing.lastHost))) != nil
+            else { return nil }
+            return url
+        }
         guard let item = tree[path], let github, let data = try? await github.blob(item.sha) else { return nil }
         try? write(data, to: path)
         local[path] = item.sha
@@ -666,8 +813,12 @@ final class Vault {
         shas.formUnion(record?.bases ?? [])
         let outboxSaves = Outbox.items().filter { $0.task["type"] as? String == "save" && $0.task["path"] as? String == path }
         for item in outboxSaves { if let c = item.task["content"] as? String { shas.insert(PendingEdits.sha256(c)) } }
+        let queuedSaves = ServerSync.queuedSaves(path)   // 服务端离线队列里没交的存（同发件箱；正在交的那件 drop 会跳过）
+        for item in queuedSaves {
+            if let c = (item.payload["task"] as? [String: Any])?["content"] as? String { shas.insert(PendingEdits.sha256(c)) }
+        }
         let onMac = tree[path].map { $0.sha != "local" } ?? false
-        let unsent = record != nil || !outboxSaves.isEmpty || generatedPending.contains(path)
+        let unsent = record != nil || !outboxSaves.isEmpty || !queuedSaves.isEmpty || generatedPending.contains(path)
         let deleteKey = UUID().uuidString
         // 删除时刻：手头有 10 分钟内的网络时间就用它校正，没有就用手机的钟、标没核对过（之后第一次联网时核对）
         let stamp = PhoneTrash.deletionStamp(deviceNow: Date(), offset: NetClock.shared.offset())
@@ -692,6 +843,7 @@ final class Vault {
         // 还没确认的修改跟着作废：发件箱里这篇的修改拿掉，不然同步时又把它写回来（内容、待确认记录在手机废纸篓里）
         setPending(path, nil)
         for item in outboxSaves { Outbox.remove(item.id) }
+        for item in queuedSaves { ServerSync.drop(item.id) }
         // 信息文章：手机上这份处理记录里的那一行也标成删掉了（同电脑 core/feed_ledger.mark_deleted），书架不留空条目。
         // 电脑删完之前同步过来的处理记录还是原样：书架照 deletedPending 不列它（Library.build 的 hidden）
         if PathRules.isFeedArticle(path) { markFeedDeleted(path) }
@@ -730,8 +882,10 @@ final class Vault {
             return PendingEdits.Last(state: state == "running" ? "waiting" : state, appliedSHA: r["applied_sha"] as? String,
                                      kind: r["kind"] as? String)
         }
+        if let r = serverResults()[id], let l = ServerResults.last(r) { return l }   // 交给服务端的（E2）
         if let s = lastIssueStatuses[id] { return s }
-        return PendingEdits.Last(state: id.hasPrefix("gh:") || Outbox.items().contains { $0.id == id } ? "waiting" : nil)
+        return PendingEdits.Last(state: id.hasPrefix("gh:") || Outbox.items().contains { $0.id == id }
+                                 || ServerSync.queuedIDs().contains(id) ? "waiting" : nil)
     }
 
     /// 同步回来的文件树：手机上删了的先藏着，直到电脑删完、树里也没有了才放掉（PendingEdits.deleteOutcome）。
@@ -932,6 +1086,7 @@ final class Vault {
         }.path
         if !item.deleteTaskID.isEmpty, !item.deleteTaskID.hasPrefix("gh:"), cableTaskResults()[item.deleteTaskID] == nil {
             Outbox.remove(item.deleteTaskID)
+            if serverResults()[item.deleteTaskID] == nil { ServerSync.drop(item.deleteTaskID) }   // 服务端离线队列里还没交的删除
         }
         deletedTasks[item.path] = nil
         let now = Int64(Date().timeIntervalSince1970 * 1000)
@@ -1247,10 +1402,12 @@ final class Vault {
     /// 电脑没收（冲突、没有了、收不了）就标出来，阅读页上说清楚，不再写回；还在等就保证本地文件是手机这一版。
     /// 发件箱里电脑已经做完的顺手清掉。held：这次同步先没删电脑上少了的那批。返回有没有变
     @discardableResult
-    /// cableTree：newTree 是刚收到的一份新的数据线清单。GitHub 文件树、
-    /// 只来了任务结果而清单没变时都是 false（见 ElsewhereDeleted.released）
+    /// cableTree：newTree 是刚收到的一份新的数据线清单，或者刚从电脑服务端拉到的文件树（全量）。GitHub 文件树、
+    /// 只来了任务结果而清单没变时都是 false（见 ElsewhereDeleted.released）。
+    /// serverTree：newTree 是这次交完队列以后才拉的服务端文件树：服务端的结果跟数据线带回的结果一样算数
+    /// （结果一定早于这份树）。数据线清单可能是交队列之前生成的，那时服务端的结果不算
     private func reconcilePending(_ newTree: inout [String: TreeItem], issues: [String: PendingEdits.Last]? = nil, held: Bool = false,
-                                  cableTree: Bool) -> Bool {
+                                  cableTree: Bool, serverTree: Bool = false) -> Bool {
         if let issues { lastIssueStatuses.merge(issues) { _, new in new } }
         let results = cableTaskResults()
         let outbox = Outbox.items()
@@ -1260,14 +1417,16 @@ final class Vault {
         // 放在对账之前算：这时手机上指着的任务只会比对完以后多，多留一轮不要紧，不能少留
         writeTaskRelease(results, inOutbox: inOutbox)
         guard !pending.isEmpty else { return false }
+        let server = serverResults(), queued = ServerSync.queuedIDs()   // 交给服务端的（E2）：结果、还在离线队列里的
         func status(_ id: String) -> PendingEdits.Last {
             if let r = results[id], let state = r["state"] as? String {
                 return PendingEdits.Last(state: state == "running" ? "waiting" : state, appliedSHA: r["applied_sha"] as? String,
                                          kind: r["kind"] as? String)
             }
+            if let r = server[id], let l = ServerResults.last(r) { return l }
             if let s = lastIssueStatuses[id] { return s }
-            // 没结果：还在发件箱里、或者是 Issue（没查到状态）就当还在等
-            return PendingEdits.Last(state: id.hasPrefix("gh:") || inOutbox.contains(id) ? "waiting" : nil)
+            // 没结果：还在发件箱里、服务端离线队列里，或者是 Issue（没查到状态）就当还在等
+            return PendingEdits.Last(state: id.hasPrefix("gh:") || inOutbox.contains(id) || queued.contains(id) ? "waiting" : nil)
         }
         var records = pending
         var changed = false
@@ -1291,7 +1450,7 @@ final class Vault {
                 if outcome == .applied, generatedPending.contains(path),
                    ElsewhereDeleted.released(disk: diskText(path), submitted: r.content, appliedBlob: applied.last,
                                              blobOf: PendingEdits.blobSHA, treeHas: treeSHA != nil, cableTree: cableTree,
-                                             cableTask: r.taskIDs.last.map { results[$0] != nil } ?? false) {
+                                             cableTask: r.taskIDs.last.map { results[$0] != nil || (serverTree && server[$0] != nil) } ?? false) {
                     generatedPending.remove(path)
                     let sha = applied.last ?? PendingEdits.blobSHA(r.content)
                     local[path] = sha
