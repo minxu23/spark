@@ -248,6 +248,28 @@
 - 没有这个任务、没有这个类型，回 404 `task_not_found`。
 - 暂停在当前这一条做完后生效。会议任务的「预约暂停」（`pause_after_current`）只在网页上有，这里不提供。
 
+### 只读数据接口（D4）
+
+只给阶段 E 的手机用。手机今天读同步来的文件；其中 `.tags.json`、`.related.json` 以点开头，文件同步接口读不到，订阅列表是数据线同步时现写的副本。所以从这里取。代码在 `core/api_v1/library.py`。
+
+- 没有搜索接口：手机的搜索和主题检索都在手机本地跑。
+- 没有写接口：手机只读标签和推荐。检查订阅是任务（`type: "check"`），走任务接口。
+- 返回里的路径都相对笔记库，不含本机绝对路径。
+
+`GET /api/v1/subscriptions`
+
+返回 `{"subscriptions": [...]}`，内容和数据线同步给手机的一样（`core.cable_sync.export_subscriptions`）。每项有 `id`、`name`、`url`、`kind`、`source_type`、`category`、`skip_shorts`、`folder`、`ignored_ids`。`folder` 相对笔记库；在笔记库外面的是空串。
+
+`GET /api/v1/tags`
+
+返回标签索引，格式同 `Spark/.tags.json`：`{"version": 1, "aliases": {}, "kinds": {}, "docs": {}, "sources": {}}`。`docs` 的键相对 `Spark/`。文件没有或坏了，各表为空。
+
+`GET /api/v1/related`
+
+- 不带 `path`：返回整份推荐，格式同 `Spark/.related.json`：`{"version": 1, "docs": {"<主文件，相对 Spark/>": [{"p": "...", "r": "共同：..."}]}}`。
+- 带 `path`（相对笔记库，例如 `Spark/剪藏/x.md`）：返回 `{"path": "...", "items": [{"path": "Spark/剪藏/y.md", "reason": "共同：..."}]}`。`items` 里的 `path` 也相对笔记库。不是条目、没有推荐、推荐的那篇已经不在了，都返回空列表。
+- `path` 走路径沙箱：不合规或越界回 400 `bad_path`。推荐文件里写了越界路径的那一条丢掉。
+
 ## 其他
 
 - 服务端单进程多线程。设备入口的 TLS 握手在每个连接自己的线程里做。

@@ -22,7 +22,7 @@ from flask import Flask, g, jsonify, request
 from werkzeug.exceptions import HTTPException
 
 from core import web_guard
-from core.api_v1 import credentials, tasks
+from core.api_v1 import credentials, library, tasks
 from core.api_v1.errors import ApiError, error_response, for_http_status, from_api_error
 from core.api_v1.idempotency import IdempotencyStore, valid_key
 
@@ -190,4 +190,6 @@ def create_app(entry: str, *, idempotency_store: IdempotencyStore | None = None)
         })
 
     tasks.register(app)   # 任务接口（D2）
+    library.register(app)   # D4：订阅、标签、相关推荐（只读）
+
     return app
