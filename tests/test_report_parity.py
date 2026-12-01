@@ -164,9 +164,6 @@ def test_prompt_templates_match(got, swift_name, py_name):
     assert got["prompts"][swift_name] == want
 
 
-@pytest.mark.xfail(strict=True, reason="已知差异：写作纪律最后一条之前那条「中文正文使用中文全角标点（，。：；""）」。Python 源码里的 "
-                                       "\"\" 是两个相邻字符串，被拼成了空，电脑实际发给模型的是「（，。：；）」；Swift 的多行字符串里 \"\" 原样保留。"
-                                       "电脑那份其实是源码笔误（想写的是弯引号），手机更接近原意；两边发给模型的字不同，要统一就得改电脑那份")
 def test_common_rules_match(got):
     assert got["prompts"]["commonRules"] == pipeline._COMMON_RULES
 
@@ -185,8 +182,6 @@ def test_chunks_match(got):
     assert got["chunks"][:len(CHUNKS)] == [pipeline._chunks(c["text"], c["size"]) for c in CHUNKS]
 
 
-@pytest.mark.xfail(strict=True, reason="已知差异：分块按 Swift 的「字符」数，\\r\\n 在 Swift 里是 1 个字符，在 Python 里是 2 个码点。"
-                                       "带 Windows 换行的笔记（手机上也能收到）分出来的块边界不同，段落边界（\\n\\n）也认不出来")
 def test_chunks_crlf(got):
     c = CHUNKS_XF[0]
     assert got["chunks"][len(CHUNKS)] == pipeline._chunks(c["text"], c["size"])
@@ -199,8 +194,6 @@ def test_parse_framework_match(got):
         assert g["clusters"] == [[c.no, c.topic, c.summary, c.tension, c.note_ids] for c in clusters], fw
 
 
-@pytest.mark.xfail(strict=True, reason="已知差异：整理章节标题时 Swift 按「\\n」拆行，\\r\\n 在 Swift 里是一个字符，拆不开，"
-                                       "带 Windows 换行的模型输出（少见）标题层级整理不到位；电脑按行首匹配，能处理")
 def test_clean_section_crlf(got):
     assert got["section"][len(SECTIONS)] == pipeline._clean_section(SECTIONS_XF[0])
 
@@ -212,8 +205,6 @@ def test_clean_section_match(got):
 
 # ---------------------------------------------------------------- 文件名、frontmatter
 
-@pytest.mark.xfail(strict=True, reason="已知差异：文件名短标题收尾时，Python 只去掉末尾的「_→-—–~·」，Swift 的 trimmingCharacters 两头都去，"
-                                       "标题以「-」「→」「—」开头时手机多去一个字符，文件名跟电脑不同。电脑那份是参照")
 def test_slug_leading_symbols(got):
     for (t, lim), g in zip(SLUGS_XF, got["slug"][len(SLUGS):]):
         assert g == pipeline._slug(t, lim), t
@@ -241,8 +232,6 @@ def test_topic_directory_match(got):
         assert g == want, t
 
 
-@pytest.mark.xfail(strict=True, reason="已知差异：文件夹名超过 150 字节时一个一个去掉末尾。Swift 按「字符」去（一个表情、带组合符的字整个去掉），"
-                                       "Python 按码点去，留下的名字不同（表情被切成半截的 ZWJ 序列等）。两边在同一笔记库里建的文件夹名会对不上")
 def test_topic_directory_truncation_unit(got):
     for t, g in zip(TOPICS_XF, got["topicDir"][len(TOPICS):]):
         assert g == output_paths.topic_directory("/x", t).split("/x/", 1)[1], t

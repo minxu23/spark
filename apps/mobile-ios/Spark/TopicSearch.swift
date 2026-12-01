@@ -146,8 +146,11 @@ enum TopicSearch {
             }
             guard let m = hit else { continue }
             let day = noteDay(n)
-            let start = max(0, m.location - contextWidth / 2)
-            let piece = ns.substring(with: NSRange(location: start, length: min(contextWidth, ns.length - start)))
+            // 偏移和长度按码点算（同 Python 的 text[start:start + width]），不会切在表情中间
+            let at = text.unicodeScalars[..<String.Index(utf16Offset: m.location, in: text)].count
+            let u = Array(text.unicodeScalars)
+            let start = min(u.count, max(0, at - contextWidth / 2))
+            let piece = String(String.UnicodeScalarView(u[start..<min(u.count, start + contextWidth)]))
             let s = Sample(text: RX.sub(#"\s+"#, " ", piece).trimmingCharacters(in: .whitespaces), date: day, folder: n.folder, recent: false)
             let key = RX.sub(#"\s+"#, "", n.title).lowercased()
             if !day.isEmpty && day >= cut { recent.append((s, key)) } else { older.append((s, key)) }
@@ -186,6 +189,8 @@ enum TopicSearch {
     /// 认出含义行，返回去掉含义行之后的文本（同 _take_sense_lines）
     private static func takeSenseLines(_ raw: String, _ senses: inout [String: Sense], _ nSamples: Int) -> String {
         var rest: [String] = []
+        // 同 Python 的 str.isdigit()：空串不算；汉字数字（一、二十）不算
+        let isDigits: (String) -> Bool = { !$0.isEmpty && $0.unicodeScalars.allSatisfy { $0.properties.numericType == .decimal || $0.properties.numericType == .digit } }
         for line in raw.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             var parts = RX.split(#"[|｜]"#, trimmed).map { $0.trimmingCharacters(in: .whitespaces) }
@@ -196,9 +201,9 @@ enum TopicSearch {
             guard isSense else { rest.append(line); continue }
             let key = parts[0]
             var fields = Array(parts[1..<(parts.count - 1)])
-            if fields.count >= 3, fields[0].allSatisfy(\.isNumber) { fields.removeFirst() }
+            if fields.count >= 3, isDigits(fields[0]) { fields.removeFirst() }
             let label = fields.first ?? ""
-            if label.isEmpty || label.allSatisfy(\.isNumber) { rest.append(line); continue }
+            if label.isEmpty || isDigits(label) { rest.append(line); continue }
             if senses[key] != nil { continue }
             let ids = RX.all(#"\d+"#, parts.last ?? "").compactMap { Int($0[0]) }.filter { 1 <= $0 && $0 <= nSamples }
             senses[key] = Sense(key: key, label: String(label.prefix(30)), meaning: String(fields.dropFirst().joined(separator: "｜").prefix(200)), snippets: ids)
@@ -227,7 +232,7 @@ enum TopicSearch {
         let recTop = keys.max { by[$0]!.estRecent < by[$1]!.estRecent }!
         let oldTop = keys.max { by[$0]!.estOlder < by[$1]!.estOlder }!
         if by[recentPick] != nil, recentPick != top {
-            return (true, "", "库里多数按「\(by[top]!.label)」用，但你近期更像在关注「\(by[recentPick]!.label)」")
+            return (true, "", "库里多数按「\(by[top]!.label)」用，但你近期的检索/报告/订阅更像在关注「\(by[recentPick]!.label)」")
         }
         if recTop != oldTop, by[recTop]!.estRecent >= 2, by[oldTop]!.estOlder >= 2 {
             return (true, "", "最近 \(recentNoteDays) 天的笔记以「\(by[recTop]!.label)」为主，更早的以「\(by[oldTop]!.label)」为主")
@@ -254,7 +259,7 @@ enum TopicSearch {
                 // 模型有时会把「英文|中文」塞在同一行，一律拆开
                 for piece in RX.split(#"[|｜/、,，;；]+"#, g[3]) {
                     let term = piece.trimmingCharacters(in: CharacterSet(charactersIn: " `\"'（）()"))
-                    if term.count > 1, term.count <= 40, !term.allSatisfy(\.isNumber) { terms[key, default: []].append((term, weight)) }
+                    if term.count > 1, term.count <= 40, !term.unicodeScalars.allSatisfy({ $0.properties.numericType == .decimal || $0.properties.numericType == .digit }) { terms[key, default: []].append((term, weight)) }
                 }
             }
         } catch is CancellationError {
@@ -296,22 +301,26 @@ enum TopicSearch {
     }
 
     private static func snippet(_ text: String, _ terms: [String], width: Int = 240) -> String {
-        let low = text.lowercased() as NSString
+        // 偏移和长度按码点算（同 Python 的 low.find 和 text[start:start + width]），不会切在表情中间
+        let lowStr = text.lowercased()
+        let low = lowStr as NSString
         var pos = NSNotFound
         for t in terms {
-            let r = low.range(of: t.lowercased())
+            let r = low.range(of: t.lowercased(), options: .literal)
             if r.location != NSNotFound, pos == NSNotFound || r.location < pos { pos = r.location }
         }
-        let ns = text as NSString
-        let start = pos == NSNotFound ? 0 : max(0, pos - width / 3)
-        let piece = ns.substring(with: NSRange(location: start, length: min(width, ns.length - start)))
+        let u = Array(text.unicodeScalars)
+        let at = pos == NSNotFound ? 0 : lowStr.unicodeScalars[..<String.Index(utf16Offset: pos, in: lowStr)].count
+        let start = pos == NSNotFound ? 0 : min(u.count, max(0, at - width / 3))
+        let piece = String(String.UnicodeScalarView(u[start..<min(u.count, start + width)]))
         return RX.sub(#"\s+"#, " ", piece).trimmingCharacters(in: .whitespaces)
     }
 
     private static func count(_ needle: String, in hay: String) -> Int {
         guard !needle.isEmpty else { return 0 }
         var n = 0, range = hay.startIndex..<hay.endIndex
-        while let r = hay.range(of: needle, range: range) { n += 1; range = r.upperBound..<hay.endIndex }
+        // .literal：逐码比较，同 Python 的 str.count（不把 e+◌́ 和 é 当成同一个词）
+        while let r = hay.range(of: needle, options: .literal, range: range) { n += 1; range = r.upperBound..<hay.endIndex }
         return n
     }
 
@@ -340,7 +349,7 @@ enum TopicSearch {
             if tf.isEmpty { continue }
             // 标题命中是很强的信号，等价于正文里多出现 5 次
             for t in words { let tl = t.lowercased(); if titleLow.contains(tl), tf[tl] != nil { tf[tl]! += 5 } }
-            let length = max(1, text.count)
+            let length = max(1, text.unicodeScalars.count)   // 篇幅按码点（同 Python 的 len）
             totalLen += length
             for k in tf.keys { df[k, default: 0] += 1 }
             rows.append((n, tf, length, snippet(text, words)))

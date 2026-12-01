@@ -152,7 +152,9 @@ enum FeedRunner {
         }
         let body = lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
         if tldr.isEmpty, let first = lines.first {
-            tldr = String(first.trimmingCharacters(in: CharacterSet(charactersIn: "- ")).prefix(60))
+            // 同 Python 的 lstrip("- ").strip()，按码点取前 60 个
+            let lead = String(String.UnicodeScalarView(first.unicodeScalars.drop { $0 == "-" || $0 == " " })).trimmingCharacters(in: .whitespaces)
+            tldr = String(String.UnicodeScalarView(lead.unicodeScalars.prefix(60)))
         }
         return (tldr, body.isEmpty ? raw.trimmingCharacters(in: .whitespacesAndNewlines) : body)
     }
@@ -163,7 +165,10 @@ enum FeedRunner {
         s = RX.sub(#"\s+"#, " ", s).trimmingCharacters(in: .whitespacesAndNewlines)
         s = String(s.drop { $0 == "." || $0 == " " })
         if s.isEmpty { s = "untitled" }
-        return String(String(s.prefix(maxLength)).reversed().drop { $0 == " " }.reversed())
+        // 按码点截断（同 Python 的 name[:maxlen].rstrip()），手机和电脑找的是同一个文件名
+        var cut = Array(s.unicodeScalars.prefix(maxLength))
+        while cut.last == " " { cut.removeLast() }
+        return String(String.UnicodeScalarView(cut))
     }
 
     /// tracking.render_note。captured：处理这一条的时刻（收录时间）
@@ -467,7 +472,7 @@ enum EpisodeRunner {
         let text = hasTimes ? paragraphs.map { "[\(duration(Int($0.0)))] \($0.1)" }.joined(separator: "\n") : plain
         let (points, segments) = tiers[tier(duration: seconds, text: plain, length: length)]
         let cap = FeedRunner.maxChars + (hasTimes ? 10 * paragraphs.count : 0)
-        var p = "{role_context}\n\n单集标题：{title}\n时长：{duration}\n\n请用中文输出，严格按下面的格式（不要开场白和解释；各节标题照抄）：{zh_rule}\n\nTLDR: <一句话核心结论，不超过40字，不要markdown>\n嘉宾: <出场的主持人和嘉宾，逗号分隔，名字保留原文，看得出身份就在括号里注明；看不出来写\"无\">\n话题: <3-6 个关键话题，逗号分隔，每个 2-8 个字，可以直接当标签用>\n\n### 本期要点\n<{points}>\n\n### 分段\n<按内容自然分成 {segments} 段。每段一个四级标题 \"#### {segment_heading}\"，下面 2-4 条要点。>\n\n### 观点与分歧\n<多人对谈：谁持什么立场、分歧在哪里，每人一条；单人独白或访谈没有明显分歧，就写嘉宾的核心主张 2-3 条>\n\n### 值得记下的话\n<2-4 句原话，{quote_rule}，句末注明说话人{quote_time}；没有值得引用的就省略这一节（连标题一起）>\n\n### 预测与判断\n<节目里对未来的具体预测或可以日后验证的判断，每条注明是谁说的；没有就省略这一节（连标题一起）>\n\n文字记录{transcript_note}：\n\"\"\"\n{transcript}\n\"\"\"\n"
+        var p = "{role_context}\n\n单集标题：{title}\n时长：{duration}\n\n请用中文输出，严格按下面的格式（不要开场白和解释；各节标题照抄）：{zh_rule}\n写法：直接陈述内容和观点本身；需要交代是谁说的，就写说话人的名字（如「Huberman 认为」「索金解释」）。不要用「节目指出」「节目开篇提到」「节目用某研究说明」「本期强调」「演讲提到」「视频介绍」这类以节目、本期、演讲、视频为主语的转述口吻，也不要写「本文未核实」之类的编者按。\n\nTLDR: <一句话核心结论，不超过40字，不要markdown>\n嘉宾: <出场的主持人和嘉宾，逗号分隔，名字保留原文，看得出身份就在括号里注明；看不出来写\"无\">\n话题: <3-6 个关键话题，逗号分隔，每个 2-8 个字，可以直接当标签用>\n\n### 本期要点\n<{points}>\n\n### 分段\n<按内容自然分成 {segments} 段。每段一个四级标题 \"#### {segment_heading}\"，下面 2-4 条要点。>\n\n### 观点与分歧\n<多人对谈：谁持什么立场、分歧在哪里，每人一条；单人独白或访谈没有明显分歧，就写主讲人或嘉宾（写名字）的核心主张 2-3 条>\n\n### 值得记下的话\n<2-4 句原话，{quote_rule}，句末注明说话人{quote_time}；没有值得引用的就省略这一节（连标题一起）>\n\n### 预测与判断\n<对未来的具体预测或可以日后验证的判断，每条注明是谁说的；没有就省略这一节（连标题一起），不要写\"没有明确预测\">\n\n文字记录{transcript_note}：\n\"\"\"\n{transcript}\n\"\"\"\n"
         let values: [(String, String)] = [
             ("{role_context}", roleContext), ("{title}", title), ("{duration}", duration(seconds)), ("{points}", points), ("{segments}", segments),
             ("{segment_heading}", hasTimes ? "[这一段开始的时间，照抄文字记录里的时间戳] 段落标题" : "段落标题"),

@@ -271,7 +271,7 @@ def test_speech_path_and_version_rank_match(got):
     assert got["rank"][:len(PATHS)] == [search.version_rank(p) for p in PATHS]
 
 
-@pytest.mark.xfail(strict=True, reason="已知差异：电脑先把反斜杠换成斜杠再拆路径，手机不换。笔记库路径在手机上都是斜杠，"
+@pytest.mark.xfail(strict=True, reason="已知差异，用户决定不改（2026-12-01）：电脑先把反斜杠换成斜杠再拆路径，手机不换。笔记库路径在手机上都是斜杠，"
                                        "走不到；留着是为了以后手机收到 Windows 风格路径时发现")
 def test_speech_path_backslash(got):
     p = PATH_XF[0]
@@ -289,12 +289,9 @@ def test_decide_match(got):
         senses = [{"key": s["key"], "label": s["label"], "est_recent": s["rec"], "est_older": s["old"]} for s in c["senses"]]
         decision, chosen, reason = search._decide(senses, {}, c["pick"])
         assert g[:2] == [decision == "ask", chosen], c
-        # 有一句提示语两边字不同（见下面的 xfail），其余提示语要一样
-        assert g[2] == reason.replace("你近期的检索/报告/订阅更像在关注", "你近期更像在关注"), c
+        assert g[2] == reason, c
 
 
-@pytest.mark.xfail(strict=True, reason="已知差异：问人时给用户看的那句提示，电脑写「你近期的检索/报告/订阅更像在关注」，"
-                                       "手机写「你近期更像在关注」（手机上没有检索、报告、订阅的活动记录这一项，字也没跟着改）。电脑那句是新的")
 def test_decide_reason_wording(got):
     c = DECIDE[4]
     senses = [{"key": s["key"], "label": s["label"], "est_recent": s["rec"], "est_older": s["old"]} for s in c["senses"]]
@@ -310,8 +307,6 @@ def test_take_sense_lines_match(got):
                [(senses[k]["key"], senses[k]["label"], senses[k]["meaning"], senses[k]["snippets"]) for k in sorted(senses)], c
 
 
-@pytest.mark.xfail(strict=True, reason="已知差异：Swift 的 Character.isNumber 对汉字数字（一、二十、三四）也是 true，手机把它们当「纯数字」丢掉："
-                                       "含义名只有「一」的含义行被当成检索词行，检索词「二十」「三四」被丢。电脑用 str.isdigit()，汉字数字不算。电脑那份是对的参照")
 def test_chinese_numerals_not_treated_as_digits(got, monkeypatch):
     c = SENSE_XF[0]
     senses = {}
@@ -343,7 +338,7 @@ def test_analyze_topic_match(got, monkeypatch):
 
 # ---------------------------------------------------------------- 全文打分、片段、上下文
 
-# 篇幅里有表情、带组合符的字的笔记：手机数「字符」、电脑数码点，BM25 的篇幅归一化不同，分数差一点点
+# 篇幅里有表情、带组合符的字的笔记：以前手机数「字符」、电脑数码点，分数差一点点；现在两边都数码点
 LENGTH_DIFFERS = {"Spark/Dwarkesh/notes/c.md", "x/g.md", "x/h.md"}
 
 
@@ -354,15 +349,11 @@ def test_score_notes_match(got, vault_dir):
         py = {w.path: w for w in want}
         for x in g:
             assert _s(x["snippet"]) == py[x["path"]].snippet, (c, x["path"])
-            if x["path"] not in LENGTH_DIFFERS:
-                assert x["score"] == pytest.approx(py[x["path"]].score, abs=0.0015), (c, x["path"])
+            assert x["score"] == pytest.approx(py[x["path"]].score, abs=0.0015), (c, x["path"])
         # 分数不同的先后一样（分数相同的先后两边都没有约定，不比）
-        if not LENGTH_DIFFERS & set(py):
-            assert [round(x["score"], 2) for x in g] == [round(w.score, 2) for w in want], c
+        assert [round(x["score"], 2) for x in g] == [round(w.score, 2) for w in want], c
 
 
-@pytest.mark.xfail(strict=True, reason="已知差异：篇幅（BM25 里的 length）手机用 String.count（字符，一个表情或带组合符的字算 1），"
-                                       "电脑用 len（码点）。笔记里有表情、组合符时分数差零点几，排序极少受影响；电脑那份是参照")
 def test_score_notes_length_unit(got, vault_dir):
     for c, g in zip(SCORE_CASES, got["score"]):
         want = {w.path: w.score for w in search.score_notes(vault_dir, _py_notes(), [tuple(t) for t in c["terms"]])}
@@ -399,9 +390,6 @@ def test_collect_contexts_match(zone, tz, vault_dir):
         assert [dict(s, text=_s(s["text"])) for s in g["samples"]] == [{k: s[k] for k in ("text", "date", "folder", "recent")} for s in want["samples"]], c
 
 
-@pytest.mark.xfail(strict=True, reason="已知差异：取命中处前后的片段时，手机按 UTF-16 单位算偏移和长度（NSString），电脑按码点算。"
-                                       "命中词附近有表情（每个占 2 个 UTF-16 单位）时，手机取的片段更短、起点不同，"
-                                       "切在表情中间还会留下孤立的半个字符（不是合法字符串）；两边给模型看的片段不同")
 def test_collect_contexts_offset_with_emoji(zone, vault_dir):
     zone("Asia/Shanghai")
     probe = build("topicsearch", SOURCES, _main())
@@ -411,7 +399,6 @@ def test_collect_contexts_offset_with_emoji(zone, vault_dir):
     assert [_s(s["text"]) for s in g["samples"]] == [s["text"] for s in want["samples"]]
 
 
-@pytest.mark.xfail(strict=True, reason="已知差异：打分用的片段也按 UTF-16 单位算偏移和长度，命中词附近有表情时跟电脑切出来的不一样（同上）")
 def test_score_snippet_with_emoji(vault_dir):
     probe = build("topicsearch", SOURCES, _main())
     c = dict(files=NOTE_FILES, notes=EMOJI_NOTES, terms=[["needleword", 3]])

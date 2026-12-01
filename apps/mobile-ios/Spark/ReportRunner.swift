@@ -226,8 +226,9 @@ enum ReportRunner {
 
     /// 按长度切块，尽量切在段落边界（同 core/digest.py 的 chunks）
     static func chunks(_ text: String, _ size: Int) -> [String] {
-        let chars = Array(text)
-        guard chars.count > size else { return [text] }
+        // 按码点数（同 Python 的 len）：\r\n 算 2 个，段落边界 \n\n 在 \r\n\r\n 里也认得出
+        let chars = Array(text.unicodeScalars)
+        guard size > 0, chars.count > size else { return [text] }
         var out: [String] = [], start = 0
         while start < chars.count {
             var end = min(start + size, chars.count)
@@ -238,7 +239,7 @@ enum ReportRunner {
                     i -= 1
                 }
             }
-            out.append(String(chars[start..<end]))
+            out.append(String(String.UnicodeScalarView(chars[start..<end])))
             start = end
         }
         return out
@@ -349,7 +350,9 @@ enum ReportRunner {
         let levels = RX.all(#"(?m)^(#{1,6})\s+\S"#, md).map { $0[1].count }
         guard let lo = levels.min(), lo != 2 else { return md }
         let shift = 2 - lo
-        return md.split(separator: "\n", omittingEmptySubsequences: false).map { line -> String in
+        // 按码点里的 \n 拆行（同 Python 的 re.M）：\r\n 在 Swift 里是一个字符，按字符拆不开
+        let lines = md.unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false).map { String(String.UnicodeScalarView($0)) }
+        return lines.map { line -> String in
             guard let g = RX.groups(#"^(#{1,6})\s+"#, String(line)) else { return String(line) }
             let lvl = max(1, min(6, g[1].count + shift))
             return String(repeating: "#", count: lvl) + " " + line.dropFirst(g[0].count)
@@ -367,7 +370,10 @@ enum ReportRunner {
                 .filter { Double($0) >= Double(limit) * 0.6 }
             t = String(t.prefix(ends.max() ?? limit))
         }
-        let r = t.trimmingCharacters(in: CharacterSet(charactersIn: "_→-—–~·"))
+        // 只去末尾（同 Python 的 rstrip），开头的「-」「→」「—」留着
+        var u = Array(t.unicodeScalars)
+        while let last = u.last, "_→-—–~·".unicodeScalars.contains(last) { u.removeLast() }
+        let r = String(String.UnicodeScalarView(u))
         return r.isEmpty ? "技术洞察报告" : r
     }
 
@@ -396,7 +402,10 @@ enum ReportRunner {
     /// 文件夹名：同 apps/notes2insight/output_paths.py 的 topic_directory
     static func topicDirectory(_ topic: String) -> String {
         var name = RX.sub(#"[\x00-\x1f<>:"/\\|?*]"#, "_", topic.trimmingCharacters(in: .whitespaces)).trimmingCharacters(in: CharacterSet(charactersIn: " ."))
-        while name.utf8.count > 150 { name.removeLast() }
+        // 按码点一个一个去掉末尾（同 Python 的 name[:-1]），两边建的文件夹名一致
+        var u = Array(name.unicodeScalars), bytes = name.utf8.count
+        while bytes > 150 { bytes -= String(u.removeLast()).utf8.count }
+        name = String(String.UnicodeScalarView(u))
         return name.isEmpty ? "综合分析" : name
     }
 

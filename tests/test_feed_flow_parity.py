@@ -128,7 +128,7 @@ SUMMARIES = [
     "TLDR: 带: 多个: 冒号\n- 要点",
 ]
 
-# 手机和电脑对不上的输入（已知差异，见各测试上的 xfail 说明）
+# 曾经对不上的输入（2026-12-01 按电脑改了手机，现在要一样）
 SANITIZE_XF = [("👨‍👩‍👧‍👦 family " * 12, 100), ("🎙️" * 120, 80), ("e\u0301" * 120, 100)]
 SUMMARY_XF = ["- 尾巴带横线 -\n- 第二行"]
 
@@ -243,8 +243,6 @@ def test_sanitize_matches_python(got):
         assert g == pipeline.sanitize_filename(name, m), (name[:30], m)
 
 
-@pytest.mark.xfail(strict=True, reason="已知差异：按长度截断时，Swift 数「字符」（一个表情、带组合符的字是 1 个），Python 数码点；"
-                                       "文件名里有表情或组合符且超长时，两边截出来的名字不同。哪边对待定：手机和电脑要找同一个文件，应统一")
 def test_sanitize_truncation_counts_same_unit(got):
     n = len(SANITIZE)
     for (name, m), g in zip(SANITIZE_XF, got["sanitize"][n:]):
@@ -257,8 +255,6 @@ def test_parse_summary_matches_python(got):
         assert [tldr, body] == [want["tldr"], want["body"]], raw
 
 
-@pytest.mark.xfail(strict=True, reason="已知差异：没有 TLDR 行时取第一行当结论。Python 只去掉开头的「- 」和空格（lstrip），"
-                                       "Swift 的 trimmingCharacters 两头都去，第一行以「 -」结尾时多去一个「-」。电脑那份是对的参照")
 def test_parse_summary_fallback_tldr_keeps_trailing_dash(got):
     for raw, (tldr, body) in zip(SUMMARY_XF, got["parseSummary"][len(SUMMARIES):]):
         want = pipeline.parse_topic_summary(raw)
@@ -280,7 +276,7 @@ def test_day_before_matches_python(got):
             assert g == tracking._day_before(d), d
 
 
-@pytest.mark.xfail(strict=True, reason="已知差异：空串。Python 原样返回空串，Swift 的宽松 DateFormatter 把空串读成 0001 年再减一天，得到 19991231。"
+@pytest.mark.xfail(strict=True, reason="已知差异，用户决定不改（2026-12-01）：空串。Python 原样返回空串，Swift 的宽松 DateFormatter 把空串读成 0001 年再减一天，得到 19991231。"
                                        "手机上 isNewer 先判了 newest.isEmpty，走不到这里；留着是为了以后有人去掉那道判断")
 def test_day_before_empty_string(got):
     assert got["dayBefore"][DAYS.index("")] == tracking._day_before("")
@@ -329,22 +325,9 @@ def _py_series_prompt(c):
         paragraphs=[(float(t), x) for t, x in c["paras"]], max_chars=pipeline.DEFAULT_MAX_TRANSCRIPT_CHARS, summary_length=c["length"])
 
 
-@pytest.mark.xfail(strict=True, reason="已知差异：手机的单集提示词比电脑少一行 SUMMARY_VOICE_RULE（不要用「节目指出」这类转述口吻），"
-                                       "「观点与分歧」「预测与判断」两节的说明也是旧字。电脑那份是新的（2026-11 改的），手机落后")
 def test_series_prompt_matches_python(got):
     for c, g in zip(EP_PROMPTS, got["epPrompt"]):
         assert g == _py_series_prompt(c), c["title"]
-
-
-def test_series_prompt_matches_python_apart_from_known_wording(got):
-    """把上面那三处已知差异按手机的旧字抹平以后，其余的（档位、时间戳、字数上限、中文节目规则、引语规则）两边要一样。"""
-    for c, g in zip(EP_PROMPTS, got["epPrompt"]):
-        want = _py_series_prompt(c)
-        want = want.replace(pipeline.SUMMARY_VOICE_RULE + "\n", "", 1)
-        want = want.replace("就写主讲人或嘉宾（写名字）的核心主张", "就写嘉宾的核心主张")
-        want = want.replace("<对未来的具体预测或可以日后验证的判断，每条注明是谁说的；没有就省略这一节（连标题一起），不要写\"没有明确预测\">",
-                            "<节目里对未来的具体预测或可以日后验证的判断，每条注明是谁说的；没有就省略这一节（连标题一起）>")
-        assert g == want, c["title"]
 
 
 def test_link_timestamps_matches(got):
