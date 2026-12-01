@@ -1,4 +1,4 @@
-"""T1：语音识别改走 API（mlx-qwen3-asr serve 与通用 /v1/audio/transcriptions）验收测试。
+"""T1、T3：语音识别改走 API（Qwen3-ASR 识别服务与通用 /v1/audio/transcriptions）验收测试。
 
 全部使用 127.0.0.1 本地假 HTTP 服务，不启动真实识别服务、不联网、不碰真实设置。
 """
@@ -74,10 +74,39 @@ def _fake_ffmpeg_run(wav_seconds: float = 2.0):
 
 
 class TestASRSettingsAndCloudGuard:
-    def test_defaults_keep_local_cli_and_cloud_upload_disabled(self):
+    def test_defaults_not_configured_and_cloud_upload_disabled(self):
         cfg = asr_backends.current_config()
-        assert cfg.backend == "local_cli"
+        assert cfg.backend == ""
         assert cfg.allow_cloud_upload is False
+        # 没选识别服务：识别不可用，原因说清楚；设置页给出怎么配的提示
+        assert asr_backends.unavailable_reason(cfg, ffmpeg="ffmpeg") == asr_backends.NOT_CONFIGURED
+        assert local_asr.unavailable_reason() == asr_backends.NOT_CONFIGURED
+        field = core_settings.describe()["fields"]["asr.backend"]
+        assert field["value"] == "" and field["hint"] == core_settings.ASR_NOT_CONFIGURED_HINT
+        assert [b["key"] for b in core_settings.describe()["asr_backends"]] == ["asr_server", "openai_audio"]
+
+    def test_legacy_local_value_in_saved_file_is_treated_as_not_configured(self):
+        """T3 之前存下的 asr.backend = local_cli：读出来按「没配置」处理，不崩；设置页提示条说明原因。"""
+        path = core_settings.settings_path()
+        real_spark = os.path.realpath(os.path.expanduser("~/.spark"))
+        assert not os.path.realpath(path).startswith(real_spark + os.sep)   # 只写测试用的临时设置文件
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"version": core_settings.CURRENT_VERSION,
+                       "asr": {"backend": "local_cli", "api_base": "", "allow_cloud_upload": False}}, f)
+        assert core_settings.load()["asr"]["backend"] == ""
+        cfg = asr_backends.current_config()
+        assert cfg.backend == "" and cfg.api_key == ""
+        assert local_asr.unavailable_reason() == asr_backends.NOT_CONFIGURED
+        desc = core_settings.describe()
+        assert any(core_settings.LEGACY_LOCAL_ASR_NOTE in n for n in desc["notes"])
+        assert desc["fields"]["asr.backend"]["hint"] == core_settings.ASR_NOT_CONFIGURED_HINT
+        # 不能再存这个值；存别的设置时这一项写回成空
+        with pytest.raises(core_settings.SettingsError):
+            core_settings.save({"asr": {"backend": "local_cli"}})
+        core_settings.save({"asr": {"auto_transcribe": False}})
+        with open(path, encoding="utf-8") as f:
+            assert json.load(f)["asr"]["backend"] == ""
 
     def test_settings_save_and_validate_asr_section(self):
         core_settings.save({
@@ -91,8 +120,8 @@ class TestASRSettingsAndCloudGuard:
         desc = core_settings.describe()
         assert desc["settings"]["asr"]["backend"] == "openai_audio"
         assert desc["settings"]["asr"]["allow_cloud_upload"] is False
-        assert any(b["key"] == "mlx_server" for b in desc["asr_backends"])
-        assert "mlx_server" in desc["asr_keys"] and "openai_audio" in desc["asr_keys"]
+        assert any(b["key"] == "asr_server" for b in desc["asr_backends"])
+        assert "asr_server" in desc["asr_keys"] and "openai_audio" in desc["asr_keys"]
 
     def test_cloud_upload_blocked_by_default_for_remote_url(self, monkeypatch):
         monkeypatch.setenv("SPARK_ASR_API_KEY", "test-key")
@@ -119,16 +148,16 @@ class TestASRSettingsAndCloudGuard:
         })
         assert asr_backends.unavailable_reason(asr_backends.current_config(), ffmpeg="ffmpeg") == ""
 
-    def test_local_mlx_server_does_not_require_cloud_upload_toggle(self, monkeypatch):
-        monkeypatch.setenv("MLX_ASR_API_KEY", "local-key")
-        core_settings.save({"asr": {"backend": "mlx_server", "api_base": "http://127.0.0.1:8765"}})
+    def test_local_asr_server_does_not_require_cloud_upload_toggle(self, monkeypatch):
+        monkeypatch.setenv("SPARK_ASR_SERVER_API_KEY", "local-key")
+        core_settings.save({"asr": {"backend": "asr_server", "api_base": "http://127.0.0.1:8765"}})
         assert asr_backends.unavailable_reason(asr_backends.current_config(), ffmpeg="ffmpeg") == ""
 
-    def test_remote_mlx_server_requires_cloud_upload_toggle(self, monkeypatch):
-        monkeypatch.setenv("MLX_ASR_API_KEY", "remote-key")
+    def test_remote_asr_server_requires_cloud_upload_toggle(self, monkeypatch):
+        monkeypatch.setenv("SPARK_ASR_SERVER_API_KEY", "remote-key")
         core_settings.save({
             "asr": {
-                "backend": "mlx_server",
+                "backend": "asr_server",
                 "api_base": "http://192.168.1.50:8765",
                 "allow_cloud_upload": False,
             }
@@ -137,7 +166,7 @@ class TestASRSettingsAndCloudGuard:
         assert "音频外发" in reason and "192.168.1.50:8765" in reason
         core_settings.save({
             "asr": {
-                "backend": "mlx_server",
+                "backend": "asr_server",
                 "api_base": "http://192.168.1.50:8765",
                 "allow_cloud_upload": True,
             }
@@ -145,7 +174,7 @@ class TestASRSettingsAndCloudGuard:
         assert asr_backends.unavailable_reason(asr_backends.current_config(), ffmpeg="ffmpeg") == ""
 
 
-class TestMLXServerBackend:
+class TestASRServerBackend:
     def test_async_submit_poll_punctuate_and_cache(self, tmp_path, monkeypatch):
         state = {"polls": 0, "auth": None, "body": b""}
 
@@ -189,16 +218,16 @@ class TestMLXServerBackend:
 
         srv, base = _make_fake_server(Handler)
         try:
-            monkeypatch.setenv("MLX_ASR_API_KEY", "secret-mlx-key")
-            core_settings.save({"asr": {"backend": "mlx_server", "api_base": base}})
+            monkeypatch.setenv("SPARK_ASR_SERVER_API_KEY", "secret-server-key")
+            core_settings.save({"asr": {"backend": "asr_server", "api_base": base}})
             ydl = _FakeYDL({"title": "Opening keynote", "description": "Mistral AI", "duration": 10})
             with mock.patch.object(local_asr, "ffmpeg_path", return_value="ffmpeg"), \
                     mock.patch.object(local_asr, "_run", side_effect=_fake_ffmpeg_run()):
-                got = local_asr.transcribe("mlx1", "https://youtu.be/mlx1", str(tmp_path), youtube_dl=ydl)
+                got = local_asr.transcribe("srv1", "https://youtu.be/srv1", str(tmp_path), youtube_dl=ydl)
         finally:
             srv.shutdown()
 
-        assert state["auth"] == "Bearer secret-mlx-key"
+        assert state["auth"] == "Bearer secret-server-key"
         assert b'name="timestamps"' in state["body"] and b"true" in state["body"]
         assert b'name="context"' in state["body"]
         assert got["kind"] == "asr" and got["lang"] == "en"
@@ -206,9 +235,9 @@ class TestMLXServerBackend:
         assert len(cues) == 2
         assert cues[0][1] == "Hello, world!"
         assert cues[1][1] == "Welcome to Mistral."
-        meta = json.load(open(tmp_path / "mlx1.asr.json", encoding="utf-8"))
-        assert meta["backend"] == "mlx_server"
-        assert meta["model"].startswith("mlx_server:")
+        meta = json.load(open(tmp_path / "srv1.asr.json", encoding="utf-8"))
+        assert meta["backend"] == "asr_server"
+        assert meta["model"].startswith("asr_server:")
 
     def test_chinese_title_retries_with_chinese_language_and_503_backoff(self, tmp_path, monkeypatch):
         calls = {"post": 0, "langs": []}
@@ -252,12 +281,12 @@ class TestMLXServerBackend:
 
         srv, base = _make_fake_server(Handler)
         try:
-            monkeypatch.setenv("MLX_ASR_API_KEY", "k")
-            core_settings.save({"asr": {"backend": "mlx_server", "api_base": base}})
+            monkeypatch.setenv("SPARK_ASR_SERVER_API_KEY", "k")
+            core_settings.save({"asr": {"backend": "asr_server", "api_base": base}})
             ydl = _FakeYDL({"title": "中文分享会开场", "description": "", "duration": 10})
             with mock.patch.object(local_asr, "ffmpeg_path", return_value="ffmpeg"), \
                     mock.patch.object(local_asr, "_run", side_effect=_fake_ffmpeg_run()):
-                got = local_asr.transcribe("mlx_zh", "https://youtu.be/mlx_zh", str(tmp_path), youtube_dl=ydl)
+                got = local_asr.transcribe("srv_zh", "https://youtu.be/srv_zh", str(tmp_path), youtube_dl=ydl)
         finally:
             srv.shutdown()
 
@@ -282,8 +311,8 @@ class TestMLXServerBackend:
 
         srv, base = _make_fake_server(Handler)
         try:
-            monkeypatch.setenv("MLX_ASR_API_KEY", "k")
-            core_settings.save({"asr": {"backend": "mlx_server", "api_base": base}})
+            monkeypatch.setenv("SPARK_ASR_SERVER_API_KEY", "k")
+            core_settings.save({"asr": {"backend": "asr_server", "api_base": base}})
             wav = str(tmp_path / "a.wav")
             _write_silence_wav(wav, 1.0)
             ticks = {"n": 0}
@@ -293,7 +322,7 @@ class TestMLXServerBackend:
                 return ticks["n"] >= 3
 
             with pytest.raises(Stopped):
-                asr_backends.transcribe_mlx_server(
+                asr_backends.transcribe_asr_server(
                     asr_backends.current_config(), wav, terms=[], title_is_chinese=False,
                     duration=60, stop_flag=stop_after_one,
                 )
@@ -440,7 +469,7 @@ class TestOpenAIAudioBackend:
 
 
 def _submit_server(responses):
-    """假 mlx 服务：POST 按 responses 依次回 status 码（0 = 读完请求体后直接断开连接），记录 POST 次数。"""
+    """假识别服务：POST 按 responses 依次回 status 码（0 = 读完请求体后直接断开连接），记录 POST 次数。"""
     state = {"post": 0}
 
     class Handler(BaseHTTPRequestHandler):
@@ -469,17 +498,17 @@ def _submit_server(responses):
     return srv, base, state
 
 
-class TestMLXSubmitRetryPolicy:
+class TestServerSubmitRetryPolicy:
     def _run(self, tmp_path, monkeypatch, responses):
-        monkeypatch.setenv("MLX_ASR_API_KEY", "k")
+        monkeypatch.setenv("SPARK_ASR_SERVER_API_KEY", "k")
         srv, base, state = _submit_server(responses)
         wav = str(tmp_path / "a.wav")
         _write_silence_wav(wav, 0.5)
         try:
-            core_settings.save({"asr": {"backend": "mlx_server", "api_base": base}})
+            core_settings.save({"asr": {"backend": "asr_server", "api_base": base}})
             cfg = asr_backends.current_config()
             try:
-                res = asr_backends._mlx_submit_and_poll(cfg, wav, terms=[], language=None, timeout=60.0, stop_flag=None)
+                res = asr_backends._server_submit_and_poll(cfg, wav, terms=[], language=None, timeout=60.0, stop_flag=None)
                 return res, None, state
             except RuntimeError as e:
                 return None, e, state
@@ -504,12 +533,12 @@ class TestMLXSubmitRetryPolicy:
     def test_submit_timeout_short_and_not_retried(self, tmp_path, monkeypatch):
         wav = str(tmp_path / "a.wav")
         _write_silence_wav(wav, 0.5)
-        monkeypatch.setenv("MLX_ASR_API_KEY", "k")
-        core_settings.save({"asr": {"backend": "mlx_server", "api_base": "http://127.0.0.1:9"}})
+        monkeypatch.setenv("SPARK_ASR_SERVER_API_KEY", "k")
+        core_settings.save({"asr": {"backend": "asr_server", "api_base": "http://127.0.0.1:9"}})
         opener = mock.Mock(side_effect=socket.timeout("timed out"))
         with mock.patch.object(asr_backends._NO_REDIRECT_OPENER, "open", opener):
             with pytest.raises(RuntimeError, match="连接失败"):
-                asr_backends._mlx_submit_and_poll(asr_backends.current_config(), wav, terms=[], language=None,
+                asr_backends._server_submit_and_poll(asr_backends.current_config(), wav, terms=[], language=None,
                                                   timeout=3600.0, stop_flag=None)
         assert opener.call_count == 1
         assert opener.call_args.kwargs["timeout"] == asr_backends.SUBMIT_TIMEOUT <= 30.0
@@ -560,23 +589,23 @@ class TestTranscriptSourceLabel:
         assert _render_source_line({}) == _LOCAL_LINE
         assert _render_source_line({"asr_backend": "local_cli"}) == _LOCAL_LINE
         assert local_asr.ASR_LABEL == "Qwen3-ASR 1.7B"
-        assert local_asr.active_label() == "Qwen3-ASR 1.7B"
+        assert local_asr.active_label() == "未配置语音识别"   # T3：没选识别服务，不再有本机识别
 
-    def test_mlx_server_and_openai_wording_no_host_no_local(self):
-        mlx = _render_source_line({"asr_backend": "mlx_server", "asr_model": "Qwen/Qwen3-ASR-1.7B"})
-        assert mlx == "- 字幕来源：YouTube 上没有字幕，下载音频后用语音识别服务识别（Qwen/Qwen3-ASR-1.7B，en），可能存在识别误差"
-        mlx_unknown = _render_source_line({"asr_backend": "mlx_server"})
-        assert "（未注明模型，en）" in mlx_unknown
+    def test_asr_server_and_openai_wording_no_host_no_local(self):
+        srv = _render_source_line({"asr_backend": "asr_server", "asr_model": "Qwen/Qwen3-ASR-1.7B"})
+        assert srv == "- 字幕来源：YouTube 上没有字幕，下载音频后用语音识别服务识别（Qwen/Qwen3-ASR-1.7B，en），可能存在识别误差"
+        srv_unknown = _render_source_line({"asr_backend": "asr_server"})
+        assert "（未注明模型，en）" in srv_unknown
         oa = _render_source_line({"asr_backend": "openai_audio", "asr_model": "whisper-large-v3-turbo"})
         assert oa == "- 字幕来源：YouTube 上没有字幕，下载音频后用云端语音识别（whisper-large-v3-turbo，en），可能存在识别误差"
-        for line in (mlx, mlx_unknown, oa):
+        for line in (srv, srv_unknown, oa):
             assert "本地" not in line and "http" not in line and "127.0.0.1" not in line and ":8" not in line
 
     def test_labels_never_contain_host_even_when_configured(self, monkeypatch):
-        monkeypatch.setenv("MLX_ASR_API_KEY", "k")
+        monkeypatch.setenv("SPARK_ASR_SERVER_API_KEY", "k")
         monkeypatch.setenv("SPARK_ASR_API_KEY", "k")
         texts = []
-        core_settings.save({"asr": {"backend": "mlx_server", "api_base": "http://192.168.1.50:8765",
+        core_settings.save({"asr": {"backend": "asr_server", "api_base": "http://192.168.1.50:8765",
                                     "model": "ignored", "allow_cloud_upload": True}})
         texts += [*local_asr.active_source(), asr_backends.label()]
         core_settings.save({"asr": {"backend": "openai_audio", "api_base": "https://api.groq.com/openai/v1",
@@ -584,11 +613,11 @@ class TestTranscriptSourceLabel:
         texts += [*local_asr.active_source(), asr_backends.label()]
         joined = " ".join(texts).lower()
         assert "192.168" not in joined and "8765" not in joined and "groq" not in joined and "http" not in joined
-        assert "ignored" not in joined   # mlx_server 不看 asr.model，标签不能冒充
+        assert "ignored" not in joined   # asr_server 不看 asr.model，标签不能冒充
 
     def test_cache_backend_wins_over_current_settings(self, tmp_path, monkeypatch):
         cache = str(tmp_path)
-        _write_asr_cache(cache, "a", {"lang": "en", "model": "mlx_server:Qwen/Qwen3-ASR-1.7B", "backend": "mlx_server"})
+        _write_asr_cache(cache, "a", {"lang": "en", "model": "asr_server:Qwen/Qwen3-ASR-1.7B", "backend": "asr_server"})
         _write_asr_cache(cache, "b", {"lang": "en", "model": "Qwen/Qwen3-ASR-1.7B"})   # 旧缓存：没有 backend 键 = local_cli
         # 设置切到别的后端之后再渲染
         core_settings.save({"asr": {"backend": "openai_audio", "api_base": "http://127.0.0.1:9",
@@ -599,11 +628,11 @@ class TestTranscriptSourceLabel:
         entry_b = {"sub_kind": "asr"}
         pipeline._carry_asr_source(entry_b, local_asr.cached("b", cache))
         assert _render_source_line(entry_b) == _LOCAL_LINE
-        core_settings.save({"asr": {"backend": "mlx_server", "api_base": "http://127.0.0.1:8765"}})
-        assert _render_source_line(entry_b) == _LOCAL_LINE   # 切到 mlx_server 后 local_cli 的稿子仍写本地
+        core_settings.save({"asr": {"backend": "asr_server", "api_base": "http://127.0.0.1:8765"}})
+        assert _render_source_line(entry_b) == _LOCAL_LINE   # 切到 asr_server 后 local_cli 的稿子仍写本地
 
     def test_reused_transcript_keeps_its_original_backend(self):
-        for backend, model in (("mlx_server", "Qwen/Qwen3-ASR-1.7B"), ("openai_audio", "whisper-1"), ("mlx_server", "")):
+        for backend, model in (("asr_server", "Qwen/Qwen3-ASR-1.7B"), ("openai_audio", "whisper-1"), ("asr_server", "")):
             line = _render_source_line({"asr_backend": backend, "asr_model": model})
             entry = {}
             pipeline._asr_source_from_note(entry, line)
@@ -613,7 +642,7 @@ class TestTranscriptSourceLabel:
         pipeline._asr_source_from_note(entry, _LOCAL_LINE)
         assert entry == {"asr_backend": "local_cli", "asr_model": ""}
 
-    def test_mlx_transcribe_records_server_model_from_health(self, tmp_path, monkeypatch):
+    def test_server_transcribe_records_server_model_from_health(self, tmp_path, monkeypatch):
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *args):
                 pass
@@ -634,15 +663,15 @@ class TestTranscriptSourceLabel:
 
         srv, base = _make_fake_server(Handler)
         try:
-            monkeypatch.setenv("MLX_ASR_API_KEY", "k")
-            core_settings.save({"asr": {"backend": "mlx_server", "api_base": base, "model": "ignored-model"}})
+            monkeypatch.setenv("SPARK_ASR_SERVER_API_KEY", "k")
+            core_settings.save({"asr": {"backend": "asr_server", "api_base": base, "model": "ignored-model"}})
             ydl = _FakeYDL({"title": "Talk", "description": "", "duration": 10})
             with mock.patch.object(local_asr, "ffmpeg_path", return_value="ffmpeg"), \
                     mock.patch.object(local_asr, "_run", side_effect=_fake_ffmpeg_run()):
                 got = local_asr.transcribe("h1", "https://youtu.be/h1", str(tmp_path), youtube_dl=ydl)
         finally:
             srv.shutdown()
-        assert got["asr_backend"] == "mlx_server" and got["asr_model"] == "Qwen/Qwen3-ASR-0.6B"
+        assert got["asr_backend"] == "asr_server" and got["asr_model"] == "Qwen/Qwen3-ASR-0.6B"
 
 
 
@@ -667,11 +696,11 @@ def test_health_model_name_is_cleaned_before_it_reaches_the_note(monkeypatch):
 
     body = json.dumps({"model": "/Users/me/models/Qwen3-ASR-1.7B，坏）\n第二行"}).encode()
     monkeypatch.setattr(asr_backends._NO_REDIRECT_OPENER, "open", lambda req, timeout=None: Resp(body))
-    cfg = asr_backends.ASRConfig(backend="mlx_server", api_base="http://127.0.0.1:8765", model="", api_key="",
+    cfg = asr_backends.ASRConfig(backend="asr_server", api_base="http://127.0.0.1:8765", model="", api_key="",
                                  allow_cloud_upload=False)
-    name = asr_backends._mlx_server_model(cfg)
+    name = asr_backends._server_model(cfg)
     assert name == "Qwen3-ASR-1.7B坏 第二行"
-    line = _render_source_line({"asr_backend": "mlx_server", "asr_model": name})
+    line = _render_source_line({"asr_backend": "asr_server", "asr_model": name})
     entry = {}
     pipeline._asr_source_from_note(entry, line)
-    assert entry == {"asr_backend": "mlx_server", "asr_model": name}
+    assert entry == {"asr_backend": "asr_server", "asr_model": name}

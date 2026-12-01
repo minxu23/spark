@@ -22,6 +22,7 @@ from typing import Callable, ContextManager, Iterable, Optional
 from core import llm_gate
 from core import manifest as core_manifest
 
+from . import local_asr
 from . import pipeline
 from . import recording_groups
 from core import subscriptions_store as store
@@ -241,7 +242,8 @@ def run(items: list[dict], *, llm: dict, max_chars: int = pipeline.DEFAULT_MAX_T
         progress_cb: Optional[ProgressCB] = None,
         reserve: Optional[Callable[[str], ContextManager]] = None) -> dict:
     """跑一批。items 是 scan 的结果。reserve(文件夹) 返回一个上下文：跑这个文件夹期间占着它，占不到抛 FolderBusy
-    （这个文件夹这次跳过，等转写的行留着）。返回 {ok, waiting, failed, no_content, skipped, stopped}。"""
+    （这个文件夹这次跳过，等转写的行留着）。返回 {ok, waiting, failed, no_content, skipped, stopped}；
+    语音识别没配好时整批不开始，另带 asr_unavailable（原因）。"""
     def report(kw: dict) -> None:
         if progress_cb:
             progress_cb(kw)
@@ -249,6 +251,14 @@ def run(items: list[dict], *, llm: dict, max_chars: int = pipeline.DEFAULT_MAX_T
     total = sum(len(item["rows"]) for item in items)
     counts = {"ok": 0, "waiting": 0, "failed": 0, "no_content": 0, "skipped": 0, "stopped": False}
     reserve = reserve or (lambda folder: contextlib.nullcontext())
+    # 语音识别没配好（没选识别服务、缺地址或 key……）：整批不开始，等转写的行原样留着，原因写进日志和结果
+    problem = local_asr.unavailable_reason()
+    if problem:
+        counts["waiting"] = total
+        counts["asr_unavailable"] = problem
+        report({"log": f"转写批次没有开始：{problem}。{total} 条等转写的条目留着，配好语音识别后再开始",
+                "stage": "done", "current": 0, "total": total})
+        return counts
     gate = contextlib.ExitStack()
     try:
         gate.enter_context(llm_gate.hold_for(llm["backend"], llm.get("api_base", ""), stop_flag,

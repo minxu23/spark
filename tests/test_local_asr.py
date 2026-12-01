@@ -1,5 +1,7 @@
-"""YouTube 没有字幕时的本地语音识别（apps/summit2md/local_asr.py）。不真的跑模型。"""
+"""YouTube 没有字幕时的语音识别（apps/summit2md/local_asr.py）：下载音频、后处理、缓存。
+不真的跑模型，也不连识别服务：识别后端换成假的。"""
 
+import contextlib
 import json
 import os
 import subprocess
@@ -7,8 +9,11 @@ from unittest import mock
 
 import pytest
 
-from apps.summit2md import local_asr, pipeline
+from apps.summit2md import asr_backends, local_asr, pipeline
 from core.llm import Stopped
+
+# 假的识别服务配置：transcribe 按它走 asr_server 分支（具体请求由 _fake_server 替掉）
+_CFG = asr_backends.ASRConfig(backend="asr_server", api_base="http://127.0.0.1:8765", model="", api_key="k")
 
 
 def test_上下文只取专有名词_不要链接话题标签和平台名():
@@ -70,36 +75,43 @@ class _FakeYDL:
         return _Ctx()
 
 
-def _fake_run(language="English", texts=("hello world", "Mistral AI Arthur", "Mensch Mistral AI", "bye now")):
-    def run(cmd, stop_flag, timeout):
-        if "mlx_qwen3_asr" in cmd:
-            out = cmd[cmd.index("-o") + 1]
-            os.makedirs(out, exist_ok=True)
-            local_asr.write_vtt(os.path.join(out, "audio.vtt"), _cues(*texts))
-            with open(os.path.join(out, "audio.json"), "w") as f:
-                json.dump({"language": language, "text": " ".join(texts)}, f)
-            run.asr_cmd = cmd
-        else:   # ffmpeg 转 WAV
-            open(cmd[cmd.index("-ar") + 2], "wb").close()
-        return subprocess.CompletedProcess(cmd, 0, "", "")
-    return run
+def _fake_run(cmd, stop_flag, timeout):
+    """ffmpeg 转 WAV：只建一个空文件。"""
+    open(cmd[cmd.index("-ar") + 2], "wb").close()
+    return subprocess.CompletedProcess(cmd, 0, "", "")
+
+
+def _fake_server(language="English", texts=("hello world", "Mistral AI Arthur", "Mensch Mistral AI", "bye now")):
+    """假的 asr_backends.transcribe_asr_server：记下收到的上下文词，回给定的字幕条。"""
+    def server(cfg, wav, *, terms, title_is_chinese, duration, stop_flag=None):
+        server.terms = terms
+        return _cues(*texts), language, " ".join(texts), "asr_server:Qwen/Qwen3-ASR-1.7B", False
+    return server
+
+
+def _patched(server=None):
+    """transcribe 用假配置、假 ffmpeg、假识别服务。"""
+    stack = contextlib.ExitStack()
+    stack.enter_context(mock.patch.object(asr_backends, "current_config", return_value=_CFG))
+    stack.enter_context(mock.patch.object(local_asr, "unavailable_reason", return_value=""))
+    stack.enter_context(mock.patch.object(local_asr, "ffmpeg_path", return_value="ffmpeg"))
+    stack.enter_context(mock.patch.object(local_asr, "_run", side_effect=_fake_run))
+    stack.enter_context(mock.patch.object(asr_backends, "transcribe_asr_server", side_effect=server or _fake_server()))
+    return stack
 
 
 def test_识别结果存进缓存_重试直接复用(tmp_path):
     ydl = _FakeYDL({"title": "Opening keynote", "description": "Mistral AI founders Arthur Mensch speak",
                     "upload_date": "20260630", "duration": 60})
-    run = _fake_run()
-    with mock.patch.object(local_asr, "unavailable_reason", return_value=""), \
-            mock.patch.object(local_asr, "ffmpeg_path", return_value="ffmpeg"), \
-            mock.patch.object(local_asr, "_run", side_effect=run):
+    server = _fake_server()
+    with _patched(server):
         got = local_asr.transcribe("vid1", "https://www.youtube.com/watch?v=vid1", str(tmp_path), youtube_dl=ydl)
     assert got["kind"] == "asr" and got["lang"] == "en" and got["upload_date"] == "20260630"
     assert got["dropped_echo_cues"] == 2
-    assert run.asr_cmd[run.asr_cmd.index("--model") + 1] == "Qwen/Qwen3-ASR-1.7B"
-    assert run.asr_cmd[run.asr_cmd.index("--context") + 1] == "Mistral AI Arthur Mensch"
+    assert " ".join(server.terms) == "Mistral AI Arthur Mensch"
     assert [t for _, t in pipeline.vtt_to_paragraphs(got["path"])] == ["hello world bye now"]
     meta = json.load(open(tmp_path / "vid1.asr.json"))
-    assert meta["model"] == "Qwen/Qwen3-ASR-1.7B" and meta["description"].startswith("Mistral")
+    assert meta["backend"] == "asr_server" and meta["description"].startswith("Mistral")
     # 临时音频不留在缓存目录
     assert sorted(os.listdir(tmp_path)) == ["vid1.asr.json", "vid1.asr.vtt"]
     # 再来一次：不下载、不识别
@@ -110,14 +122,12 @@ def test_识别结果存进缓存_重试直接复用(tmp_path):
 
 def test_识别不出内容或工具没装_报清楚原因(tmp_path):
     ydl = _FakeYDL({"title": "t", "description": "", "duration": 60})
-    with mock.patch.object(local_asr, "unavailable_reason", return_value=""), \
-            mock.patch.object(local_asr, "ffmpeg_path", return_value="ffmpeg"), \
-            mock.patch.object(local_asr, "_run", side_effect=_fake_run(texts=("",))):
+    with _patched(_fake_server(texts=("",))):
         with pytest.raises(RuntimeError, match="没有识别出内容"):
             local_asr.transcribe("v2", "u", str(tmp_path), youtube_dl=ydl)
-    with mock.patch.object(local_asr, "unavailable_reason", return_value="没有安装 mlx-qwen3-asr"):
-        with pytest.raises(RuntimeError, match="mlx-qwen3-asr"):
-            local_asr.transcribe("v3", "u", str(tmp_path), youtube_dl=ydl)
+    # 没选识别服务（设置是空的）：不下载音频，直接报「没有配置语音识别」
+    with pytest.raises(RuntimeError, match="没有配置语音识别"):
+        local_asr.transcribe("v3", "u", str(tmp_path), youtube_dl=ydl)
 
 
 def test_停止任务时结束识别子进程():
@@ -125,7 +135,7 @@ def test_停止任务时结束识别子进程():
         local_asr._run(["sleep", "30"], stop_flag=lambda: True, timeout=60)
 
 
-def test_没有字幕时改用本地识别_其他原因不识别(tmp_path):
+def test_没有字幕时改用语音识别_没配置时不识别(tmp_path):
     entry = {"id": "abcdefghijk", "title": "Opening keynote"}
     got = {"lang": "en", "path": "p", "description": "", "upload_date": "", "kind": "asr"}
     logs = []
@@ -134,10 +144,10 @@ def test_没有字幕时改用本地识别_其他原因不识别(tmp_path):
         sub, problem = pipeline.transcribe_without_captions(entry, str(tmp_path),
                                                             report=lambda **kw: logs.append(kw.get("log")))
     assert sub == got and problem == "" and tr.called
-    assert "本地语音识别" in logs[0]
-    with mock.patch.object(local_asr, "unavailable_reason", return_value="本地语音识别只支持 Apple Silicon 的 Mac"):
-        sub, problem = pipeline.transcribe_without_captions(entry, str(tmp_path))
-    assert sub is None and "Apple Silicon" in problem
+    assert "语音识别" in logs[0]
+    # 设置是空的：不识别，原因说清楚（调用方把这一条留在「等转写」）
+    sub, problem = pipeline.transcribe_without_captions(entry, str(tmp_path))
+    assert sub is None and problem == asr_backends.NOT_CONFIGURED
 
 
 def test_下载音频失败的报错不带终端颜色码(tmp_path):
@@ -198,10 +208,7 @@ def test_下载音频中途断开会重下_视频不可用不重试(tmp_path):
         if len(calls) == 1:
             raise RuntimeError("\x1b[0;31mERROR:\x1b[0m \r[download] Got error: 125302 bytes read, 9851922 more expected")
         return _FakeYDL({"title": "t", "description": "", "duration": 60})(opts)
-    with mock.patch.object(local_asr, "unavailable_reason", return_value=""), \
-            mock.patch.object(local_asr, "DOWNLOAD_RETRY_WAIT", 0), \
-            mock.patch.object(local_asr, "ffmpeg_path", return_value="ffmpeg"), \
-            mock.patch.object(local_asr, "_run", side_effect=_fake_run()):
+    with _patched(), mock.patch.object(local_asr, "DOWNLOAD_RETRY_WAIT", 0):
         got = local_asr.transcribe("v5", "u", str(tmp_path / "a"), youtube_dl=flaky)
     assert len(calls) == 2 and got["kind"] == "asr"
 
@@ -230,44 +237,6 @@ def test_夹着英文术语的中文节目算中文():
     assert local_asr.is_mostly_chinese("我们去年把整个团队的重心从做研究转到真正去部署，发现机器人在客户现场跑起来以后，最难的不是模型本身，而是reliability")
     assert not local_asr.is_mostly_chinese("We compared VLA and world action models, 机器人 matters.")
     assert not local_asr.is_mostly_chinese("")
-
-
-def test_语言判错失败时_中文标题的按中文再识别一次(tmp_path):
-    ok = _fake_run(language="Chinese", texts=("大家好", "今天聊聊展会"))
-    cmds = []
-
-    def run(cmd, stop_flag, timeout):
-        if "mlx_qwen3_asr" in cmd:
-            cmds.append(cmd)
-            if "--language" not in cmd:
-                return subprocess.CompletedProcess(cmd, 1, "Error: Korean tokenization requires optional dependency", "")
-        return ok(cmd, stop_flag, timeout)
-
-    with mock.patch.object(local_asr, "unavailable_reason", return_value=""), \
-            mock.patch.object(local_asr, "ffmpeg_path", return_value="ffmpeg"), \
-            mock.patch.object(local_asr, "_run", side_effect=run):
-        got = local_asr.transcribe("v7", "u", str(tmp_path / "a"), title="AI走进物理，中国走向世界｜IFA 2026全景解析",
-                                   youtube_dl=_FakeYDL({"title": "t", "description": "", "duration": 60}))
-    assert len(cmds) == 2 and cmds[1][-2:] == ["--language", "Chinese"]
-    assert got["lang"] == "zh"
-
-
-def test_英文标题失败不重试(tmp_path):
-    cmds = []
-
-    def run(cmd, stop_flag, timeout):
-        if "mlx_qwen3_asr" in cmd:
-            cmds.append(cmd)
-            return subprocess.CompletedProcess(cmd, 1, "Error: boom", "")
-        return _fake_run()(cmd, stop_flag, timeout)
-
-    with mock.patch.object(local_asr, "unavailable_reason", return_value=""), \
-            mock.patch.object(local_asr, "ffmpeg_path", return_value="ffmpeg"), \
-            mock.patch.object(local_asr, "_run", side_effect=run):
-        with pytest.raises(RuntimeError, match="语音识别失败"):
-            local_asr.transcribe("v8", "u", str(tmp_path / "a"), title="Opening keynote",
-                                 youtube_dl=_FakeYDL({"title": "t", "description": "", "duration": 60}))
-    assert len(cmds) == 1
 
 
 def test_标题末尾的话题标签去掉():

@@ -158,14 +158,14 @@
 
     const asrSpecs = [
       { key: "asr.backend", label: "识别后端", type: "select",
-        options: [["", "默认（内置 mlx-qwen3-asr 子进程）"]]
+        options: [["", "未配置（没有字幕的条目留在「等转写」）"]]
           .concat((d.asr_backends || []).map((b) => [b.key, b.label])) },
       { key: "asr.api_base", label: "识别服务地址",
         placeholder: "http://127.0.0.1:8765 或 https://api.groq.com/openai/v1",
-        hint: "mlx-qwen3-asr serve 留空默认用 http://127.0.0.1:8765；通用音频转写 API 填服务商的基础地址（如 Groq / OpenAI）。" },
+        hint: "Qwen3-ASR 识别服务留空默认用 http://127.0.0.1:8765；通用音频转写 API 填服务商的基础地址（如 Groq / OpenAI）。" },
       { key: "asr.model", label: "识别模型名",
         placeholder: "例如 whisper-large-v3-turbo（只对通用音频转写 API 生效）",
-        hint: "只对通用 /v1/audio/transcriptions 接口生效，必填。选 mlx-qwen3-asr serve 时这一项不生效：模型由启动服务时的 --model 参数决定。" },
+        hint: "只对通用 /v1/audio/transcriptions 接口生效，必填。选 Qwen3-ASR 识别服务时这一项不生效：模型由启动服务时的 --model 参数决定。" },
       { key: "asr.allow_cloud_upload", label: "音频外发确认", type: "checkbox",
         checkboxLabel: "允许把音频发送到非本机的识别服务（上方填写的地址）",
         hint: "默认关闭。目标地址不是 localhost / 127.0.0.1 时，必须勾选此项才会把音频文件发出去。" },
@@ -176,20 +176,27 @@
     asrSpecs.forEach((s) => fieldKeys.push(s));
     if ($("asrFields")) {
       $("asrFields").replaceChildren(...asrSpecs.map((s) => renderField(s, d)));
-      // 选了 mlx-qwen3-asr serve 时提醒：模型不在这里选，启动服务时没加 --model 会用 0.6B 小模型
-      const mlxHint = node("div", { className: "hint warn hidden", id: "asr-mlx-hint" });
-      mlxHint.append("选 mlx-qwen3-asr serve 时：启动识别服务要加 ", node("code", {}, "--model Qwen/Qwen3-ASR-1.7B"),
+      // 选了 Qwen3-ASR 识别服务时提醒：模型不在这里选，启动服务时没加 --model 会用 0.6B 小模型
+      const serverHint = node("div", { className: "hint warn hidden", id: "asr-server-hint" });
+      serverHint.append("选 Qwen3-ASR 识别服务时：启动识别服务要加 ", node("code", {}, "--model Qwen/Qwen3-ASR-1.7B"),
         "，否则默认用 0.6B 小模型，识别质量会下降。下面的「识别模型名」对它不生效。");
+      // 没选识别服务时提醒：语音识别不可用，以及怎么配（设置文件里还存着已去掉的本机识别时，上方提示条另有说明）
+      const unsetHint = node("div", { className: "hint warn hidden", id: "asr-unset-hint" });
+      unsetHint.textContent = ((d.fields || {})["asr.backend"] || {}).hint
+        || "还没选识别服务：没有字幕的条目会一直留在「等转写」。";
       const backendSel = $(idOf("asr.backend"));
-      backendSel.closest(".field").append(mlxHint);
-      const syncMlxHint = () => mlxHint.classList.toggle("hidden", backendSel.value !== "mlx_server");
-      backendSel.addEventListener("change", syncMlxHint);
-      syncMlxHint();
+      backendSel.closest(".field").append(serverHint, unsetHint);
+      const syncAsrHint = () => {
+        serverHint.classList.toggle("hidden", backendSel.value !== "asr_server");
+        unsetHint.classList.toggle("hidden", backendSel.value !== "");
+      };
+      backendSel.addEventListener("change", syncAsrHint);
+      syncAsrHint();
     }
     if ($("asrKeys")) {
       const ak = d.asr_keys || {};
       const rows = [
-        ["mlx_server", "mlx-qwen3-asr serve"],
+        ["asr_server", "Qwen3-ASR 识别服务"],
         ["openai_audio", "通用音频转写 API"],
       ];
       $("asrKeys").replaceChildren(...rows.map(([k, label]) => {

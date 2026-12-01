@@ -1,10 +1,10 @@
-"""语音识别 API 后端（决定 12 / T1）：
-- local_cli：过渡期默认，沿用 local_asr.py 原有子进程逻辑（T3 删除）
-- mlx_server：对接独立运行的 `mlx-qwen3-asr serve`（异步 POST /transcribe + GET /jobs/{id}）
+"""语音识别 API 后端（决定 12 / T1、T3）。项目里不跑识别模型，只调 API：
+- asr_server：对接独立运行的 Qwen3-ASR 识别服务（异步 POST /transcribe + GET /jobs/{id}）
 - openai_audio：对接通用 `/v1/audio/transcriptions` 接口（支持 Groq / OpenAI 等，含长音频分块、
   时间戳绝对偏移拼接、块级缓存与重试）
 
-本模块纯标准库实现，不导入 mlx_qwen3_asr。音频外发默认关闭：目标地址不是回环地址时，
+没选后端（backend 为空）时识别不可用，没有字幕的条目留在「等转写」。
+本模块纯标准库实现，不导入任何模型库。音频外发默认关闭：目标地址不是回环地址时，
 必须先在设置里开启 asr.allow_cloud_upload。
 """
 
@@ -50,7 +50,7 @@ StopFlag = Optional[Callable[[], bool]]
 
 @dataclass(frozen=True)
 class ASRConfig:
-    backend: str               # "local_cli" | "mlx_server" | "openai_audio"
+    backend: str               # ""（没配置）| "asr_server" | "openai_audio"
     api_base: str
     model: str
     api_key: str = field(repr=False)
@@ -104,13 +104,15 @@ def current_config() -> ASRConfig:
     """从全局设置与 key 文件读取当前生效的语音识别配置。"""
     s = core_settings.load()
     asr = s.get("asr") or {}
-    backend = (asr.get("backend") or "").strip() or "local_cli"
+    backend = (asr.get("backend") or "").strip()
+    if backend not in core_settings.ASR_BACKENDS:
+        backend = ""      # 没配置；core.settings 已把旧的本机识别值（local_cli）读成空
     api_base = (asr.get("api_base") or "").strip()
-    if backend == "mlx_server" and not api_base:
-        api_base = core_settings.DEFAULT_MLX_ASR_BASE
+    if backend == "asr_server" and not api_base:
+        api_base = core_settings.DEFAULT_ASR_SERVER_BASE
     model = (asr.get("model") or "").strip()
     allow_cloud = bool(asr.get("allow_cloud_upload"))
-    provider = {"mlx_server": "mlx_asr", "openai_audio": "asr"}.get(backend, "")
+    provider = {"asr_server": "asr_server", "openai_audio": "asr"}.get(backend, "")
     api_key = core_keys.resolve(provider) if provider else ""
     return ASRConfig(
         backend=backend,
@@ -122,18 +124,20 @@ def current_config() -> ASRConfig:
 
 
 NO_MODEL_TEXT = "未注明模型"
+NOT_CONFIGURED = ("没有配置语音识别（项目里不跑识别模型）：请在设置页「语音识别」选一个识别服务，"
+                  "填好地址和 API Key；配好之前，没有字幕的条目留在「等转写」")
 
 
 def model_from_tag(tag: str) -> str:
-    """缓存里的 model 字段形如 "mlx_server:Qwen/Qwen3-ASR-1.7B"；取冒号后的模型名，没有或是占位值返回空串。"""
+    """缓存里的 model 字段形如 "asr_server:Qwen/Qwen3-ASR-1.7B"；取冒号后的模型名，没有或是占位值返回空串。"""
     name = (tag or "").split(":", 1)[1].strip() if ":" in (tag or "") else ""
     return "" if name in ("", "server-default") else name
 
 
 def source_text(backend: str, model: str = "") -> tuple[str, str]:
     """转写稿「字幕来源」用的 (方式, 模型标签)。只描述那份转写实际用的后端，不含主机、端口或地址。
-    local_cli 保持原有措辞；API 后端不写「本地」。"""
-    if backend == "mlx_server":
+    T3 之前本机识别的稿子（local_cli 或没写后端）保持原有措辞；API 后端不写「本地」。"""
+    if backend == "asr_server":
         return "用语音识别服务识别", model or NO_MODEL_TEXT
     if backend == "openai_audio":
         return "用云端语音识别", model or NO_MODEL_TEXT
@@ -143,26 +147,28 @@ def source_text(backend: str, model: str = "") -> tuple[str, str]:
 def label(cfg: Optional[ASRConfig] = None) -> str:
     """设置页和日志用的模型标签（不含主机、端口或地址）。"""
     cfg = cfg or current_config()
-    if cfg.backend == "mlx_server":
-        return NO_MODEL_TEXT      # mlx_server 的模型由服务启动参数决定，设置里的模型名不生效
+    if cfg.backend == "asr_server":
+        return NO_MODEL_TEXT      # asr_server 的模型由服务启动参数决定，设置里的模型名不生效
     if cfg.backend == "openai_audio":
         return cfg.model or NO_MODEL_TEXT
-    return "Qwen3-ASR 1.7B"
+    return "未配置语音识别"
 
 
 def unavailable_reason(cfg: ASRConfig, *, ffmpeg: str) -> str:
-    """校验 API 后端配置是否齐全；可用返回空串，不可用返回原因。local_cli 由 local_asr 自己检查。"""
+    """校验 API 后端配置是否齐全；可用返回空串，不可用返回原因。"""
+    if not cfg.backend:
+        return NOT_CONFIGURED
     if not ffmpeg:
         return "没有 ffmpeg（pip install imageio-ffmpeg，或用 Homebrew 装 ffmpeg）"
-    if cfg.backend == "mlx_server":
+    if cfg.backend == "asr_server":
         if not cfg.api_base:
-            return "未配置 mlx-qwen3-asr serve 的服务地址（请在设置页「语音识别」填写）"
+            return "未配置 Qwen3-ASR 识别服务的地址（请在设置页「语音识别」填写）"
         if not is_local_url(cfg.api_base) and not cfg.allow_cloud_upload:
             return (f"音频外发默认关闭：当前识别地址指向 {host_of(cfg.api_base)}，"
                     "请在设置页「语音识别」勾选允许音频外发后再使用")
         if not cfg.api_key:
-            return ("未配置 mlx-qwen3-asr serve 的 API Key（请设环境变量 MLX_ASR_API_KEY，"
-                    f"或写入 {core_keys.display_dir('mlx_asr')}/mlx_asr.key）")
+            return ("未配置 Qwen3-ASR 识别服务的 API Key（请设环境变量 SPARK_ASR_SERVER_API_KEY，"
+                    f"或写入 {core_keys.display_dir('asr_server')}/asr_server.key）")
         return ""
     if cfg.backend == "openai_audio":
         if not cfg.api_base:
@@ -372,13 +378,13 @@ def _http_json(
     raise RuntimeError(f"语音识别接口请求失败：{last_err}")
 
 
-# ---------------------------------------------------------------- 后端一：mlx-qwen3-asr serve
+# ---------------------------------------------------------------- 后端一：Qwen3-ASR 识别服务
 
-class _MLXJobFailed(RuntimeError):
+class _ServerJobFailed(RuntimeError):
     """服务端识别任务本身返回 failed，区别于网络/鉴权/超时异常。"""
 
 
-def _mlx_submit_and_poll(
+def _server_submit_and_poll(
     cfg: ASRConfig,
     wav_path: str,
     *,
@@ -403,7 +409,7 @@ def _mlx_submit_and_poll(
     )
     job_id = str(submitted.get("job_id") or "").strip()
     if not job_id:
-        raise RuntimeError(f"mlx-qwen3-asr serve 未返回 job_id：{submitted}")
+        raise RuntimeError(f"识别服务没有返回 job_id：{submitted}")
 
     poll_headers = {"Authorization": f"Bearer {cfg.api_key}", "Accept": "application/json"}
     deadline = time.monotonic() + max(60.0, timeout)
@@ -421,7 +427,7 @@ def _mlx_submit_and_poll(
             res = status_resp.get("result")
             return res if isinstance(res, dict) else {}
         if st == "failed":
-            raise _MLXJobFailed(f"语音识别失败：{status_resp.get('error') or '服务端返回失败'}")
+            raise _ServerJobFailed(f"语音识别失败：{status_resp.get('error') or '服务端返回失败'}")
         _sleep_check(POLL_SECONDS, stop_flag)
 
 
@@ -439,7 +445,7 @@ def clean_model_name(raw: object) -> str:
     return text[:MODEL_NAME_MAX_CHARS].strip()
 
 
-def _mlx_server_model(cfg: ASRConfig) -> str:
+def _server_model(cfg: ASRConfig) -> str:
     """尽力读 GET /health 里的 model（服务启动参数决定），洗过再用（clean_model_name）；
     任何失败返回空串，不重试、不影响识别。"""
     req = urllib.request.Request(f"{cfg.api_base}/health", method="GET",
@@ -452,7 +458,7 @@ def _mlx_server_model(cfg: ASRConfig) -> str:
         return ""
 
 
-def transcribe_mlx_server(
+def transcribe_asr_server(
     cfg: ASRConfig,
     wav_path: str,
     *,
@@ -465,13 +471,13 @@ def transcribe_mlx_server(
     _enforce_upload_policy(cfg)
     timeout = 1800.0 + float(duration or 3600.0)
     try:
-        result = _mlx_submit_and_poll(cfg, wav_path, terms=terms, language=None, timeout=timeout, stop_flag=stop_flag)
+        result = _server_submit_and_poll(cfg, wav_path, terms=terms, language=None, timeout=timeout, stop_flag=stop_flag)
     except Stopped:
         raise
-    except _MLXJobFailed:
+    except _ServerJobFailed:
         if not title_is_chinese:
             raise
-        result = _mlx_submit_and_poll(
+        result = _server_submit_and_poll(
             cfg, wav_path, terms=terms, language="Chinese", timeout=timeout, stop_flag=stop_flag
         )
 
@@ -492,7 +498,7 @@ def transcribe_mlx_server(
         cues = []
         needs_punct = False
 
-    model_tag = f"mlx_server:{_mlx_server_model(cfg) or 'server-default'}"
+    model_tag = f"asr_server:{_server_model(cfg) or 'server-default'}"
     return cues, language, full_text, model_tag, needs_punct
 
 

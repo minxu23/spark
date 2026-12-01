@@ -2214,9 +2214,12 @@ def _start_transcribe_batch() -> tuple[dict, int]:
 
 def _maybe_auto_transcribe() -> None:
     """一个会议、节目或信息跟进的任务跑完后调：设置里打开了自动转写、又有等转写的条目，就开始一批。
-    默认关（asr.auto_transcribe），什么都不做。出错不影响调用方。"""
+    默认关（asr.auto_transcribe），什么都不做。语音识别没配好也不开始（手动开始时批次会说明原因）。
+    出错不影响调用方。"""
     try:
         if not core_settings.get("asr.auto_transcribe"):
+            return
+        if transcribe_batch.local_asr.unavailable_reason():
             return
         with JOBS_LOCK:
             if _running_transcribe_job_locked():

@@ -1306,7 +1306,7 @@ def download_subtitle(video_id: str, out_dir: str, lang_prefs: list[str],
         # 视频信息正常拿到了，字幕列表却是空的：这个视频就是没有字幕，不用再下四遍。
         # 刚上传几天的视频例外——YouTube 的自动字幕要过几小时到一两天才生成，是"还没有"不是"没有"。
         # 短视频（Shorts、十几秒的宣传片）不等：多半没有人声，YouTube 可能一直不生成字幕，
-        # 等着只会每次检查都列出来再失败一遍；直接按没有字幕走（本地语音识别）
+        # 等着只会每次检查都列出来再失败一遍；直接按没有字幕走（交给语音识别）
         status["upload_date"] = upload_date
         pending = _uploaded_recently(upload_date) and not _is_short_duration(listing.get("duration"))
         status["reason"] = "captions_pending" if pending else "no_subtitles"
@@ -1547,7 +1547,7 @@ def subtitle_error_message(reason: str, upload_date: str = "") -> str:
 def _carry_asr_source(entry: dict, sub: dict) -> None:
     """把这份语音识别转写实际用的后端和模型挂到 entry，渲染「字幕来源」时用。"""
     if sub.get("kind") == "asr":
-        entry["asr_backend"] = sub.get("asr_backend") or "local_cli"
+        entry["asr_backend"] = sub.get("asr_backend") or local_asr.LEGACY_LOCAL_BACKEND
         entry["asr_model"] = sub.get("asr_model") or ""
 
 
@@ -1558,16 +1558,17 @@ def _asr_source_from_note(entry: dict, content: str) -> None:
     """复用已有转写稿时，从原来的「字幕来源」行还原后端，避免用现在的设置改写它。"""
     m = _ASR_NOTE_RE.search(content)
     if not m:
-        entry["asr_backend"], entry["asr_model"] = "local_cli", ""
+        entry["asr_backend"], entry["asr_model"] = local_asr.LEGACY_LOCAL_BACKEND, ""
         return
-    entry["asr_backend"] = "mlx_server" if m.group(1) == "用语音识别服务识别" else "openai_audio"
+    entry["asr_backend"] = "asr_server" if m.group(1) == "用语音识别服务识别" else "openai_audio"
     entry["asr_model"] = "" if m.group(2) == "未注明模型" else m.group(2)
 
 
 def transcribe_without_captions(entry: dict, cache_dir: str, report: Optional[Callable[..., None]] = None,
                                 stop_flag: Optional[Callable[[], bool]] = None,
                                 why: str = "YouTube 上没有字幕") -> tuple[Optional[dict], str]:
-    """YouTube 上确实没有字幕（或字幕不完整）时，下载音频在本机做语音识别（见 local_asr）。
+    """YouTube 上确实没有字幕（或字幕不完整）时，下载音频交给语音识别服务（见 local_asr、asr_backends）。
+    设置里没选识别服务时不识别，返回 (None, 原因)，调用方把这一条留在「等转写」。
     返回 (和 download_subtitle 一样的 dict 或 None, 失败原因)。用户停止时抛 Stopped。"""
     video_id = entry.get("id") or ""
     hit = local_asr.cached(video_id, cache_dir)
@@ -1595,7 +1596,7 @@ def transcribe_without_captions(entry: dict, cache_dir: str, report: Optional[Ca
     return got, ""
 
 # 字幕完整性校验：拿视频时长（列表里就有）和字幕最后一段的时间比。字幕只覆盖了
-# 前面一截（下载中断、自动字幕只生成了一部分、本地识别半路出错）时不该照常出小结，
+# 前面一截（下载中断、自动字幕只生成了一部分、识别半路出错）时不该照常出小结，
 # 否则会得到一份看着正常、其实只讲了开头几分钟的笔记。片尾音乐、致谢之类没有字幕
 # 很正常，所以缺得超过 2 分钟、并且超过总长两成才算不完整；2 分钟以内的短视频不查。
 _COVERAGE_MIN_DURATION = 120
@@ -3392,7 +3393,7 @@ def render_speech_md(entry: dict, summit_title: str, speech_text: str,
         mode_label = "中文整理"   # 中文节目只是整理，没有翻译
     source_desc = {
         "substack": "官方转写", "rss": "RSS 文章正文", "wechat": "公众号文章正文", "article": "网页文章正文",
-    }.get(source_type) or {"manual": "上传者提供的字幕", "asr": ("本地语音识别结果" if (entry.get("asr_backend") or "local_cli") == "local_cli"
+    }.get(source_type) or {"manual": "上传者提供的字幕", "asr": ("本地语音识别结果" if (entry.get("asr_backend") or local_asr.LEGACY_LOCAL_BACKEND) == local_asr.LEGACY_LOCAL_BACKEND
                                                             else "语音识别结果")}.get(
         entry.get("sub_kind") or "", "自动字幕")
     if source_type in TEXT_SOURCE_TYPES:
@@ -5310,7 +5311,7 @@ def _process_entry(job: "_Job", i: int, total: int, entry: dict, existing: Optio
             source_speakers, source_speaker_mode = sub["speakers"], sub["speaker_mode"]
         else:
             sub_status: dict = {}
-            # 之前已经做过本地语音识别的直接用，不再去问 YouTube
+            # 之前已经做过语音识别的直接用，不再去问 YouTube
             sub = (local_asr.cached(entry["id"], cache_dir)
                    or download_subtitle(entry["id"], cache_dir, lang_prefs, status=sub_status))
             if not sub and sub_status.get("reason") == "no_subtitles":
@@ -5328,7 +5329,7 @@ def _process_entry(job: "_Job", i: int, total: int, entry: dict, existing: Optio
             if not sub:
                 row["error"] = subtitle_error_message(sub_status.get("reason", ""), sub_status.get("upload_date", ""))
                 if sub_status.get("asr_problem"):
-                    row["error"] += f"；本地语音识别也没成功：{sub_status['asr_problem']}"
+                    row["error"] += f"；语音识别也没成功：{sub_status['asr_problem']}"
                 if sub_status.get("asr_problem") == local_asr.NO_SPEECH and _is_short_duration(entry.get("duration")):
                     # 短视频没有字幕、也没有人声（十几秒的宣传片）：再试多少遍都一样，记下来，检查新单集时不再列出（tracking.find_new）
                     row["no_content"] = True
@@ -5361,9 +5362,9 @@ def _process_entry(job: "_Job", i: int, total: int, entry: dict, existing: Optio
                         entry["sub_kind"] = "asr"
                         _carry_asr_source(entry, sub)
                     else:
-                        gap += "；本地语音识别也不完整"
+                        gap += "；语音识别也不完整"
                 elif asr_problem:
-                    gap += f"；本地语音识别也没成功：{asr_problem}"
+                    gap += f"；语音识别也没成功：{asr_problem}"
             if gap:
                 row["error"] = f"字幕不完整（{gap}），没有生成小结，下次检查会重试"
                 report(log=f"  ⚠️ {row['error']}：{title}")

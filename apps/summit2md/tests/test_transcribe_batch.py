@@ -75,7 +75,7 @@ class World:
         duration = 30 if video_id == SHORT["id"] else HOUR - 30
         _vtt(os.path.join(cache_dir, f"{video_id}.asr.vtt"), duration)
         atomic.write_json(os.path.join(cache_dir, f"{video_id}.asr.json"),
-                          {"lang": "en", "model": "mlx_server:fake", "backend": "mlx_server"})
+                          {"lang": "en", "model": "asr_server:fake", "backend": "asr_server"})
         return local_asr.cached(video_id, cache_dir)
 
     def summarize(self, prompt, *a, **k):
@@ -284,6 +284,34 @@ def test_recognition_failure_keeps_row_waiting(world):
     row = _rows(folder)[NOCAP["id"]]
     assert got["waiting"] == 1 and core_manifest.awaiting_transcription(row)
     assert "连不上识别服务" in row["error"]
+
+
+def test_batch_without_asr_backend_says_so_and_keeps_rows_waiting(world, monkeypatch):
+    """T3：项目里不跑识别模型。没选识别服务（含旧设置里的本机识别）时整批不开始，原因写清楚，等转写的行原样留着。"""
+    from apps.summit2md import asr_backends
+    from core import settings as core_settings
+    folder = _job(world, [NOCAP, SHORT])["output_dir"]
+    before = _rows(folder)
+    # 换回真的检查（fixture 把它换成了「能用」）；设置是空的，ffmpeg 当作有
+    monkeypatch.setattr(local_asr, "unavailable_reason",
+                        lambda cfg=None: asr_backends.unavailable_reason(asr_backends.current_config(), ffmpeg="ffmpeg"))
+    assert core_settings.load()["asr"]["backend"] == ""
+    gate = []
+    monkeypatch.setattr(transcribe_batch.llm_gate, "hold_for", lambda *a, **k: gate.append(1))
+    got, logs = _batch(world)
+    assert got["asr_unavailable"] == asr_backends.NOT_CONFIGURED
+    assert got["waiting"] == 2 and got["ok"] == 0 and got["failed"] == 0 and got["stopped"] is False
+    assert logs[-1] == f"转写批次没有开始：{asr_backends.NOT_CONFIGURED}。2 条等转写的条目留着，配好语音识别后再开始"
+    assert world.asr_calls == [] and world.prompts == [] and gate == []   # 不识别、不调模型、不占 Ollama 闸门
+    assert _rows(folder) == before                                        # 处理记录一个字没动
+    assert len(transcribe_batch.scan([world.root])[0]["rows"]) == 2
+    # 打开了自动转写也不自己开始（手动开始时才说明原因）
+    from apps.summit2md import server
+    started = []
+    monkeypatch.setattr(server, "_start_transcribe_batch", lambda: started.append(1) or ({}, 200))
+    monkeypatch.setattr(core_settings, "get", lambda key: True if key == "asr.auto_transcribe" else None)
+    server._maybe_auto_transcribe()
+    assert started == []
 
 
 def test_batch_holds_ollama_gate_and_honours_stop(world, monkeypatch):

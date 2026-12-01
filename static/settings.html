@@ -239,7 +239,7 @@
 
     <section aria-labelledby="h-asr">
       <h2 id="h-asr">语音识别</h2>
-      <p class="desc">视频没有字幕时，把音频转成带时间戳的文字。默认沿用现有内置子进程；可切到独立启动的 <code>mlx-qwen3-asr serve</code> 或云端 <code>/v1/audio/transcriptions</code> 接口。音频外发默认关闭，勾选允许后才会把音频发往非本机地址。用 <code>mlx-qwen3-asr serve</code> 时，模型由启动服务的 <code>--model</code> 参数决定，不看下面的「识别模型名」。</p>
+      <p class="desc">视频没有字幕时，把音频转成带时间戳的文字。Spark 里不跑识别模型，只调用识别服务：独立启动的 Qwen3-ASR 识别服务（本机或别的机器），或云端 <code>/v1/audio/transcriptions</code> 接口（如 Groq / OpenAI）。没选识别服务时，没有字幕的条目留在「等转写」。音频外发默认关闭，勾选允许后才会把音频发往非本机地址。用 Qwen3-ASR 识别服务时，模型由启动服务的 <code>--model</code> 参数决定，不看下面的「识别模型名」。</p>
       <div id="asrFields"></div>
       <div class="field">
         <div style="font-weight:600;font-size:14px">识别服务 API Key</div>

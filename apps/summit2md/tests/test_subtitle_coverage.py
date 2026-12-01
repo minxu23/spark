@@ -97,7 +97,7 @@ class CoverageInJobTests(unittest.TestCase):
             self.assertFalse(row["ok"])
             self.assertNotIn("awaiting_transcription", row)
             self.assertIn("字幕只到 1 分 00 秒", row["error"])
-            self.assertIn("本地语音识别也不完整", row["error"])
+            self.assertIn("；语音识别也不完整", row["error"])
             self.assertEqual([e["id"] for e in result["failed_entries"]], ["vid12345678"])
 
     def test_普通处理_字幕不完整记成等转写_不识别(self):

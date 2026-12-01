@@ -1,8 +1,9 @@
-"""YouTube 视频没有任何字幕时，下载音频在本机做语音识别（Qwen3-ASR 1.7B，MLX，仅 Apple Silicon）。
+"""YouTube 视频没有任何字幕时，下载音频交给语音识别服务（asr_backends：识别服务或云端音频转写 API）。
 
-- 音频下载、转 WAV、识别都在临时目录里做，结束自动清掉；只把识别出的 VTT 和一份元数据留在
+- 项目里不跑识别模型（决定 12 / T3）。设置里没选识别服务时识别不可用，没有字幕的条目留在「等转写」。
+- 音频下载、转 WAV 都在临时目录里做，结束自动清掉；只把识别出的 VTT 和一份元数据留在
   缓存目录（{id}.asr.vtt / {id}.asr.json），重试时直接复用。
-- 识别跑在子进程里：模型占几 GB 显存，不留在服务进程里；用户点"停止"时能直接结束子进程。
+- 这里留下和模型无关的部分：下载音频、解析字幕文件、标点恢复、去掉提示词回声、缓存文件的读写。
 - 给模型的上下文取自标题和简介里的专有名词，名字拼得更准；但没人说话的片段（片头曲、
   转场音乐）里模型会把上下文原样念出来，所以识别完要把这种只由上下文词组成的连续片段删掉。
   实测（Mistral AI Now Summit 2026 开场主旨，42 分钟）：带上下文 Timothée 拼对 7 次、不带 3 次；
@@ -12,14 +13,11 @@
 from __future__ import annotations
 
 import contextlib
-import importlib.util
 import json
 import os
-import platform
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -29,9 +27,10 @@ from typing import Callable, Optional
 from core import atomic
 from core.llm import Stopped
 
-ASR_MODEL = "Qwen/Qwen3-ASR-1.7B"
+# T3 之前本机识别的转写稿：缓存里没有 backend 键，来源行写「本地语音识别（Qwen3-ASR 1.7B，…）」
+LEGACY_LOCAL_BACKEND = "local_cli"
 ASR_LABEL = "Qwen3-ASR 1.7B"
-# 一次只跑一个识别：1.7B 模型 + 对齐模型大约占 5 GB 显存，并发没有好处
+# 本机识别服务一次只跑一个：识别服务和本机抢显存，并发没有好处；远端 API 不占这把锁
 _ASR_LOCK = threading.Lock()
 # 下载音频时连接中途断开（"Got error: N bytes read, M more expected"）重下就好；
 # 视频本身不可用 / 要登录 / 被风控这类重试没用，直接报错
@@ -81,18 +80,16 @@ def ffmpeg_path() -> str:
 
 
 def active_label() -> str:
-    """当前生效识别后端的展示标签（默认 local_cli 时沿用 ASR_LABEL）。"""
+    """当前生效识别后端的展示标签（不含主机地址）。"""
     from . import asr_backends
-    cfg = asr_backends.current_config()
-    if cfg.backend == "local_cli":
-        return ASR_LABEL
-    return asr_backends.label(cfg)
+    return asr_backends.label()
 
 
 def source_phrase(backend: str = "", model: str = "") -> tuple[str, str]:
-    """(方式, 模型标签)：local_cli 沿用「本地语音识别」+ ASR_LABEL；API 后端不写「本地」，也不含主机地址。"""
+    """(方式, 模型标签)：T3 之前本机识别的稿子沿用「本地语音识别」+ ASR_LABEL；
+    API 后端不写「本地」，也不含主机地址。"""
     from . import asr_backends
-    if not backend or backend == "local_cli":
+    if not backend or backend == LEGACY_LOCAL_BACKEND:
         return "本地语音识别", ASR_LABEL
     return asr_backends.source_text(backend, model)
 
@@ -101,31 +98,26 @@ def active_source() -> tuple[str, str]:
     """当前设置对应的 (方式, 模型标签)，只给「开始识别」的日志用；转写稿的来源行不用它。"""
     from . import asr_backends
     cfg = asr_backends.current_config()
-    return source_phrase(cfg.backend, "" if cfg.backend == "mlx_server" else cfg.model)
+    if not cfg.backend:
+        return "语音识别", "未配置"
+    return asr_backends.source_text(cfg.backend, "" if cfg.backend == "asr_server" else cfg.model)
 
 
 def meta_source(meta: dict) -> dict:
-    """从 .asr.json 取这份转写实际用的后端和模型。没有 backend 键就是 local_cli。"""
+    """从 .asr.json 取这份转写实际用的后端和模型。没有 backend 键就是 T3 之前本机识别的稿子。"""
     from . import asr_backends
-    backend = (meta.get("backend") or "").strip() or "local_cli"
-    if backend == "local_cli":
-        return {"asr_backend": "local_cli", "asr_model": ""}
+    backend = (meta.get("backend") or "").strip() or LEGACY_LOCAL_BACKEND
+    if backend == LEGACY_LOCAL_BACKEND:
+        return {"asr_backend": LEGACY_LOCAL_BACKEND, "asr_model": ""}
     return {"asr_backend": backend, "asr_model": asr_backends.model_from_tag(str(meta.get("model") or ""))}
 
 
 def unavailable_reason(cfg=None) -> str:
-    """当前配置的语音识别能不能用；能返回空串，不能返回原因（给日志和报错用）。"""
+    """当前配置的语音识别能不能用；能返回空串，不能返回原因（给日志和报错用）。
+    没选识别服务时返回 asr_backends.NOT_CONFIGURED。"""
     from . import asr_backends
     cfg = cfg if cfg is not None else asr_backends.current_config()
-    if cfg.backend != "local_cli":
-        return asr_backends.unavailable_reason(cfg, ffmpeg=ffmpeg_path())
-    if sys.platform != "darwin" or platform.machine() != "arm64":
-        return "本地语音识别只支持 Apple Silicon 的 Mac"
-    if importlib.util.find_spec("mlx_qwen3_asr") is None:
-        return "没有安装 mlx-qwen3-asr（pip install mlx-qwen3-asr）"
-    if not ffmpeg_path():
-        return "没有 ffmpeg（pip install imageio-ffmpeg，或用 Homebrew 装 ffmpeg）"
-    return ""
+    return asr_backends.unavailable_reason(cfg, ffmpeg=ffmpeg_path())
 
 
 _CJK = "\u3400-\u9fff\uf900-\ufaff"
@@ -212,7 +204,7 @@ def _is_opening(ch: str) -> bool:
 def punctuate_cues(cues: list[tuple[str, str]], text: str) -> list[tuple[str, str]]:
     """把识别全文里的标点补回字幕。
 
-    mlx_qwen3_asr 的字幕是按对齐模型给的逐词时间切的，对齐模型会把标点去掉；它自带的补标点要求
+    Qwen3-ASR 的字幕是按对齐模型给的逐词时间切的，对齐模型会把标点去掉；它自带的补标点要求
     逐字对上全文，一处对不上（比如 It's 里的撇号、数字写法不同）就整篇放弃，结果整期字幕没有标点、
     句子连成一片（2026-11 重做 16 期转写时发现）。这里逐词去全文里找：找到了就带上它前后的标点，
     找不到的词原样保留、接着往后对，不会因为一处对不上就全部作废。"""
@@ -367,8 +359,8 @@ def transcribe(video_id: str, url: str, cache_dir: str, *, youtube_dl, title: st
     if problem:
         raise RuntimeError(problem)
     os.makedirs(cache_dir, exist_ok=True)
-    # 本机子进程或本机识别服务一次只跑一个；远端云 API 不占本地识别锁
-    lock_ctx = _ASR_LOCK if (cfg.backend == "local_cli" or asr_backends.is_local_url(cfg.api_base)) else contextlib.nullcontext()
+    # 本机识别服务一次只跑一个；远端云 API 不占这把锁
+    lock_ctx = _ASR_LOCK if asr_backends.is_local_url(cfg.api_base) else contextlib.nullcontext()
     with lock_ctx, tempfile.TemporaryDirectory(prefix="spark-asr-") as tmp:
         info = _download_audio(url, tmp, youtube_dl, stop_flag)
         audio = next((os.path.join(tmp, f) for f in os.listdir(tmp) if f.startswith("audio.")), "")
@@ -387,33 +379,9 @@ def transcribe(video_id: str, url: str, cache_dir: str, *, youtube_dl, title: st
         terms = context_terms(effective_title, description)
         duration = float(info.get("duration") or 3600)
 
-        if cfg.backend == "local_cli":
-            out_dir = os.path.join(tmp, "out")
-            cmd = [sys.executable, "-m", "mlx_qwen3_asr", wav, "--model", ASR_MODEL, "-f", "all",
-                   "--timestamps", "-o", out_dir, "--no-progress"]
-            if terms:
-                cmd += ["--context", " ".join(terms)]
-            res = _run(cmd, stop_flag, timeout=1800 + duration)
-            vtt_src = os.path.join(out_dir, "audio.vtt")
-            if (res.returncode != 0 or not os.path.isfile(vtt_src)) and is_mostly_chinese(effective_title):
-                # 语言是模型自己判断的，判错了也会失败：2026-11 一期中文展会节目被判成韩语，韩语分词要装额外的依赖，
-                # 直接报错。中文标题的先让它自己判（也有中文标题的英文节目），判不成再指定中文
-                res = _run(cmd + ["--language", "Chinese"], stop_flag, timeout=1800 + duration)
-            if res.returncode != 0 or not os.path.isfile(vtt_src):
-                raise RuntimeError(f"语音识别失败：{(res.stdout or '').strip()[-300:]}")
-            language, full_text = "", ""
-            try:
-                with open(os.path.join(out_dir, "audio.json"), encoding="utf-8") as f:
-                    result = json.load(f)
-                language = (result.get("language") or "").strip()
-                full_text = result.get("text") or ""
-            except (OSError, ValueError):
-                pass
-            with open(vtt_src, encoding="utf-8") as f:
-                cues = punctuate_cues(parse_vtt(f.read()), full_text)
-            model_meta = ASR_MODEL
-        elif cfg.backend == "mlx_server":
-            cues, language, full_text, model_meta, needs_punct = asr_backends.transcribe_mlx_server(
+        if cfg.backend == "asr_server":
+            # 语言判错时识别会失败（2026-11 一期中文展会节目被判成韩语）：中文标题的再指定中文重试一次
+            cues, language, full_text, model_meta, needs_punct = asr_backends.transcribe_asr_server(
                 cfg, wav, terms=terms, title_is_chinese=is_mostly_chinese(effective_title),
                 duration=duration, stop_flag=stop_flag,
             )
@@ -441,8 +409,7 @@ def transcribe(video_id: str, url: str, cache_dir: str, *, youtube_dl, title: st
     meta = {"lang": lang, "language": language, "model": model_meta, "context": terms,
             "dropped_echo_cues": dropped, "description": description,
             "upload_date": info.get("upload_date") or ""}
-    if cfg.backend != "local_cli":
-        meta["backend"] = cfg.backend
+    meta["backend"] = cfg.backend
     atomic.write_json(os.path.join(cache_dir, f"{video_id}.asr.json"), meta)
     return {"lang": lang, "path": vtt, "description": description,
             "upload_date": info.get("upload_date") or "", "kind": "asr", "dropped_echo_cues": dropped,

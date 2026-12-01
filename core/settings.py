@@ -53,15 +53,22 @@ REMOTE_TASKS_MINUTES = ("5", "15", "30", "60")
 _GIT_URL_RE = re.compile(r"^(?:git@[\w.-]+:[\w.-]+/[\w.-]+|ssh://git@[\w.-]+(?::\d+)?/[\w.-]+/[\w.-]+"
                          r"|https://[\w.-]+/[\w.-]+/[\w.-]+)/?$")
 SPEECH_LANG_MODES = ("bilingual", "zh", "original", "separate")
-# 语音识别后端：空或 local_cli = 现有 mlx-qwen3-asr 子进程（过渡期默认）；
-# mlx_server = 独立运行的 mlx-qwen3-asr serve；openai_audio = 通用 /v1/audio/transcriptions
-ASR_BACKENDS = ("local_cli", "mlx_server", "openai_audio")
+# 语音识别后端（决定 12）：项目里不跑识别模型，只调 API。空 = 没配置：没有字幕的条目留在「等转写」。
+# asr_server = 独立运行的 Qwen3-ASR 识别服务（POST /transcribe + GET /jobs/{id}）；
+# openai_audio = 通用 /v1/audio/transcriptions
+ASR_BACKENDS = ("asr_server", "openai_audio")
 ASR_BACKEND_LABELS = {
-    "local_cli": "内置 mlx-qwen3-asr 子进程（过渡期默认）",
-    "mlx_server": "mlx-qwen3-asr serve（独立 HTTP 服务）",
+    "asr_server": "Qwen3-ASR 识别服务（独立运行的 HTTP 服务）",
     "openai_audio": "通用音频转写 API（/v1/audio/transcriptions）",
 }
-DEFAULT_MLX_ASR_BASE = "http://127.0.0.1:8765"
+# T3 之前的本机识别子进程。设置文件里还存着它时按「没配置」处理，并提示改选识别服务
+LEGACY_LOCAL_ASR_BACKEND = "local_cli"
+LEGACY_LOCAL_ASR_NOTE = ("本机语音识别已经去掉（项目里不再跑识别模型），按「没配置」处理；"
+                         "请在「语音识别」选一个识别服务并填好地址和 API Key")
+ASR_NOT_CONFIGURED_HINT = ("还没选识别服务：没有字幕的条目会一直留在「等转写」。"
+                           "在本机或别的机器上启动 Qwen3-ASR 识别服务，或用云端的音频转写 API（如 Groq），"
+                           "在这里选好后端、填地址，再配好 API Key")
+DEFAULT_ASR_SERVER_BASE = "http://127.0.0.1:8765"
 # 这几个后端的 API Base 可以有默认值；OpenRouter 用官方地址就好，不单独存
 API_BASE_BACKENDS = ("openai_compatible", "ollama")
 # 各模块的输出目录
@@ -363,7 +370,11 @@ def _normalize(data: dict, errors: dict) -> dict:
         errors["asr"] = "应该是一个对象"
         asr = {}
     _check_keys(asr, out["asr"].keys(), "asr.", errors)
-    out["asr"]["backend"] = _clean_choice(asr.get("backend"), ASR_BACKENDS, "asr.backend", errors)
+    if asr.get("backend") == LEGACY_LOCAL_ASR_BACKEND:
+        errors["asr.backend"] = LEGACY_LOCAL_ASR_NOTE
+        out["asr"]["backend"] = ""
+    else:
+        out["asr"]["backend"] = _clean_choice(asr.get("backend"), ASR_BACKENDS, "asr.backend", errors)
     out["asr"]["api_base"] = _clean_url(asr.get("api_base"), "asr.api_base", errors)
     out["asr"]["model"] = _clean_text(asr.get("model"), "asr.model", errors)
     out["asr"]["allow_cloud_upload"] = _clean_bool(asr.get("allow_cloud_upload"), "asr.allow_cloud_upload", errors)
@@ -600,7 +611,7 @@ def _asr_key_status() -> dict:
     """语音识别 API 的 key 状态和来源，不带内容。"""
     from core import keys
     out = {}
-    for b, provider in (("mlx_server", "mlx_asr"), ("openai_audio", "asr")):
+    for b, provider in (("asr_server", "asr_server"), ("openai_audio", "asr")):
         src = keys.source_of(provider)
         env_name = keys.ENV_VARS.get(provider, "")
         if src == "env":
@@ -671,10 +682,11 @@ def describe() -> dict:
 
     asr = saved["asr"]
     ab = asr["backend"]
-    fields["asr.backend"] = {"saved": ab, "value": ab or "local_cli", "default": "local_cli",
-                             "source": "settings" if ab else "default", "env_var": ""}
+    fields["asr.backend"] = {"saved": ab, "value": ab, "default": "",
+                             "source": "settings" if ab else "default", "env_var": "",
+                             "hint": "" if ab else ASR_NOT_CONFIGURED_HINT}
     au = asr["api_base"]
-    au_default = DEFAULT_MLX_ASR_BASE if ab == "mlx_server" else ""
+    au_default = DEFAULT_ASR_SERVER_BASE if ab == "asr_server" else ""
     fields["asr.api_base"] = {"saved": au, "value": au or au_default, "default": au_default,
                               "source": "settings" if au else "default", "env_var": ""}
     am = asr["model"]

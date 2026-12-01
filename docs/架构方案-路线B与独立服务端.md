@@ -26,6 +26,8 @@
 | **独立服务端** | 无头 Python（`spark_server`） | 真源同步中枢（增量文件/大 PDF/编辑冲突/墓碑/阅读日志）、重算引擎（`yt-dlp`、ASR、大会/播客/信息批处理、报告/复盘/PPTX）、定时订阅巡检、全库 FTS5/标签/相关推荐、定时孤儿图清理 | **冻结并逐步退役旧 Web 前端**（不重构 `summit2md/static/app.js` 4,540 行、`notes2insight/static/app.js` 2,224 行、`reader/server.py` HTML 模板） |
 | **本地可选插件** | 仅 macOS `local` 模式加载 | 数据线同步（`cable_sync` / `taihe_sync`）、本地 Apple Silicon MLX ASR、兼容期老 Web 界面 | 不进入云端核心路径 |
 
+> 2026-12-01 更新：本机 MLX 识别已去掉（见 `docs/电脑端演进方案.md` 决定 12、T3）。项目里不跑识别模型，本机和云端都只调识别服务的 API；下文提到本机 MLX 识别的地方按此理解。
+
 ---
 
 ## 二、部署架构设计：MacBook 本地模式 vs Google Cloud 云端模式
