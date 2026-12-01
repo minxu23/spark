@@ -892,7 +892,10 @@ def with_followup(text: str, question: str, answer: str) -> str:
 def is_review_path(rel: str) -> bool:
     """复盘（相对库根）：老布局 output/复盘/ 下、新布局 Spark/报告/复盘/ 下的 .md（core/output_layout，两种都认）。"""
     from core import output_layout
-    return output_layout.report_kind(rel) == "review" and rel.endswith(".md") and ".." not in rel.split("/")
+    if not (output_layout.report_kind(rel) == "review" and rel.endswith(".md") and ".." not in rel.split("/")):
+        return False
+    # 新布局的复盘路径，只在笔记库迁移过（有标记）时收
+    return not rel.startswith(output_layout.REPORTS_REL + "/") or output_layout.is_new_layout(vault.vault_root())
 
 
 def followup(rel: str, question: str) -> str:

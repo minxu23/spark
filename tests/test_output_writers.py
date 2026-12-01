@@ -87,8 +87,16 @@ def test_复盘写进当前布局(lib, monkeypatch):
     ("Spark/报告/洞察分析/a.md", False),
     ("Spark/报告/复盘/.a.md", False),
 ])
-def test_is_review_path_两种布局都认(rel, ok):
+def test_is_review_path_两种布局都认(rel, ok, tmp_path, monkeypatch):
+    monkeypatch.setenv("SPARK_VAULT", str(_build(tmp_path, "new")))
     assert review.is_review_path(rel) is ok
+
+
+@pytest.mark.parametrize("kind", ["old", "stray"])
+def test_is_review_path_没迁移不收新布局(kind, tmp_path, monkeypatch):
+    monkeypatch.setenv("SPARK_VAULT", str(_build(tmp_path, kind)))
+    assert not review.is_review_path("Spark/报告/复盘/a.md")
+    assert review.is_review_path("output/复盘/a.md")
 
 
 def test_review_reader_url(lib):
@@ -196,8 +204,16 @@ def test_save_path_ok_报告根下别的地方不收(path):
     ("output/复盘/sub/a.md", False), ("Spark/报告/复盘/sub/a.md", False),
     ("Spark/报告/洞察分析/a.md", False), ("output/a.md", False),
 ])
-def test_delete_path_ok_两种复盘目录(path, ok):
+def test_delete_path_ok_两种复盘目录(path, ok, tmp_path, monkeypatch):
+    monkeypatch.setenv("SPARK_VAULT", str(_build(tmp_path, "new")))
     assert sync_apply.delete_path_ok(path) is ok
+
+
+@pytest.mark.parametrize("kind", ["old", "stray"])
+def test_delete_path_ok_没迁移不收新布局(kind, tmp_path, monkeypatch):
+    monkeypatch.setenv("SPARK_VAULT", str(_build(tmp_path, kind)))
+    assert not sync_apply.delete_path_ok("Spark/报告/复盘/a.md")
+    assert sync_apply.delete_path_ok("output/复盘/a.md")
 
 
 def test_手机交来的复盘_落到当前布局(lib):
@@ -264,6 +280,15 @@ def test_to_layout(rel, new_form, old_form):
     assert ol.to_layout(rel, False) == old_form
 
 
+@pytest.mark.parametrize("rel", ["output\\a.md", "/output/x.md", "output//a.md", "output\\复盘\\a.md",
+                                 "Spark\\信息\\简报\\b.md"])
+def test_to_layout_不规整的路径原样返回(rel):
+    """反斜杠、开头的「/」、空段：不换布局、不改正，沙盒检查照旧拒绝。"""
+    assert ol.to_layout(rel, True) == rel
+    assert ol.to_layout(rel, False) == rel
+    assert not sync_apply.save_path_ok(ol.to_layout(rel, True))
+
+
 def test_to_layout_老布局的信息跟进():
     assert ol.to_layout("Spark/报告/简报/b.md", False, "信息跟进") == "Spark/信息跟进/简报/b.md"
 
@@ -286,6 +311,16 @@ def test_topic_folders():
     assert ol.topic_folders(names, "具身智能") == [
         ("20261125", "20261125 具身智能 2"), ("20261125", "20261125 具身智能"), ("20261120", "20261120 具身智能")]
     assert ol.topic_folders(["20261125 a_b"], "a/b") == [("20261125", "20261125 a_b")]   # 同样清洗后比较
+
+
+def test_topic_folders_带号只在有不带号的同名文件夹时才算重名():
+    assert ol.topic_folders(["20261201 AI 2"], "AI") == []
+    assert ol.topic_folders(["20261201 AI 2"], "AI 2") == [("20261201", "20261201 AI 2")]
+    assert ol.topic_folders(["20261201 AI", "20261201 AI 2"], "AI") == [
+        ("20261201", "20261201 AI 2"), ("20261201", "20261201 AI")]
+    # 不带号的是另一天的，不算
+    assert ol.topic_folders(["20261130 AI", "20261201 AI 2"], "AI") == [("20261130", "20261130 AI")]
+    assert ol.topic_folders(["20261201 AI", "20261201 AI 2"], "AI 2") == [("20261201", "20261201 AI 2")]
 
 
 @pytest.mark.parametrize("rel,ok", [

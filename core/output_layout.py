@@ -176,6 +176,8 @@ def to_layout(rel: str, new: bool, track_dirname: str = "信息") -> str:
     if not kind:
         return rel
     parts = _parts(rel)
+    if "/".join(parts) != unicodedata.normalize("NFC", str(rel)):
+        return rel   # 带反斜杠、空段、开头的「/」：_parts 会悄悄改正，这里原样返回，让沙盒检查照旧拒绝
     is_new = parts[:2] == [SPARK_DIRNAME, REPORTS_DIR]
     if new == is_new:
         return rel
@@ -262,11 +264,11 @@ _FOLDER_RE = re.compile(r"([0-9]{8}) (.+)\Z")
 
 def topic_folders(names: Iterable[str], topic: str) -> list[tuple[str, str]]:
     """names 里属于这个主题的报告文件夹：(日期8位, 文件夹名)，按日期从新到旧（同一天按名字）。
-    认「YYYYMMDD 主题」和重名加号的「YYYYMMDD 主题 2」…（主题按 folder_name 同样清洗、截断后比较，NFC、不分大小写）。"""
+    认「YYYYMMDD 主题」和重名加号的「YYYYMMDD 主题 2」…（后者要求同一天同主题的不带号文件夹也在 names 里；主题按 folder_name 同样清洗、截断后比较，NFC、不分大小写）。"""
+    names = [n for n in names if isinstance(n, str)]
+    existing = {_key(n) for n in names}
     out = []
     for name in names:
-        if not isinstance(name, str):
-            continue
         m = _FOLDER_RE.match(unicodedata.normalize("NFC", name))
         if not m:
             continue
@@ -278,7 +280,8 @@ def topic_folders(names: Iterable[str], topic: str) -> list[tuple[str, str]]:
         hit = key == _key(base)
         if not hit:
             nm = re.match(r"(.*) ([0-9]+)\Z", unicodedata.normalize("NFC", name))
-            if nm and 2 <= int(nm.group(2)) <= MAX_NUMBER:
+            # 末尾的「 N」只有在同一天、同主题有不带号的文件夹时才当重名编号；否则「AI 2」是另一个主题
+            if nm and 2 <= int(nm.group(2)) <= MAX_NUMBER and _key(base) in existing:
                 suffix = f" {nm.group(2)}"
                 hit = _key(nm.group(1) + suffix) == _key(_cut(base, FOLDER_MAX_BYTES - len(suffix.encode("utf-8"))) + suffix)
         if hit:

@@ -59,7 +59,10 @@ def delete_path_ok(path: str) -> bool:
         return ".." not in path.split("/")
     if jottings.is_path(path):
         return True
-    return is_review_file(path) and save_path_ok(path)
+    if not (is_review_file(path) and save_path_ok(path)):
+        return False
+    # 新布局的复盘路径，只在笔记库迁移过（有标记）时收
+    return not path.startswith(output_layout.REPORTS_REL + "/") or output_layout.is_new_layout(vault.vault_root())
 
 
 # ---------------------------------------------------------------- 基准版本、冲突判定

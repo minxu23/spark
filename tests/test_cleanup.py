@@ -794,8 +794,25 @@ def test_cleanup_json_迁移过_新旧两处都写(env):
     """迁移过（Spark/报告/.layout 在）：Spark/报告/.cleanup.json 和过渡期的 output/.cleanup.json 都写，内容一样。"""
     (env.root / "Spark" / "报告").mkdir(parents=True)
     (env.root / "Spark" / "报告" / ".layout").write_text('{"version": 1}', encoding="utf-8")
+    (env.root / "output").mkdir(exist_ok=True)   # 旧位置的 output/ 还在，才写旧位置
     env.img("free.png")
     cleanup.scan()
-    new = (env.root / "Spark" / "报告" / ".cleanup.json").read_text(encoding="utf-8")
+    new =(env.root / "Spark" / "报告" / ".cleanup.json").read_text(encoding="utf-8")
     old = (env.root / "output" / ".cleanup.json").read_text(encoding="utf-8")
     assert new == old and json.loads(new)["scan"]["certain"]
+
+
+def test_cleanup_json_迁移过_没有output就不建(env):
+    """迁移后 output/ 已搬走：写 .cleanup.json 不把 output/ 建回来；output/ 还在才写旧位置。"""
+    import shutil
+    (env.root / "Spark" / "报告").mkdir(parents=True)
+    (env.root / "Spark" / "报告" / ".layout").write_text('{"version": 1}', encoding="utf-8")
+    shutil.rmtree(env.root / "output", ignore_errors=True)
+    env.img("free.png")
+    cleanup.scan()
+    assert (env.root / "Spark" / "报告" / ".cleanup.json").is_file()
+    assert not (env.root / "output").exists()
+    assert cleanup.status_paths(str(env.root)) == [os.path.join(str(env.root), "Spark", "报告", ".cleanup.json")]
+    (env.root / "output").mkdir()
+    cleanup.scan()
+    assert (env.root / "output" / ".cleanup.json").is_file()

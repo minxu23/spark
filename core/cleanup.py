@@ -1251,10 +1251,11 @@ def _publish(root: str) -> None:
 
 def status_paths(root: str) -> list[str]:
     """.cleanup.json 写到哪：报告根下（core/output_layout）。迁移过（Spark/报告/）过渡期旧位置 output/ 也写一份，
-    老版手机还读 output/.cleanup.json（docs/output目录整理方案.md §1.3）。没迁移只写 output/.cleanup.json。"""
+    老版手机还读 output/.cleanup.json（output/ 不在就不建；docs/output目录整理方案.md §1.3）。没迁移只写 output/.cleanup.json。"""
     paths = [os.path.join(vault.reports_dir(root), STATUS_NAME)]
     legacy = os.path.join(root, vault.REPORTS_DIRNAME, STATUS_NAME)
-    if os.path.normpath(legacy) != os.path.normpath(paths[0]):
+    # 迁移后只在 output/ 已经是文件夹时才写旧位置，不再建出 output/
+    if os.path.normpath(legacy) != os.path.normpath(paths[0]) and os.path.isdir(os.path.dirname(legacy)):
         paths.append(legacy)
     return paths
 
