@@ -38,7 +38,7 @@ from . import transcribe_batch
 from core import sources as core_sources
 from core import vault as core_vault
 from core import fs_browse
-from core import github_sync
+from core import vault_events
 from core import web_guard
 from core import common_static
 from core import jobs as jobs_util
@@ -233,7 +233,7 @@ def _start_simple_job(target, /, *, reserve_dir: str | None = None, **kwargs) ->
                 with JOBS_LOCK:
                     if ACTIVE_OUTPUT_DIRS.get(dir_key) == job_id:
                         ACTIVE_OUTPUT_DIRS.pop(dir_key, None)
-            github_sync.after_task()
+            vault_events.notify("summit_simple_job")
 
     try:
         # 带上调用线程的闸门持有者身份（同 core/jobs.JobSlots.start）
@@ -1644,7 +1644,7 @@ def _mark_done_locked(job_id: str, job: dict) -> None:
     output_key = job.get("output_key")
     if output_key and ACTIVE_OUTPUT_DIRS.get(output_key) == job_id:
         ACTIVE_OUTPUT_DIRS.pop(output_key, None)
-    github_sync.after_task()   # 开了自动同步才会做事，只是排个定时器
+    vault_events.notify("summit_job")   # 只入队就返回，在 JOBS_LOCK 里调也不卡
 
 
 def _resolve_llm_config(data: dict, needs_llm: bool = True):
@@ -1977,7 +1977,7 @@ class _SubscriptionHost:
                 if not handle.edit(close, False):
                     with JOBS_LOCK:   # 记录已经不在表里：目录照样放开（同原来）
                         release_dirs_locked()
-                github_sync.after_task()
+                vault_events.notify("summit_track")
                 _maybe_auto_transcribe()   # 闸门已经放了；设置里没打开自动转写时什么都不做
 
         HEAVY_JOBS.start(run)   # 线程起不来时它会自己归还名额
@@ -2161,7 +2161,7 @@ def _start_transcribe_batch() -> tuple[dict, int]:
             handle.edit(failed)
         finally:
             handle.edit(lambda rec: rec.update(done=True, finished_at=time.time()))
-            github_sync.after_task()
+            vault_events.notify("summit_transcribe")
 
     try:
         HEAVY_JOBS.start(run)   # 线程起不来时它会自己归还名额
@@ -2506,6 +2506,9 @@ def api_topic_summary():
 
 if __name__ == "__main__":
     os.makedirs(_default_output_dir(), exist_ok=True)
+    from core import github_sync   # 单独跑时也登记「笔记库变了」的订阅方（同 spark.py）
+    github_sync.subscribe_vault_events()
+    vault_events.start()
     port = int(os.environ.get("PORT", "8765"))
     print(f"summit2md 服务已启动：http://127.0.0.1:{port}")
     app.run(host="127.0.0.1", port=port, debug=False, threaded=True)

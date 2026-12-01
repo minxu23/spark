@@ -294,7 +294,7 @@ def test_出报告_启动走注册表_旧记录按类型各留20个(empty_tables
 
 
 def test_出报告_进度收尾停止走句柄_字段不变(empty_tables, monkeypatch):
-    monkeypatch.setattr(notes_server.github_sync, "after_task", lambda: None)
+    # 笔记库变了的通知（vault_events）：conftest 默认不分发
     job_id = notes_server._new_job("import_links", 3, "准备")
     stop = notes_server._stop_flag(job_id)
     assert stop() is False
@@ -305,13 +305,13 @@ def test_出报告_进度收尾停止走句柄_字段不变(empty_tables, monkey
     c = _client()
     assert c.post(f"/notes/api/stop/{job_id}").get_json() == {"ok": True}
     assert stop() is True and "paused" not in job
-    notes_server._finish(job_id, ok=False, stopped=True)
+    notes_server._finish(job_id, source="notes_import", ok=False, stopped=True)
     assert job["done"] and job["stopped"] and "finished_at" in job and job["error"] == "" and job["result"] is None
     # 已结束的照旧能标停止（不改行为）；不存在的任务 404；记录不在表里时进度、收尾什么都不做
     assert c.post(f"/notes/api/stop/{job_id}").status_code == 200
     assert c.post("/notes/api/stop/没有").status_code == 404
     notes_server._progress_fn("没有")("x", 0, 0, "x")
-    notes_server._finish("没有", ok=True)
+    notes_server._finish("没有", source="notes_import", ok=True)
     assert "没有" not in notes_server.JOBS
 
 
@@ -545,7 +545,7 @@ def summit_env(empty_tables, monkeypatch, tmp_path):
     started = []
     monkeypatch.setattr(slots, "start", lambda target, *args: started.append((target, args)))
     monkeypatch.setattr(summit_server, "HEAVY_JOBS", slots)
-    monkeypatch.setattr(summit_server.github_sync, "after_task", lambda: None)
+    # 笔记库变了的通知（vault_events）：conftest 默认不分发
     with mock.patch.dict(summit_server.ACTIVE_OUTPUT_DIRS, {}, clear=True):
         yield SimpleNamespace(slots=slots, started=started, root=str(tmp_path))
 
@@ -752,7 +752,7 @@ def test_转写批次_后台收尾_标结束_活动接口回到0(summit_env, mon
 
 
 def test_轻量任务_启动走注册表_停止和状态同改前(empty_tables, monkeypatch, tmp_path):
-    monkeypatch.setattr(summit_server.github_sync, "after_task", lambda: None)
+    # 笔记库变了的通知（vault_events）：conftest 默认不分发
     gate = threading.Event()
 
     def target(stop_flag, **kw):

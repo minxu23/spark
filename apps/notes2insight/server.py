@@ -32,7 +32,7 @@ from . import search
 from . import uploads
 from . import vault
 from core import fs_browse
-from core import github_sync
+from core import vault_events
 from core import llm_gate
 from core import web_guard
 from core import common_static
@@ -310,14 +310,14 @@ def api_import_links():
         try:
             notes, errors = link_import.import_urls(dest_dir, urls, progress, stop_flag=stop_flag, youtube_root=youtube_root)
             progress("done", len(urls), len(urls), f"导入完成：{len(notes)} 篇")
-            _finish(job_id, ok=True, result={
+            _finish(job_id, source="notes_import", ok=True, result={
                 "session": session_id, "root": dest_dir, "notes": notes, "errors": errors,
                 "youtube_materials_dir": youtube_root,
             })
         except link_import.Stopped:
-            _finish(job_id, ok=False, stopped=True)
+            _finish(job_id, source="notes_import", ok=False, stopped=True)
         except Exception as e:  # noqa: BLE001
-            _finish(job_id, ok=False, error=str(e)[:800])
+            _finish(job_id, source="notes_import", ok=False, error=str(e)[:800])
 
     HEAVY_JOBS.start(work)
     return jsonify({"job_id": job_id, "session": session_id, "root": dest_dir})
@@ -357,11 +357,11 @@ def _run_job(job_id: str, cfg: pipeline.RunConfig) -> None:
             on_wait=lambda: progress("wait", 0, 1, f"⏳ {llm_gate.WAIT_MESSAGE}"),
         ):
             result = pipeline.run(cfg, progress)
-        _finish(job_id, ok=True, result=result)
+        _finish(job_id, source="notes_report", ok=True, result=result)
     except llm.Stopped:
-        _finish(job_id, ok=False, stopped=True)
+        _finish(job_id, source="notes_report", ok=False, stopped=True)
     except Exception as e:
-        _finish(job_id, ok=False, error=str(e)[:800])
+        _finish(job_id, source="notes_report", ok=False, error=str(e)[:800])
 
 
 def _resolve_llm(data: dict):
@@ -626,11 +626,14 @@ def _progress_fn(job_id: str):
     return progress
 
 
-def _finish(job_id: str, *, ok: bool, result=None, error: str = "", stopped: bool = False) -> None:
+def _finish(job_id: str, *, source: str | None, ok: bool, result=None, error: str = "",
+            stopped: bool = False) -> None:
+    """source：vault_events 的来源名；None 是不写笔记库的任务（主题检索），不通知。必须写明，免得新任务漏想。"""
     now = time.time()
     _job(job_id).edit(lambda job: job.update(done=True, ok=ok, result=result, error=error, stopped=stopped,
                                              finished_at=now))   # 记录已经不在表里就不记（同原来）
-    github_sync.after_task()
+    if source is not None:
+        vault_events.notify(source)
 
 
 @app.route("/api/search", methods=["POST"])
@@ -672,11 +675,11 @@ def _search_worker(job_id: str, params: dict):
                 activity.record_search(params["topic"], chosen["label"] if chosen else "",
                                        result.get("meaning", ""), manual=bool(params["sense"]))
                 progress("done", 1, 1, f"检索完成：{len(result['candidates'])} 篇候选")
-            _finish(job_id, ok=True, result=result)
+            _finish(job_id, source=None, ok=True, result=result)   # 主题检索不写笔记库：不通知
         except llm.Stopped:
-            _finish(job_id, ok=False, stopped=True)
+            _finish(job_id, source=None, ok=False, stopped=True)
         except Exception as e:
-            _finish(job_id, ok=False, error=str(e)[:800])
+            _finish(job_id, source=None, ok=False, error=str(e)[:800])
 
     return work
 
@@ -854,11 +857,11 @@ def api_deck():
             progress("done", 3, 3, "演示已生成：" + "、".join(
                 x for x in (result["filename"], result.get("pptx_filename")) if x)
                 + f"（风格：{deck_theme.clean_theme(d.get('theme'))['name']}）")
-            _finish(job_id, ok=True, result=result)
+            _finish(job_id, source="notes_deck", ok=True, result=result)
         except llm.Stopped:
-            _finish(job_id, ok=False, stopped=True)
+            _finish(job_id, source="notes_deck", ok=False, stopped=True)
         except Exception as e:
-            _finish(job_id, ok=False, error=str(e)[:800])
+            _finish(job_id, source="notes_deck", ok=False, error=str(e)[:800])
 
     # 带上调用线程的闸门持有者身份（同 core/jobs.JobSlots.start）
     threading.Thread(target=llm_gate.carry(work), daemon=True).start()
@@ -1124,6 +1127,9 @@ notes_run.register(_NotesHost())
 
 def main() -> None:
     os.makedirs(STATIC_DIR, exist_ok=True)
+    from core import github_sync   # 单独跑时也登记「笔记库变了」的订阅方（同 spark.py）
+    github_sync.subscribe_vault_events()
+    vault_events.start()
     print(f"notes2insight 已启动：http://127.0.0.1:{PORT}")
     print(f"笔记库：{_default_root()}")
     try:

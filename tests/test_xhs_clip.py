@@ -533,7 +533,7 @@ def test_capture_warns_on_same_xhs_note(tmp_path, monkeypatch):
     """Mac 上同一条笔记换个分享链接再存：照旧另存（跟以前一样），提醒以前存过。"""
     monkeypatch.setattr(clip_capture, "_JOBS", {})
     monkeypatch.setattr(clip_capture, "_ask", lambda: None)
-    monkeypatch.setattr(clip_capture.github_sync, "after_task", lambda: None)
+    # 笔记库变了的通知（vault_events）：conftest 默认不分发
     root = str(tmp_path)
     _write(root, f"{clips.CLIPS_DIR}/20261122_旧的.md",
            f"---\ntitle: \"旧的\"\nurl: \"https://www.xiaohongshu.com/explore/{NOTE_ID}?xsec_token=OLD\"\n---\n\n正文\n".encode())
@@ -563,7 +563,7 @@ def test_capture_run_merges_duplicate_images(tmp_path, monkeypatch):
         return len(imgs), 0
     monkeypatch.setattr(clips, "download_images", download)
     monkeypatch.setattr(clip_capture, "_ask", lambda: None)
-    monkeypatch.setattr(clip_capture.github_sync, "after_task", lambda: None)
+    # 笔记库变了的通知（vault_events）：conftest 默认不分发
     article, note = clip_capture.parse(_article("https://mp.weixin.qq.com/s/x", md, {k[len(clips.CLIPS_DIR) + 1:]: v for k, v in images.items()},
                                                 images_only=True))
     job = clip_capture._new_job("正在下载图片")

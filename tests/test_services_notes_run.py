@@ -50,7 +50,7 @@ def env(monkeypatch, tmp_path):
     started = []
     monkeypatch.setattr(slots, "start", lambda target, *args: started.append((target, args)))
     monkeypatch.setattr(n_server, "HEAVY_JOBS", slots)
-    monkeypatch.setattr(n_server.github_sync, "after_task", lambda: None)
+    # 笔记库变了的通知（vault_events）：conftest 默认不分发
     found = []
 
     def fake_find(root, topic, **kw):

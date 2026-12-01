@@ -254,7 +254,7 @@ def test_clip_capture_records_sources(tmp_path, monkeypatch):
     from core import clip_capture
     monkeypatch.setattr(clip_capture, "_JOBS", {})
     monkeypatch.setattr(clip_capture, "_ask", lambda: None)
-    monkeypatch.setattr(clip_capture.github_sync, "after_task", lambda: None)
+    # 笔记库变了的通知（vault_events）：conftest 默认不分发
     root = str(tmp_path)
     u = "https://example.com/a.png"
     name = clips.local_name(u)

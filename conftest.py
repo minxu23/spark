@@ -219,8 +219,23 @@ def _isolate_search_index(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _vault_events_off(monkeypatch):
+    """「笔记库变了」的通知（core/vault_events）：测试里默认不开分发，notify 只校验来源名、喂给 record()，
+    不会排同步、补标签、重算推荐。来源名写错直接抛错（STRICT）。要分发的用例自己 start(thread=False) 再 flush()，
+    或 start() 开线程；用例结束一律停掉、丢掉没分发的、订阅方换回用例开始时的样子，线程不跨用例。"""
+    from core import vault_events
+    vault_events.stop()
+    monkeypatch.setattr(vault_events, "STRICT", True)
+    saved = dict(vault_events._SUBS)
+    yield
+    vault_events.stop()
+    vault_events._SUBS.clear()
+    vault_events._SUBS.update(saved)
+
+
+@pytest.fixture(autouse=True)
 def _no_auto_tag_fill(monkeypatch):
-    """github_sync.after_task 会在后台线程里扫笔记库、补标签；没指定笔记库的测试会读到真实笔记库。
+    """补标签（github_sync._kick_tags，vault_events 的订阅方）会在后台线程里扫笔记库；没指定笔记库的测试会读到真实笔记库。
     默认关掉；测它的用例（tests/test_tags_autofill.py）自己换回真的。"""
     from core import github_sync
     monkeypatch.setattr(github_sync, "_kick_tags", lambda: None)

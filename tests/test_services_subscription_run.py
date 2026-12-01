@@ -39,7 +39,7 @@ def env(monkeypatch, tmp_path):
     started = []
     monkeypatch.setattr(slots, "start", lambda target, *args: started.append((target, args)))
     monkeypatch.setattr(summit_server, "HEAVY_JOBS", slots)
-    monkeypatch.setattr(summit_server.github_sync, "after_task", lambda: None)
+    # 笔记库变了的通知（vault_events）：conftest 默认不分发
     feed = {"entries": [dict(e) for e in EPISODES]}
     monkeypatch.setattr(tracking, "podcast_entries", lambda sub: json.loads(json.dumps(feed)))
     monkeypatch.setattr(tracking, "list_entries", lambda sub, recent=0: json.loads(json.dumps(feed)))

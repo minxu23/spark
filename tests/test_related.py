@@ -590,16 +590,20 @@ def test_子进程入口_参数不对_库不在_出错(lib, tmp_path, monkeypatc
 
 
 def test_触发点_写标签_任务收尾_数据线收进文件(lib, monkeypatch):
-    from core import cable_sync, github_sync, tags
+    from core import cable_sync, github_sync, tags, vault_events
+    github_sync.subscribe_vault_events()   # 任务收尾走 vault_events：跟 spark.py 一样登记，手动分发
+    vault_events.start(thread=False)
     calls = []
     monkeypatch.setattr(related_store, "refresh_async", lambda *a, **k: calls.append(a))
     tags.update(str(lib), lambda d: d["aliases"].update({"甲": "乙"}))
     assert calls == [(str(lib),)]
     github_sync.after_task()
+    assert vault_events.flush() == 1
     assert len(calls) == 2
     monkeypatch.setattr(related_store, "refresh_async", lambda *a, **k: 1 / 0)   # 出错也不影响写标签、任务收尾
     tags.update(str(lib), lambda d: None)
     github_sync.after_task()
+    assert vault_events.flush() == 1
 
     class Book:
         tasks = {"t1": {"task": {"type": "save"}}}

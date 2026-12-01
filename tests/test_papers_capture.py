@@ -530,7 +530,7 @@ def vault_root(tmp_path, monkeypatch):
     (root / "Spark").mkdir(parents=True)
     monkeypatch.setenv("SPARK_VAULT", str(root))
     monkeypatch.setattr(clip_capture, "_JOBS", {})
-    monkeypatch.setattr(clip_capture.github_sync, "after_task", lambda: None)
+    # 笔记库变了的通知（vault_events）：conftest 默认不分发
     monkeypatch.setattr(clip_capture, "_ask", lambda: None)
     return root
 

@@ -10,7 +10,7 @@ import time
 import uuid
 from datetime import datetime
 
-from core import clip_compose, clips, doctime, github_sync, jobs, remote_tasks, vault
+from core import clip_compose, clips, doctime, jobs, remote_tasks, vault, vault_events
 
 _LOCK = threading.RLock()
 _JOBS = {}
@@ -230,7 +230,7 @@ def _save_stub(job_id, url, title, note, root, later, why='', folder=clips.CLIPS
         tail = f'（{why}）' if why else ''
         _update(job_id, done=True, path=rel, title=title, phase='已保存',
                 warning=f'正文没抓到{tail}，先存了标题和链接，之后可以在阅读页补抓正文')
-        github_sync.after_task()
+        vault_events.notify('clip_stub')
     except Exception as e:  # noqa: BLE001
         _update(job_id, done=True, error=str(e), phase='保存失败')
 
@@ -330,7 +330,7 @@ def _refetch_run(job_id, rel, article, root, force=False):
         elif summary:
             feed_ledger.patch_file(full, summary=summary)
         _update(job_id, done=True, path=rel, phase='已补抓', warning='；'.join(notes))
-        github_sync.after_task()
+        vault_events.notify('clip_refetch')
     except Exception as e:  # noqa: BLE001
         _update(job_id, done=True, error=str(e), phase='补抓失败')
 
@@ -538,7 +538,7 @@ def _fill_run(job_id, paths, mode, root, held=None):
         for folder in dict.fromkeys(clips.clip_folder(p) for p in paths):   # 补了哪几个文件夹的就重写哪几个的索引
             if folder in clips.CLIP_DIRS:   # 信息文章没有索引（clip_folder 是空串）
                 clips.rebuild_index(root, folder)
-        github_sync.after_task()
+        vault_events.notify('clip_fill')
     except Exception as e:  # noqa: BLE001
         notes.append(f'索引没更新：{e}')
     _update(job_id, done=True, done_count=len(paths), phase='补好了', warning='；'.join(notes))
@@ -712,6 +712,6 @@ def _run(job_id, article, note, root, later='', folder=clips.CLIPS_DIR):
         atomic.write_text(os.path.join(root, *rel.split('/')), text)
         clips.rebuild_index(root, folder)
         _update(job_id, done=True, path=rel, phase='已保存', warning='；'.join(notes))
-        github_sync.after_task()
+        vault_events.notify('clip_save')
     except Exception as e:  # noqa: BLE001
         _update(job_id, done=True, error=str(e), phase='保存失败')

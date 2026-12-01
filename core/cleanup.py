@@ -1138,8 +1138,8 @@ def start_auto() -> None:
 
 def _after() -> None:
     try:
-        from core import github_sync
-        github_sync.after_task()   # 开了「任务跑完自动同步」才会做事：手机上看得到结果
+        from core import vault_events
+        vault_events.notify("cleanup")   # 开了「任务跑完自动同步」才会同步：手机上看得到结果
     except Exception:  # noqa: BLE001
         pass
 

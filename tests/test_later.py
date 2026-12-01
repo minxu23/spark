@@ -99,7 +99,7 @@ def test_carry_over_keeps_later_value_and_star():
 def capture(tmp_path, monkeypatch):
     monkeypatch.setenv("SPARK_VAULT", str(tmp_path))
     monkeypatch.setattr(clip_capture, "_JOBS", {})
-    monkeypatch.setattr(clip_capture.github_sync, "after_task", lambda: None)
+    # 笔记库变了的通知（vault_events）：conftest 默认不分发
     monkeypatch.setattr(clips, "download_images", lambda images, root: (len(images), 0))
     monkeypatch.setattr(clip_capture, "_ask", lambda: None)
     monkeypatch.setattr(clip_capture, "fetch_article", _no_network)

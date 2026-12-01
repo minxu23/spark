@@ -1254,8 +1254,8 @@ class Runner:
     def _save(self, task: dict) -> str:
         text = save_file(task)
         try:
-            from core import github_sync
-            github_sync.after_task()   # 开了「任务跑完自动同步」才会做事
+            from core import vault_events
+            vault_events.notify("remote_save")   # 开了「任务跑完自动同步」才会同步
         except Exception:  # noqa: BLE001  同步没排上不影响存文件
             pass
         return text
@@ -1264,8 +1264,8 @@ class Runner:
     def _track_item(self, task: dict) -> str:
         text = (save_episode_item if task["type"] == "episode_item" else save_track_item)(task)
         try:
-            from core import github_sync
-            github_sync.after_task()
+            from core import vault_events
+            vault_events.notify("remote_track_item")
         except Exception:  # noqa: BLE001
             pass
         return text
@@ -1274,8 +1274,8 @@ class Runner:
     def _delete(self, task: dict) -> str:
         text = delete_file(task)
         try:
-            from core import github_sync
-            github_sync.after_task()
+            from core import vault_events
+            vault_events.notify("remote_delete")
         except Exception:  # noqa: BLE001
             pass
         return text

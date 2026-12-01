@@ -98,7 +98,7 @@ class JobMaterialsTests(unittest.TestCase):
     def test_不存在的任务和非报告任务(self):
         self.assertEqual(self.client.get("/api/job/nope/materials").status_code, 404)
         job_id = server._new_job("search", 1, "x")
-        self.addCleanup(server._finish, job_id, ok=False)   # 别留一个"进行中"的任务给别的测试
+        self.addCleanup(server._finish, job_id, source=None, ok=False)   # 别留一个"进行中"的任务给别的测试
         self.assertEqual(self.client.get(f"/api/job/{job_id}/materials").status_code, 404)
 
 

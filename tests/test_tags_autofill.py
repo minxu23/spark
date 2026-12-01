@@ -1,4 +1,4 @@
-"""新内容处理完自动补标签（core/tags.fill_new，由 github_sync.after_task 触发）。假 ask，不调模型，不碰真实笔记库。"""
+"""新内容处理完自动补标签（core/tags.fill_new，由 vault_events 的订阅方 github_sync._kick_tags 触发）。假 ask，不调模型，不碰真实笔记库。"""
 
 import os
 import shutil
@@ -11,7 +11,7 @@ import pytest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from core import github_sync, llm_config, tags  # noqa: E402
+from core import github_sync, llm_config, tags, vault_events  # noqa: E402
 
 FIXTURE = os.path.join(ROOT, "apps", "mobile-ios", "dev", "fixture-vault")
 _REAL_KICK = github_sync._kick_tags
@@ -23,6 +23,15 @@ def _real_kick(monkeypatch):
     monkeypatch.setattr(github_sync, "_TAG_THREAD", None)
     monkeypatch.setattr(tags, "_TRIED", set())
     monkeypatch.setenv("SPARK_VAULT", "/nonexistent-spark-test-vault")   # 没用 lib 的用例也不读真实库
+    # 跟 spark.py 启动时一样登记订阅方；分发用手动模式，_after_task() 里同步 flush（conftest 收尾时停掉、换回订阅方）
+    github_sync.subscribe_vault_events()
+    vault_events.start(thread=False)
+
+
+def _after_task():
+    """原来的 github_sync.after_task()：现在发通知再在本线程分发。"""
+    github_sync.after_task()
+    assert vault_events.flush() == 1
 
 
 @pytest.fixture
@@ -77,7 +86,7 @@ def test_pending_starts_one_job_and_after_task_does_not_loop(lib, monkeypatch):
     started = []
     real = tags.start_fill
     monkeypatch.setattr(tags, "start_fill", lambda **k: started.append(k) or real(**k))
-    github_sync.after_task()                  # 新内容处理完
+    _after_task()                  # 新内容处理完
     _join()
     _wait_idle()
     assert len(started) == 1 and started[0]["model"] == tags.TAG_MODEL
@@ -88,7 +97,7 @@ def test_pending_starts_one_job_and_after_task_does_not_loop(lib, monkeypatch):
     time.sleep(0.2)
     assert github_sync._TAG_THREAD is t and len(started) == 1 and len(calls) == n_calls
     # 再来一次 after_task：没有待补的，直接返回，不开任务
-    github_sync.after_task()
+    _after_task()
     _join()
     assert len(started) == 1 and len(calls) == n_calls
 
@@ -97,13 +106,13 @@ def test_skipped_items_do_not_loop(lib, monkeypatch):
     """模型一条标签都没给：任务结束后也不会因为还有待补的而自己再开。"""
     monkeypatch.setattr(llm_config, "resolve", lambda data, default_backend: _cfg("api"))
     monkeypatch.setattr(tags, "_ask", lambda model="": (lambda p, max_tokens=0, timeout=0: ""))
-    github_sync.after_task()
+    _after_task()
     _join()
     _wait_idle()
     time.sleep(0.2)
     assert len(tags._JOBS) == 1
     # 别的任务再收尾：同一批补不上的条目不再开任务、不再问模型
-    github_sync.after_task()
+    _after_task()
     _join()
     _wait_idle()
     assert len(tags._JOBS) == 1
@@ -173,13 +182,13 @@ def test_after_task_calls_fill_new_and_does_not_wait(monkeypatch):
     gate = threading.Event()
     monkeypatch.setattr(tags, "fill_new", lambda: gate.wait(5))
     t0 = time.time()
-    github_sync.after_task()
+    _after_task()
     assert time.time() - t0 < 1               # 调用方不等
     gate.set()
     _join()
 
 
-# ---------------------------------------------------------------- 各入口都走 after_task
+# ---------------------------------------------------------------- 各入口都发通知、分发后补标签
 
 @pytest.fixture
 def seen(monkeypatch):
@@ -188,14 +197,23 @@ def seen(monkeypatch):
     return calls
 
 
+def _flush_until_one():
+    """任务线程在 finally 里发通知，可能比 done 晚一点：等到队列里有一条再分发。"""
+    for _ in range(500):
+        if vault_events.flush():
+            return
+        time.sleep(0.01)
+    raise AssertionError("没收到通知")
+
+
 def test_summit2md_simple_job_triggers(seen):
     from apps.summit2md import server
     job_id = server._start_simple_job(lambda stop_flag: "ok")
     for _ in range(500):
-        if server.SIMPLE_JOBS[job_id]["done"] and github_sync._TAG_THREAD is not None:
+        if server.SIMPLE_JOBS[job_id]["done"]:
             break
         time.sleep(0.01)
-    time.sleep(0.1)
+    _flush_until_one()
     _join()
     assert seen
 
@@ -204,13 +222,15 @@ def test_summit2md_generate_job_triggers(seen):
     from apps.summit2md import server
     with server.JOBS_LOCK:
         server._mark_done_locked("nope", {})
+    _flush_until_one()
     _join()
     assert seen
 
 
 def test_notes2insight_job_triggers(seen):
     from apps.notes2insight import server
-    server._finish("nope", ok=True)
+    server._finish("nope", source="notes_report", ok=True)
+    _flush_until_one()
     _join()
     assert seen
 
@@ -221,5 +241,6 @@ def test_remote_task_item_triggers(seen, monkeypatch, typ):
     monkeypatch.setattr(rt, "save_track_item", lambda t: "存进了笔记库")
     monkeypatch.setattr(rt, "save_episode_item", lambda t: "存进了笔记库")
     assert rt.Runner(lambda *a: (500, None), None)._track_item({"type": typ}) == "存进了笔记库"
+    _flush_until_one()
     _join()
     assert seen

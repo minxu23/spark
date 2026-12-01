@@ -51,6 +51,7 @@ from core.services import notes_run  # noqa: E402
 from core.services import review_run  # noqa: E402
 from core.services import subscription_run  # noqa: E402
 from core import settings as core_settings  # noqa: E402
+from core import vault_events  # noqa: E402
 from core import web_guard  # noqa: E402
 
 PORT = int(os.environ.get("SPARK_PORT") or 8760)
@@ -398,6 +399,11 @@ def local_call(method: str, path: str, body=None):
     return resp.status_code, resp.get_json(silent=True)
 
 
+def _start_vault_events() -> None:
+    github_sync.subscribe_vault_events()
+    vault_events.start()
+
+
 def main() -> None:
     url = f"http://127.0.0.1:{PORT}"
     print(f"Spark：{url}\n  /summit/  大会总结、播客、信息\n  /notes/   出报告\n  /read/    在网页里读 Spark 产物\n  按 Ctrl+C 停止")
@@ -405,6 +411,8 @@ def main() -> None:
     if not os.environ.get("SPARK_NO_BROWSER"):
         threading.Thread(target=lambda: (time.sleep(1.2), webbrowser.open(url)),
                          daemon=True).start()
+    # 「笔记库变了」的通知（core/vault_events）：登记自动同步、补标签、相关推荐重算，再开分发线程
+    _start_vault_events()
     # 模型下拉框里的 Anthropic 模型列表每天联网刷新一次
     model_catalog.start_background_refresh()
     # 手机上添加的任务：设置里开了才会去 GitHub 看，没开就空转

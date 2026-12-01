@@ -25,8 +25,7 @@ def lib(tmp_path, monkeypatch):
     monkeypatch.setenv("SPARK_VAULT", str(v))
     monkeypatch.setattr(tags, "_JOBS", {})
     monkeypatch.setattr(tags, "_ask", lambda: None)
-    from core import github_sync
-    monkeypatch.setattr(github_sync, "after_task", lambda: None)
+    # 笔记库变了的通知（vault_events）：conftest 默认不分发
     return str(v)
 
 

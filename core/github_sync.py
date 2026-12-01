@@ -450,10 +450,22 @@ def _kick_related() -> None:
 
 
 def after_task() -> None:
-    """所有任务结束的统一收尾：排一次自动同步，看有没有新内容要补标签，排一次相关推荐重算。"""
-    schedule_sync()
-    _kick_tags()
-    _kick_related()
+    """过渡用的薄壳：转调 vault_events.notify("legacy")。新代码直接调 vault_events.notify(<来源名>)。
+    tests/test_vault_events.py 检查除 vault_events 和本模块外没人再调它。"""
+    from core import vault_events
+    vault_events.notify("legacy")
+
+
+def subscribe_vault_events() -> None:
+    """登记「笔记库变了」的三个订阅方（spark.py 启动时调）：排一次自动同步、看有没有新内容要补标签、
+    排一次相关推荐重算。跟原来 after_task 做的三件事一样。
+
+    C7a 里 new/edit/remove 都登记成这三件事；本批只有 new 有人发（C7b 补漏时再按 kind 区分）。
+    订阅方调的时候现查模块属性，测试里 monkeypatch 换掉 _kick_tags 等照样生效。"""
+    from core import vault_events
+    vault_events.subscribe("github_sync", lambda kinds, sources: schedule_sync())
+    vault_events.subscribe("tags", lambda kinds, sources: _kick_tags())
+    vault_events.subscribe("related", lambda kinds, sources: _kick_related())
 
 
 def schedule_sync() -> None:

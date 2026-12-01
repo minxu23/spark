@@ -279,7 +279,7 @@ def test_fill_only_sends_missing_and_skips_done(tmp_path):
 def test_fill_endpoint_runs_job(tmp_path, monkeypatch):
     monkeypatch.setenv("SPARK_VAULT", str(tmp_path))
     monkeypatch.setattr(clip_capture, "_JOBS", {})
-    monkeypatch.setattr(clip_capture.github_sync, "after_task", lambda: None)
+    # 笔记库变了的通知（vault_events）：conftest 默认不分发
     monkeypatch.setattr(clip_capture, "_ask", lambda: (lambda prompt, **kw: numbered_reply(prompt, only={0, 1, 2})))
     p = write_article(tmp_path, "\n\n".join(EN))
     c = _client()
@@ -439,7 +439,7 @@ def _fill_setup(tmp_path, monkeypatch, backend, busy):
     from apps.reader import server as reader
     monkeypatch.setenv("SPARK_VAULT", str(tmp_path))
     monkeypatch.setattr(clip_capture, "_JOBS", {})
-    monkeypatch.setattr(clip_capture.github_sync, "after_task", lambda: None)
+    # 笔记库变了的通知（vault_events）：conftest 默认不分发
     asked = []
 
     def ask(prompt, **kw):

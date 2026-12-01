@@ -151,8 +151,7 @@ class PerJobCapTests(unittest.TestCase):
 
         with mock.patch.object(subscriptions_store, "STORE_PATH", store_path), \
                 mock.patch.object(server, "MAX_TRACK_ITEMS_PER_JOB", 2), \
-                mock.patch.object(server.tracking, "run_batch", fake_run_batch), \
-                mock.patch.object(server.github_sync, "after_task", lambda: None):
+                mock.patch.object(server.tracking, "run_batch", fake_run_batch):   # vault_events：conftest 默认不分发
             sub = subscriptions_store.add(url="https://x/feed", name="某博客", category="测试",
                                           output_dir=self.root, source_type="rss")
             for ids in (["a", "b", "c"], ["a", "b"]):

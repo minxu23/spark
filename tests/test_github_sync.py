@@ -122,9 +122,13 @@ def test_no_repo_configured(monkeypatch):
 
 
 def test_after_task_does_nothing_unless_enabled(monkeypatch):
+    from core import vault_events
     started = []
     monkeypatch.setattr(github_sync, "start", lambda: started.append(1))
+    github_sync.subscribe_vault_events()
+    vault_events.start(thread=False)
     github_sync.after_task()
+    assert vault_events.flush() == 1
     assert github_sync.status()["scheduled"] is False and not started
 
 

@@ -3609,4 +3609,7 @@ def api_tag_fill_status(job_id):
 
 
 if __name__ == "__main__":
+    from core import github_sync, vault_events   # 单独跑时也登记「笔记库变了」的订阅方（同 spark.py）
+    github_sync.subscribe_vault_events()
+    vault_events.start()
     app.run("127.0.0.1", 8766, debug=False, threaded=True)

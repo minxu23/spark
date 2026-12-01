@@ -21,7 +21,7 @@ import re
 import threading
 import xml.etree.ElementTree as ET
 
-from core import clip_capture, clip_compose, clips, doctime, github_sync, remote_tasks, sources, vault
+from core import clip_capture, clip_compose, clips, doctime, remote_tasks, sources, vault, vault_events
 
 TIMEOUT = 30                      # 信息接口、网页版的超时（秒）；PDF 用 PDF_TIMEOUT
 PDF_TIMEOUT = 90
@@ -491,7 +491,7 @@ def _run(job_id: str, root: str, later: str, keys: dict, fetch) -> None:
         atomic.write_text(os.path.join(root, *rel.split("/")), compose(article, summary, captured, later))
         clips.rebuild_index(root, clips.PAPERS_DIR)
         upd(job_id, done=True, path=rel, phase="已保存", warning="；".join(notes))
-        github_sync.after_task()
+        vault_events.notify("paper_save")
     except Exception as e:  # noqa: BLE001
         upd(job_id, done=True, error=str(e), phase="保存失败")
 

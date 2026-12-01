@@ -199,7 +199,7 @@ def start_fill(raw, busy: Optional[Callable[[], int]] = None) -> dict:
 
 def _fill_run(job_id: str, paths: list[str], root: str, ask, held=None) -> None:
     import contextlib
-    from core import clip_capture, github_sync
+    from core import clip_capture, vault_events
     notes = []
     with (held if held is not None else contextlib.nullcontext()):
         for n, rel in enumerate(paths, 1):
@@ -215,7 +215,7 @@ def _fill_run(job_id: str, paths: list[str], root: str, ask, held=None) -> None:
             if note:
                 notes.append(note if len(paths) == 1 else f"{os.path.basename(rel)[:-3]}：{note}")
     try:
-        github_sync.after_task()
+        vault_events.notify("track_translate")
     except Exception as e:  # noqa: BLE001
         notes.append(f"同步没触发：{e}")
     clip_capture._update(job_id, done=True, done_count=len(paths), phase="翻译好了", warning="；".join(notes))

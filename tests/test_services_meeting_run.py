@@ -34,7 +34,7 @@ def env(monkeypatch, tmp_path):
     started = []
     monkeypatch.setattr(slots, "start", lambda target, *args: started.append((target, args)))
     monkeypatch.setattr(summit_server, "HEAVY_JOBS", slots)
-    monkeypatch.setattr(summit_server.github_sync, "after_task", lambda: None)
+    # 笔记库变了的通知（vault_events）：conftest 默认不分发
     with contextlib.ExitStack() as stack:
         stack.enter_context(mock.patch.dict(summit_server.JOBS, {}, clear=True))
         stack.enter_context(mock.patch.dict(summit_server.ACTIVE_OUTPUT_DIRS, {}, clear=True))
