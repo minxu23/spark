@@ -395,6 +395,19 @@ D3 怎么做的（详见下一节「同步接口」）：
 
 返回 `{"subscriptions": [...]}`，内容和数据线同步给手机的一样（`core.cable_sync.export_subscriptions`）。每项有 `id`、`name`、`url`、`kind`、`source_type`、`category`、`skip_shorts`、`folder`、`ignored_ids`。`folder` 相对笔记库；在笔记库外面的是空串。
 
+`GET /api/v1/sources`
+
+返回 `{"sources": [...]}`，列出笔记库里所有上书架的来源（播客、信息源、会议及其他，排除专题子目录），按 `latest` 降序。服务函数在 `core/services/sources.py`。每项有：
+
+- `rel`：相对 `Spark/` 的文件夹路径（可直接传给 `read/api/items?place=<rel>`），不含本机绝对路径；
+- `name`：文件夹名；
+- `kind`：`core/catalog` 认出的种类（`series` / `track` / `summit` / `other`）；
+- `count`：整数，书架条目数（条目 + 散文档，同 `core.catalog.shelf_count`，不含未归档）；
+- `latest`：浮点数，目录内 `.md` 文件的最新修改时间（没有 `.md` 时为 `0.0`）；
+- `unread`：整数，未读条数，复用 `core.readlog.read_paths` 与 `core.readlog.is_read`，与阅读页 `read/api/items?place=<rel>` 里 `read == false` 的条数一致；
+- `category`、`source_type`：来自订阅列表，未匹配或为空时是空串；
+- `year`：仅 `kind == "summit"` 时返回整数年份（名称里有独立 4 位 `19xx`/`20xx` 年份时取最新年份，否则取 `latest` 对应年份，空目录为 `null`）；非会议一律为 `null`。
+
 `GET /api/v1/tags`
 
 返回标签索引，格式同 `Spark/.tags.json`：`{"version": 1, "aliases": {}, "kinds": {}, "docs": {}, "sources": {}}`。`docs` 的键相对 `Spark/`。文件没有或坏了，各表为空。

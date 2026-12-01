@@ -81,6 +81,20 @@ def load(since: float = 0.0, until: float = 0.0) -> list[dict]:
     return out
 
 
+def read_paths() -> set[str]:
+    """已读文件的笔记库相对路径集合（阅读页与 /api/v1/sources 共用）。"""
+    return {ev["path"] for ev in load() if ev.get("path")}
+
+
+def is_read(paths: Iterable[str], read: set[str], vault_root: str) -> bool:
+    """判断一条（由一个或多个磁盘文件组成）是否已读：任一文件的笔记库相对路径在 read 里就算已读。"""
+    root = os.path.realpath(vault_root)
+    return any(
+        os.path.relpath(os.path.realpath(p), root).replace(os.sep, "/") in read
+        for p in paths
+    )
+
+
 def merge(events: Iterable[dict]) -> int:
     """把外面来的一批记录合进来（按 id 去重）。返回新增几条。"""
     with _LOCK:

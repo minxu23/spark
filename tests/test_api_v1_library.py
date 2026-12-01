@@ -5,13 +5,16 @@
 
 import json
 import os
+from datetime import datetime
 
 import pytest
 from werkzeug.test import Client
 
-from core import cable_sync, related_store, subscriptions_store, tags
+from apps.reader import server as reader_server
+from core import cable_sync, readlog, related_store, subscriptions_store, tags
 from core.api_v1 import app as api_app
 from core.api_v1 import credentials, device
+from core.services import sources as sources_service
 
 H = {"Host": "127.0.0.1:8760"}
 HOME_DIR = os.path.expanduser("~")
@@ -190,6 +193,154 @@ def test_相关_推荐里写了越界路径的那一条丢掉(local, vault_dir, 
     assert r.get_json()["items"] == [{"path": "Spark/剪藏/b.md", "reason": "ok"}]
 
 
+# ---------------------------------------------------------------- 来源目录
+
+@pytest.mark.parametrize("name, latest, expected", [
+    ("NVIDIA GTC 2026", 0.0, 2026),
+    ("2025 NeurIPS 精选", 0.0, 2025),
+    ("WWDC2024", 0.0, 2024),
+    ("Sequoia AI Ascent", datetime(2025, 5, 10, 12, 0).timestamp(), 2025),
+    ("Sequoia AI Ascent", 0.0, None),
+    ("1024 演讲 2025", 0.0, 2025),
+    ("2024-2025 AI 峰会", 0.0, 2025),
+    ("2025 峰会（含 2024 回顾）", 0.0, 2025),
+    ("会议 20260101", datetime(2024, 8, 1, 12, 0).timestamp(), 2024),
+])
+def test_来源_会议年份推导(name, latest, expected):
+    assert sources_service.summit_year(name, latest) == expected
+
+
+def _seed_sources(vault_dir):
+    # 1. 播客：2 期（1 期读了整理稿、1 期未读）+ 1 篇未归档（不计入 count/unread）
+    pod = vault_dir / "Spark" / "播客" / "节目甲"
+    _write(pod / "notes" / "001_a.md", "# A 小结\n")
+    _write(pod / "speech" / "001_a.md", "# A 整理稿\n")
+    _write(pod / "notes" / "002_b.md", "# B 小结\n")
+    _write(pod / "notes" / "unfiled.md", "# 未归档\n")
+    _write(pod / ".manifest.json", json.dumps({
+        "content_type": "series",
+        "entries": {
+            "e1": {"ok": True, "entry": {"title": "第一期", "publish_date": "20261101"},
+                   "note_relative_path": "notes/001_a.md",
+                   "speech_relative_path": "speech/001_a.md"},
+            "e2": {"ok": True, "entry": {"title": "第二期", "publish_date": "20261102"},
+                   "note_relative_path": "notes/002_b.md"},
+        },
+    }, ensure_ascii=False))
+    sub_pod = subscriptions_store.add(url="https://example.com/pod.xml", name="节目甲",
+                                      category="AI 与工程", output_dir=str(vault_dir),
+                                      source_type="rss", kind="podcast")
+    subscriptions_store.update(sub_pod["id"], {"folder": str(pod)})
+
+    # 2. 信息源：2 篇文章（1 已读、1 未读）+ 1 篇散文档（未读）
+    trk = vault_dir / "Spark" / "信息跟进" / "博客乙"
+    _write(trk / "2026-11-01_a1.md", "---\ntitle: 文章一\npublished: 2026-11-01\n---\n正文一\n")
+    _write(trk / "2026-11-02_a2.md", "---\ntitle: 文章二\npublished: 2026-11-02\n---\n正文二\n")
+    _write(trk / "2026-11-03_loose.md", "---\ntitle: 散文档\n---\n散文档正文\n")
+    _write(trk / ".manifest.json", json.dumps({
+        "entries": {
+            "a1": {"ok": True, "entry": {"title": "文章一", "publish_date": "20261101"},
+                   "relative_path": "2026-11-01_a1.md"},
+            "a2": {"ok": True, "entry": {"title": "文章二", "publish_date": "20261102"},
+                   "relative_path": "2026-11-02_a2.md"},
+        },
+    }, ensure_ascii=False))
+    sub_trk = subscriptions_store.add(url="https://example.com/blog.xml", name="博客乙",
+                                      category="工程笔记", output_dir=str(vault_dir),
+                                      source_type="rss", kind="track")
+    subscriptions_store.update(sub_trk["id"], {"folder": str(trk)})
+
+    # 3. 会议（名称带年份）+ 专题子目录（不上列表）
+    sum1 = vault_dir / "Spark" / "会议" / "NVIDIA GTC 2026"
+    _write(sum1 / "notes" / "001_k.md", "# Keynote\n")
+    _write(sum1 / "notes" / "002_s.md", "# Session\n")
+    _write(sum1 / ".manifest.json", json.dumps({
+        "content_type": "summit",
+        "entries": {
+            "s1": {"ok": True, "entry": {"title": "Keynote", "publish_date": "20260318"},
+                   "note_relative_path": "notes/001_k.md"},
+            "s2": {"ok": True, "entry": {"title": "Session", "publish_date": "20260319"},
+                   "note_relative_path": "notes/002_s.md"},
+        },
+    }, ensure_ascii=False))
+    topic = sum1 / "topics" / "AI"
+    _write(topic / "notes" / "001_t.md", "# Topic\n")
+    _write(topic / ".manifest.json", json.dumps({
+        "content_type": "summit",
+        "entries": {"t1": {"ok": True, "entry": {"title": "Topic", "publish_date": "20260318"},
+                           "note_relative_path": "notes/001_t.md"}},
+    }, ensure_ascii=False))
+
+    # 4. 会议（名称不带年份，用最近更新年份）
+    sum2 = vault_dir / "Spark" / "会议" / "Sequoia AI Ascent"
+    sum2_note = sum2 / "notes" / "001_open.md"
+    _write(sum2_note, "# Opening\n")
+    _write(sum2 / ".manifest.json", json.dumps({
+        "content_type": "summit",
+        "entries": {"o1": {"ok": True, "entry": {"title": "Opening", "publish_date": "20250501"},
+                           "note_relative_path": "notes/001_open.md"}},
+    }, ensure_ascii=False))
+    ts_2025 = datetime(2025, 5, 10, 12, 0).timestamp()
+    os.utime(sum2_note, (ts_2025, ts_2025))
+
+    # 写入阅读记录：播客第一期只读了整理稿（应算已读）；博客乙文章一已读
+    readlog.merge([
+        {"id": "r1", "at": 1793600001.0, "source": "desktop", "path": "Spark/播客/节目甲/speech/001_a.md"},
+        {"id": "r2", "at": 1793600002.0, "source": "desktop", "path": "Spark/信息跟进/博客乙/2026-11-01_a1.md"},
+    ])
+
+
+def test_来源_字段完整且未读数与阅读页完全一致(local, vault_dir, tmp_path):
+    _seed_sources(vault_dir)
+    r = local.get("/sources", headers=H)
+    assert r.status_code == 200
+    sources = r.get_json()["sources"]
+    _no_abs(r, tmp_path, vault_dir)
+
+    by_rel = {s["rel"]: s for s in sources}
+    assert set(by_rel) == {
+        "播客/节目甲",
+        "信息跟进/博客乙",
+        "会议/NVIDIA GTC 2026",
+        "会议/Sequoia AI Ascent",
+    }
+    # 按 latest 降序
+    assert [s["latest"] for s in sources] == sorted((s["latest"] for s in sources), reverse=True)
+
+    # 字段核对
+    pod = by_rel["播客/节目甲"]
+    assert pod["name"] == "节目甲" and pod["kind"] == "series"
+    assert pod["count"] == 2 and pod["unread"] == 1
+    assert pod["category"] == "AI 与工程" and pod["source_type"] == "rss" and pod["year"] is None
+
+    trk = by_rel["信息跟进/博客乙"]
+    assert trk["name"] == "博客乙" and trk["kind"] == "track"
+    assert trk["count"] == 3 and trk["unread"] == 2
+    assert trk["category"] == "工程笔记" and trk["source_type"] == "rss" and trk["year"] is None
+
+    s1 = by_rel["会议/NVIDIA GTC 2026"]
+    assert s1["kind"] == "summit" and s1["count"] == 2 and s1["unread"] == 2
+    assert s1["category"] == "" and s1["source_type"] == "" and s1["year"] == 2026
+
+    s2 = by_rel["会议/Sequoia AI Ascent"]
+    assert s2["kind"] == "summit" and s2["count"] == 1 and s2["unread"] == 1 and s2["year"] == 2025
+
+    # 强对照：逐个请求阅读页 /api/items?place=<rel>，核对 unread 与 count 完全一致
+    reader_client = reader_server.app.test_client()
+    for rel in ("播客/节目甲", "信息跟进/博客乙", "会议/NVIDIA GTC 2026", "会议/Sequoia AI Ascent"):
+        rr = reader_client.get("/api/items", query_string={"place": rel}, headers=H)
+        assert rr.status_code == 200, rel
+        items = rr.get_json()["items"]
+        assert by_rel[rel]["count"] == len(items), rel
+        assert by_rel[rel]["unread"] == sum(1 for it in items if not it["read"]), rel
+
+
+def test_来源_空笔记库是空列表(local):
+    r = local.get("/sources", headers=H)
+    assert r.status_code == 200
+    assert r.get_json() == {"sources": []}
+
+
 # ---------------------------------------------------------------- 设备入口
 
 @pytest.fixture
@@ -200,7 +351,7 @@ def device_client(vault_dir, tmp_path, monkeypatch):
     return Client(device.wsgi_app()), credentials.device_token()
 
 
-@pytest.mark.parametrize("path", ["/api/v1/subscriptions", "/api/v1/tags", "/api/v1/related",
+@pytest.mark.parametrize("path", ["/api/v1/subscriptions", "/api/v1/sources", "/api/v1/tags", "/api/v1/related",
                                   "/api/v1/related?path=Spark/a.md"])
 def test_设备入口_没有令牌401_有令牌200(device_client, path):
     c, tok = device_client
@@ -211,7 +362,7 @@ def test_设备入口_没有令牌401_有令牌200(device_client, path):
 
 
 def test_没有写接口(local):
-    for p in ("/subscriptions", "/tags", "/related"):
+    for p in ("/subscriptions", "/sources", "/tags", "/related"):
         r = local.post(p, headers={**H, "Idempotency-Key": "k" + p, api_app.CLIENT_VERSION_HEADER: "1"})
         assert r.status_code == 405
 
@@ -219,7 +370,8 @@ def test_没有写接口(local):
 def test_全部响应不含本机绝对路径(local, vault_dir, tmp_path):
     _seed(vault_dir)
     _add_subs(vault_dir, tmp_path)
-    for p in ("/subscriptions", "/tags", "/related",
+    _seed_sources(vault_dir)
+    for p in ("/subscriptions", "/sources", "/tags", "/related",
               "/related?path=Spark/剪藏/a.md", "/related?path=../x"):
         r = local.get(p, headers=H)
         text = r.get_data(as_text=True)

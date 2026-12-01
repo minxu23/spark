@@ -20,6 +20,7 @@ from flask import jsonify, request
 from core import related_store, tags, vault
 from core.api_v1 import sandbox
 from core.api_v1.errors import ApiError
+from core.services import sources as sources_service
 
 SPARK = vault.SPARK_DIRNAME + "/"
 
@@ -41,6 +42,12 @@ def register(app) -> None:
         """{"subscriptions": [...]}：跟数据线同步给手机的一样（core/cable_sync.export_subscriptions）。
         folder 是相对笔记库的路径；在笔记库外面的是空串。"""
         return jsonify({"subscriptions": _subscriptions()})
+
+    @app.get("/sources")
+    def sources():
+        """{"sources": [...]}：上书架的来源目录（播客、信息源、会议等），含未读数、订阅分类与会议年份。
+        rel 相对 Spark/，不含本机绝对路径。"""
+        return jsonify({"sources": sources_service.list_sources(vault.vault_root())})
 
     @app.get("/tags")
     def tags_index():

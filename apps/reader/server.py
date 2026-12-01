@@ -1733,7 +1733,7 @@ def _vault_rel(path: str) -> str:
 
 
 def _read_paths() -> set[str]:
-    return {ev["path"] for ev in core_readlog.load() if ev.get("path")}
+    return core_readlog.read_paths()
 
 
 def _show_row(path: str, rel: str, folder: core_catalog.Folder) -> dict:
@@ -1759,7 +1759,7 @@ def _item_json(title: str, date: str, files: list[tuple[str, str]], read: set[st
     later = core_notes.later_value(head)
     return {"id": _rel(files[0][1]), "title": title, "date": date, "show": show,
             "files": [_file_json(label, p) for label, p in files],
-            "read": any(_vault_rel(p) in read for _, p in files),
+            "read": core_readlog.is_read((p for _, p in files), read, core_vault.vault_root()),
             "starred": core_notes.is_starred(head),
             # 稍后再读：later 是开关；laterAt 是文件头里记的加入时刻（ISO 带时差），写的是 true 的时候是空串
             "later": bool(later), "laterAt": later if later and later.lower() != "true" else ""}
