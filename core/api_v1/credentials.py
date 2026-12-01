@@ -101,6 +101,19 @@ def device_token() -> str:
     return token
 
 
+def existing_token() -> str | None:
+    """只读：令牌文件在、内容不空就返回令牌，否则返回 None。不生成令牌。
+    给数据线同步把令牌带给手机用（core/cable_sync.server_link），返回值不许打日志。"""
+    path = token_path()
+    if not os.path.isfile(path):
+        return None
+    try:
+        token = _read_private(path).decode("ascii").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    return token or None
+
+
 def rotate_token() -> str:
     """换一个新令牌，旧令牌立即失效。本批没有界面，只留函数。"""
     import secrets
@@ -177,6 +190,11 @@ def ensure_certificate() -> tuple[str, str]:
         finally:
             shutil.rmtree(work, ignore_errors=True)
         return cert, key
+
+
+def certificate_ready() -> bool:
+    """只读：证书和私钥都已经生成了才返回 True。不生成证书。"""
+    return os.path.isfile(cert_path()) and os.path.isfile(key_path())
 
 
 def fingerprint(cert_file: str | None = None) -> str:

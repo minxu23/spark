@@ -17,6 +17,8 @@ struct MeView: View {
     @State private var outboxCount = 0
     @State private var unsyncedCount = 0
     @State private var showOutbox = false
+    @State private var server = ServerStatus.shared
+    @State private var confirmForget = false
     @AppStorage(MainTab.key) private var mainTab = MainTab.settings
     @AppStorage("library.tab") private var libraryTab = ""
     @AppStorage("review.tab") private var reviewTab = 0
@@ -117,6 +119,26 @@ struct MeView: View {
                     divider
                     action("断开连接并删除手机上的笔记", destructive: true) { confirmWipe = true }
                 }
+
+                // 电脑服务端（设备入口）：数据线同步时配对，只在家里局域网直连
+                card("电脑服务端", footer: "只在家里同一个 Wi-Fi 下直连电脑。用数据线同步一次就会配对。") {
+                    HStack {
+                        Text("状态")
+                        Spacer()
+                        Text(server.title).foregroundStyle(serverWarning ? p.danger : p.ink2).lineLimit(1)
+                    }
+                    .frame(minHeight: 48)
+                    if !server.detail.isEmpty {
+                        Text(server.detail).font(.system(size: 12.5)).foregroundStyle(p.ink2)
+                            .fixedSize(horizontal: false, vertical: true).padding(.bottom, 10)
+                    }
+                    if server.paired {
+                        divider
+                        action("重新检查") { Task { await server.refresh() } }
+                        divider
+                        action("忘记这台电脑", destructive: true) { confirmForget = true }
+                    }
+                }
             }
             .padding(.horizontal, 20)
             .padding(.bottom, 24)
@@ -125,12 +147,21 @@ struct MeView: View {
         .readableColumn()
         .pageStyle()
         .navigationTitle("设置")
-        .onAppear { storage = vault.storageBytes; countNotes() }
+        .onAppear {
+            storage = vault.storageBytes; countNotes()
+            // 电脑服务端：有新的连接信息先收下；30 秒内看过就不再连
+            server.importIfPresent()
+            if server.checkedAt.map({ Date.now.timeIntervalSince($0) > 30 }) ?? true { Task { await server.refresh() } }
+        }
         .toolbar { ToolbarItem(placement: .topBarTrailing) { SyncButton() } }
         .onChange(of: vault.syncing) { _, now in if !now { storage = vault.storageBytes; countNotes() } }
         .sheet(isPresented: $showPrefs) { ReadPrefsSheet() }
         .sheet(isPresented: $showModel) { ModelSettingsView() }
         .sheet(isPresented: $reconnect) { ConnectView { reconnect = false } }
+        .confirmationDialog("从钥匙串里删掉这台电脑的令牌和证书指纹。以后要直连，得再用数据线同步一次。",
+                            isPresented: $confirmForget, titleVisibility: .visible) {
+            Button("忘记这台电脑", role: .destructive) { server.forget() }
+        }
         .confirmationDialog(wipeMessage,
                             isPresented: $confirmWipe, titleVisibility: .visible) {
             Button("断开并删除", role: .destructive) {
@@ -139,6 +170,14 @@ struct MeView: View {
                 session.connection = nil
                 session.cableOnly = false
             }
+        }
+    }
+
+    /// 电脑服务端的状态要不要用警示色：证书不对、版本过低、出错
+    private var serverWarning: Bool {
+        switch server.state {
+        case .certMismatch, .tooOld, .failed: return true
+        default: return false
         }
     }
 

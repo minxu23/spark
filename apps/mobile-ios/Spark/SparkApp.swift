@@ -87,6 +87,7 @@ struct RootView: View {
         .background(p.paper.ignoresSafeArea())
         .task(id: "\(session.connection?.slug ?? "")|\(session.cableOnly)") {
             vault.connect(session.connection)
+            ServerStatus.shared.importIfPresent()
             if session.ready, session.autoSync || session.connection == nil { await syncAndSeed() }
             // 上次没跑完的复盘、报告（App 被关了、被系统打断）接着跑
             if session.ready { jobs.resume(vault: vault) }
@@ -111,6 +112,7 @@ struct RootView: View {
                 try? await Task.sleep(for: .seconds(15))
                 if Task.isCancelled { break }
                 if vault.importCableIfChanged() { await syncDevices() }
+                ServerStatus.shared.importIfPresent()   // 数据线带来的电脑服务端连接信息：收进钥匙串、删掉明文文件
             }
         }
         .onChange(of: phase) { _, now in
@@ -119,6 +121,7 @@ struct RootView: View {
                 // 清单和任务结果文件的修改时间都没变就什么都不做（每次回到前台全收一遍太重）；
                 // 对账、重拷被拒的 PDF 的输入只有这两个文件，变了就照样走 importCable
                 if vault.importCableIfChanged() { Task { await syncDevices() } }
+                ServerStatus.shared.importIfPresent()
                 jobs.resume(vault: vault)
                 // 分享扩展存进收件箱的剪藏：收进笔记库、写摘要
                 Task { await ClipProcessor.shared.run(vault: vault) }

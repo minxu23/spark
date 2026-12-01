@@ -34,16 +34,28 @@
 - 鉴权在其他检查之前做。没有令牌时，`/api/v1/` 下不存在的路径也回 401。
 - 令牌存在 `SPARK_HOME/device-entry/token`，权限 0600。首次开启设备入口时生成。
 - 令牌不写进日志，不写进 `settings.json`，不出现在任何接口返回里。
-- 手机在数据线同步时拿到令牌（E1 做）。
+- 手机在数据线同步时拿到令牌（见下一节「手机怎么拿到连接信息」）。
 
 ## 证书（设备入口）
 
 - 服务端首次开启设备入口时生成自签证书：`SPARK_HOME/device-entry/cert.pem`。私钥是同目录的 `key.pem`，权限 0600。
 - 证书用系统的 `openssl` 命令生成：RSA 2048，有效期 3650 天。
 - 证书指纹是证书 DER 编码的 SHA-256，写成 64 位小写十六进制，不带冒号。函数：`core.api_v1.credentials.fingerprint()`。
-- 手机在数据线同步时拿到指纹（E1 做），以后只认这个指纹，不按系统的证书信任链校验。
+- 手机在数据线同步时拿到指纹，以后只认这个指纹，不按系统的证书信任链校验。
 - 删掉证书文件会生成新证书。新证书的指纹不同，手机要重新数据线同步。
 - 已知限制：两个 Spark 进程同时首次生成证书时，可能各生成一份，后放的那份生效。同一进程内有锁。现在只有一个服务进程，所以不改。
+
+## 手机怎么拿到连接信息（E1）
+
+- 整个数据线同步的最后一步，电脑写一份 `server.json` 进手机 App Group 的 `Library/Caches/Spark/server-link/`。代码：`core.cable_sync.push_server_link()`。放在 Caches 下，iOS 不把它放进 iCloud 备份和本机备份。
+- 内容：`version`（1）、`format_version`、`token`、`fingerprint`、`port`、`hosts`、`generated_at`。`hosts` 先放 `<本机名>.local`，再放 `is_lan_address` 为真的局域网 IPv4（不含 127/8 和 `utun*`），最多 6 个。
+- 只在设备入口已开、证书和令牌都已生成时写。没开时不写，手机上旧的那份不动，日志记一行「设备入口没开，没给手机发连接信息」。同一句不重复记。
+- 这一步只读，不生成令牌和证书。出错只记日志，这次同步照常算成功。同步结果里 `server_link` 是 `sent`、`off`、`no_cert`、`no_token`、`bad_cert`、`bad_port`、`failed` 或 `unsupported`。
+- 本地临时文件 0600，放在 0700 的临时文件夹里，推完就删。日志里没有令牌；推送报错里万一带了令牌，换成 `***`。
+- 这个文件夹不在拉回的范围里（`outbox/`、`readlog/`、`pdfs/`），也不在手机那份笔记库里。所以它不会回到电脑，不会进笔记库，不会被 GitHub 推送。
+- 手机读到后，令牌和指纹存钥匙串（只在本机、第一次解锁后可读），地址和端口存 UserDefaults，然后删掉这份文件。代码：`apps/mobile-ios/Spark/ServerLink.swift`。
+- 手机客户端：`apps/mobile-ios/Spark/ServerAPI.swift`。只比对证书 DER 的 SHA-256；候选地址依次试，上次连上的排最前；连接超时 3 秒，不自动重试；不跟随重定向。每个请求带 `X-Spark-Client-Version: 1`。
+- 手机只在家里局域网直连。出门时显示「连不上」，不回退到 GitHub，也不放行 Tailscale（`100.64.0.0/10` 照旧被拒）。
 
 ## 错误格式
 

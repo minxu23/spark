@@ -10,6 +10,9 @@ sha 一样，所以手机之后再从 GitHub 同步时，这些文件都算已�
 .spark-cable-tasks.json，下次同步带回手机。
 手机本地收录的论文 PDF 原件（选文件、从别的 App 分享进来的）放在 App Group 容器的 pdfs/ 下，
 只在整个同步时拉（receive_pdfs），校验过才写进 Spark/论文/attachments/。论文 PDF 不进 GitHub（core/github_sync.EXCLUDE），只走数据线。
+设备入口开着、证书已经生成时，整个同步最后再推一份连接信息（令牌、证书指纹、端口、候选地址）进 App Group 的
+Library/Caches/Spark/server-link/（push_server_link），手机存进钥匙串后删掉。这份不进笔记库，也不在拉回的文件夹里；
+放在 Caches 下，不进 iCloud 备份和本机备份。
 
 电脑上的 Spark 开着时，用数据线插上手机就自动同步一次，一直插着每 10 分钟再同步一次（auto_tick）；
 同一 Wi-Fi 下的手机要在设置页手动点。
@@ -33,6 +36,7 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -64,6 +68,14 @@ TASK_RELEASE = "task-release.json"             # 同在 readlog/ 下：手机说
 PREFS_COPY = ".spark-prefs.json"               # 带给手机的：各设备里最后改的那份阅读设置
 SUBS_COPY = ".spark-subscriptions.json"        # 带给手机的：订阅列表，手机自己检查信息跟进（FeedRunner.swift）
 MANIFEST = ".spark-cable.json"
+# 设备入口的连接信息（E1）：令牌、证书指纹、端口、候选地址。推进 App Group 容器的这个文件夹，
+# 手机读完存进钥匙串就删（ServerLink.swift）。不放进手机那份笔记库（DEST），也不在拉回的文件夹里
+# （OUTBOX、READLOG、PDF_OUTBOX），所以不会被拉回电脑、不会进笔记库、不会被 GitHub 推送。
+# 放在 Library/Caches/ 下：iOS 不把 Caches 放进 iCloud 备份和本机备份，手机删掉之前也不会进备份
+SERVER_LINK_DIR = "Library/Caches/Spark/server-link"
+SERVER_LINK_FILE = "server.json"
+SERVER_LINK_VERSION = 1
+SERVER_LINK_MAX_HOSTS = 6                      # 候选地址最多几个：手机一个个试，每个最多等 3 秒
 RESULTS = ".spark-cable-tasks.json"
 SYNC_DIRS = (vault.SPARK_DIRNAME, vault.REPORTS_DIRNAME)
 SKIP_DIRS = {".cache", "logs"}
@@ -226,6 +238,22 @@ class Transport:
             if "appDataContainer" in msg or "bundle" in msg.lower():
                 raise CableError("手机上没有从 Xcode 装的 Spark 开发版，拷不进去")
             raise CableError(f"拷到手机失败：{msg[-300:]}")
+
+    def push_group(self, local_dir: str, dest: str) -> None:
+        """local_dir 里的内容拷到 App Group 容器的 dest 下（已有的同名文件覆盖）。
+        真机上 devicectl 只让读写 App Group 的 Library/，dest 要在 Library/ 下。"""
+        if not dest.startswith("Library/"):
+            raise CableError(f"App Group 里只能写 Library/ 下：{dest}")
+        if self.device["transport"] == "simulator":
+            target = os.path.join(self._sim_container(True), *dest.split("/"))
+            os.makedirs(target, exist_ok=True)
+            shutil.copytree(local_dir, target, dirs_exist_ok=True, copy_function=shutil.copy2)
+            return
+        p = _run(["xcrun", "devicectl", "device", "copy", "to", "--device", self.device["id"],
+                  "--source", local_dir, "--destination", dest,
+                  "--domain-type", "appGroupDataContainer", "--domain-identifier", GROUP_ID])
+        if p.returncode != 0:
+            raise CableError(f"拷到手机的 App Group 失败：{(p.stderr or p.stdout).strip()[-300:]}")
 
     def pull_outbox(self, local_dir: str) -> None:
         """手机发件箱（App Group 容器里的 outbox/）拉到 local_dir。没有发件箱就什么都不拉。"""
@@ -841,6 +869,150 @@ def _apply_pdfs(plan: Optional[list[tuple[str, str, str]]], book: TaskBook, root
     return ok, bad
 
 
+# ---------------------------------------------------------------- 设备入口的连接信息（E1）
+
+# 每种情况给日志的一句话。都不含令牌
+SERVER_LINK_NOTES = {
+    "off": "设备入口没开，没给手机发连接信息",
+    "no_cert": "设备入口的证书还没生成（开了设备入口要重启 Spark），没给手机发连接信息",
+    "no_token": "设备入口的令牌还没生成（开了设备入口要重启 Spark），没给手机发连接信息",
+    "bad_cert": "设备入口的证书读不出来，没给手机发连接信息",
+    "bad_port": "环境变量 SPARK_DEVICE_PORT 不是整数，没给手机发连接信息",
+}
+_LINK_NOTE: dict = {"last": ""}
+
+
+def _note_link(msg: str) -> None:
+    """连接信息的日志：跟上一句一样就不再记（插着数据线每 10 分钟同步一次，不刷屏）。"""
+    if msg and msg != _LINK_NOTE["last"]:
+        print(msg, file=sys.stderr)
+    _LINK_NOTE["last"] = msg
+
+
+def parse_ifconfig(text: str) -> list[tuple[str, str]]:
+    """ifconfig 的输出 → [(网卡名, IPv4 地址)]，按出现的先后。"""
+    out: list[tuple[str, str]] = []
+    iface = ""
+    for line in text.splitlines():
+        m = re.match(r"^([A-Za-z0-9_.-]+):\s", line)
+        if m:
+            iface = m.group(1)
+            continue
+        m = re.match(r"^\s+inet\s+(\d{1,3}(?:\.\d{1,3}){3})\b", line)
+        if m and iface:
+            out.append((iface, m.group(1)))
+    return out
+
+
+def lan_ipv4(pairs: list[tuple[str, str]]) -> list[str]:
+    """从 (网卡名, IPv4) 里挑手机能连的局域网地址：只要 is_lan_address 为真的，去掉本机回环（127/8）
+    和 VPN 隧道（utun*，Tailscale 的 100.64/10 本来也会被 is_lan_address 拒掉）。
+    有线、Wi-Fi（en*）排前面，链路本地（169.254/16）排最后。去重，最多 SERVER_LINK_MAX_HOSTS 个。"""
+    from core.api_v1.device import is_lan_address
+
+    picked = []
+    for iface, ip in pairs:
+        if not is_lan_address(ip) or ip.startswith("127.") or iface.startswith(("lo", "utun")):
+            continue
+        picked.append((0 if iface.startswith("en") else 1, 1 if ip.startswith("169.254.") else 0, ip))
+    seen: set[str] = set()
+    out = []
+    for _a, _b, ip in sorted(picked, key=lambda x: (x[1], x[0])):
+        if ip not in seen:
+            seen.add(ip)
+            out.append(ip)
+    return out[:SERVER_LINK_MAX_HOSTS]
+
+
+def _local_hostname() -> str:
+    """本机的 Bonjour 名（scutil --get LocalHostName），拿不到用 gethostname 的第一段。只留字母、数字、连字符。"""
+    name = ""
+    if sys.platform == "darwin":
+        try:
+            p = subprocess.run(["scutil", "--get", "LocalHostName"], capture_output=True, text=True, timeout=5)
+            name = p.stdout.strip() if p.returncode == 0 else ""
+        except (OSError, subprocess.SubprocessError):
+            name = ""
+    if not name:
+        name = socket.gethostname().split(".")[0]
+    return name if re.fullmatch(r"[A-Za-z0-9-]{1,63}", name or "") else ""
+
+
+def _ifconfig_text() -> str:
+    try:
+        p = subprocess.run(["/sbin/ifconfig"], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return p.stdout if p.returncode == 0 else ""
+
+
+def link_hosts() -> list[str]:
+    """给手机的候选地址：先 <本机名>.local（换了 IP 也能找到），再当前的局域网 IPv4。"""
+    name = _local_hostname()
+    hosts = ([f"{name}.local"] if name else []) + lan_ipv4(parse_ifconfig(_ifconfig_text()))
+    return hosts[:SERVER_LINK_MAX_HOSTS]
+
+
+def server_link() -> tuple[Optional[dict], str]:
+    """要发给手机的连接信息。设备入口开了、证书和令牌都已经生成才有；只读，不生成令牌和证书。
+    返回 (内容, 情况)：情况是 ok，或 SERVER_LINK_NOTES 的键。内容里有令牌：不许打日志、不许写进笔记库。"""
+    from core.api_v1 import credentials
+    from core.api_v1 import device as device_entry
+    from core.api_v1.app import FORMAT_VERSION
+
+    if not device_entry.enabled():
+        return None, "off"
+    if not credentials.certificate_ready():
+        return None, "no_cert"
+    token = credentials.existing_token()
+    if not token:
+        return None, "no_token"
+    try:
+        fp = credentials.fingerprint()
+    except (OSError, ValueError):
+        return None, "bad_cert"
+    try:
+        port = device_entry.port()
+    except ValueError:
+        return None, "bad_port"
+    return {"version": SERVER_LINK_VERSION, "format_version": FORMAT_VERSION, "token": token,
+            "fingerprint": fp, "port": port, "hosts": link_hosts(),
+            "generated_at": datetime.now().astimezone().isoformat(timespec="seconds")}, "ok"
+
+
+def push_server_link(tr) -> str:
+    """把连接信息推进手机 App Group 的 SERVER_LINK_DIR。返回情况：sent / off / no_cert / no_token / bad_cert /
+    bad_port / failed / unsupported（传输层不支持写 App Group）。
+    设备入口没开时不推，手机上旧的那份不动，只记一行日志。出错不往外抛：数据线同步照常算成功。
+    本地临时文件 0600，放在 0700 的临时文件夹里，推完就删。日志里没有令牌。"""
+    push = getattr(tr, "push_group", None)
+    if push is None:
+        return "unsupported"
+    try:
+        payload, state = server_link()
+    except Exception as e:  # noqa: BLE001  读设置、读证书出意外也不能让同步失败
+        _note_link(f"准备连接信息时出错（{type(e).__name__}），没给手机发连接信息")
+        return "failed"
+    if payload is None:
+        _note_link(SERVER_LINK_NOTES[state])
+        return state
+    token = payload["token"]
+    try:
+        with tempfile.TemporaryDirectory(prefix="spark-link-") as tmp:   # mkdtemp：0700
+            path = os.path.join(tmp, SERVER_LINK_FILE)
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                os.fchmod(f.fileno(), 0o600)
+                json.dump(payload, f, ensure_ascii=False)
+            push(tmp, SERVER_LINK_DIR)
+    except (CableError, OSError) as e:
+        # devicectl 的报错只带路径；万一带了令牌也换掉
+        _note_link(f"给手机发连接信息失败：{str(e).replace(token, '***')[-300:]}")
+        return "failed"
+    _note_link(f"已给手机发设备入口的连接信息（端口 {payload['port']}，{len(payload['hosts'])} 个候选地址）")
+    return "sent"
+
+
 # ---------------------------------------------------------------- 一次同步
 
 _STATE: dict = {"running": False, "phase": "", "last": {}, "worker": False, "checked": {}, "quick": False}
@@ -974,9 +1146,12 @@ def sync_device(device: dict, *, transport: Optional[Transport] = None) -> dict:
         with tempfile.TemporaryDirectory() as tmp:
             atomic.write_json(os.path.join(tmp, MANIFEST), manifest)
             tr.push(tmp, DEST)
+    # 设备入口的连接信息（E1）：推进 App Group，不进笔记库。出错只记日志，不影响这次同步
+    _STATE["phase"] = f"给「{device.get('name')}」发电脑服务端的连接信息"
+    server_link_state = push_server_link(tr)
     _start_worker(device)
     return {"ok": True, "device": device.get("name"), "device_id": device.get("id"), "files": len(files),
-            "reads_received": reads,
+            "server_link": server_link_state, "reads_received": reads,
             "bytes": sum(s for _sha, s in files.values()), "tasks_received": received,
             "tasks_waiting": len(book.waiting()), "saved": saved, "pdfs_received": pdfs_ok, "pdfs_failed": pdfs_bad}
 

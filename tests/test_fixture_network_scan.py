@@ -30,6 +30,9 @@ EXEMPT = {
     "Shared/GitHub.swift:init": "只建会话、不发请求；请求都走 request()，那里过了关口",
     "Shared/Captions.swift:session": "只建会话、不发请求；用它的 api()、playlistEntries()、captions()、publishDate()、FeedParser.fetch 都过了关口",
     "Spark/Network.swift:*": "NWPathMonitor 只看网络状态（Wi-Fi / 流量），不发任何数据",
+    "Spark/ServerAPI.swift:urlSession": "URLSession 代理回调（核对证书指纹、拒绝重定向）：只是方法签名里有 URLSession，不发请求；"
+                                       "请求都走 ServerClient.get()，那里过了关口",
+    "Spark/ServerAPI.swift:handle": "上面那几个代理回调共用的证书核对：签名里有 URLSession.AuthChallengeDisposition，不发请求",
     "Spark/MathArticle.swift:makeUIView": "公式页的 WKWebView：样例库模式下换成不落盘的数据存储；页面只读 App 里的 KaTeX 和笔记库文件（sparkdoc:），"
                                           "样例库模式下另加 Content-Security-Policy，网络图片不加载（见 test_math_page_offline）",
     "Spark/MathArticle.swift:updateUIView": "loadHTMLString 加载的是本地拼好的网页，baseURL 是 sparkdoc://vault/，不是网址",
