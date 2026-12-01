@@ -251,9 +251,10 @@ final class LocalJobs {
                 // 还不知道放哪个节目（要从视频信息里取频道名）就被拦了：整个链接留给用户交给电脑
                 let folder = job.params["folder"] ?? ""
                 // 选的是已有节目：用书架上的路径（新布局 Spark/播客/Y）；找不到按名字放在 Spark/ 下（老行为）
-                let known = EpisodeRunner.LinkPlace.of(vault: vault, lib: lib).existing(folder)
+                let place = EpisodeRunner.LinkPlace.of(vault: vault, lib: lib)
+                let known = place.existing(folder)
                 let skip = Skipped(id: YouTube.videoID(link) ?? link, title: link, url: link,
-                                   folder: folder.isEmpty ? "" : (known.map { "Spark/" + $0 } ?? "Spark/\(FeedRunner.sanitize(folder))"),
+                                   folder: folder.isEmpty ? "" : (known.map { "Spark/" + $0 } ?? PathRules.newShowFolder(raw: folder, contentType: "series", layered: place.layered)),
                                    reason: blocked.localizedDescription)
                 update(id) { $0.state = .done; $0.note = blocked.localizedDescription; $0.skipped = [skip]; $0.item = nil }
                 return

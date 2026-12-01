@@ -224,6 +224,26 @@ enum PathRules {
         layered ? "Spark/\(defaultParent(contentType))/\(name)" : "Spark/\(name)"
     }
 
+    /// 留最后 keep 个（最新的）：actual_path 已处理记录按记下的先后截断
+    static func trimNewest(_ ids: [String], keep: Int) -> [String] { ids.count > keep ? Array(ids.suffix(keep)) : ids }
+
+    /// 书架上找不到的「播客/Y」「会议/X」「信息/Z」：第一段是层名，就取最后一段当节目名、层单独返回；不然整串当名字。
+    /// 不让层名和节目名用空格连成一个文件夹（「播客 Y」）
+    static func splitLayer(_ raw: String) -> (layer: String?, name: String) {
+        let p = segs(raw)
+        if p.count >= 2, let first = p.first, let last = p.last, containers.contains(first) || trackNames.contains(first) { return (first, last) }
+        return (nil, raw)
+    }
+
+    /// 新节目放哪（带 Spark/）：raw 可以带层名（splitLayer）。新布局：层是 会议/播客 就保留，别的层放 播客/；老布局：Spark/<名字>
+    static func newShowFolder(raw: String, contentType: String, layered: Bool) -> String {
+        let (layer, name) = splitLayer(raw)
+        let clean = sanitize(name)
+        guard layered else { return "Spark/\(clean)" }
+        if let layer, containers.contains(layer) { return "Spark/\(layer)/\(clean)" }
+        return newShowFolder(name: clean, contentType: contentType, layered: true)
+    }
+
     /// 找一个已有节目文件夹（相对 Spark/）：ref 可以是「播客/Y」「会议/X」，也可以只是一段名字（老版存的只有名字），
     /// 一段名字依次找 播客/、会议/、根目录老位置。existing：书架上已有的节目文件夹（相对 Spark/）。找不到返回空串
     static func resolveShow(_ ref: String, existing: Set<String>) -> String {

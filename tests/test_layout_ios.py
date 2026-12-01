@@ -48,6 +48,13 @@ out["shelf"] = (input["dirs"] as! [String]).map { nn(PathRules.shelfKind($0)) }
 out["pathPredicates"] = (input["paths"] as! [String]).map { p -> [Any] in
     [PathRules.isFeedArticle(p), PathRules.isTrackPath(p), nn(PathRules.showFolderPath(p))]
 }
+// 书架上找不到的两段写法：层名不能和节目名用空格连起来
+out["newFolders"] = ["播客/Y", "会议/X", "信息/Z", "信息跟进/Z", "Y", "播客/a/b", "a/b", "播客/a:b"].map { r in
+    [PathRules.newShowFolder(raw: r, contentType: "series", layered: true), PathRules.newShowFolder(raw: r, contentType: "series", layered: false)]
+}
+out["splitLayer"] = ["播客/Y", "Y", "播客", "x/播客"].map { r -> [Any] in let s = PathRules.splitLayer(r); return [nn(s.layer), s.name] }
+out["trimNewest"] = [PathRules.trimNewest((0..<450).map { "id\($0)" }, keep: 400).first!, PathRules.trimNewest(["b", "a"], keep: 400)]
+out["nameMax"] = PathRules.sanitize(String(repeating: "a", count: 130)).count
 // 别名表
 let tables = input["tables"] as! [Any]
 out["moves"] = tables.map { raw -> [String: Any] in
@@ -343,3 +350,23 @@ def test_别名表对照(swift):
                 want_ids.append(vault_moves.resolve_moved(i, table))
         assert got["ids"] == want_ids, raw
         assert got["rewritten"] == [vault_moves.rewritten_from(r, b, s, table) for r, b, s in REWRITTEN], raw
+
+
+def test_新节目文件夹(swift):
+    got = dict(zip(["播客/Y", "会议/X", "信息/Z", "信息跟进/Z", "Y", "播客/a/b", "a/b", "播客/a:b"], swift["newFolders"]))
+    assert got["播客/Y"] == ["Spark/播客/Y", "Spark/Y"]
+    assert got["会议/X"] == ["Spark/会议/X", "Spark/X"]
+    assert got["信息/Z"] == ["Spark/播客/Z", "Spark/Z"]            # 信息层不放节目：新布局进 播客/
+    assert got["信息跟进/Z"] == ["Spark/播客/Z", "Spark/Z"]
+    assert got["Y"] == ["Spark/播客/Y", "Spark/Y"]
+    assert got["播客/a/b"] == ["Spark/播客/b", "Spark/b"]            # 取最后一段
+    assert got["a/b"] == ["Spark/播客/" + filenames.sanitize_filename("a/b"), "Spark/" + filenames.sanitize_filename("a/b")]
+    assert got["播客/a:b"] == ["Spark/播客/a b", "Spark/a b"]
+    for pair in got.values():
+        assert not any(x.startswith(("Spark/播客 ", "Spark/会议 ", "Spark/信息 ")) for x in pair)
+    assert swift["splitLayer"] == [["播客", "Y"], [None, "Y"], [None, "播客"], [None, "x/播客"]]
+
+
+def test_清洗上限和已处理记录截断(swift):
+    assert swift["nameMax"] == len(filenames.sanitize_filename("a" * 130)) == 120
+    assert swift["trimNewest"] == ["id50", ["b", "a"]]            # 按先后留最新 400 个，不排序

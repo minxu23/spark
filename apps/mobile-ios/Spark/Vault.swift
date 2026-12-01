@@ -1306,7 +1306,7 @@ final class Vault {
             guard row["state"] as? String == "done", let actual = row["actual_path"] as? String,
                   let queued = row["path"] as? String, let type = row["type"] as? String,
                   ["track_item", "episode_item"].contains(type), ServerSyncCore.safePath(actual) else { continue }
-            actualApplied.insert(id)
+            markActualApplied(id)
             let old = type == "episode_item" ? queued : (queued as NSString).deletingLastPathComponent
             guard old != actual, !old.isEmpty else { continue }
             var renames: [String: String] = [:]
@@ -1316,12 +1316,18 @@ final class Vault {
         }
     }
 
-    /// 已经按 actual_path 换过的任务（队列 id）。留最近的 400 个
-    private var actualApplied: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "vault.actualApplied") ?? []) {
-        didSet {
-            if actualApplied.count > 400 { actualApplied = Set(actualApplied.sorted().suffix(400)) }
-            UserDefaults.standard.set(Array(actualApplied).sorted(), forKey: "vault.actualApplied")
-        }
+    /// 已经按 actual_path 换过的任务（队列 id）。留最近记的 400 个：按记下的先后排，满了丢最早的。
+    /// 存成数组、最新的在最后；老版存的是排过序的数组，照样能读（顺序当成先后，最多乱丢一次）
+    @ObservationIgnored private var actualAppliedOrder: [String] = {
+        var seen = Set<String>()
+        return (UserDefaults.standard.stringArray(forKey: "vault.actualApplied") ?? []).filter { seen.insert($0).inserted }
+    }()
+    @ObservationIgnored private var actualApplied: Set<String> = Set((UserDefaults.standard.stringArray(forKey: "vault.actualApplied") ?? []))
+    private func markActualApplied(_ id: String) {
+        guard actualApplied.insert(id).inserted else { return }
+        actualAppliedOrder = PathRules.trimNewest(actualAppliedOrder + [id], keep: 400)
+        actualApplied = Set(actualAppliedOrder)
+        UserDefaults.standard.set(actualAppliedOrder, forKey: "vault.actualApplied")
     }
 
     /// 同步回来的待确认修改里，电脑说实际写在别的路径（actual_path）的：记录、手机上的文件换到那个路径

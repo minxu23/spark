@@ -739,12 +739,15 @@ enum EpisodeRunner {
         /// （不在老布局里建「播客」「会议」文件夹）。同一个原名上次定过的、文件夹还在，沿用（跟电脑 core/show_names 一样让取名幂等）
         func newShow(_ raw: String) -> (name: String, folder: String) {
             let table = UserDefaults.standard.dictionary(forKey: Self.namesKey) as? [String: String] ?? [:]
+            let (layer, bare) = PathRules.splitLayer(raw)
+            let raw = bare
             let key = PathRules.nameKey(raw)
             if let rel = table[key], showRels.contains(rel) { return ((rel as NSString).lastPathComponent, "Spark/" + rel) }
             let taken = PathRules.takenNames(showRels: showRels, subscriptions: subs)
             let chosen = PathRules.showName(raw, kind: "podcast", taken: Array(taken)) ?? raw
             let name = PathRules.sanitize(chosen)
-            let folder = PathRules.newShowFolder(name: name, contentType: "series", layered: layered)
+            let folder = PathRules.newShowFolder(raw: (layer.flatMap { PathRules.containers.contains($0) ? $0 + "/" : nil } ?? "") + name,
+                                                 contentType: "series", layered: layered)
             if name != PathRules.sanitize(raw) {
                 var next = table
                 next[key] = PathRules.sparkRel(folder)
