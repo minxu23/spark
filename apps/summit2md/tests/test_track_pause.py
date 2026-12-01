@@ -168,6 +168,37 @@ class RunBatchPauseTests(unittest.TestCase):
         self.assertIsNone(self.result[0]["brief_path"])
         self.assertEqual(self.result[0]["processed"], 3)
 
+    def test_过了最后一个暂停点才调pause_closed_cb_此后点的暂停被清掉(self):
+        order = []
+        paused_at_cb = []
+
+        def process(sub, entry, **kw):
+            order.append(entry["id"])
+            if entry["id"] == "e3":
+                self.state["paused"] = True   # 最后一条处理中点暂停：出简报前还有一个暂停点
+            return {"ok": True, "title": entry["title"], "summary": {"tldr": "s", "body": "b"}, "relative_path": f"{entry['id']}.md"}
+
+        def closed():
+            order.append("closed")
+            paused_at_cb.append(self.state["paused"])
+
+        with mock.patch.object(tracking, "process_item", process), \
+             mock.patch.object(tracking.pipeline, "_cached_summarize",
+                               side_effect=lambda *a, **kw: order.append("brief") or "主题：x\n\n正文"):
+            t = self.start(make_brief=True, pause_closed_cb=closed)
+            self.assertTrue(_wait_until(self.paused_logged))   # 出简报前的暂停点生效
+            self.assertNotIn("closed", order)
+            self.state["paused"] = False
+            t.join(5)
+        self.assertEqual(order, ["e1", "e2", "e3", "closed", "brief"])
+        self.assertEqual(paused_at_cb, [False])
+
+    def test_不出简报_循环结束就调pause_closed_cb(self):
+        calls = []
+        t = self.start(make_brief=False, pause_closed_cb=lambda: calls.append(list(self.items.calls)))
+        t.join(5)
+        self.assertEqual(calls, [["e1", "e2", "e3"]])
+
     def test_不传pause_flag时照旧(self):
         t = threading.Thread(target=lambda: self.result.append(tracking.run_batch(
             [(self.sub, ["e1", "e2"])], output_dir=self._tmp.name, llm=LLM, make_brief=False)))
@@ -212,9 +243,19 @@ class TrackJobPauseRouteTests(unittest.TestCase):
         r = self.client.post("/api/track/run", json=body)
         self.assertEqual(r.status_code, 200, r.get_json())
         job_id = r.get_json()["job_id"]
-        self.addCleanup(lambda: self.client.post(f"/api/track/stop/{job_id}"))
-        self.addCleanup(lambda: _wait_until(lambda: self.status(job_id)["done"]))
+        self.addCleanup(self._finish_job, job_id)
         return job_id
+
+    def _finish_job(self, job_id):
+        # 清理顺序：先放开假条目、请求停止（停止同时清掉暂停），最后才等线程结束；
+        # 用例中途失败时这里不会白等 5 秒，也不会把线程留给下一个用例
+        try:
+            self.items.release.set()
+            self.client.post(f"/api/track/stop/{job_id}")
+        finally:
+            ok = _wait_until(lambda: self.status(job_id).get("done", True))
+            if not ok:
+                self.fail(f"任务 {job_id} 清理时没有结束")
 
     def status(self, job_id):
         return self.client.get(f"/api/track/status/{job_id}").get_json()
@@ -288,6 +329,28 @@ class TrackJobPauseRouteTests(unittest.TestCase):
         self.assertEqual(c.post(f"/api/track/pause/{job_id}").status_code, 400)
         self.assertEqual(c.post(f"/api/track/resume/{job_id}").get_json(), {"ok": True})   # 同会议任务：续跑总回 ok
         self.assertIs(self.status(job_id)["paused"], False)
+
+    def test_出简报前的检查做完后点暂停_被拒绝(self):
+        # 出简报：简报里调模型时（已过最后的暂停点）点暂停
+        in_brief = threading.Event()
+        release_brief = threading.Event()
+        self.addCleanup(release_brief.set)
+
+        def summarize(*a, **kw):
+            in_brief.set()
+            release_brief.wait(5)
+            return "主题：x\n\n正文"
+        self.items.release.set()
+        with mock.patch.object(tracking.pipeline, "_cached_summarize", side_effect=summarize):
+            job_id = self.run_job(brief=True)
+            self.assertTrue(in_brief.wait(5), "没有走到出简报")
+            r = self.client.post(f"/api/track/pause/{job_id}")
+            self.assertEqual((r.status_code, r.get_json()), (400, {"error": "已经过了最后一个可以暂停的地方，马上就结束"}))
+            self.assertIs(self.status(job_id)["paused"], False)
+            release_brief.set()
+            self.assertTrue(_wait_until(lambda: self.status(job_id)["done"]))
+        self.assertIs(self.status(job_id)["paused"], False)
+
 
 
 if __name__ == "__main__":

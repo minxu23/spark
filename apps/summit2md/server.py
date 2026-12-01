@@ -1132,6 +1132,8 @@ def api_track_pause(job_id):
     def apply(job: dict):
         if job["done"] or job.get("stop_requested"):
             return jsonify({"error": "任务已结束或正在停止，无法暂停"}), 400
+        if job.get("pause_closed"):
+            return jsonify({"error": "已经过了最后一个可以暂停的地方，马上就结束"}), 400
         job["paused"] = True
         return jsonify({"ok": True})
     resp = _edit_found(jobs_util.REGISTRY.handle("track", job_id), apply)
@@ -1971,6 +1973,13 @@ class _SubscriptionHost:
         def pause_flag() -> bool:
             return handle.is_paused()
 
+        def pause_closed() -> None:
+            # 最后一个暂停点已过：记下来让暂停接口拒绝，并清掉此前点下、不会再生效的暂停
+            def apply(rec: dict) -> None:
+                rec["pause_closed"] = True
+                rec["paused"] = False
+            handle.edit(apply)
+
         def release_dirs_locked() -> None:
             for k in keys:
                 if ACTIVE_OUTPUT_DIRS.get(k) == job_id:
@@ -1994,7 +2003,7 @@ class _SubscriptionHost:
                         summary_length=options["summary_length"], max_chars=options["max_chars"],
                         brief_model=(options["overall_model"] or "").strip(),
                         make_brief=options["brief"], brief_limit=MAX_TRACK_ITEMS_PER_JOB, stop_flag=stop_flag,
-                        progress_cb=progress, pause_flag=pause_flag,
+                        progress_cb=progress, pause_flag=pause_flag, pause_closed_cb=pause_closed,
                     )
                 handle.edit(lambda rec: rec.update(result=result))
             except Exception as e:  # noqa: BLE001

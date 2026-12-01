@@ -1110,6 +1110,7 @@ def run_batch(
     stop_flag: Optional[Callable[[], bool]] = None,
     progress_cb: Optional[ProgressCB] = None,
     pause_flag: Optional[Callable[[], bool]] = None,
+    pause_closed_cb: Optional[Callable[[], None]] = None,
 ) -> dict:
     """selections: [(订阅, [要处理的条目 id])]。逐条处理，最后出一份本批简报
     （brief_model 非空时简报单独用这个模型）。
@@ -1118,7 +1119,9 @@ def run_batch(
     brief_limit>0：处理成功的条目比它多时，简报只用发表时间最近的这么多篇（几千条放不进一次模型调用）；
     笔记照样每条都存。
     pause_flag()：为真时在条目之间停下等（取列表前、每条开始前、出简报前），不打断正在处理的那一条。
-    等的时候让出 Ollama 闸门（同会议任务的 wait_if_paused），停止能打断等待。"""
+    等的时候让出 Ollama 闸门（同会议任务的 wait_if_paused），停止能打断等待。
+    pause_closed_cb()：过了最后一个暂停点（条目循环结束、出简报前的检查做完；不出简报时就是循环结束）后调一次。
+    此后再点暂停不会生效：调用方在这里关掉暂停入口、清掉已经点下的暂停。"""
     def report(**kw):
         if progress_cb:
             progress_cb(kw)
@@ -1239,6 +1242,9 @@ def run_batch(
     if not was_stopped and done_items and make_brief and wait_if_paused() and stopped():
         was_stopped = True
         report(log="收到停止指令，已停止；已处理完的条目都已保存，没处理的下次检查还会出现")
+
+    if pause_closed_cb:
+        pause_closed_cb()   # 最后一个暂停点已过：此后的暂停不会生效
 
     result = {"processed": len(done_items), "failed": failed, "waiting": waiting, "stopped": was_stopped, "network_down": network_down, "warnings": warnings,
               "brief_path": None, "brief_markdown": None, "brief_error": None}

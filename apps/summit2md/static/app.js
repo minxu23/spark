@@ -1662,8 +1662,8 @@
       // 暂停在当前这一条做完后才生效：没停下之前说「这条做完后暂停」
       const pauseText = !j.paused ? "" : j.stage === "paused" ? "（已暂停）" : "（这条做完后暂停）";
       $("inboxJobText").textContent = trackBatchWords(j.brief).running(j.current, j.total) + pauseText;
-      $("inboxJobNotice").hidden = !j.notice;
-      $("inboxJobNotice").textContent = j.notice || "";
+      $("inboxJobNotice").hidden = !(j.notice || j.pauseNotice);
+      $("inboxJobNotice").textContent = j.notice || j.pauseNotice || "";
       $("inboxJobBar").style.width = `${pct}%`;
       $("inboxPause").style.display = j.stopping ? "none" : "";
       $("inboxPause").disabled = !!j.pausing;
@@ -1929,7 +1929,7 @@
       const running = r.ok && (d.jobs || [])[0];
       if (!running || inboxJob) return;
       inboxJob = { id: running.job_id, log: [], current: running.current, total: running.total, done: false,
-                   selections: running.selections || [], brief: running.brief };
+                   selections: running.selections || [], brief: running.brief, paused: !!running.paused };
       renderInbox();
       rerenderFilterResults();
       pollInboxJob();
@@ -1942,13 +1942,16 @@
     if (!job || job.done) return;
     inboxPollTimer = setTimeout(async () => {
       const hadSelections = !!job.selections;
+      const sentSeq = job.pauseSeq || 0;   // 发请求时的暂停/续跑次数：之后点过，这次回来的 paused 是旧的
       try {
         const r = await fetch(`api/track/status/${job.id}`);
         const d = await r.json();
         if (r.status === 404) {
           Object.assign(job, { done: true, error: "找不到这个任务了（服务可能重启过）。已处理完的条目都已保存，重新检查即可看到剩下的。" });
         } else if (r.ok) {
+          const pausedNow = job.paused;
           Object.assign(job, d);
+          if ((job.pauseSeq || 0) !== sentSeq) job.paused = pausedNow;
           if (d.stop_requested) job.stopping = true;
           job.failures = 0;
         }
@@ -2026,11 +2029,22 @@
       const job = inboxJob;
       const action = job.paused ? "resume" : "pause";
       job.pausing = true;
+      job.pauseSeq = (job.pauseSeq || 0) + 1;
+      job.pauseNotice = "";
       renderInbox();
       fetch(`api/track/${action}/${job.id}`, { method: "POST" })
-        .then((r) => { if (!r.ok) throw new Error(); job.paused = action === "pause"; })
-        .catch(() => { /* 没送到：按钮还原，下次轮询会带回真实状态 */ })
+        .then(async (r) => {
+          if (!r.ok) {
+            // 已过最后一个暂停点之类：把原因显示出来，按钮还原
+            const d = await r.json().catch(() => ({}));
+            if (d.error) job.pauseNotice = d.error;
+            throw new Error();
+          }
+          job.paused = action === "pause";
+        })
+        .catch(() => { /* 没送到或被拒：按钮还原，下次轮询会带回真实状态 */ })
         .finally(() => {
+          job.pauseSeq = (job.pauseSeq || 0) + 1;   // 回应到了：此前发出的轮询都作废
           job.pausing = false;
           if (inboxJob === job) renderInbox();
         });
