@@ -42,6 +42,9 @@ from core import llm_config
 from core import model_catalog
 from core import settings as core_settings
 from core import vault as core_vault
+from core import services
+from core.errors import ServiceError
+from core.services import notes_run
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(APP_DIR, "static")
@@ -540,60 +543,20 @@ def _root_dir(data: dict) -> str:
     return os.path.abspath(os.path.expanduser(raw))
 
 
+def _serve(fn, data):
+    """路由调服务函数（core/services/notes_run）：成功 jsonify 返回值；ServiceError 按 kind 转回原状态码。
+    别的异常照旧交给 Flask（回 500）。"""
+    try:
+        return jsonify(fn(data))
+    except ServiceError as e:
+        body, status = services.to_response(e)
+        return jsonify(body), status
+
+
 @app.route("/api/run", methods=["POST"])
 def api_run():
-    data = request.get_json(silent=True) or {}
-    notes = data.get("notes") or []
-    if not isinstance(notes, list) or not notes:
-        return jsonify({"error": "没有勾选任何笔记"}), 400
-    if len(notes) > pipeline.MAX_NOTES:
-        return jsonify({"error": f"一次最多处理 {pipeline.MAX_NOTES} 篇，当前 {len(notes)} 篇"}), 400
-
-    llm_params, err = _resolve_llm(data)
-    if err:
-        return err
-
-    try:
-        run_root, run_out = _root_dir(data), _out_dir(data)
-    except BadDir as e:
-        return jsonify({"error": str(e)}), 400
-
-    focus = (data.get("focus") or "").strip() or (data.get("topic") or "").strip()
-    cfg = pipeline.RunConfig(
-        vault_root=run_root,
-        notes=[str(p) for p in notes],
-        focus=focus,
-        depth=data.get("depth") or "standard",
-        backend=llm_params["backend"],
-        model=llm_params["model"],
-        api_key=llm_params["api_key"],
-        api_base=llm_params["api_base"],
-        concurrency=_int_param(data, "concurrency", 3, 1, 16),
-        timeout=_int_param(data, "timeout", 900, 30, 7200),
-        output_dir=run_out,
-        use_cache=bool(data.get("use_cache", True)),
-        topic=(data.get("topic") or "").strip(),
-        retrieval=data.get("retrieval") if isinstance(data.get("retrieval"), dict) else None,
-        model_digest=(data.get("model_digest") or "").strip(),
-        model_compose=(data.get("model_compose") or "").strip(),
-        max_note_chars=_int_param(data, "max_note_chars", 0, 0, 10_000_000),
-    )
-
-    source = data.get("source") if data.get("source") in _MATERIAL_SOURCES else ""
-    items = _material_items(cfg.vault_root, cfg.notes)
-    if not HEAVY_JOBS.try_acquire():
-        return _busy_response()
-    job_id = uuid.uuid4().hex
-    try:
-        _register_report_job(job_id, cfg, notes, source, items)
-        HEAVY_JOBS.start(_run_job, job_id, cfg)   # 线程起不来时它自己归还名额
-    except BaseException:
-        # 名额已经占了：登记任务时出任何意外都先还回去，不然泄漏够 limit 次就再也起不了任务
-        with JOBS_LOCK:
-            JOBS.pop(job_id, None)
-        HEAVY_JOBS.release()
-        raise
-    return jsonify({"job_id": job_id})
+    # 逻辑在 core/services/notes_run.run（手机任务也直接调它）；后台函数是 _run_job
+    return _serve(notes_run.run, request.get_json(silent=True))
 
 
 def _register_report_job(job_id: str, cfg, notes: list, source: str, items: list) -> None:
@@ -668,48 +631,12 @@ def _finish(job_id: str, *, ok: bool, result=None, error: str = "", stopped: boo
 
 @app.route("/api/search", methods=["POST"])
 def api_search():
-    data = request.get_json(silent=True) or {}
-    topic = (data.get("topic") or "").strip()
-    if not topic:
-        return jsonify({"error": "请先填写主题"}), 400
+    # 逻辑在 core/services/notes_run.search（手机任务、复盘的主题检索也直接调它）；后台函数是 _search_worker
+    return _serve(notes_run.search, request.get_json(silent=True))
 
-    llm_params, err = _resolve_llm(data)
-    if err:
-        return err
 
-    try:
-        search_root, search_out = _root_dir(data), _out_dir(data)
-    except BadDir as e:
-        return jsonify({"error": str(e)}), 400
-
-    params = {
-        "root": search_root,
-        "topic": topic,
-        "backend": llm_params["backend"],
-        "api_key": llm_params["api_key"],
-        "model": llm_params["model"],
-        "api_base": llm_params["api_base"],
-        "date_from": (data.get("date_from") or "").strip(),
-        "folder": (data.get("folder") or "").strip(),
-        "candidates": _int_param(data, "candidates", search.DEFAULT_CANDIDATES, 1, 500),
-        "do_screen": bool(data.get("screen", True)),
-        "timeout": _int_param(data, "timeout", 300, 30, 7200),
-        # 工具自己生成的报告默认不作为检索素材，免得越滚越自我引用
-        "exclude_output": bool(data.get("exclude_output", True)),
-        "output_dir": search_out,
-    }
-
-    try:
-        params["sense"] = _parse_sense(data.get("sense")) if data.get("sense") else None
-        params["senses"] = ([_parse_sense(x) for x in data.get("senses")[:4]]
-                            if isinstance(data.get("senses"), list) and params["sense"] else None)
-    except ValueError as e:
-        return jsonify({"error": str(e)}), 400
-
-    if not HEAVY_JOBS.try_acquire():
-        return _busy_response()
-    job_id = _new_job("search", 1, "检索任务已排队")
-
+def _search_worker(job_id: str, params: dict):
+    """检索任务的后台函数：跑检索、记结果、收尾。交给 HEAVY_JOBS.start（它带上闸门持有者身份）。"""
     stop_flag = _stop_flag(job_id)
 
     def work():
@@ -747,8 +674,7 @@ def api_search():
         except Exception as e:
             _finish(job_id, ok=False, error=str(e)[:800])
 
-    HEAVY_JOBS.start(work)
-    return jsonify({"job_id": job_id})
+    return work
 
 
 def _parse_sense(obj) -> dict:
@@ -1121,6 +1047,75 @@ def api_result(job_id: str):
         if not job or not job.get("done") or not job.get("ok"):
             return jsonify({"error": "结果尚未就绪"}), 404
         return jsonify(job["result"])
+
+
+class _NotesHost:
+    """core/services/notes_run 要的出报告和检索实现（NotesHost）。每个方法现取本模块的全局：
+    测试会换掉 HEAVY_JOBS、pipeline.run、search.find、_default_output_dir 这些。"""
+
+    def resolve_llm(self, data):
+        try:
+            return llm_config.resolve(data, default_backend="cli")
+        except llm_config.ConfigError as e:
+            raise ServiceError(str(e)) from e
+
+    def root_dir(self, data):
+        try:
+            return _root_dir(data)
+        except BadDir as e:
+            raise ServiceError(str(e)) from e
+
+    def out_dir(self, data):
+        try:
+            return _out_dir(data)
+        except BadDir as e:
+            raise ServiceError(str(e)) from e
+
+    def int_param(self, data, key, default, lo, hi):
+        try:
+            return _int_param(data, key, default, lo, hi)
+        except BadParam as e:   # 同本 app 的 errorhandler(BadParam)：400 和那句话
+            raise ServiceError(str(e)) from e
+
+    def parse_sense(self, obj):
+        return _parse_sense(obj)
+
+    def default_candidates(self):
+        return search.DEFAULT_CANDIDATES
+
+    def max_notes(self):
+        return pipeline.MAX_NOTES
+
+    def material_source(self, value):
+        return value if value in _MATERIAL_SOURCES else ""
+
+    def material_items(self, root, paths):
+        return _material_items(root, paths)
+
+    def slots(self):
+        return HEAVY_JOBS
+
+    def make_run_config(self, **fields):
+        return pipeline.RunConfig(**fields)
+
+    def new_search_job(self):
+        return _new_job("search", 1, "检索任务已排队")
+
+    def search_worker(self, job_id, params):
+        return _search_worker(job_id, params)
+
+    def register_report_job(self, job_id, cfg, notes, source, items):
+        _register_report_job(job_id, cfg, notes, source, items)
+
+    def run_report_job(self, job_id, cfg):
+        _run_job(job_id, cfg)
+
+    def drop_job(self, job_id):
+        with JOBS_LOCK:
+            JOBS.pop(job_id, None)
+
+
+notes_run.register(_NotesHost())
 
 
 def main() -> None:

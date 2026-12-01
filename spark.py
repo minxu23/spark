@@ -47,6 +47,7 @@ from core import related_store  # noqa: E402
 from core import search_index  # noqa: E402
 from core import services  # noqa: E402
 from core.services import meeting_run  # noqa: E402
+from core.services import notes_run  # noqa: E402
 from core.services import subscription_run  # noqa: E402
 from core import settings as core_settings  # noqa: E402
 from core import web_guard  # noqa: E402
@@ -337,6 +338,17 @@ application = DispatcherMiddleware(hub, {
 _DIRECT_CALLS = {
     ("POST", "/summit/api/run"): meeting_run.start,
     ("POST", "/summit/api/track/run"): subscription_run.track_run,
+    ("POST", "/notes/api/search"): notes_run.search,
+    ("POST", "/notes/api/run"): notes_run.run,
+}
+
+# _DIRECT_CALLS 里请求体不按 force 读的接口：交给 core/services.call_direct 的参数，跟各自的路由一致。
+# notes2insight 的路由是 get_json(silent=True) or {}，字段类型不对时没有转成 400（走 HTTP 是 500）。
+# 轮询类（/notes/api/progress/<id>、/notes/api/result/<id>）还没抽成服务函数，照旧走 werkzeug（第 5 小批）。
+_NOTES_ROUTE = {"body_mode": "silent", "bad_field_status": 500}
+_DIRECT_CALL_OPTIONS = {
+    ("POST", "/notes/api/search"): _NOTES_ROUTE,
+    ("POST", "/notes/api/run"): _NOTES_ROUTE,
 }
 
 # 路径里带参数（订阅 id、?kind=）的接口：(方法, 路径的正则, 由 (匹配, 查询参数) 做出服务函数, 请求体怎么读)。
@@ -353,10 +365,10 @@ _DIRECT_ROUTES = [
 
 
 def _direct_call(method: str, path: str):
-    """这个接口已经抽成服务函数的话，返回 (服务函数, 请求体怎么读)；没有返回 None。"""
+    """这个接口已经抽成服务函数的话，返回 (服务函数, 交给 call_direct 的参数)；没有返回 None。"""
     fn = _DIRECT_CALLS.get((method, path))
     if fn is not None:
-        return fn, "force"
+        return fn, _DIRECT_CALL_OPTIONS.get((method, path), {"body_mode": "force"})
     parts = urllib.parse.urlsplit(path)
     # 同 werkzeug 的 request.args.get：同名参数取第一个，空值也算
     query = {k: v[0] for k, v in urllib.parse.parse_qs(parts.query, keep_blank_values=True).items()}
@@ -366,7 +378,7 @@ def _direct_call(method: str, path: str):
         # 同 werkzeug：先把路径里的 %xx 解开再分段（解出来的 / 也算分隔）
         match = pattern.fullmatch(urllib.parse.unquote(parts.path))
         if match:
-            return make(match, query), body_mode
+            return make(match, query), {"body_mode": body_mode}
     return None
 
 
@@ -374,8 +386,8 @@ def local_call(method: str, path: str, body=None):
     """在本进程里调 Spark 自己的接口（手机任务队列用），跟页面发的请求走同一套校验和任务表。"""
     direct = _direct_call(method, path)
     if direct is not None:
-        fn, body_mode = direct
-        return services.call_direct(fn, body, body_mode=body_mode)
+        fn, options = direct
+        return services.call_direct(fn, body, **options)
     from werkzeug.test import Client
     resp = Client(application).open(path, method=method, json=body)
     return resp.status_code, resp.get_json(silent=True)
@@ -398,7 +410,7 @@ def main() -> None:
     cable_sync.start_auto()
     # 定期清理：按设置每周或每月一次，只清确定没人用的图片（关了就空转）
     cleanup.start_auto()
-    # 复盘的主题检索走 Notes2Insight 的接口
+    # 复盘的主题检索已经直接调服务函数（core/services/notes_run），这个参数先留着，C6 第 5 小批统一删
     review.configure(local_call)
     # 阅读页搜索用的全文索引：后台建或刷新一次（没建好之前搜索照旧逐个文件扫）
     try:

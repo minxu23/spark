@@ -75,16 +75,20 @@ def _round_trip(value: Any) -> Any:
     return json.loads(json.dumps(value))
 
 
-def call_direct(fn: Callable[[Any], Any], body: Any, *, body_mode: str = "force") -> tuple[int, Any]:
+def call_direct(fn: Callable[[Any], Any], body: Any, *, body_mode: str = "force",
+                bad_field_status: int = 400) -> tuple[int, Any]:
     """手机任务（spark.local_call）直接调服务函数，返回跟走 HTTP 路由时一样的 (状态码, 内容)。
 
     对照的是 summit2md 路由的写法。请求体按 body_mode 读，跟那个路由一致：
     - "force"：`request.get_json(force=True) or {}`，没有请求体回 400；
     - "silent"：`request.get_json(silent=True)`，没有请求体就是 None，原样交给服务函数。
     ServiceError 按 HTTP_STATUS 转；TypeError/ValueError/AttributeError 是请求字段类型不对，回 400 和同一句话；
-    别的异常回 500、内容 None（走 HTTP 时是 500 页面，local_call 取 JSON 拿到 None）。NotRegistered 不吞，直接抛。"""
+    别的异常回 500、内容 None（走 HTTP 时是 500 页面，local_call 取 JSON 拿到 None）。NotRegistered 不吞，直接抛。
+    bad_field_status=500：那个 app 没有把字段类型不对转成 400（notes2insight），这三类异常也回 500、内容 None。"""
     if body_mode not in ("force", "silent"):
         raise ValueError(f"body_mode 只能是 force 或 silent，收到 {body_mode!r}")
+    if bad_field_status not in (400, 500):
+        raise ValueError(f"bad_field_status 只能是 400 或 500，收到 {bad_field_status!r}")
     if body_mode == "silent":
         data = None if body is None else _round_trip(body)
     elif body is None:
@@ -99,6 +103,9 @@ def call_direct(fn: Callable[[Any], Any], body: Any, *, body_mode: str = "force"
     except NotRegistered:
         raise
     except (TypeError, ValueError, AttributeError) as e:
+        if bad_field_status == 500:
+            _log.exception("服务函数出错：%s", getattr(fn, "__qualname__", fn))
+            return 500, None
         # 同 summit2md 的 app.logger.exception：服务端真 bug 也走这里，堆栈要记下来
         _log.exception("服务函数处理失败：%s", getattr(fn, "__qualname__", fn))
         return 400, {"error": f"请求参数格式不对：{type(e).__name__}: {str(e)[:200]}"}

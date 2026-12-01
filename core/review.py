@@ -15,7 +15,7 @@
 - 讨论（discuss）：和笔记库多轮问答，存下来的一篇（core/discuss.py）。不走 run()，只在复盘列表里认它。
 
 材料都取自处理记录里的小结（.manifest.json），不重新读整篇文字记录，一次复盘只调一两次模型。
-检索走 Notes2Insight 的接口（在本进程里调，见 configure），跟页面上「按主题检索」结果一致。
+检索直接调 Notes2Insight 的服务函数（core/services/notes_run.search），跟页面上「按主题检索」结果一致。
 """
 
 from __future__ import annotations
@@ -35,6 +35,7 @@ from core import llm_config
 from core import manifest as core_manifest
 from core import readlog
 from core import remote_tasks
+from core import services
 from core import settings as core_settings
 from core import tags
 from core import track_translate
@@ -65,6 +66,7 @@ class ReviewError(RuntimeError):
 
 
 def configure(call: LocalCall) -> None:
+    """spark.py 启动时交进来的 local_call。主题检索已经不用它（直接调服务函数）；参数先留着，C6 第 5 小批统一删。"""
     _CALL["fn"] = call
 
 
@@ -229,13 +231,32 @@ def _llm(prompt: str, max_tokens: int = 8000) -> str:
         raise ReviewError(f"模型调用失败：{e}") from e
 
 
+_NOTES_JOB_RE = re.compile(r"/notes/api/(progress|result)/([^/]+)")
+
+
+def _notes_call(method: str, path: str, body: Optional[dict] = None) -> "tuple[int, Any]":
+    """主题检索要的三条接口，直接调服务函数（core/services/notes_run），不经 local_call。
+    返回跟走 HTTP 时一样的 (状态码, 内容)，交给 remote_tasks.Runner 原样处理（Busy、TaskError 和那句话都不变）。"""
+    from core.services import notes_run
+    if (method, path) == ("POST", "/notes/api/search"):
+        # 同 /notes/api/search 的 request.get_json(silent=True) or {}；notes2insight 没把字段类型不对转成 400
+        return services.call_direct(notes_run.search, body, body_mode="silent", bad_field_status=500)
+    m = _NOTES_JOB_RE.fullmatch(path) if method == "GET" else None
+    if m is None:
+        raise ReviewError(f"复盘的主题检索不认这个接口：{method} {path}")
+    st = notes_run.job_state(m[2])
+    if m[1] == "progress":
+        # 同 /notes/api/progress：Runner._wait 只看 done、error、ok、stopped、进度那几项
+        return (404, {"error": "任务不存在或已过期"}) if st is None else (200, st)
+    if not st or not st.get("done") or not st.get("ok"):
+        return 404, {"error": "结果尚未就绪"}
+    return 200, st["result"]
+
+
 def _search(topic: str, progress: Progress) -> list[dict]:
-    """Notes2Insight 的主题检索，返回候选（path 相对笔记库、relevance）。"""
-    call = _CALL["fn"]
-    if call is None:
-        raise ReviewError("检索没接上（Spark 要用 spark.py 启动）")
+    """Notes2Insight 的主题检索，返回候选（path 相对笔记库、relevance）。直接调服务函数，不经 local_call。"""
     progress("按主题检索笔记")
-    runner = remote_tasks.Runner(call, _Quiet(progress))
+    runner = remote_tasks.Runner(_notes_call, _Quiet(progress))
     result = runner._search({"topic": topic})
     if result.get("need_choice"):
         senses = result.get("senses") or []
