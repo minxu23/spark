@@ -343,6 +343,11 @@ def main() -> None:
     if not os.environ.get("SPARK_NO_BROWSER"):
         threading.Thread(target=lambda: (time.sleep(1.2), webbrowser.open(url)),
                          daemon=True).start()
+    # 任务记录落盘（C5，core/job_store）：在任何任务能启动之前打开，把上次没跑完的读回来标成「中断」。
+    # 库打不开只记日志，任务照旧只在内存里。正常退出（包括 SIGTERM 走的 SystemExit）时写完最后的改动
+    import atexit
+    core_jobs.REGISTRY.enable_persistence()
+    atexit.register(core_jobs.REGISTRY.disable_persistence)
     # 「笔记库变了」的通知（core/vault_events）：登记自动同步、补标签、相关推荐重算，再开分发线程
     _start_vault_events()
     # 模型下拉框里的 Anthropic 模型列表每天联网刷新一次
@@ -370,7 +375,6 @@ def main() -> None:
     except (Exception, SystemExit) as e:   # noqa: BLE001  start() 自己不抛；这里再兜一层
         print(f"设备入口没启动：{type(e).__name__}。主服务照常运行", file=sys.stderr)
     # 服务被停掉（Mac App 退出、按端口 kill）时：正在推 GitHub 的 git、ssh 自成进程组，不跟着走，要顺手停掉
-    import atexit
     import signal
     atexit.register(github_sync.stop_on_exit)
 

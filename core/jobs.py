@@ -6,7 +6,9 @@
 没登记的类型 start 直接报错。「有没有任务在跑」问 REGISTRY.active_count()。
 先在内存里统一，行为不变：任务记录还放在各模块自己的表里（字段、id 的写法、状态接口
 返回的内容都不变），注册表只管登记、启动、计数，句柄只是按 (类型, 任务号) 去改那张表。
-持久化（C5）以后接在 start 和 JobHandle.update 上。"""
+持久化（C5，core/job_store）：服务启动时 REGISTRY.enable_persistence() 打开 $SPARK_HOME/jobs.sqlite3，
+把上次没跑完的记录读回各表、标成「中断」；之后 start 和句柄的每次改动都记一下「脏」，由后台线程落盘。
+不调 enable_persistence（测试、tools/ 脚本）就不落盘，行为同 C3。"""
 
 from __future__ import annotations
 
@@ -109,6 +111,7 @@ class _Kind:
         self.table = table
         self.lock = lock
         self.active = active
+        self.on_change: Optional[Callable[[str], None]] = None   # C5：落盘打开后是 store.touch 的包装
 
     def count(self) -> int:
         if self.active is not None:
@@ -134,6 +137,20 @@ class JobHandle:
         要碰别的锁只能按改前就有的锁顺序（summit2md 收尾时在 JOBS_LOCK 里放开输出目录、排同步定时器）。"""
         with self._kind.lock:
             job = self._kind.table().get(self.id)
+            result = default if job is None else fn(job)
+        self._changed()
+        return result
+
+    def _changed(self) -> None:
+        # 出了任务锁再记脏（C5）：只拿 job_store 的叶子锁，不做 IO
+        notify = self._kind.on_change
+        if notify is not None:
+            notify(self.id)
+
+    def _read(self, fn: Callable[[dict], Any], default: Any = None) -> Any:
+        """只读：同 edit，但不记脏（查停止会被模型调用一路频繁地调）。"""
+        with self._kind.lock:
+            job = self._kind.table().get(self.id)
             return default if job is None else fn(job)
 
     _with_job = edit
@@ -144,10 +161,11 @@ class JobHandle:
             values.setdefault("finished_at", time.time())
         with self._kind.lock:
             self._kind.table()[self.id].update(values)
+        self._changed()
 
     def snapshot(self) -> Optional[dict]:
         """记录的一份浅拷贝；不在表里返回 None。"""
-        return self._with_job(dict)
+        return self._read(dict)
 
     def cancel(self) -> bool:
         """请求停止。暂停中的也一并放开，好让等待的循环马上看到停止。已结束或不在表里返回 False。"""
@@ -179,10 +197,10 @@ class JobHandle:
 
     def should_stop(self) -> bool:
         """该不该停：可以直接当 stop_flag 传给 core.llm、llm_gate.hold。"""
-        return bool(self._with_job(lambda job: job.get("stop_requested"), False))
+        return bool(self._read(lambda job: job.get("stop_requested"), False))
 
     def is_paused(self) -> bool:
-        return bool(self._with_job(lambda job: job.get("paused"), False))
+        return bool(self._read(lambda job: job.get("paused"), False))
 
 
 class JobRegistry:
@@ -196,6 +214,7 @@ class JobRegistry:
     def __init__(self) -> None:
         self._kinds: dict[str, _Kind] = {}
         self._guard = threading.Lock()
+        self._store = None   # C5：enable_persistence 之后是 core.job_store.JobStore
 
     def register(self, name: str, *, table: Optional[Callable[[], dict]] = None, lock: Any = None,
                  active: Optional[Callable[[], int]] = None) -> None:
@@ -205,8 +224,12 @@ class JobRegistry:
         否则注册表拿的还是旧锁，跟模块自己用的锁不是同一把。"""
         if (table is None) == (active is None) or (table is not None and lock is None):
             raise ValueError("登记任务类型要么给 table 和 lock，要么只给 active")
+        kind = _Kind(name, table, lock, active)
         with self._guard:
-            self._kinds[name] = _Kind(name, table, lock, active)
+            self._kinds[name] = kind
+            store = self._store
+        if store is not None and table is not None:
+            self._attach(store, kind)
 
     def kinds(self) -> list[str]:
         with self._guard:
@@ -232,7 +255,9 @@ class JobRegistry:
             if admit is not None:
                 admit(table)
             table[job_id] = record
-        return JobHandle(kind, job_id)
+        handle = JobHandle(kind, job_id)
+        handle._changed()
+        return handle
 
     def handle(self, name: str, job_id: str) -> JobHandle:
         """按任务号拿句柄（记录可能已经不在表里，见各方法的说明）。"""
@@ -264,6 +289,42 @@ class JobRegistry:
                                     "created_at": job.get("created_at")})
         out.sort(key=lambda j: (j["done"], -(j["created_at"] if isinstance(j["created_at"], (int, float)) else 0)))
         return out
+
+    # ------------------------------------------------------------ 落盘（C5，core/job_store）
+
+    def enable_persistence(self, path: Optional[str] = None, *, thread: bool = True):
+        """打开任务记录库，把登记过的每类有表的任务接上（读回上次的记录、之后的改动落盘）。
+        返回 JobStore；库打不开时它的 ok 为 False，任务照旧只在内存里（已记日志）。
+        之后再登记的类型登记时就接上。重复调先关掉旧的。"""
+        from core import job_store
+        self.disable_persistence()
+        store = job_store.JobStore(path, thread=thread)
+        store.open()
+        with self._guard:
+            self._store = store
+            kinds = [k for k in self._kinds.values() if k.table is not None]
+        for kind in kinds:
+            self._attach(store, kind)
+        store.mark_ready()   # 都读回完了才对旧行、开写线程；之后再登记的类型在 attach 里一次做完登记和读回
+        return store
+
+    def disable_persistence(self) -> None:
+        """写完脏记录、关库，句柄不再记脏。没打开时什么都不做。"""
+        with self._guard:
+            store, self._store = self._store, None
+            kinds = list(self._kinds.values())
+        for kind in kinds:
+            kind.on_change = None
+        if store is not None:
+            store.close()
+
+    @staticmethod
+    def _attach(store, kind: _Kind) -> None:
+        if not store.ok:
+            return
+        name = kind.name
+        store.attach(name, kind.table, kind.lock)
+        kind.on_change = lambda job_id: store.touch(name, job_id)
 
 
 REGISTRY = JobRegistry()

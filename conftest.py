@@ -48,6 +48,31 @@ def _guard_lock_dir(fn):
 _core_manifest.lock_dir = _guard_lock_dir(_core_manifest.lock_dir)
 _core_paths.lock_dir = _guard_lock_dir(_core_paths.lock_dir)
 
+# 任务记录库（core/job_store，C5）同理：路径若在真的 ~/.spark 里直接抛错。
+import core.job_store as _core_job_store  # noqa: E402
+
+
+def _guard_job_store_path(fn):
+    @functools.wraps(fn)
+    def guarded():
+        path = fn()
+        resolved = os.path.realpath(path)
+        if resolved.startswith(_REAL_SPARK_DIR + os.sep):
+            raise RuntimeError(f"测试里不许在真的 ~/.spark 下建任务记录库：{path}")
+        return path
+    return guarded
+
+
+_core_job_store.default_path = _guard_job_store_path(_core_job_store.default_path)
+
+
+@pytest.fixture(autouse=True)
+def _job_store_off():
+    """任务记录落盘只在用例自己打开时有效；用例结束一律关掉（写完、关库、句柄不再记脏），不跨用例。"""
+    from core import jobs
+    yield
+    jobs.REGISTRY.disable_persistence()
+
 
 def _real_lock_names() -> set:
     try:
