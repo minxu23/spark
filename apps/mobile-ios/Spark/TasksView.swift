@@ -455,6 +455,11 @@ struct NewTaskView: View {
     }
     /// YouTube 链接手机上取字幕写小结；放进「一场会议」要电脑的整套流程
     private var linkOnPhone: Bool { jobs.canRun && YouTube.isYouTube(link) && dest != "summit" }
+    /// 已配对电脑服务端：手机上也能做的任务，让用户自己选在手机上做还是交给电脑
+    private var paired: Bool { ServerTasks.isPaired || ServerTaskCenter.shared.paired }
+    private var choices: [TaskButtons.Choice] {
+        TaskButtons.choices(paired: paired, canRunHere: runsHere, hasGitHub: vault.api != nil)
+    }
     private var runsHere: Bool {
         switch kind {
         case 0: jobs.canRun && linkIsArticle || linkOnPhone
@@ -489,11 +494,13 @@ struct NewTaskView: View {
             .navigationTitle("添加任务").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(sending ? "提交中…" : (runsHere ? "在手机上做" : (ServerTasks.isPaired || vault.api != nil ? "交给电脑" : "放进发件箱"))) {
-                        Task { await submit() }
+                ToolbarItemGroup(placement: .confirmationAction) {
+                    ForEach(choices, id: \.rawValue) { c in
+                        Button(sending ? "提交中…" : TaskButtons.title(c)) {
+                            Task { await submit(toComputer: c != .phone) }
+                        }
+                        .disabled(sending || !valid)
                     }
-                    .disabled(sending || !valid)
                 }
             }
             .onAppear {
@@ -511,9 +518,12 @@ struct NewTaskView: View {
         }
         if jobs.canRun && linkIsArticle {
             Section {} footer: {
-                Text("这是文章，直接在手机上存进剪藏：全文、图片、摘要和标签都有，不用等电脑。视频和播客才交给电脑。")
+                Text(paired ? "这是文章，可以在手机上存进剪藏（全文、图片、摘要和标签都有，不用等电脑），也可以交给电脑。视频和播客只能交给电脑。"
+                     : "这是文章，直接在手机上存进剪藏：全文、图片、摘要和标签都有，不用等电脑。视频和播客才交给电脑。")
             }
-        } else {
+        }
+        // 文章在手机上存进剪藏用不到文件夹和篇幅；已配对时交给电脑要选，所以也显示
+        if !(jobs.canRun && linkIsArticle) || paired {
             Section("放到") {
                 Picker("文件夹", selection: $dest) {
                     Text("新建一个节目文件夹").tag("new_series")
@@ -528,7 +538,8 @@ struct NewTaskView: View {
                 }
                 .pickerStyle(.segmented)
             } header: { Text("小结篇幅") } footer: {
-                Text(linkOnPhone ? "在手机上取字幕、写小结，模型用「设置」里填的。没有字幕的手机上处理不了，到时候会提示。整理稿要电脑来做。"
+                Text(jobs.canRun && linkIsArticle ? "这是文章：在手机上做不用选这些；交给电脑时按这里选的文件夹和篇幅处理。"
+                     : linkOnPhone ? "在手机上取字幕、写小结，模型用「设置」里填的。没有字幕的手机上处理不了，到时候会提示。整理稿要电脑来做。" + (paired ? "选「交给电脑」，由电脑做整套流程。" : "")
                      : jobs.canRun && !url.isEmpty ? "这个平台没有字幕，手机上处理不了，只能交给电脑。" : "模型和整理稿语言用电脑上设置页里的默认值。")
             }
         }
@@ -611,7 +622,7 @@ struct NewTaskView: View {
         } footer: {
             Text(phoneFeeds.isEmpty
                  ? "找到的新内容按新到旧处理，多出来的写在结果里。" + (feeds.isEmpty ? "接一次数据线同步后，手机上就有订阅列表，填了模型 Key 就能自己检查信息订阅。" : "")
-                 : "在手机上检查、写小结，写好的马上在书架里，下次同步时电脑也有一份，不会重复处理。标着「交给电脑」的手机上做不了。频道里不到 3 分钟的短视频当简讯，只写整理稿（电脑上订阅设了跳过的不处理）。每篇调一次模型，一次最多写最新的 \(FeedRunner.maxPerRun) 篇，随时能停。")
+                 : "在手机上检查、写小结，写好的马上在书架里，下次同步时电脑也有一份，不会重复处理。标着「交给电脑」的手机上做不了。\(paired ? "已配对电脑：选「交给电脑」，所选订阅全部由电脑检查。" : "")频道里不到 3 分钟的短视频当简讯，只写整理稿（电脑上订阅设了跳过的不处理）。每篇调一次模型，一次最多写最新的 \(FeedRunner.maxPerRun) 篇，随时能停。")
         }
     }
 
@@ -669,7 +680,7 @@ struct NewTaskView: View {
             .pickerStyle(.navigationLink)
         } footer: {
             Text(jobs.canRun
-                 ? ((jobs.busy ? "手机上正在生成另一份，这份排在后面。" : "") + "在手机上生成（\(jobs.config?.label ?? "")），选材料和写法跟电脑上洞察分析的「按主题自动选」一样，要调二三十次模型、几分钟。报告出来后在书架的「报告」里，也会存进电脑上的笔记库：连着 GitHub 马上交，不然等下次接数据线同步。")
+                 ? ((jobs.busy ? "手机上正在生成另一份，这份排在后面。" : "") + "在手机上生成（\(jobs.config?.label ?? "")），选材料和写法跟电脑上洞察分析的「按主题自动选」一样，要调二三十次模型、几分钟。报告出来后在书架的「报告」里，也会存进电脑上的笔记库：连着 GitHub 马上交，不然等下次接数据线同步。" + (paired ? "已配对电脑：也可以选「交给电脑」，由电脑生成。" : ""))
                  : "和电脑上洞察分析的「按主题自动选」一样，报告出来后在书架的「报告」里。")
         }
     }
@@ -682,12 +693,13 @@ struct NewTaskView: View {
         }
     }
 
-    private func submit() async {
+    /// toComputer：用户点了「交给电脑」，一律不在手机上做，走 vault.submitTask（已配对时由它交给服务端）
+    private func submit(toComputer: Bool = false) async {
         let spec: (title: String, task: [String: Any])
         switch kind {
         case 0:
             let link = self.link
-            if jobs.canRun && linkIsArticle {
+            if !toComputer && jobs.canRun && linkIsArticle {
                 do {
                     _ = try ClipInbox.add(url: link, note: "")
                     Task { await ClipProcessor.shared.run(vault: vault) }
@@ -698,7 +710,7 @@ struct NewTaskView: View {
                 return
             }
             let d = SparkTask.Dest(key: dest) ?? .newSeries
-            if linkOnPhone {
+            if !toComputer && linkOnPhone {
                 var folder = ""
                 if case .show(let name) = d { folder = name }
                 jobs.link(link, folder: folder, length: length, vault: vault)
@@ -708,13 +720,13 @@ struct NewTaskView: View {
             spec = SparkTask.link(link, dest: d, length: length)
         case 1:
             // 手机能检查的在手机上跑，剩下的（节目）交给电脑
-            let here = phoneFeeds.filter { subs.contains($0.name) }
+            let here = toComputer ? [] : phoneFeeds.filter { subs.contains($0.name) }
             if !here.isEmpty { jobs.feeds(here, maxNew: maxNew, vault: vault) }
             let rest = subs.subtracting(here.map(\.name))
             if rest.isEmpty { dismiss(); return }
             spec = SparkTask.check(Array(rest).sorted(), maxNew: maxNew)
         default:
-            if jobs.canRun {
+            if !toComputer && jobs.canRun {
                 jobs.report(topic: topic.trimmingCharacters(in: .whitespaces), scope: scope, vault: vault)
                 dismiss()
                 return

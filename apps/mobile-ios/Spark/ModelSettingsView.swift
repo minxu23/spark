@@ -66,12 +66,12 @@ struct ModelSettingsView: View {
                 }
 
                 Section {
-                    Toggle("复盘和洞察分析在手机上生成", isOn: $jobs.runOnPhone)
+                    Toggle("能在手机上做的任务就在手机上做", isOn: $jobs.runOnPhone)
                     Button(testing ? "正在试…" : "测试一下") { Task { await test() } }
                         .disabled(testing || !canTest)
                     if let note { Text(note).font(.system(size: 13)).foregroundStyle(p.ink2) }
                 } footer: {
-                    Text("关掉就还像原来那样交给电脑生成。在手机上生成的复盘和报告先存在手机上，下次同步时也存进电脑上的笔记库。")
+                    Text("管这些任务：文章链接、YouTube 链接、检查订阅、复盘、洞察分析。关掉就都交给电脑。跟电脑配对后，添加任务时可以自己选在手机上做还是交给电脑。在手机上做出来的复盘和报告先存在手机上，下次同步时也存进电脑上的笔记库。")
                 }
             }
             .scrollContentBackground(.hidden)

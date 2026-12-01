@@ -3,7 +3,7 @@ import SwiftUI
 /// 复盘页「+」→「讨论」、主题页某个标签的文章列表上的「讨论」：从复盘页的导航栈压进来。tag 为空是整个笔记库
 struct DiscussRoute: Hashable { let tag: String }
 
-/// 讨论页：基于手机上的笔记库和云端模型多轮问答。能不能用同「在手机上生成复盘」：填了 Key 且开着「在手机上生成」
+/// 讨论页：基于手机上的笔记库和云端模型多轮问答。能不能用同手机上做任务：填了 Key 且开着「能在手机上做的任务就在手机上做」
 struct DiscussView: View {
     let tag: String
     var model: TagModel?
@@ -26,7 +26,7 @@ struct DiscussView: View {
                     save: { turns in try await DiscussRunner.save(turns: turns, tag: tag, config: config, vault: vault, jobs: jobs) })
             } else {
                 VStack(spacing: 14) {
-                    Text("讨论要在手机上调用模型：先在设置里填好模型的 Key，并打开「复盘和洞察分析在手机上生成」。")
+                    Text("讨论要在手机上调用模型：先在设置里填好模型的 Key，并打开「能在手机上做的任务就在手机上做」。")
                         .font(.system(size: 14)).foregroundStyle(p.ink2).multilineTextAlignment(.center)
                     Button("去设置") { showSettings = true }.buttonStyle(.borderedProminent).tint(p.accent)
                 }

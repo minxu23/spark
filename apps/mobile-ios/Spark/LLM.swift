@@ -1,7 +1,7 @@
 import Foundation
 import Security
 
-/// 手机上直接调模型：复盘和出报告在手机上跑时用。跟电脑端 core/llm.py 同一套规矩：
+/// 手机上直接调模型：设置里开着「能在手机上做的任务就在手机上做」时，文章、YouTube、检查订阅、复盘、洞察分析在手机上跑用它。跟电脑端 core/llm.py 同一套规矩：
 /// Anthropic 关掉思考、输出到上限就放大再试一次；OpenAI 兼容接口（含 OpenRouter）空正文时放大上限再试；
 /// 去掉漏出来的 <think>、中文和英文数字之间的空格；返回空文本当失败。
 enum LLM {

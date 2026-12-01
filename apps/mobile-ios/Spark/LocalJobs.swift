@@ -66,7 +66,7 @@ final class LocalJobs {
         }
     }
 
-    /// 设置里的开关：填了 Key 之后复盘和出报告默认在手机上生成
+    /// 设置里的开关「能在手机上做的任务就在手机上做」：填了 Key 之后，能在手机上做的任务默认在手机上做
     var runOnPhone: Bool = UserDefaults.standard.object(forKey: "llm.runOnPhone") as? Bool ?? true {
         didSet { UserDefaults.standard.set(runOnPhone, forKey: "llm.runOnPhone") }
     }
