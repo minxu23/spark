@@ -48,7 +48,7 @@ from core import atomic
 from core import doctime
 
 _UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
-_FEED_UA = "Spark/1.0 (+https://github.com/minxu23/spark)"
+_FEED_UA = "Spark/1.0"   # 只写程序名和版本：不带用户名、仓库地址这类身份信息（2026-11-30 定）
 
 
 # --------------------------------------------------------------------------
@@ -520,6 +520,10 @@ RSS_TIMEOUT = 20
 _SUMMARY_FEED_MIN_ENTRIES = 3
 _SUMMARY_FEED_MEDIAN_MAX = 800
 _SUMMARY_FEED_ITEM_MAX = 1500
+# 摘要源每批最多标这么多篇去文章页补抓全文。「一批」= 一次 fetch_rss_playlist（列一次这个订阅源）：
+# 订阅批次（tracking.run_batch）每个订阅各列一次，下载任务、链接导入也各列一次，所以对每个站每批最多多发这么多个网页请求。
+# 超出的条目不标 rss_summary_only，按改前的方式处理（用 feed 里的内容；末尾像节选的照旧去取全文）。
+SUMMARY_FULLTEXT_PER_BATCH = 10
 
 
 def _site_key(url: str) -> str:
@@ -585,9 +589,12 @@ def fetch_rss_playlist(url: str) -> dict:
         if median_len <= _SUMMARY_FEED_MEDIAN_MAX:
             feed_site = _site_key(url)
             if feed_site:
-                for e, length in zip(entries, lens):
-                    if length <= _SUMMARY_FEED_ITEM_MAX and _site_key(e["url"]) == feed_site:
-                        e["rss_summary_only"] = True
+                candidates = [e for e, length in zip(entries, lens)
+                              if length <= _SUMMARY_FEED_ITEM_MAX and _site_key(e["url"]) == feed_site]
+                # 先标发表日期最新的（多数是这次要处理的新条目）；没有日期的排后面，同一天的照 feed 里的顺序
+                candidates.sort(key=lambda e: e.get("publish_date") or "", reverse=True)
+                for e in candidates[:SUMMARY_FULLTEXT_PER_BATCH]:
+                    e["rss_summary_only"] = True
 
     return {
         "summit_title": channel_title,

@@ -1002,3 +1002,48 @@ def test_summary_feed_uses_arithmetic_median_for_even_entry_count():
 def test_mixed_table_cell_keeps_wrapped_prefix_and_suffix():
     html = '<table><tr><td>prefix<p>inner</p>suffix</td><td>last</td></tr></table>'
     assert [t for _, t in sources._html_to_paragraphs(html)] == ['prefix', 'inner', 'suffix', 'last']
+
+
+def test_feed_ua_has_no_user_name_or_repo():
+    """2026-11-30 定：对外请求的 User-Agent 只写 Spark/1.0，不带 GitHub 用户名和仓库地址。"""
+    assert sources._FEED_UA == "Spark/1.0"
+    for ua in (sources._FEED_UA, sources._UA):
+        assert "minxu" not in ua.lower() and "github" not in ua.lower() and "http" not in ua.lower()
+
+
+def test_summary_feed_fulltext_capped_per_batch_and_rest_keep_feed_text(tmp_path):
+    """摘要源一批（一次 fetch_rss_playlist）最多标 SUMMARY_FULLTEXT_PER_BATCH 篇去补抓全文；
+    第 11 篇起不标，处理时照改前的方式用 feed 里的内容，不发网页请求。"""
+    limit = sources.SUMMARY_FULLTEXT_PER_BATCH
+    assert limit == 10
+    n = limit + 2
+    desc = "One sentence summary of this news article that ends with a period. " * 3
+    # 故意按旧到新排：先标的应该是发表日期最新的，不是 feed 里排前面的
+    items = "".join(
+        f"<item><title>Post {i}</title><link>https://news.example.com/p{i}</link><guid>https://news.example.com/p{i}</guid>"
+        f"<pubDate>{d:02d} Nov 2026 10:00:00 +0000</pubDate><description>{desc}</description></item>"
+        for i, d in enumerate(range(1, n + 1)))
+    xml = f"<?xml version='1.0'?><rss version='2.0'><channel><title>T</title>{items}</channel></rss>".encode("utf-8")
+    with mock.patch.object(sources, "_http_get", return_value=xml):
+        pl = sources.fetch_rss_playlist("https://news.example.com/rss.xml")
+    entries = pl["entries"]
+    assert len(entries) == n
+    flagged = [e["title"] for e in entries if e.get("rss_summary_only")]
+    assert len(flagged) == limit
+    assert "Post 0" not in flagged and "Post 1" not in flagged   # 最旧的两篇超出上限
+    over = next(e for e in entries if e["title"] == "Post 0")
+    assert "rss_summary_only" not in over
+
+    # 超出上限的那篇：不去文章页，正文就是 feed 里的简介
+    with mock.patch.object(sources, "_http_get", side_effect=AssertionError("超出上限，不该补抓")):
+        got = sources.fetch_source_text(dict(over), str(tmp_path / "over"))
+    assert got is not None and [t for _, t in got["paragraphs"]] == [desc.strip()]
+
+    # 上限以内的：照常去文章页探查全文
+    inside = next(e for e in entries if e["title"] == f"Post {n - 1}")
+    page = ("<html><body><article>" + "".join(
+        f"<p>Full article paragraph {i} with plenty of real body text for the reader.</p>" for i in range(12))
+        + "</article></body></html>").encode("utf-8")
+    with mock.patch.object(sources, "_http_get", return_value=page) as fake:
+        got2 = sources.fetch_source_text(dict(inside), str(tmp_path / "inside"))
+    assert fake.called and "Full article paragraph 11" in " ".join(t for _, t in got2["paragraphs"])
