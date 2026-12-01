@@ -75,15 +75,22 @@ def _round_trip(value: Any) -> Any:
     return json.loads(json.dumps(value))
 
 
-def call_direct(fn: Callable[[dict], dict], body: Any) -> tuple[int, Any]:
+def call_direct(fn: Callable[[Any], Any], body: Any, *, body_mode: str = "force") -> tuple[int, Any]:
     """手机任务（spark.local_call）直接调服务函数，返回跟走 HTTP 路由时一样的 (状态码, 内容)。
 
-    对照的是 summit2md 路由的写法：请求体 `request.get_json(force=True) or {}`；ServiceError 按 HTTP_STATUS 转；
-    TypeError/ValueError/AttributeError 是请求字段类型不对，回 400 和同一句话；别的异常回 500、内容 None
-    （走 HTTP 时是 500 页面，local_call 取 JSON 拿到 None）。NotRegistered 不吞，直接抛。"""
-    if body is None:
+    对照的是 summit2md 路由的写法。请求体按 body_mode 读，跟那个路由一致：
+    - "force"：`request.get_json(force=True) or {}`，没有请求体回 400；
+    - "silent"：`request.get_json(silent=True)`，没有请求体就是 None，原样交给服务函数。
+    ServiceError 按 HTTP_STATUS 转；TypeError/ValueError/AttributeError 是请求字段类型不对，回 400 和同一句话；
+    别的异常回 500、内容 None（走 HTTP 时是 500 页面，local_call 取 JSON 拿到 None）。NotRegistered 不吞，直接抛。"""
+    if body_mode not in ("force", "silent"):
+        raise ValueError(f"body_mode 只能是 force 或 silent，收到 {body_mode!r}")
+    if body_mode == "silent":
+        data = None if body is None else _round_trip(body)
+    elif body is None:
         return 400, None   # 走 HTTP 时空请求体被 Flask 拒成 400 页面，取 JSON 是 None
-    data = _round_trip(body) or {}
+    else:
+        data = _round_trip(body) or {}
     try:
         result = fn(data)
     except ServiceError as e:

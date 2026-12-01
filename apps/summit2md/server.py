@@ -51,6 +51,7 @@ from core import settings as core_settings
 from core import services
 from core.errors import ServiceError
 from core.services import meeting_run
+from core.services import subscription_run
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(APP_DIR, "static")
@@ -91,6 +92,16 @@ class _Refused(Exception):
         super().__init__(body.get("error", ""))
         self.body = body
         self.status = status
+
+
+def _serve(fn, *args):
+    """路由调服务函数（core/services）：成功 jsonify 返回值；ServiceError 按 kind 转回原状态码。
+    别的异常照旧交给本 app 的错误处理（字段类型不对回 400 等）。"""
+    try:
+        return jsonify(fn(*args))
+    except ServiceError as e:
+        body, status = services.to_response(e)
+        return jsonify(body), status
 
 
 def _conflicting_output_locked(path):
@@ -602,9 +613,8 @@ def _sub_host_name(sub: dict) -> str:
 @app.route("/api/subscriptions", methods=["GET", "POST"])
 def api_subscriptions():
     if request.method == "GET":
-        items = subscriptions_store.list_all(_kind(request.args.get("kind")))
-        return jsonify([dict(it, host_name=_sub_host_name(it)) if it.get("kind") == "podcast" else it
-                        for it in items])
+        # 逻辑在 core/services/subscription_run.list_subscriptions（手机任务也直接调它）
+        return _serve(subscription_run.list_subscriptions, request.args.get("kind"))
 
     data = request.get_json(force=True) or {}
     kind = _kind(data.get("kind"))
@@ -711,13 +721,8 @@ def api_subscription_detail(sub_id):
 
 @app.route("/api/subscriptions/<sub_id>/check", methods=["POST"])
 def api_subscription_check(sub_id):
-    item = subscriptions_store.get(sub_id)
-    if not item:
-        return jsonify({"error": "没有这条订阅"}), 404
-    data = request.get_json(silent=True)
-    fresh = data.get("fresh") is True if isinstance(data, dict) else False
-    # 订阅文件夹正有任务在跑时，检查不往处理记录里补分类（tracking._backfill_categories）
-    return jsonify(tracking.check(item, fresh=fresh, folder_busy=_active_job_for_dir))
+    # 逻辑在 core/services/subscription_run.check（手机任务也直接调它）
+    return _serve(subscription_run.check, sub_id, request.get_json(silent=True))
 
 
 @app.route("/api/subscriptions/check_all", methods=["POST"])
@@ -1052,99 +1057,16 @@ def api_search_updates():
                     "days": days, "time_said": said_time, "topic": query})
 
 
-# 更新时照搬给 process_job 的那些选项；其它（节目名、输出目录、来源、内容类型）
-# 都由订阅本身决定，不从请求里拿。
-_PODCAST_UPDATE_PASSTHROUGH = (
-    "backend", "api_key", "api_base", "model", "overall_model", "summary_length",
-    "max_transcript_chars", "lang_prefs", "regenerate_summary",
-)
+# 更新时照搬给 process_job 的那些选项（规则在 core/services/subscription_run.py，这里留原名给别处用）
+_PODCAST_UPDATE_PASSTHROUGH = subscription_run.PODCAST_UPDATE_PASSTHROUGH
 
 
 @app.route("/api/subscriptions/<sub_id>/update", methods=["POST"])
 def api_subscription_update(sub_id):
     """Podcast 跟进：把这个节目的新单集（或者 entry_ids 指定的那几期）交给跟「临时
     链接」同一套逐期处理，写进节目文件夹、刷新节目总结。返回任务 id，进度照旧
-    走 /api/status。"""
-    data = request.get_json(force=True) or {}
-    sub = subscriptions_store.get(sub_id)
-    if not sub:
-        return jsonify({"error": "没有这条订阅"}), 404
-    if sub.get("kind") != "podcast":
-        return jsonify({"error": "只有播客的订阅能这样更新"}), 400
-    wanted = data.get("entry_ids")
-    if wanted is not None and not isinstance(wanted, list):
-        return jsonify({"error": "entry_ids 应该是一个列表"}), 400
-    folder = sub["folder"]
-    problem = _podcast_folder_problem(folder)
-    if problem:
-        return jsonify({"error": problem + "（在订阅管理里改一下文件夹）"}), 400
-    try:
-        entries = tracking.podcast_entries(sub).get("entries") or []
-    except Exception as e:  # noqa: BLE001
-        return jsonify({"error": f"读取节目单集列表失败：{e}"}), 400
-    try:
-        new = tracking.find_new(sub, entries, only_newer=True)
-    except core_manifest.ManifestCorrupt as e:
-        return jsonify({"error": str(e)}), 400
-    if wanted is not None:
-        wanted = {str(i) for i in wanted}
-        new = [e for e in new if e.get("id") in wanted]
-        if len(new) < len(wanted):
-            # 输出计划里挑的往期：不在最近的单集里，或者比已处理的最新一期还早。翻整个频道、不按「只要更新的」筛
-            try:
-                entries = tracking.list_entries(sub).get("entries") or []
-                new = [e for e in tracking.find_new(sub, entries) if e.get("id") in wanted]
-            except core_manifest.ManifestCorrupt as e:
-                return jsonify({"error": str(e)}), 400
-            except Exception as e:  # noqa: BLE001
-                return jsonify({"error": f"读取节目单集列表失败：{e}"}), 400
-    if not new and data.get("refresh_summary") and (sub.get("plan") or {}).get("groups"):
-        # 计划里的期数都做过了，只是主题改了：拿做过的那几期跑一遍（都会跳过），节目总结按新主题重写
-        done_rows = core_manifest.load(folder)["entries"]
-        keep = set(output_plan.planned_ids(sub["plan"]))
-        new = [dict(r["entry"]) for i, r in done_rows.items()
-               if i in keep and r.get("ok") and isinstance(r.get("entry"), dict)]
-    if not new:
-        return jsonify({"error": "没有需要处理的新单集（可能刚被处理过，重新检查一下）"}), 400
-    # find_new 按日期从新到旧排（给收件箱看的）；交给 process_job 时按源里原来的
-    # 顺序，跟在「临时链接」里勾选处理时编号的先后一致
-    order = {e.get("id"): i for i, e in enumerate(entries)}
-    new.sort(key=lambda e: order.get(e.get("id"), 0))
-    for e in new:
-        e.pop("last_error", None)   # find_new 加的展示字段，不是条目本身的
-
-    # 总结文件的一级标题沿用原来的节目名（文件夹名是清洗过的，可能少了冒号之类）
-    index_title = (pipeline._read_summit_title_from_readme(folder)
-                   if pipeline._existing_summary_path(folder) else sub.get("name")) or None
-    payload = {k: data[k] for k in _PODCAST_UPDATE_PASSTHROUGH if k in data}
-    payload.update({
-        "summit_title": os.path.basename(folder),
-        "index_title": index_title,
-        "output_dir": os.path.dirname(folder),
-        "source_url": sub["url"],
-        "entries": new,
-        "content_type": "series",
-        "do_summary": True,
-        # 整理稿跟临时链接处理节目时一样照做（语言按表单/设置页的默认）；文章类来源
-        # 在流水线里本来就走逐段翻译，不受影响。以前漏了这一项，从「新单集」更新的
-        # 单集只有笔记和文字记录，没有整理稿。
-        "do_speech_script": True,
-        # 整理稿要分发言人：以前这里没带，默认不标，「新单集」更新出来的整理稿全是不分人的。
-        # 对谈节目每集都按多人对话推测（不看标题）；主持人姓名流水线会从节目文件夹里记的那份取。
-        "do_speaker_label": True,
-        "dialogue_series": subscriptions_store.is_dialogue(sub),
-        "host_name": _sub_host_name(sub),
-        "skip_existing": True,
-    })
-    if (sub.get("plan") or {}).get("groups"):
-        payload["topic_plan"] = sub["plan"]["groups"]
-    if data.get("speech_lang_mode"):
-        payload["speech_lang_mode"] = data["speech_lang_mode"]
-    body, status = _launch_run(payload)
-    if status == 200:
-        body = dict(body, count=len(new), sub_id=sub_id, summit_title=payload["summit_title"],
-                    output_dir=payload["output_dir"])
-    return jsonify(body), status
+    走 /api/status。逻辑在 core/services/subscription_run.update_podcast（手机任务也直接调它）。"""
+    return _serve(subscription_run.update_podcast, sub_id, request.get_json(force=True) or {})
 
 
 # 「信息跟进」的一次批量处理：逐条小结 + 本批简报。跟 /api/run 共用
@@ -1160,131 +1082,8 @@ jobs_util.REGISTRY.register("track", table=lambda: TRACK_JOBS, lock=JOBS_LOCK)
 
 @app.route("/api/track/run", methods=["POST"])
 def api_track_run():
-    data = request.get_json(force=True) or {}
-    llm, err = _resolve_llm_config(data)
-    if err:
-        return err
-    # 只认信息跟进的订阅：podcast 订阅的文件夹是节目目录，不能往里写逐条笔记
-    subs = {s["id"]: s for s in subscriptions_store.list_all("track")}
-    selections = []
-    for sel in data.get("selections") or []:
-        sub = subs.get(sel.get("sub_id"))
-        ids = list(dict.fromkeys(str(i) for i in (sel.get("entry_ids") or []) if i))
-        if sub and ids:
-            selections.append((sub, ids))
-    if not selections:
-        return jsonify({"error": "没有勾选任何内容"}), 400
-    total = sum(len(ids) for _, ids in selections)
-    big = total > MAX_TRACK_ITEMS_PER_JOB
-
-    output_dir = _user_dir(data.get("output_dir") or _default_output_dir("track"))
-    summary_length = core_settings.pick(data.get("summary_length"), "ai.summary_length", "medium")
-    max_chars = data.get("max_transcript_chars")
-    if not isinstance(max_chars, int) or isinstance(max_chars, bool) or max_chars < 0:
-        max_chars = core_settings.pick(None, "ai.max_transcript_chars", pipeline.DEFAULT_MAX_TRANSCRIPT_CHARS)
-
-    # 要不要出本批简报：新内容页的「抓取」传 false；不传（「抓取并生成简报」、找内容页、手机交来的检查订阅）照旧出
-    brief = data.get("brief", True) is not False
-
-    keys = [os.path.normcase(os.path.realpath(sub["folder"])) for sub, _ in selections]
-    job_id = uuid.uuid4().hex
-    job = {
-        "log": [], "stage": "queued", "current": 0,
-        "total": total,
-        "brief": brief,   # 刷新页面后接上时，页面靠它说对这一批是哪种
-        "done": False, "error": None, "result": None, "stop_requested": False,
-        "created_at": time.time(),
-        # 这一批处理的是哪些条目：页面（包括「找内容」）靠它把这些条目标成"正在处理"，
-        # 不让再勾选启动；刷新页面后从 /api/track/jobs 拿回来
-        "selections": [{"sub_id": sub["id"], "entry_ids": ids} for sub, ids in selections],
-    }
-    if big:
-        job["log"].append(f"这次勾了 {total} 条，会一条条接着处理，要跑很久；可以随时点「停止」，已处理的都已保存，没处理的下次还能勾。"
-                          + (f"简报只用发表时间最近的 {MAX_TRACK_ITEMS_PER_JOB} 篇。" if brief else ""))
-    def admit(table: dict) -> None:
-        # 在 JOBS_LOCK 里（REGISTRY.start）：先查目录冲突，再占名额，再清旧记录、占目录；次序同原来
-        busy = next((_conflicting_output_locked(k) for k in keys if _conflicting_output_locked(k)), None)
-        if busy:
-            # 占着的是另一批信息跟进的话把它的 id 带回去，页面可以直接接上看进度
-            raise _Refused({"error": "有订阅的文件夹正被另一个任务使用，等它结束后再试",
-                            "active_track_job_id": busy if busy in table else None}, 409)
-        if not HEAVY_JOBS.try_acquire():
-            raise _Refused({"error": HEAVY_JOBS.busy_message()}, 429)
-        jobs_util.prune_finished(table, retention_seconds=JOB_RETENTION_SECONDS,
-                                 max_completed=MAX_COMPLETED_JOBS)
-        for k in keys:
-            ACTIVE_OUTPUT_DIRS[k] = job_id
-
-    try:
-        handle = jobs_util.REGISTRY.start("track", job_id, job, admit=admit)
-    except _Refused as e:
-        return jsonify(e.body), e.status
-
-    def progress(kw: dict) -> None:
-        def apply(rec: dict) -> None:
-            if kw.get("log"):
-                rec["log"].append(kw["log"])
-                del rec["log"][:-TRACK_LOG_MAX_LINES]
-            for k in ("stage", "current", "total"):
-                if k in kw:
-                    rec[k] = kw[k]
-        handle.edit(apply)   # 记录已经不在表里（测试清了表）就什么都不做
-
-    def stop_flag() -> bool:
-        return handle.should_stop()
-
-    def release_dirs_locked() -> None:
-        for k in keys:
-            if ACTIVE_OUTPUT_DIRS.get(k) == job_id:
-                ACTIVE_OUTPUT_DIRS.pop(k, None)
-
-    def run() -> None:
-        try:
-            # 用的是 Ollama 地址时整批占着它的闸门（简报换 brief_model 也是同一个地址、同一个闸门）
-            gate = contextlib.ExitStack()
-            try:
-                gate.enter_context(llm_gate.hold_for(
-                    llm["backend"], llm.get("api_base", ""), stop_flag,
-                    on_wait=lambda: progress({"log": f"⏳ {llm_gate.WAIT_MESSAGE}"})))
-            except pipeline.Stopped:
-                progress({"log": "收到停止指令，这批还没开始（一直在等 Ollama）"})
-                handle.edit(lambda rec: rec.update(result={"stopped": True, "processed": 0, "failed": []}))
-                return
-            with gate, core_sources.collect_fetch_warnings(lambda m: progress({"log": f"  ⚠️ {m}"})):
-                result = tracking.run_batch(
-                    selections, output_dir=output_dir, llm=llm, summary_length=summary_length,
-                    max_chars=max_chars, brief_model=(data.get("overall_model") or "").strip(),
-                    make_brief=brief, brief_limit=MAX_TRACK_ITEMS_PER_JOB, stop_flag=stop_flag, progress_cb=progress,
-                )
-            handle.edit(lambda rec: rec.update(result=result))
-        except Exception as e:  # noqa: BLE001
-            def failed(rec: dict) -> None:
-                rec["error"] = f"意外错误：{e}"
-                rec["log"].append(f"❌ 意外错误：{e}")
-            handle.edit(failed)
-        finally:
-            def close(rec: dict) -> bool:
-                # 标结束和放开目录在同一次加锁里做完（前端一看到 done 就可能对同一目录再起任务）
-                rec["done"] = True
-                rec["finished_at"] = time.time()
-                release_dirs_locked()
-                return True
-            if not handle.edit(close, False):
-                with JOBS_LOCK:   # 记录已经不在表里：目录照样放开（同原来）
-                    release_dirs_locked()
-            github_sync.after_task()
-            _maybe_auto_transcribe()   # 闸门已经放了；设置里没打开自动转写时什么都不做
-
-    try:
-        HEAVY_JOBS.start(run)   # 线程起不来时它会自己归还名额
-    except RuntimeError as e:
-        with JOBS_LOCK:
-            TRACK_JOBS.pop(job_id, None)
-            for k in keys:
-                if ACTIVE_OUTPUT_DIRS.get(k) == job_id:
-                    ACTIVE_OUTPUT_DIRS.pop(k, None)
-        return jsonify({"error": f"无法启动后台任务：{e}"}), 500
-    return jsonify({"job_id": job_id})
+    # 逻辑在 core/services/subscription_run.track_run（手机任务也直接调它）；后台线程见 _SubscriptionHost.start_track_worker
+    return _serve(subscription_run.track_run, request.get_json(force=True) or {})
 
 
 @app.route("/api/track/status/<job_id>")
@@ -2047,6 +1846,150 @@ class _MeetingRunHost:
 
 # 启动时登记（决定 6）：core/ 不 import apps/，由这里把实现交给服务函数
 meeting_run.register(_MeetingRunHost())
+
+
+class _SubscriptionHost:
+    """core/services/subscription_run 要的订阅类任务实现（SubscriptionHost）。每个方法现取本模块的全局：
+    测试会换掉 tracking 的函数、HEAVY_JOBS、_launch_run、MAX_TRACK_ITEMS_PER_JOB。"""
+
+    def sub_host_name(self, sub: dict) -> str:
+        return _sub_host_name(sub)
+
+    def check(self, item: dict, fresh: bool) -> dict:
+        # 订阅文件夹正有任务在跑时，检查不往处理记录里补分类（tracking._backfill_categories）
+        return tracking.check(item, fresh=fresh, folder_busy=_active_job_for_dir)
+
+    def podcast_folder_problem(self, folder: str):
+        return _podcast_folder_problem(folder)
+
+    def podcast_entries(self, sub: dict) -> dict:
+        return tracking.podcast_entries(sub)
+
+    def list_entries(self, sub: dict) -> dict:
+        return tracking.list_entries(sub)
+
+    def find_new(self, sub: dict, entries: list, only_newer: bool = False) -> list:
+        return tracking.find_new(sub, entries, only_newer=True) if only_newer else tracking.find_new(sub, entries)
+
+    def planned_ids(self, plan: dict) -> list:
+        return output_plan.planned_ids(plan)
+
+    def index_title(self, folder: str, name):
+        return (pipeline._read_summit_title_from_readme(folder)
+                if pipeline._existing_summary_path(folder) else name) or None
+
+    def launch_run(self, payload: dict) -> dict:
+        body, status = _launch_run(payload)
+        if status != 200:
+            raise services.error_from_response(body, status)
+        return body
+
+    def resolve_llm(self, data: dict) -> dict:
+        # 同 _MeetingRunHost.resolve_llm：出错时 jsonify 要应用上下文，手机任务直接调时补一个
+        with app.app_context():
+            cfg, err = _resolve_llm_config(data)
+            if err:
+                resp, code = err
+                raise services.error_from_response(resp.get_json(), code)
+        return cfg
+
+    def user_dir(self, path: str) -> str:
+        return _user_dir(path)
+
+    def default_output_dir(self, module: str) -> str:
+        return _default_output_dir(module)
+
+    def default_max_transcript_chars(self) -> int:
+        return pipeline.DEFAULT_MAX_TRANSCRIPT_CHARS
+
+    def max_track_items(self) -> int:
+        return MAX_TRACK_ITEMS_PER_JOB
+
+    def admit_track(self, table: dict, keys: list, job_id: str) -> None:
+        # 在 JOBS_LOCK 里（REGISTRY.start）：先查目录冲突，再占名额，再清旧记录、占目录；次序同原来
+        busy = next((_conflicting_output_locked(k) for k in keys if _conflicting_output_locked(k)), None)
+        if busy:
+            # 占着的是另一批信息跟进的话把它的 id 带回去，页面可以直接接上看进度
+            raise ServiceError("有订阅的文件夹正被另一个任务使用，等它结束后再试", "conflict",
+                               active_track_job_id=busy if busy in table else None)
+        if not HEAVY_JOBS.try_acquire():
+            raise ServiceError(HEAVY_JOBS.busy_message(), "busy")
+        jobs_util.prune_finished(table, retention_seconds=JOB_RETENTION_SECONDS,
+                                 max_completed=MAX_COMPLETED_JOBS)
+        for k in keys:
+            ACTIVE_OUTPUT_DIRS[k] = job_id
+
+    def start_track_worker(self, handle, job_id: str, keys: list, selections: list, options: dict) -> None:
+        llm = options["llm"]
+
+        def progress(kw: dict) -> None:
+            def apply(rec: dict) -> None:
+                if kw.get("log"):
+                    rec["log"].append(kw["log"])
+                    del rec["log"][:-TRACK_LOG_MAX_LINES]
+                for k in ("stage", "current", "total"):
+                    if k in kw:
+                        rec[k] = kw[k]
+            handle.edit(apply)   # 记录已经不在表里（测试清了表）就什么都不做
+
+        def stop_flag() -> bool:
+            return handle.should_stop()
+
+        def release_dirs_locked() -> None:
+            for k in keys:
+                if ACTIVE_OUTPUT_DIRS.get(k) == job_id:
+                    ACTIVE_OUTPUT_DIRS.pop(k, None)
+
+        def run() -> None:
+            try:
+                # 用的是 Ollama 地址时整批占着它的闸门（简报换 brief_model 也是同一个地址、同一个闸门）
+                gate = contextlib.ExitStack()
+                try:
+                    gate.enter_context(llm_gate.hold_for(
+                        llm["backend"], llm.get("api_base", ""), stop_flag,
+                        on_wait=lambda: progress({"log": f"⏳ {llm_gate.WAIT_MESSAGE}"})))
+                except pipeline.Stopped:
+                    progress({"log": "收到停止指令，这批还没开始（一直在等 Ollama）"})
+                    handle.edit(lambda rec: rec.update(result={"stopped": True, "processed": 0, "failed": []}))
+                    return
+                with gate, core_sources.collect_fetch_warnings(lambda m: progress({"log": f"  ⚠️ {m}"})):
+                    result = tracking.run_batch(
+                        selections, output_dir=options["output_dir"], llm=llm,
+                        summary_length=options["summary_length"], max_chars=options["max_chars"],
+                        brief_model=(options["overall_model"] or "").strip(),
+                        make_brief=options["brief"], brief_limit=MAX_TRACK_ITEMS_PER_JOB, stop_flag=stop_flag,
+                        progress_cb=progress,
+                    )
+                handle.edit(lambda rec: rec.update(result=result))
+            except Exception as e:  # noqa: BLE001
+                def failed(rec: dict) -> None:
+                    rec["error"] = f"意外错误：{e}"
+                    rec["log"].append(f"❌ 意外错误：{e}")
+                handle.edit(failed)
+            finally:
+                def close(rec: dict) -> bool:
+                    # 标结束和放开目录在同一次加锁里做完（前端一看到 done 就可能对同一目录再起任务）
+                    rec["done"] = True
+                    rec["finished_at"] = time.time()
+                    release_dirs_locked()
+                    return True
+                if not handle.edit(close, False):
+                    with JOBS_LOCK:   # 记录已经不在表里：目录照样放开（同原来）
+                        release_dirs_locked()
+                github_sync.after_task()
+                _maybe_auto_transcribe()   # 闸门已经放了；设置里没打开自动转写时什么都不做
+
+        HEAVY_JOBS.start(run)   # 线程起不来时它会自己归还名额
+
+    def unregister_track(self, job_id: str, keys: list) -> None:
+        with JOBS_LOCK:
+            TRACK_JOBS.pop(job_id, None)
+            for k in keys:
+                if ACTIVE_OUTPUT_DIRS.get(k) == job_id:
+                    ACTIVE_OUTPUT_DIRS.pop(k, None)
+
+
+subscription_run.register(_SubscriptionHost())
 
 
 def _unregister_job(job_id: str, output_key: str) -> None:
