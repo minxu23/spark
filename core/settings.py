@@ -574,13 +574,14 @@ def output_dir(module: str, fallback: str = "") -> str:
 
 
 def _builtin_output_dir(module: str, fallback: str = "") -> str:
-    """内置默认：笔记洞察 → 笔记库/output；其它 → 笔记库/Spark（库不在时退回 fallback）。
+    """内置默认：笔记洞察 → 笔记库/output（报告迁移后 Spark/报告/洞察分析）；其它 → 笔记库/Spark（库不在时退回 fallback）。
     Spark/ 是新布局（有 会议/ 或 播客/，core/layout.is_layered，每次现查）时，summit → Spark/会议、
     podcast → Spark/播客，新节目自动按类型进这两层（笔记库分层方案 §2.5）；track 仍是 Spark（下面再拼信息目录）。
     老布局照旧都是 Spark。"""
-    from core import layout, vault
+    from core import layout, output_layout, vault
     if module == "notes":
-        return vault.reports_dir()
+        # 没迁移：<库>/output（报告平铺）；迁移过：<库>/Spark/报告/洞察分析（core/output_layout）
+        return output_layout.insight_root(vault.vault_root())
     base = vault.default_output_dir(fallback) if fallback else vault.spark_dir()
     if module in ("summit", "podcast"):
         return layout.default_show_root(base, "summit" if module == "summit" else "series")

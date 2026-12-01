@@ -1,5 +1,5 @@
 """
-复盘：三种，都由电脑上的 Spark 生成，写进笔记库 output/复盘/（阅读页、手机书架的「报告」里都能看）。
+复盘：三种，都由电脑上的 Spark 生成，写进笔记库 output/复盘/（迁移后 Spark/报告/复盘/，见 core/output_layout；阅读页、手机书架的「报告」里都能看）。
 
 - 阅读复盘（reading）：一段时间里电脑和手机上读过什么（core/readlog.py 汇总的阅读记录）、
   读的那些单集的小结和「我的高亮」，归纳收获、反复出现的话题；只写读过的，新进来但没读的只在开头记个数。
@@ -63,6 +63,7 @@ class ReviewError(RuntimeError):
 
 
 def out_dir() -> str:
+    """复盘写到 <报告根>/复盘：没迁移是 output/复盘，迁移过是 Spark/报告/复盘（报告根见 core/output_layout）。"""
     return os.path.join(vault.reports_dir(), OUT_SUBDIR)
 
 
@@ -889,7 +890,9 @@ def with_followup(text: str, question: str, answer: str) -> str:
 
 
 def is_review_path(rel: str) -> bool:
-    return rel.startswith(f"{vault.REPORTS_DIRNAME}/{OUT_SUBDIR}/") and rel.endswith(".md") and ".." not in rel.split("/")
+    """复盘（相对库根）：老布局 output/复盘/ 下、新布局 Spark/报告/复盘/ 下的 .md（core/output_layout，两种都认）。"""
+    from core import output_layout
+    return output_layout.report_kind(rel) == "review" and rel.endswith(".md") and ".." not in rel.split("/")
 
 
 def followup(rel: str, question: str) -> str:

@@ -123,9 +123,13 @@ def static_files(fname):
 
 
 def _reader_url(path: str) -> str:
-    """阅读页里打开这份复盘的地址（output/ 下的文件走 /read/r/…）。"""
-    rel = os.path.relpath(path, core_vault.reports_dir()).replace(os.sep, "/")
+    """阅读页里打开这份复盘的地址：output/ 下的文件走 /read/r/…；迁移过（报告根在 Spark/报告/）走 /read/f/报告/…。"""
     from urllib.parse import quote
+    spark = os.path.realpath(core_vault.spark_dir())
+    real = os.path.realpath(path)
+    if real.startswith(spark + os.sep):
+        return f"/read/f/{quote(os.path.relpath(real, spark).replace(os.sep, '/'))}"
+    rel = os.path.relpath(path, core_vault.reports_dir()).replace(os.sep, "/")
     return f"/read/r/{quote(rel)}"
 
 
@@ -261,7 +265,7 @@ def api_paper_ask():
 
 @app.route("/api/discuss/save", methods=["POST"])
 def api_discuss_save():
-    """整段讨论存成一篇复盘：写到哪由服务端定（output/复盘/复盘_讨论_….md），请求里的只是内容。"""
+    """整段讨论存成一篇复盘：写到哪由服务端定（<报告根>/复盘/复盘_讨论_….md），请求里的只是内容。"""
     data = request.get_json(silent=True) or {}
     try:
         path = discuss.save(data.get("tag") or "", data.get("turns"))

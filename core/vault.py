@@ -59,7 +59,7 @@ REPORTS_DIRNAME = "output"
 
 
 def reports_dir(root: str = "") -> str:
-    """报告根：Spark/报告/ 在就是它，不在是 <库>/output（迁移前行为不变）。"""
+    """报告根：迁移过（有标记 Spark/报告/.layout，见 core/output_layout）是 Spark/报告，没迁移是 <库>/output（迁移前行为不变）。"""
     from core import output_layout
     return output_layout.reports_root(root or vault_root())
 

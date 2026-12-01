@@ -27,8 +27,8 @@ from core import clips
 from core import doctime
 from core import feed_ledger
 from core import feed_migrate
-from core import layout
 from core import manifest as core_manifest
+from core import output_layout
 from core import sources
 from core import track_translate
 
@@ -1274,8 +1274,9 @@ def run_batch(
         done_items = newest_items(done_items, brief_limit)
     for n, it in enumerate(done_items, start=1):
         it["n"] = n
-    # 简报放在库里在用的信息目录下：新布局 信息/简报，老布局 信息跟进/简报（core/layout.track_dirname）
-    brief_dir = os.path.join(output_dir, layout.track_dirname(output_dir), layout.BRIEF_DIRNAME)
+    # 简报目录（core/output_layout.brief_dir_in）：报告迁移过（有 报告/.layout 标记）放 报告/简报；
+    # 没迁移照旧放在库里在用的信息目录下：分层布局 信息/简报，老布局 信息跟进/简报（core/layout.track_dirname）
+    brief_dir = output_layout.brief_dir_in(output_dir)
     os.makedirs(brief_dir, exist_ok=True)
     report(log=f"正在生成本批简报（{len(done_items)} 条）……", stage="brief", current=total, total=total)
     prompt = BRIEF_PROMPT.format(

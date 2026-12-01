@@ -31,10 +31,18 @@ def legacy_vault(tmp_path):
     return root
 
 
+def _mark(root):
+    """迁移工具（第 6 批）最后一步写的标记 Spark/报告/.layout。"""
+    p = root / "Spark" / "报告" / ol.LAYOUT_MARKER
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text('{"version": 1}', encoding="utf-8")
+
+
 @pytest.fixture
 def new_vault(tmp_path):
     root = tmp_path / "new"
     _mk(root, "output", "Spark/报告/洞察分析", "Spark/报告/简报", "Spark/报告/复盘", "Spark/信息/AI", "Spark/会议/X")
+    _mark(root)
     return root
 
 
@@ -84,12 +92,35 @@ def test_新布局(new_vault):
     assert vault.reports_dir(r) == os.path.join(r, "Spark", "报告")
 
 
-def test_现查_建出Spark报告就切到新布局(old_vault):
+def test_空的Spark报告_不切换(old_vault):
+    """只有一个空的或别人建的 Spark/报告/（没有迁移标记）：一切照旧走 output/。"""
     r = str(old_vault)
-    assert vault.reports_dir(r).endswith("output")
+    _mk(old_vault, "Spark/报告/洞察分析", "Spark/报告/简报", "Spark/报告/复盘")
+    assert not ol.is_new_layout(r)
+    assert vault.reports_dir(r) == os.path.join(r, "output")
+    assert ol.insight_root(r) == os.path.join(r, "output")
+    assert ol.brief_dir(r) == os.path.join(r, "Spark", "信息", "简报")
+
+
+def test_现查_写了标记才切到新布局(old_vault):
+    r = str(old_vault)
     _mk(old_vault, "Spark/报告")
+    assert vault.reports_dir(r).endswith("output")
+    _mark(old_vault)
+    assert ol.marker_path(r) == os.path.join(r, "Spark", "报告", ".layout")
     assert vault.reports_dir(r) == os.path.join(r, "Spark", "报告")
     assert ol.brief_dir(r) == os.path.join(r, "Spark", "报告", "简报")
+    os.remove(ol.marker_path(r))   # 撤回（--undo 第一步删标记）：马上切回老布局
+    assert vault.reports_dir(r).endswith("output")
+
+
+def test_标记是文件夹不算(old_vault):
+    _mk(old_vault, "Spark/报告/.layout")
+    assert not ol.is_new_layout(str(old_vault))
+
+
+def test_marker_content():
+    assert ol.marker_content() == {"version": 1, "layout": "Spark/报告"}
 
 
 def test_Spark报告是文件不算新布局(old_vault):
@@ -101,6 +132,8 @@ def test_vault_reports_dir_不传库用设置里的库(old_vault, monkeypatch):
     monkeypatch.setenv("SPARK_VAULT", str(old_vault))
     assert vault.reports_dir() == os.path.join(str(old_vault), "output")
     _mk(old_vault, "Spark/报告")
+    assert vault.reports_dir() == os.path.join(str(old_vault), "output")
+    _mark(old_vault)
     assert vault.reports_dir() == os.path.join(str(old_vault), "Spark", "报告")
 
 
@@ -110,6 +143,8 @@ def test_brief_dir_in_订阅目录不在库里(tmp_path):
     _mk(spark, "会议/X")
     assert ol.brief_dir_in(str(spark)) == os.path.join(str(spark), "信息", "简报")
     _mk(spark, "报告")
+    assert ol.brief_dir_in(str(spark)) == os.path.join(str(spark), "信息", "简报")   # 没标记不切
+    (spark / "报告" / ".layout").write_text("{}", encoding="utf-8")
     assert ol.brief_dir_in(str(spark)) == os.path.join(str(spark), "报告", "简报")
 
 

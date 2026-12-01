@@ -77,7 +77,11 @@
 新建 `core/output_layout.py`，写法同 `core/layout.py`：只读磁盘，不导入业务模块。内容如下：
 - 常量：`REPORTS_DIR="报告"`、`INSIGHT_DIR`、`BRIEF_DIR`、`REVIEW_DIR`。
 - 函数：`reports_root(vault_root)`、`brief_dir`、`insight_root`、`is_brief(rel)`、`is_report(rel)`、`folder_name(date, topic, taken)`。
-- `reports_root` 的判断：`Spark/报告/` 在就返回它，不在返回 `output`（迁移前行为不变）。
+- `reports_root` 的判断：迁移标记 `Spark/报告/.layout` 是个文件，才返回 `Spark/报告`；否则返回 `output`（迁移前行为不变）。
+  - 只有一个空的或别人建的 `Spark/报告/`，不算迁移过。
+  - 标记由第 6 批的 `--apply` 在最后一步写。写的时机是搬完、别名表写好之后。内容用 `output_layout.marker_content()`。
+  - `--undo` 第一步删掉标记，先切回老布局，再往回搬。
+  - 标记是点开头的文件，会同步到手机。手机端（第 4 批）用同一个判断。
 
 ### 2.1 写文件的地方
 | 位置 | 改法 |
@@ -180,7 +184,7 @@
 | 3 | §2.3 列表和分类，含阅读页 `/read/r/` 跳转 | Sonnet | `test_report_routes.py`、reader、search_index、discuss |
 | 4 | §2.4 iOS，含 `SYNC_DIRS` 的过渡处理 | Opus（同步） | `test_layout_ios.py`、`test_vault_moves_sync_ios.py`、取名规则的 python↔swift 对照测试；iOS 构建（带字体） |
 | 5 | §2.5 界面文字 | Haiku | 字符串检查 |
-| 6 | `relayout_output.py`：默认出计划；`--apply` 依次查服务、加锁、记日志、搬、改写简报链接、搬 `.cache`、空文件夹进废纸篓、合并写别名表和 `Spark/.moves.json`、给 `rewritten` 改键、刷新索引；另有 `--undo`、断电续做、`verify` | Opus（写删文件） | `test_relayout_output.py`：在临时库里按真库结构搭好；apply → verify → undo 后和原样一致；中途崩溃能续做；第二次运行是空计划；目标已存在时停下 |
+| 6 | `relayout_output.py`：默认出计划；`--apply` 依次查服务、加锁、记日志、搬、改写简报链接、搬 `.cache`、空文件夹进废纸篓、合并写别名表和 `Spark/.moves.json`、给 `rewritten` 改键、刷新索引，最后写迁移标记 `Spark/报告/.layout`（§2）；`--undo` 先删标记；另有 `--undo`、断电续做、`verify` | Opus（写删文件） | `test_relayout_output.py`：在临时库里按真库结构搭好；apply → verify → undo 后和原样一致；中途崩溃能续做；第二次运行是空计划；目标已存在时停下 |
 | 7 | 真库操作：手机装新版 → 按 8760 端口停服务 → dry-run 给用户看 → `--apply` → 起服务验收 | 集成会话，用户在场 | §5.3 |
 
 每批改完，按模板发给集成会话，我不自己提交。第 1、4、6 批各做一轮对抗性审查，只给 diff 和风险清单。

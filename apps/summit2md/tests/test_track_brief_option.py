@@ -210,3 +210,33 @@ class LayeredRunBatchTests(RunBatchTests):
     def tearDown(self):
         self.assertFalse(os.path.exists(os.path.join(self.root, "信息跟进")))
         super().tearDown()
+
+
+class StrayReportsDirRunBatchTests(LayeredRunBatchTests):
+    """output/ 整理第 2 批：Spark/ 下只有一个空的 报告/（没有迁移标记 报告/.layout）：简报照旧写 信息/简报。"""
+
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(self.root, "报告", "简报"))
+
+    def tearDown(self):
+        self.assertEqual(os.listdir(os.path.join(self.root, "报告", "简报")), [], "没迁移不往 报告/简报 写")
+        super().tearDown()
+
+
+class ReportsLayoutRunBatchTests(LayeredRunBatchTests):
+    """output/ 整理第 2 批：报告迁移过（Spark/报告/.layout 在）：简报写进 报告/简报，
+    引用的单条笔记按相对路径链到 ../../信息/<订阅>/（tracking.render_brief 用 relpath 算）。"""
+
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(self.root, "报告"))
+        with open(os.path.join(self.root, "报告", ".layout"), "w", encoding="utf-8") as f:
+            f.write('{"version": 1}')
+        self.brief_dir = os.path.join(self.root, "报告", "简报")
+
+    def test_简报里的链接指到信息目录(self):
+        result, _calls, _logs = self._run()
+        text = Path(result["brief_path"]).read_text(encoding="utf-8")
+        self.assertIn("](<../../信息/AI Insider/20260923_", text)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "信息", "简报")))

@@ -1230,7 +1230,7 @@ def status() -> dict:
 
 
 def _publish(root: str) -> None:
-    """给手机看的一份写进笔记库 output/.cleanup.json，跟着同步过去。"""
+    """给手机看的一份写进笔记库 output/.cleanup.json（迁移后 Spark/报告/.cleanup.json，旧位置也写，见 status_paths），跟着同步过去。"""
     st = status()
     sc = st["scan"]
     rep = st["report"]
@@ -1244,9 +1244,19 @@ def _publish(root: str) -> None:
     out = {"version": 1, "schedule": st["config"]["schedule"], "schedule_label": st["schedule_label"],
            "report": rep, "scan": sc, "pending": st["pending"], "kept": st["kept"],
            "paused": bool(st["kept_lost"] or st["keys_lost"] or st["edits_problem"])}
-    path = os.path.join(vault.reports_dir(root), STATUS_NAME)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    atomic.write_json(path, out, indent=1)
+    for path in status_paths(root):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        atomic.write_json(path, out, indent=1)
+
+
+def status_paths(root: str) -> list[str]:
+    """.cleanup.json 写到哪：报告根下（core/output_layout）。迁移过（Spark/报告/）过渡期旧位置 output/ 也写一份，
+    老版手机还读 output/.cleanup.json（docs/output目录整理方案.md §1.3）。没迁移只写 output/.cleanup.json。"""
+    paths = [os.path.join(vault.reports_dir(root), STATUS_NAME)]
+    legacy = os.path.join(root, vault.REPORTS_DIRNAME, STATUS_NAME)
+    if os.path.normpath(legacy) != os.path.normpath(paths[0]):
+        paths.append(legacy)
+    return paths
 
 
 def _publish_quiet() -> None:

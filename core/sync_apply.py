@@ -22,21 +22,29 @@ import time
 from core import atomic
 from core import clips
 from core import jottings
+from core import output_layout
 from core import vault
 from core import vault_moves
 from core.errors import TaskError
 
 MAX_SAVE_PATH = 300
-REVIEW_DIR = f"{vault.REPORTS_DIRNAME}/复盘"
+REVIEW_DIR = f"{vault.REPORTS_DIRNAME}/复盘"   # 老布局的复盘目录；判断一律用 is_review_file（两种布局都认）
 
 
 # ---------------------------------------------------------------- 路径
 
+def is_review_file(path: str) -> bool:
+    """复盘目录下直接的一篇 .md：output/复盘/x.md，或迁移后的 Spark/报告/复盘/x.md（core/output_layout）。"""
+    return output_layout.is_review_file(path)
+
+
 def save_path_ok(path: str) -> bool:
-    """output/ 下的 .md 或 Spark/剪藏/ 下的一篇，相对路径、不带 .. 和点开头的文件夹、不带反斜杠和控制字符。"""
+    """output/ 下的 .md、Spark/报告/洞察分析/ 和 Spark/报告/复盘/ 下的 .md（迁移后的报告，core/output_layout.is_report），
+    或 Spark/剪藏/ 下的一篇，相对路径、不带 .. 和点开头的文件夹、不带反斜杠和控制字符。"""
     if len(path) > MAX_SAVE_PATH or "\\" in path:
         return False
-    if not path.startswith(vault.REPORTS_DIRNAME + "/") and not clips.is_clip_path(path):
+    if not path.startswith(vault.REPORTS_DIRNAME + "/") and not clips.is_clip_path(path) \
+            and not (path.startswith(output_layout.REPORTS_REL + "/") and output_layout.is_report(path)):
         return False
     parts = path.split("/")
     if not path.endswith(".md") or any(not p or p.startswith(".") or p.strip() != p for p in parts):
@@ -45,12 +53,13 @@ def save_path_ok(path: str) -> bool:
 
 
 def delete_path_ok(path: str) -> bool:
-    """手机上能删的：output/复盘/ 下直接的一篇 .md，一篇文章（剪藏、论文、信息文章，见 clips.is_article_path），一条随手记。"""
+    """手机上能删的：复盘目录（output/复盘/ 或 Spark/报告/复盘/）下直接的一篇 .md，一篇文章（剪藏、论文、信息文章，
+    见 clips.is_article_path），一条随手记。"""
     if clips.is_article_path(path):
         return ".." not in path.split("/")
     if jottings.is_path(path):
         return True
-    return path.startswith(REVIEW_DIR + "/") and "/" not in path[len(REVIEW_DIR) + 1:] and save_path_ok(path)
+    return is_review_file(path) and save_path_ok(path)
 
 
 # ---------------------------------------------------------------- 基准版本、冲突判定

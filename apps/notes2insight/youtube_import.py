@@ -10,7 +10,7 @@ import threading
 
 from apps.summit2md import pipeline as summit
 from core import atomic
-from .output_paths import topic_directory as materials_directory
+from .output_paths import report_directory as materials_directory   # 资料和报告进同一个文件夹
 
 _ROOT = contextvars.ContextVar('youtube_materials_root', default=None)
 _LOCK = threading.Lock()

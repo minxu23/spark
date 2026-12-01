@@ -17,7 +17,8 @@ GitHub 上多出本机没有的提交就不推了。手机往仓库里写任务�
 - check：检查几个订阅（按订阅名或文件夹名）有没有新内容，新的直接处理，每个订阅最多 max_new 条。
 - report：笔记洞察按主题自动选材料出报告。
 - review：复盘（阅读复盘 / 主题来龙去脉 / 观点检验，见 core/review.py）。
-- save：手机上自己生成好的复盘或报告（手机里填了模型 Key 时），存进笔记库 output/ 下；
+- save：手机上自己生成好的复盘或报告（手机里填了模型 Key 时），存进笔记库 output/ 下（迁移后 Spark/报告/ 下，
+  手机交来的新旧写法都按电脑现在的布局换过，见 _to_current_layout）；
   或者手机上存的剪藏（Spark/剪藏/ 下，带图片的原地址，这边下图片、重写索引，见 core/clips.py）。
   或者手机上写的随手记（Spark/笔记/，见 core/jottings.py 和 _save_jotting）。
   只认 output/ 下的 .md；同名文件已经有了、内容一样就算存过，不一样就另存成 _2、_3。
@@ -56,6 +57,7 @@ from core import keys
 from core import layout
 from core import settings as core_settings
 from core import manifest as core_manifest
+from core import output_layout
 from core import vault
 from core import vault_moves
 from core.services import item_save
@@ -281,6 +283,31 @@ def _rebase(raw: dict) -> dict:
     return out
 
 
+def _to_current_layout(raw: dict) -> dict:
+    """报告、复盘、简报的路径换成电脑现在的布局（core/output_layout）：别名表（_rebase）之后调，只兜别名表没写到的。
+    没迁移：新版手机交来的 Spark/报告/… 换回 output/…、Spark/信息/简报/…（真库照旧）；
+    迁移过：老版手机交来的 output/… 换成 Spark/报告/…。不是这三类的路径不动。返回浅拷贝，不改调用方的对象。"""
+    where = {}   # 布局只在真有报告路径时才查（不碰磁盘就不碰）
+
+    def conv(v):
+        if not isinstance(v, str) or not output_layout.report_kind(v):
+            return v
+        if not where:
+            root = vault.vault_root()
+            where.update(new=output_layout.is_new_layout(root), track=layout.track_dirname(vault.spark_dir(root)))
+        return output_layout.to_layout(v, where["new"], where["track"])
+
+    out = dict(raw)
+    kind = out.get("type")
+    if kind in ("save", "images", "purge_images", "delete") and isinstance(out.get("path"), str):
+        out["path"] = conv(out["path"])
+    if kind == "save" and isinstance(out.get("restored_from"), str):
+        out["restored_from"] = conv(out["restored_from"])
+    if kind == "review" and isinstance(out.get("paths"), list):
+        out["paths"] = [conv(v) for v in out["paths"]]
+    return out
+
+
 def parse(body: str) -> dict:
     """Issue 正文 → 整理过的任务。不合规就抛 TaskError（原因会写回 Issue）。"""
     m = _BLOCK_RE.search(body or "")
@@ -300,6 +327,7 @@ def parse_task(raw: dict) -> dict:
     if not isinstance(raw, dict):
         raise TaskError("任务应该是一个对象")
     raw = _rebase(raw)   # 笔记库搬过家（有别名表）：旧路径先换成新路径
+    raw = _to_current_layout(raw)   # 报告新旧两种写法：换成电脑现在的布局（output/ 整理，core/output_layout）
     kind = raw.get("type")
     length = raw.get("summary_length") or ""
     if length not in ("", "short", "medium", "long"):
@@ -402,7 +430,7 @@ def parse_task(raw: dict) -> dict:
                 out["base"] = base
             if not out["replace"]:
                 out.pop("bases", None)
-        elif path.startswith(REVIEW_DIR + "/"):
+        elif output_layout.report_kind(path) == "review":   # 复盘目录下（output/复盘/ 或 Spark/报告/复盘/）
             # 手机上改了复盘的标题、写了追问：同名的直接覆盖
             out["replace"] = bool(raw.get("replace"))
         elif jottings.is_path(path):
@@ -462,7 +490,7 @@ def parse_task(raw: dict) -> dict:
     if kind == "delete":
         path = raw.get("path")
         if not isinstance(path, str) or not _delete_path_ok(path):
-            raise TaskError("只能删 output/复盘/ 下的 .md、文章（剪藏、论文、信息）和随手记")
+            raise TaskError("只能删复盘（output/复盘/ 或 Spark/报告/复盘/）下的 .md、文章（剪藏、论文、信息）和随手记")
         out = {"type": "delete", "path": path}
         _parse_edit_fields(raw, out)
         out.pop("bases", None)
@@ -1177,7 +1205,7 @@ def _save_file(task: dict) -> str:
         return _save_feed_new(task, root)
     if task.get("base"):
         return _save_noted(task, root)
-    if task.get("replace") and rel.startswith(REVIEW_DIR + "/"):
+    if task.get("replace") and output_layout.report_kind(rel) == "review":
         full = os.path.realpath(os.path.join(root, *rel.split("/")))
         if os.path.commonpath([full, root]) != root:
             raise TaskError("路径不在笔记库里")
@@ -1599,7 +1627,7 @@ class Runner:
             body["tag"] = task["tag"]
         job_id = self._ok(self.services.review_run(body))["job_id"]
         st = self._wait(lambda: self.services.review_progress(job_id), "复盘")
-        rel = (st.get("result") or {}).get("rel") or "output/复盘/"
+        rel = (st.get("result") or {}).get("rel") or (output_layout.reports_rel(vault.vault_root()) + "/复盘/")
         return f"复盘写好了：`{rel}`"
 
     def _search(self, body: dict) -> dict:

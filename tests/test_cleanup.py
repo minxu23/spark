@@ -776,3 +776,26 @@ def test_gbk_extra_written_after_full_check_blocks_trash(env, monkeypatch):
     rep = cleanup.run_regular(force=True)
     assert env.trashed() == [] and "晚到.tex" in rep["kept"][0]["reason"]
     del free
+
+
+# ---------------------------------------------------------------- output/ 整理第 2 批：.cleanup.json 写到哪
+
+def test_cleanup_json_空的Spark报告_只写output(env):
+    """没迁移（只有空的 Spark/报告/，没有 .layout 标记）：只写 output/.cleanup.json，跟原来一样。"""
+    (env.root / "Spark" / "报告").mkdir(parents=True)
+    env.img("free.png")
+    cleanup.scan()
+    assert (env.root / "output" / ".cleanup.json").is_file()
+    assert not (env.root / "Spark" / "报告" / ".cleanup.json").exists()
+    assert cleanup.status_paths(str(env.root)) == [os.path.join(str(env.root), "output", ".cleanup.json")]
+
+
+def test_cleanup_json_迁移过_新旧两处都写(env):
+    """迁移过（Spark/报告/.layout 在）：Spark/报告/.cleanup.json 和过渡期的 output/.cleanup.json 都写，内容一样。"""
+    (env.root / "Spark" / "报告").mkdir(parents=True)
+    (env.root / "Spark" / "报告" / ".layout").write_text('{"version": 1}', encoding="utf-8")
+    env.img("free.png")
+    cleanup.scan()
+    new = (env.root / "Spark" / "报告" / ".cleanup.json").read_text(encoding="utf-8")
+    old = (env.root / "output" / ".cleanup.json").read_text(encoding="utf-8")
+    assert new == old and json.loads(new)["scan"]["certain"]

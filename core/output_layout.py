@@ -7,7 +7,11 @@
     output/复盘/                            Spark/报告/复盘/
     Spark/信息/简报/（或 信息跟进/简报/）     Spark/报告/简报/
 
-新老判断：Spark/报告/ 在就是新布局，每次现查（迁移后不用重启服务）。不在时一切照旧。
+新老判断：看迁移标记 Spark/报告/.layout（一个普通文件）在不在，每次现查（迁移后不用重启服务）。
+- 标记由迁移工具 tools/relayout_output.py（第 6 批）在 --apply 搬完、别名表写好之后最后一步写，内容用 marker_content()；
+  --undo 第一步删掉它（先切回老布局再往回搬）。
+- 只有一个空的或别人建的 Spark/报告/（没有标记）不算新布局，一切照旧走 output/。
+- 标记是点开头的文件，会跟着同步到手机（cable_sync、github_sync 只跳过点开头的文件夹），手机可以用同一个判断。
 路径参数 rel 都相对笔记库根目录（「Spark/…」「output/…」），用「/」分隔。
 这个模块只读磁盘，不写；只导入 core/layout（它只导入 core/filenames），哪里都能导入它。
 """
@@ -43,9 +47,27 @@ def _parts(rel: str) -> list[str]:
     return [p for p in unicodedata.normalize("NFC", str(rel or "")).replace("\\", "/").split("/") if p]
 
 
+LAYOUT_MARKER = ".layout"           # 新布局的标记：Spark/报告/.layout（迁移工具写，见模块说明）
+MARKER_VERSION = 1
+
+
+def marker_content() -> dict:
+    """迁移工具写进标记文件的内容（JSON）。判断只看文件在不在，不看内容。"""
+    return {"version": MARKER_VERSION, "layout": f"{SPARK_DIRNAME}/{REPORTS_DIR}"}
+
+
+def _marked(reports_dir: str) -> bool:
+    return os.path.isfile(os.path.join(reports_dir, LAYOUT_MARKER))
+
+
+def marker_path(vault_root: str) -> str:
+    """标记文件的绝对路径：<库>/Spark/报告/.layout。"""
+    return os.path.join(vault_root, SPARK_DIRNAME, REPORTS_DIR, LAYOUT_MARKER)
+
+
 def is_new_layout(vault_root: str) -> bool:
-    """新布局：<库>/Spark/报告/ 在。每次现查。"""
-    return os.path.isdir(os.path.join(vault_root, SPARK_DIRNAME, REPORTS_DIR))
+    """新布局：迁移标记 <库>/Spark/报告/.layout 是个文件。每次现查。只有 Spark/报告/ 文件夹、没有标记不算。"""
+    return _marked(os.path.join(vault_root, SPARK_DIRNAME, REPORTS_DIR))
 
 
 def reports_rel(vault_root: str) -> str:
@@ -54,7 +76,7 @@ def reports_rel(vault_root: str) -> str:
 
 
 def reports_root(vault_root: str) -> str:
-    """报告根（绝对路径）：Spark/报告/ 在就是它，不在是 <库>/output（迁移前行为不变）。"""
+    """报告根（绝对路径）：迁移过（有标记）是 <库>/Spark/报告，没迁移是 <库>/output（迁移前行为不变）。"""
     return os.path.join(vault_root, *reports_rel(vault_root).split("/"))
 
 
@@ -72,8 +94,8 @@ def review_dir(vault_root: str) -> str:
 
 def brief_dir_in(spark_dir: str) -> str:
     """信息简报目录，参数是 Spark 目录（信息订阅写的那个目录，可能不在库里）。
-    <spark_dir>/报告/ 在：<spark_dir>/报告/简报。不在：老写法 <spark_dir>/<信息 或 信息跟进>/简报（core/layout.track_dirname）。"""
-    if os.path.isdir(os.path.join(spark_dir, REPORTS_DIR)):
+    <spark_dir>/报告/.layout 在（迁移过）：<spark_dir>/报告/简报。不在：老写法 <spark_dir>/<信息 或 信息跟进>/简报（core/layout.track_dirname）。"""
+    if _marked(os.path.join(spark_dir, REPORTS_DIR)):
         return os.path.join(spark_dir, REPORTS_DIR, BRIEF_DIR)
     return os.path.join(spark_dir, layout.track_dirname(spark_dir), layout.BRIEF_DIRNAME)
 
@@ -135,6 +157,59 @@ def is_reports_path(rel: str) -> bool:
     return _report_tail(rel) is not None
 
 
+def is_review_file(rel: str) -> bool:
+    """复盘目录下直接的一篇 .md（两种布局）：output/复盘/x.md、Spark/报告/复盘/x.md。不带 .. 和点开头的段。"""
+    tail = _report_tail(rel)
+    parts = _parts(rel)
+    return (tail is not None and len(tail) == 2 and tail[0] == REVIEW_DIR and tail[1].endswith(".md")
+            and ".." not in parts)
+
+
+def to_layout(rel: str, new: bool, track_dirname: str = "信息") -> str:
+    """报告、复盘、简报的路径换成某一种布局的写法（手机交来的路径和电脑现在的布局不一致时用）：
+    new=True：output/复盘/x → Spark/报告/复盘/x；output/<其余> → Spark/报告/洞察分析/<其余>；
+              Spark/信息/简报/x（或 信息跟进/简报/x）→ Spark/报告/简报/x。
+    new=False：反过来；简报换回 Spark/<track_dirname>/简报/x。
+    不是报告、复盘、简报（report_kind 给空串）的，和已经是这种写法的，原样返回。
+    注意：迁移时整组搬进「YYYYMMDD 主题」文件夹的报告，旧路径要先过别名表（core/vault_moves 的 files），这里只是兜底。"""
+    kind = report_kind(rel)
+    if not kind:
+        return rel
+    parts = _parts(rel)
+    is_new = parts[:2] == [SPARK_DIRNAME, REPORTS_DIR]
+    if new == is_new:
+        return rel
+    if new:
+        if kind == "brief":
+            out = [SPARK_DIRNAME, REPORTS_DIR, BRIEF_DIR] + parts[3:]
+        elif kind == "review":
+            out = [SPARK_DIRNAME, REPORTS_DIR] + parts[1:]
+        else:
+            out = [SPARK_DIRNAME, REPORTS_DIR, INSIGHT_DIR] + parts[1:]
+    else:
+        tail = parts[2:]
+        if kind == "brief":
+            out = [SPARK_DIRNAME, track_dirname, layout.BRIEF_DIRNAME] + tail[1:]
+        elif kind == "review":
+            out = [LEGACY_REPORTS_DIRNAME] + tail
+        else:
+            out = [LEGACY_REPORTS_DIRNAME] + tail[1:]
+    return "/".join(out)
+
+
+def in_new_reports(path: str) -> bool:
+    """绝对路径 path 在迁移过（有标记）的某个 Spark/报告/ 里面（含它本身）。不看是哪个库：
+    笔记洞察的输出目录可以在设置里改，按目录自己所在的位置判断。"""
+    cur = os.path.abspath(os.path.expanduser(path))
+    while True:
+        parent = os.path.dirname(cur)
+        if os.path.basename(cur) == REPORTS_DIR and os.path.basename(parent) == SPARK_DIRNAME and _marked(cur):
+            return True
+        if parent == cur:
+            return False
+        cur = parent
+
+
 # ---------------------------------------------------------------- 报告文件夹名
 
 def clean_topic(topic: str) -> str:
@@ -180,3 +255,33 @@ def folder_name(date: Union[str, _dt.date], topic: str, taken: Iterable[str] = (
         if _key(name) not in keys:
             return name
     raise ValueError(f"重名太多：{base}")
+
+
+_FOLDER_RE = re.compile(r"([0-9]{8}) (.+)\Z")
+
+
+def topic_folders(names: Iterable[str], topic: str) -> list[tuple[str, str]]:
+    """names 里属于这个主题的报告文件夹：(日期8位, 文件夹名)，按日期从新到旧（同一天按名字）。
+    认「YYYYMMDD 主题」和重名加号的「YYYYMMDD 主题 2」…（主题按 folder_name 同样清洗、截断后比较，NFC、不分大小写）。"""
+    out = []
+    for name in names:
+        if not isinstance(name, str):
+            continue
+        m = _FOLDER_RE.match(unicodedata.normalize("NFC", name))
+        if not m:
+            continue
+        try:
+            base = folder_name(m.group(1), topic)
+        except ValueError:
+            continue
+        key = _key(name)
+        hit = key == _key(base)
+        if not hit:
+            nm = re.match(r"(.*) ([0-9]+)\Z", unicodedata.normalize("NFC", name))
+            if nm and 2 <= int(nm.group(2)) <= MAX_NUMBER:
+                suffix = f" {nm.group(2)}"
+                hit = _key(nm.group(1) + suffix) == _key(_cut(base, FOLDER_MAX_BYTES - len(suffix.encode("utf-8"))) + suffix)
+        if hit:
+            out.append((m.group(1), name))
+    out.sort(key=lambda t: (t[0], t[1]), reverse=True)
+    return out

@@ -21,7 +21,7 @@ from datetime import date as _date
 from typing import Callable, Optional
 
 from . import llm
-from .output_paths import topic_directory
+from .output_paths import report_directory
 
 from core import digest as _digest
 from core import search_index
@@ -933,7 +933,7 @@ def run(cfg: RunConfig, progress: ProgressFn = _noop) -> dict:
 
     output_base = cfg.output_dir or os.path.join(APP_DIR, "output")
     report_topic = cfg.topic.strip() or re.split(r"[：:]|——|—", _RE_TITLE_LABEL_PREFIX.sub("", title), maxsplit=1)[0].strip() or "综合分析"
-    out_dir = topic_directory(output_base, report_topic)
+    out_dir = report_directory(output_base, report_topic)   # 迁移过：「YYYYMMDD 主题」文件夹（§5.2）
     os.makedirs(out_dir, exist_ok=True)
     out_path = os.path.join(out_dir, fname)
     if os.path.exists(out_path):
