@@ -66,7 +66,7 @@ struct ModelSettingsView: View {
                 }
 
                 Section {
-                    Toggle("复盘和出报告在手机上生成", isOn: $jobs.runOnPhone)
+                    Toggle("复盘和洞察分析在手机上生成", isOn: $jobs.runOnPhone)
                     Button(testing ? "正在试…" : "测试一下") { Task { await test() } }
                         .disabled(testing || !canTest)
                     if let note { Text(note).font(.system(size: 13)).foregroundStyle(p.ink2) }

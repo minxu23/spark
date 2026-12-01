@@ -97,7 +97,7 @@ def _title(task: dict) -> str:
     if t == "check":
         return f"检查订阅：{'、'.join(task['subscriptions'])}"
     if t == "report":
-        return f"出报告：{task['topic']}"
+        return f"洞察分析：{task['topic']}"
     return "清理工具：深度扫描" if task.get("action") == "scan" else "清理工具：清理"
 
 

@@ -469,7 +469,7 @@ struct NewTaskView: View {
                 Picker("任务类型", selection: $kind) {
                     Text("处理链接").tag(0)
                     Text("检查订阅").tag(1)
-                    Text("出报告").tag(2)
+                    Text("洞察分析").tag(2)
                 }
                 .pickerStyle(.segmented)
                 .listRowBackground(Color.clear)
@@ -669,8 +669,8 @@ struct NewTaskView: View {
             .pickerStyle(.navigationLink)
         } footer: {
             Text(jobs.canRun
-                 ? ((jobs.busy ? "手机上正在生成另一份，这份排在后面。" : "") + "在手机上生成（\(jobs.config?.label ?? "")），选材料和写法跟电脑上出报告的「按主题自动选」一样，要调二三十次模型、几分钟。报告出来后在书架的「报告」里，也会存进电脑上的笔记库：连着 GitHub 马上交，不然等下次接数据线同步。")
-                 : "和电脑上出报告的「按主题自动选」一样，报告出来后在书架的「报告」里。")
+                 ? ((jobs.busy ? "手机上正在生成另一份，这份排在后面。" : "") + "在手机上生成（\(jobs.config?.label ?? "")），选材料和写法跟电脑上洞察分析的「按主题自动选」一样，要调二三十次模型、几分钟。报告出来后在书架的「报告」里，也会存进电脑上的笔记库：连着 GitHub 马上交，不然等下次接数据线同步。")
+                 : "和电脑上洞察分析的「按主题自动选」一样，报告出来后在书架的「报告」里。")
         }
     }
 

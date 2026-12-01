@@ -77,7 +77,7 @@ enum SparkTask {
     static func report(_ topic: String, scope: String) -> (title: String, task: [String: Any]) {
         var t: [String: Any] = ["type": "report", "topic": topic]
         if !scope.isEmpty { t["scope"] = scope }
-        return ("出报告：\(topic)", t)
+        return ("洞察分析：\(topic)", t)
     }
 
     /// 只用数据线同步（不连 GitHub）、或 GitHub 交不上时：任务放进发件箱，下次接数据线同步时电脑拉走去跑（core/cable_sync.py）。

@@ -307,13 +307,13 @@ D3 怎么做的（详见下一节「同步接口」）：
 
 ### 手机组合任务、转写批次（E3）
 
-手机直连服务端以后，「处理链接」「检查订阅」「出报告」「清理」不再交给 GitHub Issue 或数据线发件箱，改从 `POST /api/v1/tasks` 提交。复盘用上面已有的 `review` 类型。代码：`core/services/remote_run.py`（组合任务）、`core/services/transcribe_run.py`（转写批次）。
+手机直连服务端以后，「处理链接」「检查订阅」「洞察分析」「清理」不再交给 GitHub Issue 或数据线发件箱，改从 `POST /api/v1/tasks` 提交。复盘用上面已有的 `review` 类型。代码：`core/services/remote_run.py`（组合任务）、`core/services/transcribe_run.py`（转写批次）。
 
 | 提交类型 | 做什么 | 普通字段 | 路径字段 | 落在哪类任务 |
 |---|---|---|---|---|
 | `link` | 处理一个链接 | `url`、`dest`、`summary_length` | `dest.folder`（Spark/ 下一层文件夹名） | `remote` |
 | `check` | 检查订阅，新的直接处理 | `subscriptions`、`max_new`、`summary_length` | 没有 | `remote` |
-| `report` | 按主题自动选材料出报告 | `topic` | `scope`（Spark/ 下一层文件夹名） | `remote` |
+| `report` | 按主题自动选材料洞察分析 | `topic` | `scope`（Spark/ 下一层文件夹名） | `remote` |
 | `image_cleanup` | 清理工具：扫描，或按人的选择清理 | `action`、`key`、`scan_id`、`certain`、`merge` | `clean`、`keep`、`delegate`（图片路径列表；`delegate` 也可以是 `"all"`） | `remote` |
 | `transcribe` | 开始一批转写（没有字幕的节目） | 没有 | 没有 | `transcribe` |
 
@@ -349,7 +349,7 @@ D3 怎么做的（详见下一节「同步接口」）：
 | `remote` | 已结束、正在停止的不能暂停 | 总是成功 | 已结束的也成功；放开暂停 |
 | `transcribe` | 不支持 | 不支持 | 已结束的也成功（同旧路由 `/summit/api/transcribe_queue/stop`） |
 
-- 组合任务的线程把暂停、续跑、取消转给当前子任务（子任务这类支持才转，最多晚 5 秒）。出报告的子任务只能停不能暂停：暂停在它跑完后生效。
+- 组合任务的线程把暂停、续跑、取消转给当前子任务（子任务这类支持才转，最多晚 5 秒）。洞察分析的子任务只能停不能暂停：暂停在它跑完后生效。
 - 暂停中不起下一个子任务。取消后不再起子任务。
 
 转写批次：

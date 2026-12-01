@@ -384,7 +384,7 @@ enum ServerTasks {
         switch type.isEmpty ? kind : type {
         case "link": return "处理链接"
         case "check": return "检查订阅"
-        case "report": return "出报告"
+        case "report": return "洞察分析"
         case "review": return "复盘"
         case "cleanup", "image_cleanup": return "清理工具"
         case "transcribe": return "转写"

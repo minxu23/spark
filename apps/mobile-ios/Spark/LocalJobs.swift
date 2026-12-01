@@ -144,7 +144,7 @@ final class LocalJobs {
     }
 
     func report(topic: String, scope: String, vault: Vault) {
-        add(title: "出报告：\(topic)", kind: "report", params: ["topic": topic, "scope": scope], vault: vault)
+        add(title: "洞察分析：\(topic)", kind: "report", params: ["topic": topic, "scope": scope], vault: vault)
     }
 
     private func add(title: String, kind: String, params: [String: String], vault: Vault) {
