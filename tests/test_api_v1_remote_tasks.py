@@ -147,6 +147,22 @@ LINK_OK = {
 
 # ---------------------------------------------------------------- 提交、执行、进度
 
+def test_link_只排进转写队列_完成文字写明没有字幕(env, v1, monkeypatch):
+    res = {"output_dir": "", "failed_entries": [], "waiting_entries": [{"id": "e1"}]}
+    _use(monkeypatch, {**LINK_OK, "discover": (200, {"entries": [{"id": "e1"}], "summit_title": "T"}),
+                       ("meeting_status", "m1"): (200, {"done": True, "result": res})})
+    rec = _wait_done(_submit(v1, "link", LINK).get_json()["id"])
+    assert rec["state"] == "done" and "1 条没有字幕，已排进转写队列" in rec["text"], rec
+    assert "处理完" not in rec["text"], rec
+
+
+def test_link_部分排进转写队列_完成文字两样都写(env, v1, monkeypatch):
+    res = {"output_dir": "", "failed_entries": [], "waiting_entries": [{"id": "e2"}]}
+    _use(monkeypatch, {**LINK_OK, ("meeting_status", "m1"): (200, {"done": True, "result": res})})
+    rec = _wait_done(_submit(v1, "link", LINK).get_json()["id"])
+    assert "处理完 1 条" in rec["text"] and "1 条没有字幕，已排进转写队列" in rec["text"], rec
+
+
 def test_link_提交_走Runner_进度字段同数据线(env, v1, monkeypatch):
     fake = _use(monkeypatch, LINK_OK)
     r = _submit(v1, "link", LINK)

@@ -1376,11 +1376,19 @@ class Runner:
         st = self._wait(lambda: self.services.meeting_status(job_id), "处理")
         res = st.get("result") or {}
         failed = len(res.get("failed_entries") or [])
-        ok = len(entries) - failed
+        waiting = len(res.get("waiting_entries") or [])   # 没有字幕、只排进转写队列的：没有生成内容
+        ok = max(len(entries) - failed - waiting, 0)
         out = res.get("output_dir") or ""
         rel = os.path.relpath(out, vault.vault_root()) if out else where
-        text = f"处理完 {ok} 条，写进 `{rel}`" + (f"；{failed} 条没成功，电脑上看任务日志" if failed else "")
-        if failed and not ok:
+        if waiting and not ok:
+            text = f"{waiting} 条没有字幕，已排进转写队列（还没有生成内容）"
+        else:
+            text = f"处理完 {ok} 条，写进 `{rel}`"
+            if waiting:
+                text += f"；{waiting} 条没有字幕，已排进转写队列"
+        if failed:
+            text += f"；{failed} 条没成功，电脑上看任务日志"
+        if failed and not ok and not waiting:
             raise TaskError(text)
         return text
 

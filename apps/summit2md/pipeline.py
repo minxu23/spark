@@ -5420,7 +5420,7 @@ def _process_entry(job: "_Job", i: int, total: int, entry: dict, existing: Optio
         # 演讲稿这道工序是把"口语转写"整理成书面表达——文章来源本来就是书面
         # 文字，不需要这道加工，直接展示原文正文即可。
         if do_speech_script and plain_text.strip() and not is_text_source_entry:
-            report(log=f"  正在整理演讲稿：{title}", stage="speech", current=i, total=total)
+            report(log=f"  正在整理{'文稿' if job.content_type == 'series' else '演讲稿'}：{title}", stage="speech", current=i, total=total)
             try:
                 speech_text, speech_mode_used = generate_speech_script(
                     entry, paragraphs, speakers, speaker_mode, lang, speech_lang_mode,
@@ -5690,6 +5690,23 @@ def _series_overall_prompt(summit_title: str, manifest: dict, full_rows: list[di
                                 **series_scale(full_rows)) + topic_plan_note(manifest, full_rows)
 
 
+def _run_new_rows(manifest_entries: dict, merged_ids: Optional[list], prev_ok_ids: set,
+                  done_ids: set, content_type: str) -> list[dict]:
+    """这次运行并进总结的新行。节目（series）这次一条都没做成（全失败、全记成等转写）时返回空：
+    以前做好但没并进总结的旧行不单独触发一次总结调用，等下次真有新单集再一起并。"""
+    if merged_ids is not None:
+        merged = set(merged_ids)
+        # 开头就做好了的、或者这次做完的；任务期间别处加的、别处改成做好的不算（不是这次任务处理的）
+        rows = [r for k, r in manifest_entries.items() if r.get("ok") and k not in merged
+                and (k in prev_ok_ids or k in done_ids)]
+    else:
+        rows = [r for k, r in manifest_entries.items() if r.get("ok") and k not in prev_ok_ids
+                and k in done_ids]
+    if content_type == "series" and not any(r.get("ok") and k in done_ids for k, r in manifest_entries.items()):
+        return []
+    return rows
+
+
 def _refresh_overall_summary(job: "_Job", manifest: dict, full_rows: list[dict], *, do_summary: bool,
                              regenerate_summary: bool, overall_model: str, was_stopped: bool,
                              new_rows: Optional[list[dict]] = None) -> tuple[Optional[str], bool]:
@@ -5700,6 +5717,7 @@ def _refresh_overall_summary(job: "_Job", manifest: dict, full_rows: list[dict],
     out_dir, summit_title, content_type = job.out_dir, job.summit_title, job.content_type
     backend, api_key, model, api_base = job.backend, job.api_key, job.model, job.api_base
     _llm_cache, stop_flag, report = job.llm_cache, job.stop_flag, job.report
+    summary_name = "节目总结" if content_type == "series" else "大会总结"   # 只改给用户看的日志
     # 大会总结同理：这次运行如果没勾选生成摘要（比如只是想续跑剩下的议题），
     # 沿用上一次已经生成好的总结，不让 README 因为这次没重新生成而丢内容。
     # regenerate_summary=False 时（导入已经有总结的目录、用户选了"沿用已有总结"）
@@ -5738,9 +5756,9 @@ def _refresh_overall_summary(job: "_Job", manifest: dict, full_rows: list[dict],
         want_new_overall_summary = False
         report(log="这次没有新处理的单集，节目总结保持不变", stage="overall_summary")
     if not want_new_overall_summary and do_summary and has_real_overall_summary and not regenerate_summary:
-        report(log="已沿用现有的大会总结，未重新生成（节省 token）", stage="overall_summary")
+        report(log=f"已沿用现有的{summary_name}，未重新生成（节省 token）", stage="overall_summary")
     if want_new_overall_summary:
-        report(log="正在生成大会总结……", stage="overall_summary")
+        report(log=f"正在生成{summary_name}……", stage="overall_summary")
         # 生成失败（含返回空内容）时不能拿失败占位符去覆盖已经有的旧总结——那样一次
         # 偶发失败就会把之前好好的总结冲掉。只有压根没有旧总结可退回时才显示失败占位符；
         # 上一次本身就是失败占位符的话，也不当成"有旧总结"保留，避免占位符一直循环。
@@ -5789,10 +5807,10 @@ def _refresh_overall_summary(job: "_Job", manifest: dict, full_rows: list[dict],
         except Stopped:
             was_stopped = True
             overall_summary = manifest.get("overall_summary")
-            report(log="收到停止指令，大会总结没有重新生成（保留原有的）", stage="stopped")
+            report(log=f"收到停止指令，{summary_name}没有重新生成（保留原有的）", stage="stopped")
         except SummarizeError as e:
-            report(log=f"⚠️ 大会总结生成失败：{e}" + ("，已保留原有总结" if previous_summary else ""))
-            overall_summary = previous_summary or f"_（大会总结生成失败：{e}）_"
+            report(log=f"⚠️ {summary_name}生成失败：{e}" + ("，已保留原有总结" if previous_summary else ""))
+            overall_summary = previous_summary or f"_（{summary_name}生成失败：{e}）_"
             top["overall_summary"] = overall_summary
         if top:
             core_manifest.update(out_dir, lambda m: m.update(top), into=manifest)
@@ -6174,14 +6192,8 @@ def process_job(
     # README 汇总的是 manifest 里累计的全部议题（可能横跨好几次分批运行），
     # 不只是这次运行处理的那些，这样分批/续跑出来的输出仍然是一份完整索引。
     full_rows = sorted(manifest_entries.values(), key=lambda r: r.get("rank", 0))
-    if "summary_merged_ids" in manifest:
-        merged = set(manifest["summary_merged_ids"])
-        # 开头就做好了的、或者这次做完的；任务期间别处加的、别处改成做好的不算（不是这次任务处理的）
-        new_rows = [r for k, r in manifest_entries.items() if r.get("ok") and k not in merged
-                    and (k in prev_ok_ids or k in done_ids)]
-    else:
-        new_rows = [r for k, r in manifest_entries.items() if r.get("ok") and k not in prev_ok_ids
-                    and k in done_ids]
+    new_rows = _run_new_rows(manifest_entries, manifest.get("summary_merged_ids"), prev_ok_ids, done_ids,
+                             content_type)
 
     if content_type == "series":
         # 先写单集笔记：节目总结里的主题索引要链到笔记上

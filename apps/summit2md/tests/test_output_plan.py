@@ -87,6 +87,51 @@ class PlanPromptTests(unittest.TestCase):
             self.assertEqual(llm.call_count, 1)                  # 主题没变、也没有新单集：不再调用
 
 
+    def _job(self, content_type, logs):
+        return mock.Mock(out_dir=tempfile.mkdtemp(), summit_title="节目", content_type=content_type, backend="api",
+                         api_key="k", model="m", api_base="", llm_cache="", stop_flag=None,
+                         report=lambda **k: logs.append(k.get("log", "")))
+
+    def test_节目总结日志写节目总结_大会还是大会总结(self):
+        for ctype, want, other in (("series", "节目总结", "大会总结"), ("summit", "大会总结", "节目总结")):
+            logs: list = []
+            job = self._job(ctype, logs)
+            manifest = {"entries": {}}
+            pipeline._save_manifest(job.out_dir, manifest)
+            with mock.patch.object(pipeline, "_cached_summarize", return_value="### 内容总结\n新"):
+                pipeline._refresh_overall_summary(job, manifest, self._rows(), do_summary=True,
+                                                  regenerate_summary=True, overall_model="", was_stopped=False,
+                                                  new_rows=self._rows())
+            self.assertIn(f"正在生成{want}……", logs)
+            self.assertFalse([l for l in logs if other in l], logs)
+
+    def test_节目总结失败占位和日志都写节目总结_仍被认作失败(self):
+        logs: list = []
+        job = self._job("series", logs)
+        manifest = {"entries": {}}
+        pipeline._save_manifest(job.out_dir, manifest)
+        with mock.patch.object(pipeline, "_cached_summarize", side_effect=pipeline.SummarizeError("boom")):
+            summary, _ = pipeline._refresh_overall_summary(job, manifest, self._rows(), do_summary=True,
+                                                           regenerate_summary=True, overall_model="",
+                                                           was_stopped=False, new_rows=self._rows())
+        self.assertIn("节目总结生成失败", summary)
+        self.assertTrue(pipeline._is_failed_overall_summary(summary))
+        self.assertTrue(any("⚠️ 节目总结生成失败" in l for l in logs))
+
+    def test_这次一集都没做成时不凑新单集_只有等转写不触发总结(self):
+        old = {"e1": {"ok": True}, "e2": {"ok": True}, "e3": {"ok": False}}   # e1、e2 以前做好但没并进总结
+        prev_ok = {"e1", "e2"}
+        # 只有 e3 被记成等转写（写完了，但 ok 为假）
+        self.assertEqual(pipeline._run_new_rows(old, ["x"], prev_ok, {"e3"}, "series"), [])
+        self.assertEqual(pipeline._run_new_rows(old, None, prev_ok, {"e3"}, "series"), [])
+        # e3 这次真做成了：旧的没并进去的一起算
+        done = dict(old, e3={"ok": True})
+        got = pipeline._run_new_rows(done, ["x"], prev_ok, {"e3"}, "series")
+        self.assertEqual(len(got), 3)
+        # 大会不受影响
+        self.assertEqual(len(pipeline._run_new_rows(old, ["x"], prev_ok, {"e3"}, "summit")), 2)
+
+
 class PlanApiTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()

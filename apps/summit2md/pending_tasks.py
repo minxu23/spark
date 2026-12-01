@@ -85,7 +85,7 @@ def finish(path, job, state_path=None):
         if record is None:
             return
         record['interrupted'] = bool(job.get('error') or (job.get('result') or {}).get('stopped'))
-        record['overall_failed'] = any('大会总结生成失败' in line for line in job.get('log', []))
+        record['overall_failed'] = any(('大会总结生成失败' in line or '节目总结生成失败' in line) for line in job.get('log', []))
         record['updated_at'] = time.time()
         _write(records, state_path)
 
