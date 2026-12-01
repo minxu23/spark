@@ -5,10 +5,14 @@ Spark/.moves.json，给出门的手机读）：
 
     {"version": 1, "moved_at": "2026-12-..",
      "prefixes": {"Spark/信息跟进/": "Spark/信息/", "Spark/a16z - Videos/": "Spark/播客/a16z Podcast/", …},
+     "files": {"output/x.md": "Spark/报告/洞察分析/20261015 主题/x.md", …},
      "trashed": ["Spark/a16z/"],
      "rewritten": {"Spark/播客/a16z Podcast/notes/x.md": {"before": ["<旧 SHA-256>"], "after": "<新 SHA-256>"}}}
 
 - prefixes：旧前缀 → 新前缀，按最长匹配（resolve_moved）。
+- files：单个文件的旧路径 → 新路径，精确对照（docs/output目录整理方案.md §2.2、§4.1：报告是一个个文件换路径，
+  前缀写法表达不了）。每一步先查 files（整条路径相等，按 NFC），对不上再按前缀换；换完接着查，最多 MAX_CHAIN 步。
+  老服务、老手机只取认识的键，files 被跳过（Swift 端 VaultMoves.parse 同样只取认识的键）。
 - trashed：进了废纸篓的前缀（trashed）。发到这里的修改回 gone，不重建。
 - rewritten：迁移时内容改过的文件（新路径）：改前、改后的 SHA-256（同 sync_apply.sha，跟 bases 一个写法）。
   手机带着改前的指纹当基准来改时认作同一版（rewritten_from，接在 sync_apply.same_version 里）。
@@ -53,8 +57,15 @@ def _prefix_ok(p) -> bool:
     return all(x and x not in (".", "..") for x in parts)
 
 
+def _file_ok(p) -> bool:
+    """一个文件路径：相对笔记库、不以「/」开头或结尾、不带空段和「.」「..」段。"""
+    if not isinstance(p, str) or not p or p.startswith("/") or p.endswith("/") or "\\" in p:
+        return False
+    return all(x and x not in (".", "..") for x in p.split("/"))
+
+
 def empty() -> dict:
-    return {"version": VERSION, "moved_at": "", "prefixes": {}, "trashed": [], "rewritten": {}}
+    return {"version": VERSION, "moved_at": "", "prefixes": {}, "files": {}, "trashed": [], "rewritten": {}}
 
 
 def normalize(raw) -> dict:
@@ -68,6 +79,10 @@ def normalize(raw) -> dict:
     if isinstance(prefixes, dict):
         out["prefixes"] = {_nfc(k): _nfc(v) for k, v in prefixes.items()
                            if _prefix_ok(k) and _prefix_ok(v) and _nfc(k) != _nfc(v)}
+    files = raw.get("files")
+    if isinstance(files, dict):
+        out["files"] = {_nfc(k): _nfc(v) for k, v in files.items()
+                        if _file_ok(k) and _file_ok(v) and _nfc(k) != _nfc(v)}
     trashed = raw.get("trashed")
     if isinstance(trashed, list):
         out["trashed"] = sorted({_nfc(p) for p in trashed if _prefix_ok(p)})
@@ -107,7 +122,7 @@ def load(path: Optional[str] = None) -> dict:
 
 
 def is_empty(table: dict) -> bool:
-    return not (table.get("prefixes") or table.get("trashed") or table.get("rewritten"))
+    return not (table.get("prefixes") or table.get("files") or table.get("trashed") or table.get("rewritten"))
 
 
 def _match(rel: str, prefixes) -> Optional[str]:
@@ -121,16 +136,22 @@ def _match(rel: str, prefixes) -> Optional[str]:
 
 def resolve_moved(rel: str, table: Optional[dict] = None) -> str:
     """旧路径 → 新路径（相对笔记库）。不在表里的原样返回。文件夹本身（不带末尾「/」）也换，换完也不带「/」。
+    每一步先查 files 精确对照（整条路径相等），对不上再按前缀（最长的）换；换完接着查，最多 MAX_CHAIN 步（防环）。
     比较按 NFC（手机交来的可能是 NFD）；没换的原样返回（不改写法）。"""
     if not isinstance(rel, str) or not rel:
         return rel
     table = load() if table is None else table
     prefixes = table.get("prefixes") or {}
-    if not prefixes:
+    files = table.get("files") or {}
+    if not prefixes and not files:
         return rel
     cur = _nfc(rel)
     changed = False
     for _ in range(MAX_CHAIN):
+        if cur in files:
+            cur = files[cur]
+            changed = True
+            continue
         p = _match(cur, prefixes)
         if p is None:
             break

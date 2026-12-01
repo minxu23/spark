@@ -606,3 +606,97 @@ def test_候选订阅回来_落回原文件夹(flat):
                                                     "text": "a16z - Videos : https://yt/a16z"})
     added = r.get_json()["added"]
     assert [(a["name"], a["folder"]) for a in added] == [("a16z - Videos", str(folder))]
+
+
+# ---------------------------------------------------------------- files：单个文件的精确对照（docs/output目录整理方案.md §2.2、§4.1）
+
+R_OLD = "output/技术洞察报告_具身智能对芯片的需求画像_20261015.md"
+R_NEW = "Spark/报告/洞察分析/20261015 具身智能对芯片的需求画像/技术洞察报告_具身智能对芯片的需求画像_20261015.md"
+FILES_TABLE = {
+    "version": 1,
+    "prefixes": {"output/复盘/": "Spark/报告/复盘/", "Spark/信息/简报/": "Spark/报告/简报/", "output/": "Spark/报告/洞察分析/"},
+    "files": {R_OLD: R_NEW, "output/复盘/特例.md": "Spark/报告/复盘/2026/特例.md"},
+}
+
+
+def test_files_精确匹配优先于前缀():
+    t = vault_moves.normalize(FILES_TABLE)
+    assert vault_moves.resolve_moved(R_OLD, t) == R_NEW
+    assert vault_moves.resolve_moved("output/复盘/特例.md", t) == "Spark/报告/复盘/2026/特例.md"   # 也压过更长的前缀
+    assert vault_moves.resolve_moved("output/复盘/别的.md", t) == "Spark/报告/复盘/别的.md"
+    assert vault_moves.resolve_moved("output/单篇.md", t) == "Spark/报告/洞察分析/单篇.md"
+    assert vault_moves.resolve_moved("Spark/信息/简报/简报_1.md", t) == "Spark/报告/简报/简报_1.md"
+    # 只认整条路径：后面多一点、多一段都不算，走前缀
+    tail = R_OLD[len("output/"):]
+    assert vault_moves.resolve_moved(R_OLD + ".bak", t) == "Spark/报告/洞察分析/" + tail + ".bak"
+    assert vault_moves.resolve_moved(R_OLD + "/x", t) == "Spark/报告/洞察分析/" + tail + "/x"
+    assert vault_moves.resolve_moved("Spark/别处/a.md", t) == "Spark/别处/a.md"
+
+
+def test_files_只有files也换_不在表里的原样():
+    t = vault_moves.normalize({"files": {"output/a.md": "Spark/报告/洞察分析/20260101 A/a.md"}})
+    assert not vault_moves.is_empty(t) and t["prefixes"] == {}
+    assert vault_moves.resolve_moved("output/a.md", t) == "Spark/报告/洞察分析/20260101 A/a.md"
+    assert vault_moves.resolve_moved("output/b.md", t) == "output/b.md"
+    assert vault_moves.public(t)["files"] == {"output/a.md": "Spark/报告/洞察分析/20260101 A/a.md"}
+
+
+def test_files_链式_文件换完再按前缀和文件换():
+    t = vault_moves.normalize({
+        "prefixes": {"Spark/报告/旧/": "Spark/报告/洞察分析/"},
+        "files": {"output/a.md": "Spark/报告/旧/a.md", "Spark/报告/洞察分析/a.md": "Spark/报告/洞察分析/20260101 A/a.md",
+                  "output/b.md": "output/c.md", "output/c.md": "Spark/报告/c.md"}})
+    assert vault_moves.resolve_moved("output/a.md", t) == "Spark/报告/洞察分析/20260101 A/a.md"
+    assert vault_moves.resolve_moved("output/b.md", t) == "Spark/报告/c.md"
+    # 先按前缀换、换出来正好是 files 的键：再按 files 换
+    t2 = vault_moves.normalize({"prefixes": {"output/": "Spark/报告/洞察分析/"},
+                                "files": {"Spark/报告/洞察分析/x.md": "Spark/报告/洞察分析/20260101 X/x.md"}})
+    assert vault_moves.resolve_moved("output/x.md", t2) == "Spark/报告/洞察分析/20260101 X/x.md"
+
+
+def test_files_成环不死循环():
+    t = vault_moves.normalize({"files": {"a/x.md": "b/x.md", "b/x.md": "a/x.md"}})
+    assert vault_moves.resolve_moved("a/x.md", t) in ("a/x.md", "b/x.md")   # 换满 MAX_CHAIN 步就停
+
+
+def test_files_NFD_也认_换完是NFC():
+    import unicodedata
+
+    def nfd(s):
+        return unicodedata.normalize("NFD", s)
+    t = vault_moves.normalize({"files": {nfd("output/Café.md"): nfd("Spark/报告/洞察分析/20260101 Café/Café.md")}})
+    assert list(t["files"]) == ["output/Café.md"]
+    assert vault_moves.resolve_moved(nfd("output/Café.md"), t) == "Spark/报告/洞察分析/20260101 Café/Café.md"
+    assert vault_moves.resolve_moved("output/Café.md", t) == "Spark/报告/洞察分析/20260101 Café/Café.md"
+    other = nfd("output/Été.md")
+    assert vault_moves.resolve_moved(other, t) == other          # 没换的原样返回（不改写法）
+
+
+def test_files_坏项丢掉():
+    t = vault_moves.normalize({"files": {
+        "output/ok.md": "Spark/报告/ok.md", "/abs.md": "Spark/x.md", "output/dir/": "Spark/x/", "output/../x.md": "Spark/x.md",
+        "output//x.md": "Spark/x.md", "output\\x.md": "Spark/x.md", "output/same.md": "output/same.md", "output/n.md": 3,
+        "": "Spark/x.md", "output/to-dot.md": "Spark/./x.md"}})
+    assert t["files"] == {"output/ok.md": "Spark/报告/ok.md"}
+    assert vault_moves.normalize({"files": ["output/a.md"]})["files"] == {}
+
+
+def test_没有files的老表_行为不变():
+    t = vault_moves.normalize({"version": 1, "prefixes": {"Spark/信息跟进/": "Spark/信息/"}, "trashed": ["Spark/a16z/"]})
+    assert t["files"] == {}
+    assert vault_moves.resolve_moved("Spark/信息跟进/a/x.md", t) == "Spark/信息/a/x.md"
+    assert vault_moves.resolve_moved("output/x.md", t) == "output/x.md"
+    assert vault_moves.is_empty(vault_moves.normalize({"files": {}}))
+
+
+def test_files_绝对路径版(tmp_path):
+    t = vault_moves.normalize(FILES_TABLE)
+    root = str(tmp_path)
+    got = vault_moves.resolve_abs(os.path.join(root, *R_OLD.split("/")), root, t)
+    assert got == os.path.join(os.path.realpath(root), *R_NEW.split("/"))
+
+
+def test_files_从别名表文件读(home):
+    _put_table(home, FILES_TABLE)
+    assert vault_moves.resolve_moved(R_OLD) == R_NEW
+    assert vault_moves.public()["files"][R_OLD] == R_NEW

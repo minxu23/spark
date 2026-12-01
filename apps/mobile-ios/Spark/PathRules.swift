@@ -102,7 +102,8 @@ enum PathRules {
     static let trackName = "信息"
     static let legacyTrackName = "信息跟进"
     static let trackNames = [trackName, legacyTrackName]
-    static let otherTopDirs = ["剪藏", "论文", "笔记"]
+    /// 剪藏、论文、随手记、报告（Spark/报告/，docs/output目录整理方案.md §2.2；同 core/layout.OTHER_TOP_DIRS）。都不是节目
+    static let otherTopDirs = ["剪藏", "论文", "笔记", "报告"]
     /// 不能当节目、订阅文件夹名的名字（core/layout.RESERVED_NAMES）
     static let reservedNames = containers + trackNames + otherTopDirs + [trackBriefName]
     static let videosSuffix = " - Videos"

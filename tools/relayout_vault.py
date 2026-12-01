@@ -118,7 +118,7 @@ TMP_MARK = ".relayout-"          # 本工具的临时文件：<文件名>.relayo
 _TMP_RE = re.compile(r"\.relayout-[0-9a-f]{32}\.tmp\Z")
 
 
-def _fsync_dir(d: str) -> None:
+def fsync_dir(d: str) -> None:
     try:
         fd = os.open(d, os.O_RDONLY)
     except OSError:
@@ -131,7 +131,7 @@ def _fsync_dir(d: str) -> None:
         os.close(fd)
 
 
-def _write_bytes(path: str, data: bytes) -> None:
+def write_bytes(path: str, data: bytes) -> None:
     """原子写：同目录临时文件再 os.replace，再 fsync 目录。权限照原文件。"""
     tmp = f"{path}{TMP_MARK}{uuid.uuid4().hex}.tmp"
     mode = None
@@ -147,14 +147,14 @@ def _write_bytes(path: str, data: bytes) -> None:
         if mode is not None:
             os.chmod(tmp, mode)
         os.replace(tmp, path)
-        _fsync_dir(os.path.dirname(path) or ".")
+        fsync_dir(os.path.dirname(path) or ".")
     finally:
         if os.path.exists(tmp):
             os.remove(tmp)
 
 
 def _clean_tmps(paths) -> int:
-    """断电时 _write_bytes 留下的临时文件：只清这些文件旁边、名字是 <文件名>.relayout-<hex>.tmp 的。"""
+    """断电时 write_bytes 留下的临时文件：只清这些文件旁边、名字是 <文件名>.relayout-<hex>.tmp 的。"""
     n = 0
     for path in set(paths):
         d, base = os.path.split(path)
@@ -258,7 +258,7 @@ def _snap_state(snap: str) -> dict:
 def _set_state(snap: str, **kw) -> None:
     st = _snap_state(snap)
     st.update(kw, updated_at=_now())
-    _write_bytes(os.path.join(snap, "state.json"), _dumps(st))
+    write_bytes(os.path.join(snap, "state.json"), _dumps(st))
 
 
 def find_resumable(vault_root: str) -> Optional[str]:
@@ -315,7 +315,7 @@ class Journal:
                   "before": _sha(old) if old is not None else None, "after": _sha(data),
                   "chain": list(chain)})
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        _write_bytes(path, data)
+        write_bytes(path, data)
 
     def records(self, run: Optional[int] = None) -> list[dict]:
         out = []
@@ -375,7 +375,7 @@ def _undo_one(snap: str, r: dict) -> None:
             raise Kept(f"{path} 在搬家以后又改过（或删了），没动；请手工处理", path)
         if r.get("backup"):
             with open(os.path.join(snap, "files", r["backup"]), "rb") as f:
-                _write_bytes(path, f.read())
+                write_bytes(path, f.read())
         else:
             os.remove(path)
 
@@ -1221,7 +1221,7 @@ def _lock_folders(spark_dir: str, plan: dict) -> list[str]:
 def new_snapshot(plan: dict) -> str:
     snap = os.path.join(snapshots_dir(), SNAP_PREFIX + time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4])
     os.makedirs(os.path.join(snap, "files"), exist_ok=True)
-    _write_bytes(os.path.join(snap, "plan.json"), _dumps({
+    write_bytes(os.path.join(snap, "plan.json"), _dumps({
         "vault_root": plan["vault_root"], "created_at": _now(),
         "moves": [{"from": m["from"], "to": m["to"], "kind": m["kind"]} for m in plan["moves"]],
         "trash_names": plan["trash_names"], "prefixes": plan["prefixes"], "file_renames": plan["file_renames"]}))
@@ -1289,7 +1289,7 @@ def apply(vault_root: str, plan: dict, *, trash_dir: str = "", check_server: boo
     return dict(done)
 
 
-def _trash_dest(trash_dir: str, full: str) -> str:
+def trash_dest(trash_dir: str, full: str) -> str:
     """废纸篓里的目标路径（同 remote_tasks._to_trash：同名的另起「 2」「 3」，不盖掉废纸篓里已有的）。"""
     stem, ext = os.path.splitext(os.path.basename(full.rstrip(os.sep)))
     dest, n = os.path.join(trash_dir, stem + ext), 2
@@ -1310,10 +1310,10 @@ def _apply_locked(vault_root: str, spark_dir: str, plan: dict, trash_dir: str,
             continue
         full = os.path.join(spark_dir, t["name"])
         os.makedirs(trash_dir, exist_ok=True)
-        dest = _trash_dest(trash_dir, full)
+        dest = trash_dest(trash_dir, full)
         journal.add({"op": "trash", "src": full, "dst": dest})   # 先记目标路径，再挪：中途被杀也找得回来
         shutil.move(full, dest)
-        _fsync_dir(spark_dir)
+        fsync_dir(spark_dir)
         done["trashed"] += 1
     _checkpoint("trash")
     # 2. 搬文件夹

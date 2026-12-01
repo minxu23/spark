@@ -53,12 +53,15 @@ def spark_dir(root: str = "") -> str:
     return os.path.join(root or vault_root(), SPARK_DIRNAME)
 
 
-# 笔记洞察（notes2insight）默认把报告和演示写到库根目录的 output/ 里
+# 老布局：笔记洞察（notes2insight）默认把报告和演示写到库根目录的 output/ 里。
+# 新布局（docs/output目录整理方案.md）搬进 Spark/报告/；在哪由 core/output_layout 现查。
 REPORTS_DIRNAME = "output"
 
 
 def reports_dir(root: str = "") -> str:
-    return os.path.join(root or vault_root(), REPORTS_DIRNAME)
+    """报告根：Spark/报告/ 在就是它，不在是 <库>/output（迁移前行为不变）。"""
+    from core import output_layout
+    return output_layout.reports_root(root or vault_root())
 
 
 def default_output_dir(fallback: str) -> str:

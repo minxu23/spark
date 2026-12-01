@@ -43,8 +43,10 @@ def new_spark(tmp_path):
 def test_常量跟各模块一致():
     assert layout.SPARK_DIRNAME == vault.SPARK_DIRNAME
     assert layout.MANIFEST_NAME == os.path.basename(manifest.path("/x"))
-    assert set(layout.OTHER_TOP_DIRS) == {d.rsplit("/", 1)[-1] for d in clips.CLIP_DIRS} | {jottings.DIRNAME}
-    assert set(layout.RESERVED_NAMES) == {"会议", "播客", "信息", "信息跟进", "剪藏", "论文", "笔记", "简报"}
+    from core import output_layout
+    assert set(layout.OTHER_TOP_DIRS) == ({d.rsplit("/", 1)[-1] for d in clips.CLIP_DIRS} | {jottings.DIRNAME}
+                                          | {output_layout.REPORTS_DIR})
+    assert set(layout.RESERVED_NAMES) == {"会议", "播客", "信息", "信息跟进", "剪藏", "论文", "笔记", "简报", "报告"}
     # 老名字的常量值不变（第 2 批的调用方还按它拼路径）
     assert store.TRACK_DIRNAME == catalog.TRACK_DIRNAME == "信息跟进"
     assert clips.FEED_DIR == track_translate.TRACK_DIR == "Spark/信息跟进"
@@ -419,3 +421,19 @@ def test_default_folder_迁移做了一半_老节目还在根目录就用它(old
     p = store.add(url="https://y/dw", name="Dwarkesh", category="", output_dir=old_spark,
                   source_type="youtube", kind="podcast")
     assert p["folder"] == os.path.join(old_spark, "Dwarkesh")
+
+
+# ---------------------------------------------------------------- 报告层（docs/output目录整理方案.md §2.2）
+
+def test_报告是保留名_不当节目_两种布局(tmp_path):
+    assert layout.layer_of("报告") == layout.layer_of("报告/洞察分析/x.md") == "other"
+    assert layout.show_of("报告/简报/a.md") == "" and not layout.is_show_folder("报告")
+    for spark, extra in ((tmp_path / "old" / "Spark", "Dwarkesh"), (tmp_path / "new" / "Spark", "播客/Y")):
+        (spark / "报告" / "洞察分析").mkdir(parents=True)
+        (spark / "报告" / ".manifest.json").write_text("{}", encoding="utf-8")
+        (spark / extra).mkdir(parents=True)
+        assert catalog.place(str(spark / "报告"), str(spark)) is None
+        assert not any(r.startswith("报告") for r, _ in catalog.folders(str(spark)))
+        assert "报告" not in layout.show_dirs(str(spark))
+        assert layout.show_name("报告", "series", ()) != "报告"
+

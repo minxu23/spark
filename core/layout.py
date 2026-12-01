@@ -29,7 +29,9 @@ TRACK_DIRNAME = "信息"             # 新布局：信息订阅
 LEGACY_TRACK_DIRNAME = "信息跟进"  # 老布局：信息订阅
 TRACK_DIRNAMES = (TRACK_DIRNAME, LEGACY_TRACK_DIRNAME)
 BRIEF_DIRNAME = "简报"             # <信息>/简报：跨订阅的本批简报，不是订阅
-OTHER_TOP_DIRS = ("剪藏", "论文", "笔记")   # 剪藏、论文（core/clips.CLIP_DIRS）、随手记（core/jottings.DIRNAME）
+REPORTS_DIRNAME = "报告"           # 新布局的报告根 Spark/报告/（core/output_layout.REPORTS_DIR；docs/output目录整理方案.md §2.2）
+# 剪藏、论文（core/clips.CLIP_DIRS）、随手记（core/jottings.DIRNAME）、报告（core/output_layout）。都不是节目
+OTHER_TOP_DIRS = ("剪藏", "论文", "笔记", REPORTS_DIRNAME)
 # 不能当节目、订阅文件夹名的名字（§2.6 规则 2）
 RESERVED_NAMES = (*CONTAINERS, *TRACK_DIRNAMES, *OTHER_TOP_DIRS, BRIEF_DIRNAME)
 

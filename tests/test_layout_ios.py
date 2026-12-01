@@ -155,6 +155,10 @@ TABLES = [TABLE, {}, None, "x", {"prefixes": []}, {"version": 1, "prefixes": {"S
 PROBES = ["Spark/信息跟进/a16z/x.md", "Spark/信息跟进", "Spark/信息跟进/", "Spark/a16z - Videos/notes/x.md", "Spark/a16z - Videos",
           "Spark/Dwarkesh/notes/a.md", "Spark/Dwarkesh", "Spark/Dwarkesh2/a.md", "Spark/A/x.md", "Spark/B/x.md", "Spark/剪藏/a.md",
           "Spark/a16z/1.md", "Spark/a16z", "Spark/Café/a.md", "Spark/Café/a.md", "Spark/x/a.md", "Spark/t/a.md", "", "Spark"]
+# 带 files（docs/output目录整理方案.md §2.2）的表：这一版手机还不认 files，只取认识的键（老手机的行为）
+FILES_TABLE = {"version": 1, "prefixes": {"output/复盘/": "Spark/报告/复盘/"},
+               "files": {"output/a.md": "Spark/报告/洞察分析/20260101 A/a.md", "output/复盘/r.md": "Spark/报告/复盘/x/r.md"}}
+PROBES += ["output/a.md", "output/复盘/r.md", "output/复盘/s.md", "output/b.md"]
 IDS = ["Spark/Dwarkesh#abc", "Spark/信息跟进/a16z#e1", "Spark/Other#1", "Spark/Dwarkesh/notes/a.md", "Spark/Dwarkesh#a#b", "plain", "#x"]
 REWRITTEN = [["Spark/播客/a16z Podcast/notes/x.md", "a" * 64, "c" * 64], ["Spark/播客/a16z Podcast/notes/x.md", "b" * 64, "c" * 64],
              ["Spark/播客/a16z Podcast/notes/x.md", "a" * 64, "d" * 64], ["Spark/播客/a16z Podcast/notes/y.md", "a" * 64, "c" * 64],
@@ -214,7 +218,7 @@ def swift(tmp_path_factory):
                  {"gone": _ps(1), "carried": [], "local": 100, "held": [], "atOnce": 200}],
         "before": "a" * 64}
     payload = {"sync": sync, "paths": PATHS, "rels": RELS, "classify": CLASSIFY, "names": NAMES, "showName": SHOW_NAME, "resolveShow": RESOLVE,
-               "dirs": DIRS, "disk": DISKS, "tables": TABLES, "probes": PROBES, "ids": IDS, "rewrittenCases": REWRITTEN}
+               "dirs": DIRS, "disk": DISKS, "tables": TABLES + [FILES_TABLE], "probes": PROBES, "ids": IDS, "rewrittenCases": REWRITTEN}
     out = probe.run(payload)
     out["_root"] = str(root)
     return out
@@ -350,6 +354,17 @@ def test_别名表对照(swift):
                 want_ids.append(vault_moves.resolve_moved(i, table))
         assert got["ids"] == want_ids, raw
         assert got["rewritten"] == [vault_moves.rewritten_from(r, b, s, table) for r, b, s in REWRITTEN], raw
+
+
+def test_别名表_带files的表_手机只取认识的键(swift):
+    got = swift["moves"][len(TABLES)]
+    old = vault_moves.normalize({k: v for k, v in FILES_TABLE.items() if k != "files"})
+    assert got["prefixes"] == old["prefixes"] and not got["empty"]
+    assert got["resolve"] == [vault_moves.resolve_moved(p, old) for p in PROBES]
+    # 电脑端认 files：精确对照的那两条换得跟手机不一样（第 4 批手机认 files 后再对齐）
+    new = vault_moves.normalize(FILES_TABLE)
+    assert vault_moves.resolve_moved("output/a.md", new) == "Spark/报告/洞察分析/20260101 A/a.md"
+    assert vault_moves.resolve_moved("output/复盘/r.md", new) == "Spark/报告/复盘/x/r.md"
 
 
 def test_新节目文件夹(swift):

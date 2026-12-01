@@ -451,7 +451,7 @@ D3 怎么做的（详见下一节「同步接口」）：
 
 - `sha` 是 git blob sha，跟数据线清单、GitHub 上的一样。
 - `deleted` 是墓碑，同数据线清单的 `deleted`。
-- `moves`（笔记库分层搬家以后才有，`core/vault_moves`）：别名表 `{"version", "moved_at", "prefixes": {旧前缀: 新前缀}, "trashed": [进了废纸篓的前缀], "rewritten": {新路径: {"before": [改写前的 SHA-256], "after": 改写后的 SHA-256}}}`，见 docs/笔记库分层方案.md §3.3。没有别名表时不带这一项。老版客户端忽略它。
+- `moves`（笔记库分层搬家以后才有，`core/vault_moves`）：别名表 `{"version", "moved_at", "prefixes": {旧前缀: 新前缀}, "files": {旧文件路径: 新文件路径}, "trashed": [进了废纸篓的前缀], "rewritten": {新路径: {"before": [改写前的 SHA-256], "after": 改写后的 SHA-256}}}`，见 docs/笔记库分层方案.md §3.3。`files` 是单个文件的精确对照，先于前缀（docs/output目录整理方案.md §2.2）；老版客户端跳过这个键。没有别名表时不带这一项。老版客户端忽略它。
 
 ### `GET /api/v1/sync/file?path=…`
 
