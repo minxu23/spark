@@ -46,12 +46,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from core import atomic, clips, doctime, summit_dates  # noqa: E402
+from core import atomic, clips, doctime, layout, summit_dates  # noqa: E402
 from core import manifest as core_manifest  # noqa: E402
 from tools.migrate_times import SERVER_PORT, _shape_problem, _write_keep_times, merge_rewritten, server_running  # noqa: E402
 
 SPARK = "Spark"
-SKIP_DIRS = {"信息跟进", "剪藏"}
 FILE_KEYS = ("relative_path", "speech_relative_path", "speech_en_relative_path")
 CACHE_NAME = "publish_dates.json"
 MAX_CONSECUTIVE_FAILURES = 5
@@ -148,15 +147,13 @@ class Summit:
 # ---------------------------------------------------------------- 找日期
 
 def summit_folders(root: str, only: Optional[list[str]] = None) -> list[str]:
+    """会议文件夹：新布局 会议/X、播客/Y 和老布局根目录下带处理记录的（layout.show_dirs），去掉 series。
+    only 里写节目名（最后一段）或相对 Spark/ 的路径（会议/X）都行。"""
     spark = os.path.join(root, SPARK)
     out = []
-    for name in sorted(os.listdir(spark)):
-        full = os.path.join(spark, name)
-        if name.startswith(".") or name in SKIP_DIRS or not os.path.isdir(full):
-            continue
-        if only and name not in only:
-            continue
-        if not os.path.isfile(core_manifest.path(full)):
+    for rel in layout.show_dirs(spark):
+        full = os.path.join(spark, *rel.split("/"))
+        if only and rel not in only and rel.rsplit("/", 1)[-1] not in only:
             continue
         try:   # 原样读：不要求有 entries（core/manifest.load 要求）；有 content_type 就认
             with open(core_manifest.path(full), encoding="utf-8") as f:

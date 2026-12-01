@@ -62,12 +62,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from core import atomic, clips, doctime  # noqa: E402
+from core import atomic, clips, doctime, layout  # noqa: E402
 from core import manifest as core_manifest  # noqa: E402
 
 SPARK = "Spark"
 CLIPS = clips.CLIPS_DIR
-TRACK = f"{SPARK}/信息跟进"
 INDEX = f"{CLIPS}/{clips.INDEX_NAME}"
 SERVER_PORT = int(os.environ.get("SPARK_PORT") or 8760)   # 同 spark.py：SPARK_PORT 能改端口
 BEFORE_NOTE = "迁移前：每台手机先同步一次，把发件箱清空；停掉 Spark 服务；迁移时关掉 Obsidian"
@@ -390,17 +389,12 @@ def plan_clips(root: str, plan: Plan) -> None:
 # ---------------------------------------------------------------- 节目、信息跟进、大会
 
 def _show_folders(root: str) -> list[str]:
+    """带处理记录的节目、会议、信息订阅文件夹（相对笔记库，Spark/…）：两种布局都认（core/layout）。"""
+    spark = _full(root, SPARK)
     out = []
-    for parent in (SPARK, TRACK):
-        full = _full(root, parent)
-        if not os.path.isdir(full):
-            continue
-        for name in sorted(os.listdir(full)):
-            rel = f"{parent}/{name}"
-            if name.startswith(".") or rel in (CLIPS, TRACK) or not os.path.isdir(_full(root, rel)):
-                continue
-            if os.path.isfile(os.path.join(_full(root, rel), ".manifest.json")):
-                out.append(rel)
+    for rel in sorted(layout.show_dirs(spark) + layout.track_dirs(spark)):
+        if os.path.isfile(os.path.join(spark, *rel.split("/"), ".manifest.json")):
+            out.append(f"{SPARK}/{rel}")
     return out
 
 
@@ -454,7 +448,7 @@ def plan_shows(root: str, plan: Plan) -> None:
         except (OSError, ValueError, AssertionError, AttributeError):
             plan.problems.append(f"{folder}/.manifest.json：读不出来，这个文件夹没改")
             continue
-        track = folder.startswith(TRACK + "/")
+        track = layout.layer_of(layout.spark_rel(folder) or "") == "track"
         for row in rows.values():
             if not isinstance(row, dict) or not row.get("ok"):
                 continue

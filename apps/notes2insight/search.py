@@ -19,6 +19,8 @@ import time
 from dataclasses import dataclass
 from typing import Callable, Optional
 
+from core import layout as core_layout
+
 from . import llm
 from . import vault
 
@@ -178,7 +180,7 @@ def collect_contexts(root: str, topic: str, notes: list[dict], *, limit: int = C
         groups: dict[str, list[dict]] = {}
         for r in sorted(rows, key=lambda r: r["date"], reverse=True):
             # 按节目/来源分组：Spark/Dwarkesh/notes 和 Spark/Dwarkesh/speech 算同一个来源
-            src = "/".join(r["folder"].split("/")[:2])
+            src = _source_key(r["folder"])
             groups.setdefault(src, []).append(r)
         out, seen = [], set()
         while len(out) < k and any(groups.values()):
@@ -203,6 +205,18 @@ def collect_contexts(root: str, topic: str, notes: list[dict], *, limit: int = C
         r.pop("title_key", None)
     return {"samples": samples, "recent_hits": len(hits["recent"]), "older_hits": len(hits["older"]),
             "recent_since": cut}
+
+
+def _source_key(folder: str) -> str:
+    """片段按来源分组用的键：老布局是路径前两段（Spark/Dwarkesh）；新布局 Spark/播客/Dwarkesh/notes 要多取一段
+    （播客/、会议/ 是容器，不是来源），用 core/layout 认。"""
+    parts = folder.split("/")
+    rel = core_layout.spark_rel(folder)
+    if rel and core_layout.layer_of(rel) in ("summit", "series"):
+        show = core_layout.show_of(rel)
+        if show:
+            return "/".join(parts[:1] + show.split("/"))
+    return "/".join(parts[:2])
 
 
 def topic_contexts(root: str, topic: str, notes: list[dict], *,

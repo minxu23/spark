@@ -35,13 +35,13 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from core import atomic, clips, feed_migrate  # noqa: E402
+from core import atomic, clips, feed_migrate, layout  # noqa: E402
 from core import manifest as core_manifest  # noqa: E402
 from tools import migrate_times as mt  # noqa: E402
 
 SPARK = mt.SPARK
 CLIPS = clips.CLIPS_DIR
-TRACK = clips.FEED_DIR
+TRACK = clips.FEED_DIR   # 老名字（Spark/信息跟进），留给还按它拼路径的调用方；范围按 layout.TRACK_DIRNAMES 两个名字都做
 SERVER_PORT = mt.SERVER_PORT
 BEFORE_NOTE = "迁移前：每台手机先同步一次，把发件箱清空；停掉 Spark 服务；迁移时关掉 Obsidian"
 AFTER_NOTE = "迁移后：每台手机再同步一次（改过的文章会重下一次）"
@@ -84,13 +84,20 @@ def inside_root(root: str, full: str) -> bool:
 
 def feed_files(root: str, plan: Optional[Plan] = None) -> list[str]:
     """范围内的文章（相对路径），按路径排好。不顺着符号链接走：是符号链接的订阅文件夹、文章跳过，记进 plan。"""
-    base = mt._full(root, TRACK)
+    out = []
+    for track in layout.TRACK_DIRNAMES:   # 信息/、老名信息跟进/ 哪个在用哪个（两个都在也都做）
+        out += _feed_files_in(root, f"{SPARK}/{track}", plan)
+    return sorted(out)
+
+
+def _feed_files_in(root: str, track_rel: str, plan: Optional[Plan]) -> list[str]:
+    base = mt._full(root, track_rel)
     out = []
     if not os.path.isdir(base):
         return out
     if not inside_root(root, base):
         if plan is not None:
-            plan.skipped.append((TRACK, SYMLINK))
+            plan.skipped.append((track_rel, SYMLINK))
         return out
     for src in sorted(os.listdir(base)):
         folder = os.path.join(base, src)
@@ -98,12 +105,12 @@ def feed_files(root: str, plan: Optional[Plan] = None) -> list[str]:
             continue
         if os.path.islink(folder):
             if plan is not None and src != clips.FEED_BRIEF_DIRNAME:
-                plan.skipped.append((f"{TRACK}/{src}", SYMLINK))
+                plan.skipped.append((f"{track_rel}/{src}", SYMLINK))
             continue
         if not os.path.isdir(folder):
             continue
         for name in sorted(os.listdir(folder)):
-            rel = f"{TRACK}/{src}/{name}"
+            rel = f"{track_rel}/{src}/{name}"
             if not clips.is_feed_article(rel):
                 continue
             full = os.path.join(folder, name)
@@ -116,15 +123,15 @@ def feed_files(root: str, plan: Optional[Plan] = None) -> list[str]:
     return out
 
 
-def _rows(root: str, src: str, plan: Plan) -> dict[str, dict]:
+def _rows(root: str, src: str, plan: Plan, track_rel: str = TRACK) -> dict[str, dict]:
     """这个订阅的处理记录（只读）：文件名 -> 那一行。读不出来当没有（时间行认不出时就少一个来源）。"""
-    folder = os.path.join(mt._full(root, TRACK), src)
+    folder = os.path.join(mt._full(root, track_rel), src)
     if not os.path.isfile(core_manifest.path(folder)):
         return {}
     try:
         rows = core_manifest.load(folder)["entries"]
     except core_manifest.ManifestCorrupt:
-        plan.problems.append(f"{TRACK}/{src}/.manifest.json：读不出来，这个订阅的文章只按文件里写着的时间")
+        plan.problems.append(f"{track_rel}/{src}/.manifest.json：读不出来，这个订阅的文章只按文件里写着的时间")
         return {}
     out = {}
     for row in rows.values():
@@ -137,14 +144,15 @@ def build(root: str) -> Plan:
     plan = Plan()
     manifests: dict[str, dict] = {}
     for rel in feed_files(root, plan):
-        src, name = rel.split("/")[2], rel.split("/")[3]
-        if src not in manifests:
-            manifests[src] = _rows(root, src, plan)
+        track, src, name = rel.split("/")[1], rel.split("/")[2], rel.split("/")[3]
+        key = f"{track}/{src}"
+        if key not in manifests:
+            manifests[key] = _rows(root, src, plan, f"{SPARK}/{track}")
         text = mt._read(mt._full(root, rel))
         if text is None:
             plan.skipped.append((rel, "读不出来（不是 UTF-8）"))
             continue
-        new, notes = feed_migrate.convert(text, source_name=src, row=manifests[src].get(name))
+        new, notes = feed_migrate.convert(text, source_name=src, row=manifests[key].get(name))
         if new == text:
             kinds = [k for k, _ in notes]
             if feed_migrate.NEW_ALREADY in kinds:

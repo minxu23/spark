@@ -24,6 +24,8 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from core import layout  # noqa: E402
+
 # 常用汉字（按大致字频排的前几百个，再随机补一些区段里的字当生僻字）
 COMMON = ("的一是在不了有和人这中大为上个国我以要他时来用们生到作地于出就分对成会可主发年动同工也能下过子说产种面而方后多定"
           "行学法所民得经十三之进着等部度家电力里如水化高自二理起小物现实加量都两体制机当使点从业本去把性好应开它合还因由其些然前外"
@@ -159,11 +161,15 @@ def _doc(kind: str, w: Words, rng: random.Random, title: str, date: str, target:
     return "".join(out)
 
 
-def generate(n: int, out_dir: str, seed: int = 1) -> dict:
+def generate(n: int, out_dir: str, seed: int = 1, layered: bool = False) -> dict:
+    """layered=True：新布局（会议/、播客/、信息/，core/layout）；默认老布局（节目在 Spark/ 下，订阅在 信息跟进/）。"""
     rng = random.Random(seed)
     w = Words(rng)
     spark = os.path.join(out_dir, "Spark")
     n_shows = max(10, n // 120)
+    shows_root = layout.SERIES_DIR if layered else ""
+    summit_root = layout.SUMMIT_DIR if layered else ""
+    track_dir = layout.TRACK_DIRNAME if layered else layout.LEGACY_TRACK_DIRNAME
     counts = {}
     total = 0
     for kind, share, med, p90 in KINDS:
@@ -174,16 +180,16 @@ def generate(n: int, out_dir: str, seed: int = 1) -> dict:
             title = (w.zh_sentence(3)[:-1] + " " + w.en_sentence(3)[:-1]).replace("/", " ")[:60]
             show = f"合成节目{rng.randrange(n_shows):03d}"
             if kind in ("transcripts", "speech", "notes", "topics"):
-                folder = os.path.join(spark, show, kind)
+                folder = os.path.join(spark, shows_root, show, kind)
                 name = f"{date}{' ' if kind == 'notes' else '_'}{title}_{i}.md"
             elif kind == "overview":
-                folder = os.path.join(spark, f"合成会议{i:04d}")
+                folder = os.path.join(spark, summit_root, f"合成会议{i:04d}")
                 name = f"合成会议{i:04d}.md"
             elif kind == "track":
-                folder = os.path.join(spark, "信息跟进", f"订阅{rng.randrange(max(3, n // 600)):02d}")
+                folder = os.path.join(spark, track_dir, f"订阅{rng.randrange(max(3, n // 600)):02d}")
                 name = f"{date}_{title}_{i}.md"
             elif kind == "brief":
-                folder = os.path.join(spark, "信息跟进", "简报")
+                folder = os.path.join(spark, track_dir, "简报")
                 name = f"简报_{date}_{i}.md"
             elif kind == "clip":
                 folder = os.path.join(spark, "剪藏")
@@ -300,6 +306,7 @@ def main() -> None:
     g.add_argument("--n", type=int, required=True)
     g.add_argument("--out", required=True)
     g.add_argument("--seed", type=int, default=1)
+    g.add_argument("--layered", action="store_true", help="按新布局生成（会议/、播客/、信息/）")
     b = sub.add_parser("bench")
     b.add_argument("--vault", required=True)
     b.add_argument("--index", required=True)
@@ -309,7 +316,7 @@ def main() -> None:
     if a.cmd == "gen":
         if os.path.exists(a.out) and os.listdir(a.out):
             sys.exit(f"{a.out} 不是空目录")
-        dt, r = _timed(generate, a.n, a.out, a.seed)
+        dt, r = _timed(generate, a.n, a.out, a.seed, a.layered)
         print(f"生成 {r['files']} 篇，{r['bytes'] / 1e6:.1f} MB，{dt:.1f} s：{r['counts']}")
     else:
         # 设置文件、索引都不碰 ~/.spark

@@ -63,6 +63,7 @@ from core import clips as core_clips
 from core import doctime
 from core import feed_ledger as core_feed_ledger
 from core import jottings as core_jottings
+from core import layout as core_layout
 from core import manifest as core_manifest
 from core import summit_dates
 from core import tags as core_tags
@@ -287,7 +288,11 @@ def _wikilink_target(name: str, here_dir: str) -> str | None:
             break
         d = os.path.dirname(d)
     cand = os.path.join(root, name, name + ".md")
-    return cand if os.path.isfile(cand) else None
+    if os.path.isfile(cand):
+        return cand
+    show = core_layout.resolve_show(root, name)   # 新布局：会议/X、播客/X
+    cand = os.path.join(root, *show.split("/"), name + ".md") if show else ""
+    return cand if cand and os.path.isfile(cand) else None
 
 
 def _wikilink_html(m: re.Match, here_dir: str) -> str:
@@ -879,7 +884,7 @@ def _count_label(folder: core_catalog.Folder) -> str:
 
 
 def _is_feed_list(path: str, folder: core_catalog.Folder | None) -> bool:
-    """订阅文件夹里有文章（有就走剪藏同一套列表页）：信息跟进/<订阅>（不是简报），有认出来的文章或散文档。"""
+    """订阅文件夹里有文章（有就走剪藏同一套列表页）：信息/<订阅>（老名信息跟进，不是简报），有认出来的文章或散文档。"""
     return (folder is not None and folder.kind == "track" and core_clips._is_feed_folder(_vault_rel(path))
             and (bool(folder.docs) or any(i.kind == "article" for i in folder.items)))
 
@@ -1281,12 +1286,14 @@ def _event_suffix(path: str) -> str:
 
 
 def _event_folder(rel: str) -> str | None:
-    """能改会议时间的文件夹：Spark/ 下面第一层、有处理记录、是会议（不是播客、信息跟进、剪藏）。"""
+    """能改会议时间的文件夹：会议/X（新布局）或 Spark/ 下面第一层（老布局）、有处理记录、是会议（不是播客、信息、剪藏）。"""
     rel = rel.strip("/")
-    if not rel or "/" in rel or rel in (*CLIP_NAMES, _TRACK_NAME):
+    if not rel or rel in CLIP_NAMES or not core_layout.is_show_folder(rel):
         return None
     path = _resolve(rel)
-    if not path or not os.path.isdir(path) or os.path.dirname(path) != os.path.realpath(_root()):
+    if not path or not os.path.isdir(path):
+        return None
+    if os.path.realpath(path) != os.path.realpath(os.path.join(_root(), *rel.split("/"))):
         return None
     folder = _catalog(path)
     if not os.path.isfile(core_manifest.path(path)) or folder is None or folder.kind != "summit":
@@ -1662,7 +1669,7 @@ def _log_read(path: str) -> None:
     rel = _vault_rel(path)
     parts = rel.split("/")
     kind = next((k for d, k in (("notes", "note"), ("speech", "speech"), ("transcripts", "transcript")) if d in parts),
-                "article" if "信息跟进" in parts else "doc")
+                "article" if core_layout.layer_of(core_layout.spark_rel(rel) or "") == "track" else "doc")
     core_readlog.record_desktop(rel, kind)
 
 
@@ -1717,7 +1724,7 @@ def _render_body(path: str, view: str = "") -> str:
 
 # ---- Mac App 的书架：节目、单集和搜索的 JSON，认法和上面的网页一样（core/catalog），页面还是这个阅读页
 
-_TRACK_NAME = "信息跟进"
+_TRACK_NAME = core_layout.LEGACY_TRACK_DIRNAME   # 老名字，留给还按它比的调用方；认订阅目录用 core_layout.is_track_dir
 SEARCH_LIMIT = 60
 
 
@@ -2431,7 +2438,7 @@ def _add_excerpt(path: str, quote: str, thought: str) -> str:
             target = os.path.basename(real)[:-3]   # 库外的报告只能按文件名让 Obsidian 自己找
         label = f"报告 · {title}"
     else:
-        show = rel.split("/")[0] if "/" in rel else ""
+        show = _top_label(rel) if "/" in rel else ""
         label = f"{show} · {title}" if show and show != title else title
         target = f"{core_vault.SPARK_DIRNAME}/{rel[:-3]}"
     lines = [ln.rstrip() for ln in quote.strip().splitlines()]
@@ -2864,6 +2871,18 @@ _plain_inline = core_notes.plain_inline
 _DRAFT_KINDS = {"speech": "整理稿", "transcripts": "文字记录", "notes": "小结"}
 
 
+def _top_label(rel: str) -> str:
+    """相对 Spark/ 的路径 → 出处里写的「节目」：新布局的 会议/X、播客/Y 写 X、Y；其余（含老布局、信息、剪藏）写第一段。"""
+    return _spark_show(rel.split("/"))
+
+
+def _spark_show(parts: list[str]) -> str:
+    rel = "/".join(parts)
+    if core_layout.layer_of(rel) in ("summit", "series"):
+        return core_layout.show_label(rel) or parts[0]
+    return parts[0]
+
+
 def _note_origin(rel: str, text: str) -> tuple[str, str, str]:
     """(标题, 出处, 原文网址)。剪藏用文件头；节目、会议的稿子写成「节目名・整理稿」。"""
     fm = dict(_split_frontmatter(text)[0])
@@ -2878,7 +2897,7 @@ def _note_origin(rel: str, text: str) -> tuple[str, str, str]:
     if parts[0] == core_vault.REPORTS_DIRNAME:
         return title, "复盘" if len(parts) > 2 and parts[1] == "复盘" else "报告", url
     kind = next((label for d, label in _DRAFT_KINDS.items() if d in parts[1:-1]), "")
-    show = parts[1] if len(parts) > 2 else ""
+    show = _spark_show(parts[1:]) if len(parts) > 2 else ""
     return title, "・".join(x for x in (show, kind) if x), url
 
 
