@@ -1,0 +1,3282 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-paper="stone" data-font="serif">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Spark for macOS — 界面重构交互原型</title>
+<style>
+  :root {
+    /* Core Surface Tokens — Cool Architectural Stone & Crisp Gallery Light */
+    --bg-canvas: #ECEEF2;
+    --bg-window: #FFFFFF;
+    --bg-sidebar: #F4F5F8;
+    --bg-list: #FAFBFD;
+    --bg-reader: #FFFFFF;
+    --bg-elevated: #FFFFFF;
+    --bg-hover: rgba(20, 22, 25, 0.045);
+    --bg-selected: rgba(27, 79, 216, 0.09);
+    --bg-segment: rgba(20, 22, 25, 0.06);
+    --bg-segment-active: #FFFFFF;
+    --bg-input: rgba(20, 22, 25, 0.045);
+
+    /* Ink & Border Tokens (WCAG AA >= 4.5:1) */
+    --ink-primary: #141619;
+    --ink-secondary: #535A66;
+    --ink-muted: #6C7482;
+    --border-hairline: rgba(20, 22, 25, 0.085);
+    --border-strong: rgba(20, 22, 25, 0.14);
+
+    /* Deliberate Brand Accent — Prussian Cobalt Ink */
+    --accent: #1B4FD8;
+    --accent-hover: #1641B3;
+    --accent-soft: rgba(27, 79, 216, 0.10);
+    --accent-ink: #1B4FD8;
+
+    /* Semantic Status Colors (Reserved strictly for real state) */
+    --status-star: #D97706;
+    --status-ok: #15803D;
+    --status-warn: #B45309;
+    --highlight-bg: rgba(250, 204, 21, 0.28);
+    --highlight-border: #D97706;
+
+    /* Typography — Strict 2-family & 3-size body discipline */
+    --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", sans-serif;
+    --font-reading-serif: "Iowan Old Style", Charter, "Songti SC", "STSong", "Noto Serif SC", Georgia, serif;
+    --font-reading-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif;
+    --font-reading: var(--font-reading-serif);
+
+    --text-heading: 18px;
+    --text-body: 14px;
+    --text-sm: 12.5px;
+
+    /* Reading Controls */
+    --read-size: 16.5px;
+    --read-measure: 660px;
+    --read-line-height: 1.82;
+
+    /* Shadows & Motion */
+    --shadow-window: 0 24px 64px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(15, 23, 42, 0.08);
+    --shadow-popover: 0 12px 32px rgba(15, 23, 42, 0.14), 0 0 0 1px rgba(15, 23, 42, 0.07);
+    --shadow-seg: 0 1px 2px rgba(15, 23, 42, 0.08), 0 0 0 0.5px rgba(15, 23, 42, 0.05);
+    --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  /* Dark Appearance (System or Explicit Toggle) */
+  html[data-appearance="dark"] {
+    --bg-canvas: #0D0F12;
+    --bg-window: #16181C;
+    --bg-sidebar: #1B1E24;
+    --bg-list: #171A1F;
+    --bg-reader: #14161A;
+    --bg-elevated: #22262E;
+    --bg-hover: rgba(255, 255, 255, 0.06);
+    --bg-selected: rgba(107, 158, 255, 0.16);
+    --bg-segment: rgba(255, 255, 255, 0.08);
+    --bg-segment-active: #2B303A;
+    --bg-input: rgba(255, 255, 255, 0.07);
+
+    --ink-primary: #ECEFF4;
+    --ink-secondary: #A1A9B8;
+    --ink-muted: #848D9E;
+    --border-hairline: rgba(255, 255, 255, 0.09);
+    --border-strong: rgba(255, 255, 255, 0.16);
+
+    --accent: #6B9EFF;
+    --accent-hover: #8BB3FF;
+    --accent-soft: rgba(107, 158, 255, 0.16);
+    --accent-ink: #8BB3FF;
+
+    --status-star: #FBBF24;
+    --status-ok: #4ADE80;
+    --status-warn: #FBBF24;
+    --highlight-bg: rgba(251, 191, 36, 0.22);
+    --highlight-border: #FBBF24;
+
+    --shadow-window: 0 28px 80px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.10);
+    --shadow-popover: 0 16px 40px rgba(0, 0, 0, 0.50), 0 0 0 1px rgba(255, 255, 255, 0.12);
+    --shadow-seg: 0 1px 3px rgba(0, 0, 0, 0.35);
+  }
+  @media (prefers-color-scheme: dark) {
+    html:not([data-appearance="light"]) {
+      --bg-canvas: #0D0F12;
+      --bg-window: #16181C;
+      --bg-sidebar: #1B1E24;
+      --bg-list: #171A1F;
+      --bg-reader: #14161A;
+      --bg-elevated: #22262E;
+      --bg-hover: rgba(255, 255, 255, 0.06);
+      --bg-selected: rgba(107, 158, 255, 0.16);
+      --bg-segment: rgba(255, 255, 255, 0.08);
+      --bg-segment-active: #2B303A;
+      --bg-input: rgba(255, 255, 255, 0.07);
+
+      --ink-primary: #ECEFF4;
+      --ink-secondary: #A1A9B8;
+      --ink-muted: #848D9E;
+      --border-hairline: rgba(255, 255, 255, 0.09);
+      --border-strong: rgba(255, 255, 255, 0.16);
+
+      --accent: #6B9EFF;
+      --accent-hover: #8BB3FF;
+      --accent-soft: rgba(107, 158, 255, 0.16);
+      --accent-ink: #8BB3FF;
+
+      --status-star: #FBBF24;
+      --status-ok: #4ADE80;
+      --status-warn: #FBBF24;
+      --highlight-bg: rgba(251, 191, 36, 0.22);
+      --highlight-border: #FBBF24;
+
+      --shadow-window: 0 28px 80px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.10);
+      --shadow-popover: 0 16px 40px rgba(0, 0, 0, 0.50), 0 0 0 1px rgba(255, 255, 255, 0.12);
+      --shadow-seg: 0 1px 3px rgba(0, 0, 0, 0.35);
+    }
+  }
+
+  /* Reading Paper Variants (Inside Reader Canvas Only) */
+  html:not([data-appearance="dark"])[data-paper="kami"] .reader-scroll {
+    background: #F6F5EE;
+  }
+  html:not([data-appearance="dark"])[data-paper="stone"] .reader-scroll {
+    background: #FFFFFF;
+  }
+  @media (prefers-color-scheme: dark) {
+    html:not([data-appearance="light"])[data-paper="kami"] .reader-scroll,
+    html:not([data-appearance="light"])[data-paper="stone"] .reader-scroll {
+      background: var(--bg-reader);
+    }
+  }
+  html[data-font="sans"] {
+    --font-reading: var(--font-reading-sans);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    font-family: var(--font-ui);
+    font-size: var(--text-body);
+    color: var(--ink-primary);
+    background: var(--bg-canvas);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    -webkit-font-smoothing: antialiased;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* macOS Desktop Window Frame */
+  .mac-window {
+    width: 100%;
+    max-width: 1360px;
+    height: 820px;
+    background: var(--bg-window);
+    border-radius: 12px;
+    box-shadow: var(--shadow-window);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    position: relative;
+  }
+
+  /* Unified Window Titlebar */
+  .titlebar {
+    height: 48px;
+    flex: none;
+    display: grid;
+    grid-template-columns: 236px 1fr auto;
+    align-items: center;
+    border-bottom: 1px solid var(--border-hairline);
+    background: var(--bg-window);
+    user-select: none;
+    position: relative;
+    z-index: 20;
+  }
+
+  .titlebar-left {
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 14px 0 16px;
+    background: var(--bg-sidebar);
+    border-right: 1px solid var(--border-hairline);
+  }
+
+  .traffic-lights {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .traffic-dot {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    border: 0.5px solid rgba(0, 0, 0, 0.14);
+  }
+  .traffic-dot.close { background: #FF5F57; }
+  .traffic-dot.min { background: #FEBC2E; }
+  .traffic-dot.max { background: #28C840; }
+
+  .brand-wordmark {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13.5px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: var(--ink-primary);
+  }
+  .brand-wordmark svg {
+    width: 14px;
+    height: 14px;
+    color: var(--accent);
+  }
+
+  .titlebar-center {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 16px;
+    gap: 12px;
+    min-width: 0;
+  }
+
+  .nav-controls {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .titlebar-right {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding-right: 14px;
+  }
+
+  /* Icon Buttons */
+  .icon-btn {
+    height: 28px;
+    min-width: 28px;
+    padding: 0 7px;
+    border: none;
+    background: transparent;
+    color: var(--ink-secondary);
+    border-radius: 6px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    font-family: inherit;
+    font-size: var(--text-sm);
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out);
+  }
+  .icon-btn:hover {
+    background: var(--bg-hover);
+    color: var(--ink-primary);
+  }
+  .icon-btn.active {
+    background: var(--accent-soft);
+    color: var(--accent-ink);
+  }
+  .icon-btn svg {
+    width: 15px;
+    height: 15px;
+    stroke-width: 1.75;
+    flex: none;
+  }
+  .icon-btn.primary-capture {
+    background: var(--accent);
+    color: #FFFFFF;
+    padding: 0 11px;
+    font-weight: 500;
+  }
+  .icon-btn.primary-capture:hover {
+    background: var(--accent-hover);
+    color: #FFFFFF;
+  }
+
+  /* Connected Segmented Control */
+  .segmented {
+    display: inline-flex;
+    align-items: center;
+    background: var(--bg-segment);
+    padding: 2px;
+    border-radius: 7px;
+    gap: 2px;
+  }
+  .segmented button {
+    border: none;
+    background: transparent;
+    color: var(--ink-secondary);
+    font-family: inherit;
+    font-size: var(--text-sm);
+    font-weight: 500;
+    padding: 4px 12px;
+    border-radius: 5px;
+    cursor: pointer;
+    transition: background-color 160ms var(--ease-out), color 160ms var(--ease-out);
+    white-space: nowrap;
+  }
+  .segmented button:hover {
+    color: var(--ink-primary);
+  }
+  .segmented button.active {
+    background: var(--bg-segment-active);
+    color: var(--ink-primary);
+    box-shadow: var(--shadow-seg);
+  }
+
+  /* Main 3-Pane Workspace */
+  .workspace {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    position: relative;
+  }
+
+  /* Pane 1: Sidebar */
+  .sidebar {
+    width: 236px;
+    flex: none;
+    background: var(--bg-sidebar);
+    border-right: 1px solid var(--border-hairline);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    transition: width 200ms var(--ease-out), opacity 180ms var(--ease-out);
+  }
+  .sidebar.collapsed {
+    width: 0;
+    overflow: hidden;
+    border-right-color: transparent;
+    opacity: 0;
+  }
+
+  .sidebar-mode-wrap {
+    padding: 12px 12px 8px;
+    flex: none;
+  }
+  .sidebar-mode-wrap .segmented {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  .sidebar-mode-wrap .segmented button {
+    padding: 5px 8px;
+  }
+
+  .sidebar-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 4px 10px 14px;
+  }
+
+  .nav-group {
+    margin-bottom: 14px;
+  }
+  .nav-group-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 8px 4px;
+    font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--ink-muted);
+    cursor: pointer;
+    user-select: none;
+  }
+  .nav-group-header:hover {
+    color: var(--ink-secondary);
+  }
+  .nav-group-header .sort-hint {
+    font-weight: 400;
+    font-size: 11.5px;
+    color: var(--ink-muted);
+  }
+
+  .nav-item {
+    width: 100%;
+    border: none;
+    background: transparent;
+    color: var(--ink-primary);
+    font-family: inherit;
+    font-size: 13.5px;
+    padding: 6px 9px;
+    border-radius: 7px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    text-align: left;
+    transition: background-color 120ms var(--ease-out), color 120ms var(--ease-out);
+  }
+  .nav-item:hover {
+    background: var(--bg-hover);
+  }
+  .nav-item.active {
+    background: var(--bg-selected);
+    color: var(--accent-ink);
+    font-weight: 500;
+  }
+  .nav-item svg {
+    width: 15px;
+    height: 15px;
+    color: var(--ink-secondary);
+    flex: none;
+    stroke-width: 1.7;
+  }
+  .nav-item.active svg {
+    color: var(--accent-ink);
+  }
+  .nav-item .label {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .nav-item .count {
+    font-size: 12px;
+    color: var(--ink-muted);
+    font-weight: 500;
+  }
+  .nav-item.active .count {
+    color: var(--accent-ink);
+  }
+  .nav-item.show-row {
+    padding-left: 12px;
+    font-size: 13px;
+  }
+  .nav-item .queue-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--status-warn);
+    flex: none;
+  }
+
+  /* Unified Bottom Status Dock */
+  .status-dock {
+    flex: none;
+    border-top: 1px solid var(--border-hairline);
+    padding: 10px 12px;
+    background: var(--bg-sidebar);
+    position: relative;
+  }
+  .status-trigger {
+    width: 100%;
+    border: none;
+    background: transparent;
+    padding: 6px 8px;
+    border-radius: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    text-align: left;
+    cursor: pointer;
+    font-family: inherit;
+    transition: background-color 140ms var(--ease-out);
+  }
+  .status-trigger:hover {
+    background: var(--bg-hover);
+  }
+  .status-line {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12.5px;
+    color: var(--ink-primary);
+    font-weight: 500;
+  }
+  .status-sub {
+    font-size: 12px;
+    color: var(--ink-muted);
+    padding-left: 14px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .status-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--status-ok);
+    flex: none;
+  }
+
+  /* Pane 2: Item List */
+  .list-pane {
+    width: 316px;
+    flex: none;
+    background: var(--bg-list);
+    border-right: 1px solid var(--border-hairline);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .list-pane.hidden {
+    display: none;
+  }
+
+  .list-header {
+    padding: 12px 14px 10px;
+    border-bottom: 1px solid var(--border-hairline);
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    flex: none;
+  }
+  .list-title-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+  }
+  .list-title-row h2 {
+    font-size: var(--text-heading);
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    color: var(--ink-primary);
+  }
+  .list-count {
+    font-size: var(--text-sm);
+    color: var(--ink-muted);
+  }
+
+  .search-box {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    background: var(--bg-input);
+    border-radius: 7px;
+    padding: 6px 9px;
+    border: 1px solid transparent;
+    transition: border-color 140ms var(--ease-out), background-color 140ms var(--ease-out);
+  }
+  .search-box:focus-within {
+    border-color: var(--accent);
+    background: var(--bg-window);
+  }
+  .search-box svg {
+    width: 14px;
+    height: 14px;
+    color: var(--ink-muted);
+    flex: none;
+  }
+  .search-box input {
+    border: none;
+    background: transparent;
+    outline: none;
+    width: 100%;
+    font-family: inherit;
+    font-size: 13px;
+    color: var(--ink-primary);
+  }
+  .search-box input::placeholder {
+    color: var(--ink-muted);
+  }
+
+  .list-filter-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: var(--text-sm);
+    color: var(--ink-secondary);
+  }
+  .list-filter-row select {
+    border: none;
+    background: transparent;
+    color: var(--ink-secondary);
+    font-family: inherit;
+    font-size: var(--text-sm);
+    font-weight: 500;
+    cursor: pointer;
+    outline: none;
+  }
+
+  .item-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 6px 8px 16px;
+  }
+
+  .item-row {
+    width: 100%;
+    border: none;
+    background: transparent;
+    text-align: left;
+    font-family: inherit;
+    padding: 11px 10px 11px 12px;
+    border-radius: 8px;
+    cursor: pointer;
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    position: relative;
+    transition: background-color 120ms var(--ease-out);
+  }
+  .item-row + .item-row::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 28px;
+    right: 10px;
+    height: 1px;
+    background: var(--border-hairline);
+  }
+  .item-row:hover {
+    background: var(--bg-hover);
+  }
+  .item-row.active {
+    background: var(--bg-selected);
+  }
+  .item-row.active::before,
+  .item-row.active + .item-row::before {
+    opacity: 0;
+  }
+
+  .unread-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    margin-top: 6px;
+    flex: none;
+    background: var(--accent);
+  }
+  .unread-dot.read {
+    background: transparent;
+  }
+
+  .item-body {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .item-title-line {
+    display: flex;
+    align-items: baseline;
+    gap: 5px;
+  }
+  .item-title {
+    font-size: var(--text-body);
+    font-weight: 500;
+    line-height: 1.4;
+    color: var(--ink-primary);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .item-row.read-state .item-title {
+    font-weight: 400;
+  }
+  .item-meta {
+    font-size: var(--text-sm);
+    color: var(--ink-muted);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .item-snippet {
+    font-size: var(--text-sm);
+    color: var(--ink-secondary);
+    line-height: 1.45;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .item-flag-star {
+    color: var(--status-star);
+    flex: none;
+    font-size: 11px;
+  }
+
+  /* Pane 3: Reader Canvas */
+  .main-stage {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    min-height: 0;
+    background: var(--bg-reader);
+    position: relative;
+  }
+
+  .reader-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 40px 48px 80px;
+    transition: background-color 200ms var(--ease-out);
+  }
+
+  .article-sheet {
+    max-width: var(--read-measure);
+    margin: 0 auto;
+  }
+
+  .article-header {
+    padding-bottom: 22px;
+    border-bottom: 1px solid var(--border-hairline);
+    margin-bottom: 28px;
+  }
+  .article-header h1 {
+    font-family: var(--font-reading);
+    font-size: 28px;
+    font-weight: 700;
+    line-height: 1.28;
+    letter-spacing: -0.025em;
+    color: var(--ink-primary);
+    margin-bottom: 12px;
+  }
+  .article-meta-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+    font-size: var(--text-sm);
+    color: var(--ink-muted);
+  }
+  .article-meta-text {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .article-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .article-actions .icon-btn.starred {
+    color: var(--status-star);
+  }
+
+  /* Reading Prose */
+  .prose {
+    font-family: var(--font-reading);
+    font-size: var(--read-size);
+    line-height: var(--read-line-height);
+    color: var(--ink-primary);
+  }
+  .prose h2 {
+    font-family: var(--font-reading);
+    font-size: 1.25em;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+    margin: 30px 0 12px;
+    color: var(--ink-primary);
+  }
+  .prose p {
+    margin-bottom: 16px;
+    max-width: 65ch;
+  }
+  .prose ul {
+    margin: 0 0 18px 20px;
+  }
+  .prose li {
+    margin-bottom: 8px;
+  }
+  .prose blockquote {
+    border-left: 2.5px solid var(--accent);
+    padding: 4px 0 4px 16px;
+    margin: 20px 0;
+    color: var(--ink-secondary);
+  }
+  .prose mark {
+    background: var(--highlight-bg);
+    color: inherit;
+    padding: 1px 3px;
+    border-radius: 3px;
+    border-bottom: 1.5px solid var(--highlight-border);
+    cursor: pointer;
+  }
+  .bilingual-pair {
+    margin-bottom: 20px;
+  }
+  .bilingual-en {
+    color: var(--ink-secondary);
+    font-size: 0.94em;
+    margin-top: 6px;
+  }
+
+  /* Optional Right Inspector Drawer (TOC / Highlights / Related) */
+  .inspector {
+    width: 268px;
+    flex: none;
+    border-left: 1px solid var(--border-hairline);
+    background: var(--bg-list);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    transition: width 200ms var(--ease-out), opacity 160ms var(--ease-out);
+  }
+  .inspector.collapsed {
+    width: 0;
+    overflow: hidden;
+    border-left-color: transparent;
+    opacity: 0;
+  }
+  .inspector-head {
+    padding: 12px 12px 10px;
+    border-bottom: 1px solid var(--border-hairline);
+    flex: none;
+  }
+  .inspector-head .segmented {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+  }
+  .inspector-head .segmented button {
+    padding: 4px 6px;
+    font-size: 12px;
+  }
+  .inspector-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 14px 14px 24px;
+  }
+
+  .toc-link {
+    display: block;
+    width: 100%;
+    text-align: left;
+    border: none;
+    background: transparent;
+    font-family: inherit;
+    font-size: 13px;
+    line-height: 1.45;
+    color: var(--ink-secondary);
+    padding: 6px 8px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: background-color 120ms var(--ease-out), color 120ms var(--ease-out);
+  }
+  .toc-link:hover {
+    background: var(--bg-hover);
+    color: var(--ink-primary);
+  }
+  .toc-link.active {
+    color: var(--accent-ink);
+    font-weight: 500;
+    background: var(--accent-soft);
+  }
+  .toc-link.sub {
+    padding-left: 20px;
+    font-size: 12.5px;
+  }
+
+  .note-item {
+    padding: 12px 0;
+    border-bottom: 1px solid var(--border-hairline);
+  }
+  .note-quote {
+    font-family: var(--font-reading);
+    font-size: 13px;
+    line-height: 1.55;
+    color: var(--ink-primary);
+    border-left: 2px solid var(--highlight-border);
+    padding-left: 10px;
+    margin-bottom: 6px;
+  }
+  .note-comment {
+    font-size: 12.5px;
+    color: var(--ink-secondary);
+    line-height: 1.5;
+  }
+
+  /* Native Workbench Stage (Replacing Embedded WebViews) */
+  .workbench-stage {
+    flex: 1;
+    overflow-y: auto;
+    padding: 36px 48px 64px;
+    background: var(--bg-reader);
+    display: none;
+  }
+  .workbench-stage.visible {
+    display: block;
+  }
+  .wb-container {
+    max-width: 860px;
+    margin: 0 auto;
+  }
+  .wb-header {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 20px;
+    padding-bottom: 20px;
+    border-bottom: 1px solid var(--border-hairline);
+    margin-bottom: 24px;
+  }
+  .wb-header h1 {
+    font-size: 24px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    margin-bottom: 6px;
+  }
+  .wb-header p {
+    font-size: var(--text-body);
+    color: var(--ink-secondary);
+  }
+  .btn-primary {
+    height: 34px;
+    padding: 0 16px;
+    border: none;
+    border-radius: 7px;
+    background: var(--accent);
+    color: #FFFFFF;
+    font-family: inherit;
+    font-size: 13.5px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 140ms var(--ease-out);
+  }
+  .btn-primary:hover {
+    background: var(--accent-hover);
+  }
+  .btn-ghost {
+    height: 32px;
+    padding: 0 12px;
+    border: 1px solid var(--border-strong);
+    border-radius: 7px;
+    background: transparent;
+    color: var(--ink-primary);
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 140ms var(--ease-out);
+  }
+  .btn-ghost:hover {
+    background: var(--bg-hover);
+  }
+
+  .wb-summary-strip {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 16px;
+    padding: 16px 0 24px;
+    border-bottom: 1px solid var(--border-hairline);
+    margin-bottom: 20px;
+  }
+  .metric-block .metric-label {
+    font-size: var(--text-sm);
+    color: var(--ink-muted);
+    margin-bottom: 4px;
+  }
+  .metric-block .metric-val {
+    font-size: 20px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    color: var(--ink-primary);
+  }
+
+  .queue-table {
+    width: 100%;
+    border-collapse: collapse;
+  }
+  .queue-table th {
+    text-align: left;
+    font-size: var(--text-sm);
+    font-weight: 500;
+    color: var(--ink-muted);
+    padding: 10px 8px;
+    border-bottom: 1px solid var(--border-hairline);
+  }
+  .queue-table td {
+    padding: 14px 8px;
+    border-bottom: 1px solid var(--border-hairline);
+    font-size: var(--text-body);
+    vertical-align: middle;
+  }
+  .queue-table .sub-text {
+    font-size: var(--text-sm);
+    color: var(--ink-muted);
+    margin-top: 2px;
+  }
+  .state-text {
+    font-size: var(--text-sm);
+    font-weight: 500;
+    color: var(--status-warn);
+  }
+  .state-text.running {
+    color: var(--accent-ink);
+  }
+  .state-text.done {
+    color: var(--status-ok);
+  }
+
+  /* Popovers (Aa Reading Prefs & Status Dock) */
+  .popover {
+    position: absolute;
+    background: var(--bg-elevated);
+    border-radius: 10px;
+    box-shadow: var(--shadow-popover);
+    padding: 14px 16px;
+    z-index: 60;
+    display: none;
+    width: 280px;
+  }
+  .popover.open {
+    display: block;
+  }
+  .popover-aa {
+    top: 54px;
+    right: 16px;
+  }
+  .popover-status {
+    bottom: 62px;
+    left: 12px;
+    width: 292px;
+  }
+  .pop-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 0;
+  }
+  .pop-row + .pop-row {
+    border-top: 1px solid var(--border-hairline);
+  }
+  .pop-label {
+    font-size: 13px;
+    color: var(--ink-secondary);
+  }
+
+  /* Modal Sheet (Quick Capture) */
+  .modal-backdrop {
+    position: absolute;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.34);
+    backdrop-filter: blur(4px);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    z-index: 80;
+  }
+  .modal-backdrop.open {
+    display: flex;
+  }
+  .modal-sheet {
+    width: 500px;
+    max-width: calc(100% - 32px);
+    background: var(--bg-elevated);
+    border-radius: 12px;
+    box-shadow: var(--shadow-popover);
+    padding: 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .modal-sheet h2 {
+    font-size: var(--text-heading);
+    font-weight: 600;
+  }
+  .modal-sheet p {
+    font-size: 13px;
+    color: var(--ink-secondary);
+    line-height: 1.5;
+  }
+  .field-input {
+    width: 100%;
+    height: 36px;
+    padding: 0 11px;
+    border-radius: 7px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-window);
+    color: var(--ink-primary);
+    font-family: inherit;
+    font-size: 13.5px;
+    outline: none;
+  }
+  .field-input:focus {
+    border-color: var(--accent);
+  }
+  .modal-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-top: 6px;
+  }
+  .checkbox-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 13px;
+    color: var(--ink-secondary);
+    cursor: pointer;
+  }
+
+  /* Quick Jump Trigger in Sidebar */
+  .quick-jump-wrap {
+    padding: 0 12px 10px;
+    flex: none;
+  }
+  .quick-jump-btn {
+    width: 100%;
+    height: 31px;
+    padding: 0 9px;
+    border-radius: 7px;
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-window);
+    color: var(--ink-muted);
+    font-family: inherit;
+    font-size: 12.5px;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    cursor: pointer;
+    transition: border-color 140ms var(--ease-out), color 140ms var(--ease-out), background-color 140ms var(--ease-out);
+  }
+  .quick-jump-btn:hover {
+    border-color: var(--border-strong);
+    color: var(--ink-primary);
+  }
+  .quick-jump-btn svg {
+    width: 13px;
+    height: 13px;
+    stroke-width: 1.8;
+    flex: none;
+  }
+  .quick-jump-btn .qj-label {
+    flex: 1;
+    text-align: left;
+  }
+  .kbd-chip {
+    font-family: var(--font-ui);
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--ink-muted);
+    background: var(--bg-segment);
+    padding: 1px 5px;
+    border-radius: 4px;
+    letter-spacing: 0.02em;
+  }
+
+  /* Sidebar Pinned Row */
+  .pin-dot {
+    width: 18px;
+    height: 18px;
+    border-radius: 5px;
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 10px;
+    font-weight: 600;
+    color: #FFFFFF;
+    letter-spacing: -0.02em;
+  }
+  .nav-item .unpin-x {
+    display: none;
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+    align-items: center;
+    justify-content: center;
+    color: var(--ink-muted);
+    font-size: 13px;
+    line-height: 1;
+  }
+  .nav-item:hover .unpin-x {
+    display: inline-flex;
+  }
+  .nav-item:hover .pin-unread {
+    display: none;
+  }
+  .nav-item .unpin-x:hover {
+    background: var(--border-strong);
+    color: var(--ink-primary);
+  }
+  .nav-item[draggable="true"] {
+    cursor: grab;
+  }
+  .nav-item.dragging {
+    opacity: 0.42;
+  }
+  .nav-item.drag-over-top {
+    box-shadow: inset 0 2px 0 0 var(--accent);
+  }
+  .nav-item.drag-over-bottom {
+    box-shadow: inset 0 -2px 0 0 var(--accent);
+  }
+
+  /* List Breadcrumb (When drilling into a specific source) */
+  .list-breadcrumb {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--border-hairline);
+  }
+  .list-breadcrumb.visible {
+    display: flex;
+  }
+  .crumb-back {
+    border: none;
+    background: transparent;
+    color: var(--accent-ink);
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    cursor: pointer;
+    padding: 2px 4px;
+    margin-left: -4px;
+    border-radius: 5px;
+  }
+  .crumb-back:hover {
+    background: var(--accent-soft);
+  }
+  .crumb-back svg {
+    width: 13px;
+    height: 13px;
+    stroke-width: 2;
+  }
+  .crumb-pin-btn {
+    border: 1px solid var(--border-hairline);
+    background: transparent;
+    color: var(--ink-secondary);
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 500;
+    padding: 2px 8px;
+    border-radius: 5px;
+    cursor: pointer;
+    transition: background-color 120ms var(--ease-out), color 120ms var(--ease-out), border-color 120ms var(--ease-out);
+  }
+  .crumb-pin-btn:hover {
+    background: var(--bg-hover);
+    color: var(--ink-primary);
+  }
+  .crumb-pin-btn.pinned {
+    background: var(--accent-soft);
+    border-color: transparent;
+    color: var(--accent-ink);
+  }
+
+  /* Directory Stage (Decoupled Library for Shows / Sources / Summits) */
+  .directory-stage {
+    flex: 1;
+    overflow-y: auto;
+    padding: 30px 44px 64px;
+    background: var(--bg-reader);
+    display: none;
+  }
+  .directory-stage.visible {
+    display: block;
+  }
+  .dir-container {
+    max-width: 960px;
+    margin: 0 auto;
+  }
+  .dir-header {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 20px;
+    padding-bottom: 18px;
+    border-bottom: 1px solid var(--border-hairline);
+    margin-bottom: 16px;
+    flex-wrap: wrap;
+  }
+  .dir-header h1 {
+    font-size: 23px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    margin-bottom: 4px;
+  }
+  .dir-header p {
+    font-size: 13px;
+    color: var(--ink-secondary);
+  }
+  .dir-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .dir-search {
+    position: relative;
+    width: 236px;
+  }
+  .dir-search svg {
+    position: absolute;
+    left: 9px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 14px;
+    height: 14px;
+    color: var(--ink-muted);
+    stroke-width: 1.8;
+    pointer-events: none;
+  }
+  .dir-search input {
+    width: 100%;
+    height: 32px;
+    padding: 0 10px 0 30px;
+    border-radius: 7px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-window);
+    color: var(--ink-primary);
+    font-family: inherit;
+    font-size: 13px;
+    outline: none;
+  }
+  .dir-search input:focus {
+    border-color: var(--accent);
+  }
+  .dir-select {
+    height: 32px;
+    padding: 0 8px;
+    border-radius: 7px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-window);
+    color: var(--ink-secondary);
+    font-family: inherit;
+    font-size: 12.5px;
+    outline: none;
+    cursor: pointer;
+  }
+  .dir-filter-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 22px;
+    flex-wrap: wrap;
+  }
+  .dir-pills {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .dir-pill {
+    border: 1px solid var(--border-hairline);
+    background: transparent;
+    color: var(--ink-secondary);
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 500;
+    padding: 5px 11px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: background-color 120ms var(--ease-out), color 120ms var(--ease-out), border-color 120ms var(--ease-out);
+  }
+  .dir-pill:hover {
+    background: var(--bg-hover);
+    color: var(--ink-primary);
+  }
+  .dir-pill.active {
+    background: var(--accent-soft);
+    border-color: transparent;
+    color: var(--accent-ink);
+  }
+
+  .dir-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+    gap: 12px;
+  }
+  .dir-card {
+    border: 1px solid var(--border-hairline);
+    background: var(--bg-window);
+    border-radius: 10px;
+    padding: 14px 15px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    cursor: pointer;
+    transition: border-color 140ms var(--ease-out), background-color 140ms var(--ease-out), transform 140ms var(--ease-out);
+  }
+  .dir-card:hover {
+    border-color: var(--border-strong);
+    background: var(--bg-elevated);
+    transform: translateY(-1px);
+  }
+  .dir-card-top {
+    display: flex;
+    align-items: flex-start;
+    gap: 11px;
+  }
+  .dir-avatar {
+    width: 36px;
+    height: 36px;
+    border-radius: 8px;
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 13px;
+    font-weight: 600;
+    color: #FFFFFF;
+    letter-spacing: -0.02em;
+  }
+  .dir-card-info {
+    flex: 1;
+    min-width: 0;
+  }
+  .dir-card-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--ink-primary);
+    line-height: 1.35;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .dir-card-sub {
+    font-size: 12px;
+    color: var(--ink-muted);
+    margin-top: 2px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .dir-pin-btn {
+    flex: none;
+    height: 26px;
+    padding: 0 8px;
+    border-radius: 6px;
+    border: 1px solid var(--border-hairline);
+    background: transparent;
+    color: var(--ink-muted);
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 120ms var(--ease-out);
+  }
+  .dir-pin-btn:hover {
+    border-color: var(--border-strong);
+    color: var(--ink-primary);
+  }
+  .dir-pin-btn.pinned {
+    background: var(--accent-soft);
+    border-color: transparent;
+    color: var(--accent-ink);
+  }
+  .dir-card-desc {
+    font-size: 12.5px;
+    color: var(--ink-secondary);
+    line-height: 1.5;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .dir-card-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11.5px;
+    color: var(--ink-muted);
+    padding-top: 6px;
+    border-top: 1px solid var(--border-hairline);
+  }
+  .dir-unread-pill {
+    color: var(--accent-ink);
+    background: var(--accent-soft);
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-weight: 500;
+  }
+  .dir-year-group {
+    margin-bottom: 26px;
+  }
+  .dir-year-header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  .dir-year-label {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--ink-primary);
+    letter-spacing: -0.01em;
+  }
+  .dir-year-line {
+    flex: 1;
+    height: 1px;
+    background: var(--border-hairline);
+  }
+  .dir-year-count {
+    font-size: 12px;
+    color: var(--ink-muted);
+  }
+
+  /* Command Palette (⌘K Quick Switcher) */
+  .cmdk-backdrop {
+    position: absolute;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.34);
+    backdrop-filter: blur(4px);
+    display: none;
+    align-items: flex-start;
+    justify-content: center;
+    padding-top: 84px;
+    z-index: 90;
+  }
+  .cmdk-backdrop.open {
+    display: flex;
+  }
+  .cmdk-panel {
+    width: 560px;
+    max-width: calc(100% - 32px);
+    background: var(--bg-elevated);
+    border-radius: 12px;
+    box-shadow: var(--shadow-popover);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    max-height: 460px;
+  }
+  .cmdk-input-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 13px 16px;
+    border-bottom: 1px solid var(--border-hairline);
+  }
+  .cmdk-input-row svg {
+    width: 16px;
+    height: 16px;
+    color: var(--ink-muted);
+    stroke-width: 1.8;
+    flex: none;
+  }
+  .cmdk-input-row input {
+    flex: 1;
+    border: none;
+    background: transparent;
+    color: var(--ink-primary);
+    font-family: inherit;
+    font-size: 14.5px;
+    outline: none;
+  }
+  .cmdk-results {
+    overflow-y: auto;
+    padding: 8px;
+    flex: 1;
+  }
+  .cmdk-group-title {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--ink-muted);
+    padding: 8px 10px 4px;
+  }
+  .cmdk-item {
+    width: 100%;
+    border: none;
+    background: transparent;
+    color: var(--ink-primary);
+    font-family: inherit;
+    font-size: 13.5px;
+    padding: 8px 10px;
+    border-radius: 7px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    cursor: pointer;
+    text-align: left;
+  }
+  .cmdk-item:hover,
+  .cmdk-item.active {
+    background: var(--bg-selected);
+    color: var(--accent-ink);
+  }
+  .cmdk-item-title {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+  }
+  .cmdk-item-meta {
+    font-size: 12px;
+    color: var(--ink-muted);
+    flex: none;
+  }
+  .cmdk-item.active .cmdk-item-meta {
+    color: var(--accent-ink);
+  }
+  .cmdk-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 14px;
+    border-top: 1px solid var(--border-hairline);
+    font-size: 11.5px;
+    color: var(--ink-muted);
+    background: var(--bg-sidebar);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    * { transition: none !important; animation: none !important; }
+  }
+</style>
+</head>
+<body>
+
+<div class="mac-window" id="appWindow">
+  <!-- Unified macOS Titlebar -->
+  <header class="titlebar">
+    <div class="titlebar-left">
+      <div class="traffic-lights" aria-hidden="true">
+        <span class="traffic-dot close"></span>
+        <span class="traffic-dot min"></span>
+        <span class="traffic-dot max"></span>
+      </div>
+      <div class="brand-wordmark">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2l2.4 7.6L22 12l-7.6 2.4L12 22l-2.4-7.6L2 12l7.6-2.4L12 2z"/></svg>
+        <span>Spark</span>
+      </div>
+      <button class="icon-btn" id="toggleSidebarBtn" title="收起或展开侧栏">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg>
+      </button>
+    </div>
+
+    <div class="titlebar-center">
+      <div class="nav-controls">
+        <button class="icon-btn" title="后退">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><polyline points="15 18 9 12 15 6"/></svg>
+        </button>
+        <button class="icon-btn" title="前进">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><polyline points="9 18 15 12 9 6"/></svg>
+        </button>
+      </div>
+
+      <!-- Version Switcher (Only visible in Reader Mode) -->
+      <div class="segmented" id="versionSwitch" role="tablist" aria-label="文档版本">
+        <button class="active" data-version="summary">小结</button>
+        <button data-version="transcript">整理稿</button>
+      </div>
+
+      <div style="width: 60px;"></div>
+    </div>
+
+    <div class="titlebar-right">
+      <button class="icon-btn primary-capture" id="openCaptureBtn" title="添加剪藏或论文 (⌘N)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        <span>收录</span>
+      </button>
+      <button class="icon-btn" id="toggleThemeBtn" title="切换浅色 / 深色外观">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+      </button>
+      <button class="icon-btn" id="openAaBtn" title="阅读外观设置">
+        <span style="font-family: var(--font-reading-serif); font-size: 14px; font-weight: 600;">Aa</span>
+      </button>
+      <button class="icon-btn active" id="toggleInspectorBtn" title="目录与批注栏">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="15" y1="4" x2="15" y2="20"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- Main Workspace -->
+  <div class="workspace">
+    <!-- Pane 1: Sidebar -->
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-mode-wrap">
+        <div class="segmented" id="modeSwitch" role="tablist" aria-label="主模式">
+          <button class="active" data-mode="read">阅读</button>
+          <button data-mode="workbench">工作台</button>
+        </div>
+      </div>
+
+      <div class="quick-jump-wrap">
+        <button class="quick-jump-btn" id="openCmdkBtn" title="快速跳转节目、信息源、会议或文章 (⌘K)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <span class="qj-label">快速跳转…</span>
+          <span class="kbd-chip">⌘K</span>
+        </button>
+      </div>
+
+      <!-- Reading Navigation (Directory-Decoupled) -->
+      <div class="sidebar-scroll" id="navRead">
+        <div class="nav-group">
+          <button class="nav-item active" data-place="latest">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
+            <span class="label">最新</span>
+            <span class="count">18</span>
+          </button>
+          <button class="nav-item" data-place="later">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+            <span class="label">稍后再读</span>
+            <span class="count" id="laterCountBadge">3</span>
+          </button>
+          <button class="nav-item" data-place="starred">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+            <span class="label">星标</span>
+            <span class="count" id="starCountBadge">2</span>
+          </button>
+        </div>
+
+        <div class="nav-group">
+          <div class="nav-group-header">
+            <span>书架</span>
+            <span class="sort-hint" title="可上下拖拽调整书架顺序">可拖拽</span>
+          </div>
+          <div id="shelfList"></div>
+        </div>
+
+        <div class="nav-group">
+          <div class="nav-group-header">
+            <span>置顶</span>
+            <span class="sort-hint" id="pinnedCountHint" title="手动固定，可上下拖拽调整顺序">3</span>
+          </div>
+          <div id="pinnedList"></div>
+        </div>
+
+        <div class="nav-group">
+          <div class="nav-group-header">
+            <span>常看</span>
+            <span class="sort-hint" title="根据近期打开频次与阅读时长自动排序，悬停可置顶">自动</span>
+          </div>
+          <div id="frequentList"></div>
+        </div>
+      </div>
+
+      <!-- Workbench Navigation (Native Tools) -->
+      <div class="sidebar-scroll" id="navWorkbench" style="display: none;">
+        <div class="nav-group">
+          <div class="nav-group-header"><span>采集与处理</span></div>
+          <button class="nav-item active" data-tool="transcribe">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
+            <span class="label">转写队列</span>
+            <span class="queue-dot" title="4 条等转写"></span>
+            <span class="count">4</span>
+          </button>
+          <button class="nav-item" data-tool="podcast">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49"/></svg>
+            <span class="label">Podcast 跟进</span>
+          </button>
+          <button class="nav-item" data-tool="track">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1"/></svg>
+            <span class="label">信息跟进</span>
+          </button>
+          <button class="nav-item" data-tool="summit">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+            <span class="label">Summit 总结</span>
+          </button>
+        </div>
+
+        <div class="nav-group">
+          <div class="nav-group-header"><span>思考与整理</span></div>
+          <button class="nav-item" data-tool="notes">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <span class="label">Notes2Insight</span>
+          </button>
+          <button class="nav-item" data-tool="review">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
+            <span class="label">复盘</span>
+          </button>
+          <button class="nav-item" data-tool="readingNotes">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+            <span class="label">读书笔记与随手记</span>
+          </button>
+        </div>
+
+        <div class="nav-group">
+          <div class="nav-group-header"><span>系统</span></div>
+          <button class="nav-item" data-tool="cleanup">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
+            <span class="label">清理工具</span>
+          </button>
+          <button class="nav-item" data-tool="settings">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span class="label">设置</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Unified Status & Sync Capsule -->
+      <div class="status-dock">
+        <button class="status-trigger" id="statusTriggerBtn">
+          <div class="status-line">
+            <span class="status-dot"></span>
+            <span>本机服务运行中</span>
+          </div>
+          <div class="status-sub">iPhone 14:20 · 4 条等转写</div>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Pane 2: Item List (Reader Mode) -->
+    <section class="list-pane" id="listPane">
+      <div class="list-header">
+        <div class="list-breadcrumb" id="listBreadcrumb">
+          <button class="crumb-back" id="crumbBackBtn">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><polyline points="15 18 9 12 15 6"/></svg>
+            <span id="crumbBackLabel">节目目录</span>
+          </button>
+          <button class="crumb-pin-btn" id="crumbPinBtn">置顶常看</button>
+        </div>
+        <div class="list-title-row">
+          <h2 id="listHeading">最新</h2>
+          <span class="list-count" id="listCount">6 篇</span>
+        </div>
+        <div class="search-box">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input type="text" id="searchInput" placeholder="搜索全部笔记 (⌘⇧F)">
+        </div>
+        <div class="list-filter-row">
+          <select id="tagFilter" aria-label="按标签筛选">
+            <option value="all">全部来源</option>
+            <option value="unread">仅看未读</option>
+            <option value="starred">已加星标</option>
+          </select>
+          <select id="sortFilter" aria-label="排序方式">
+            <option value="recent">按收录时间</option>
+            <option value="published">按发布时间</option>
+          </select>
+        </div>
+      </div>
+      <div class="item-scroll" id="itemList"></div>
+    </section>
+
+    <!-- Pane 3: Reader Canvas + Optional Inspector -->
+    <main class="main-stage" id="readerStage">
+      <div class="reader-scroll" id="readerScroll">
+        <article class="article-sheet" id="articleSheet"></article>
+      </div>
+
+      <aside class="inspector" id="inspector">
+        <div class="inspector-head">
+          <div class="segmented" id="inspectorTabs">
+            <button class="active" data-tab="toc">目录</button>
+            <button data-tab="notes">批注 (2)</button>
+            <button data-tab="related">相关</button>
+          </div>
+        </div>
+        <div class="inspector-body" id="inspectorBody"></div>
+      </aside>
+    </main>
+
+    <!-- Directory Stage (Shows / Sources / Summits) -->
+    <main class="directory-stage" id="directoryStage"></main>
+
+    <!-- Native Workbench Stage (Workbench Mode) -->
+    <main class="workbench-stage" id="workbenchStage"></main>
+  </div>
+
+  <!-- Popover: Reading Appearance (Aa) -->
+  <div class="popover popover-aa" id="aaPopover" role="dialog" aria-label="阅读外观">
+    <div class="pop-row">
+      <span class="pop-label">纸面配色</span>
+      <div class="segmented" id="paperSwitch">
+        <button class="active" data-paper="stone">纯净白</button>
+        <button data-paper="kami">纸墨</button>
+      </div>
+    </div>
+    <div class="pop-row">
+      <span class="pop-label">正文字体</span>
+      <div class="segmented" id="fontSwitch">
+        <button class="active" data-font="serif">衬线</button>
+        <button data-font="sans">无衬线</button>
+      </div>
+    </div>
+    <div class="pop-row">
+      <span class="pop-label">字号</span>
+      <div class="segmented" id="sizeSwitch">
+        <button data-size="15">小</button>
+        <button class="active" data-size="16.5">中</button>
+        <button data-size="18.5">大</button>
+      </div>
+    </div>
+    <div class="pop-row">
+      <span class="pop-label">栏宽</span>
+      <div class="segmented" id="widthSwitch">
+        <button data-width="580px">窄</button>
+        <button class="active" data-width="660px">标准</button>
+        <button data-width="820px">宽</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Popover: Status & Sync -->
+  <div class="popover popover-status" id="statusPopover" role="dialog" aria-label="服务与同步状态">
+    <div class="pop-row">
+      <div>
+        <div style="font-weight: 600; font-size: 13px;">本机服务端</div>
+        <div style="font-size: 12px; color: var(--ink-muted);">127.0.0.1 · /api/v1 就绪</div>
+      </div>
+      <span class="state-text done">运行中</span>
+    </div>
+    <div class="pop-row">
+      <div>
+        <div style="font-weight: 500; font-size: 13px;">iPhone 数据线同步</div>
+        <div style="font-size: 12px; color: var(--ink-muted);">14:20 看过 · 带回 2 篇剪藏</div>
+      </div>
+      <button class="btn-ghost" style="height: 26px; font-size: 12px; padding: 0 9px;" id="quickSyncBtn">立即检查</button>
+    </div>
+    <div class="pop-row">
+      <div>
+        <div style="font-weight: 500; font-size: 13px;">GitHub 备份</div>
+        <div style="font-size: 12px; color: var(--ink-muted);">所有修改已推送</div>
+      </div>
+      <span style="font-size: 12px; color: var(--ink-muted);">空闲</span>
+    </div>
+  </div>
+
+  <!-- Modal: Unified Quick Capture (Clip & Paper) -->
+  <div class="modal-backdrop" id="captureModal">
+    <div class="modal-sheet" role="dialog" aria-label="添加剪藏或论文">
+      <h2>添加到笔记库</h2>
+      <p>粘贴网页文章、X 帖子、小红书分享链接，或 arXiv / PDF 论文链接，Spark 会自动识别类型并抓取正文。</p>
+      <input class="field-input" id="captureUrlInput" type="text" placeholder="https://arxiv.org/abs/... 或任意文章链接">
+      <div class="modal-footer">
+        <label class="checkbox-row">
+          <input type="checkbox" id="captureLaterCheck" checked>
+          <span>同时加入「稍后再读」</span>
+        </label>
+        <div style="display: flex; gap: 8px;">
+          <button class="btn-ghost" id="closeCaptureBtn">取消</button>
+          <button class="btn-primary" id="submitCaptureBtn">抓取并收录</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Quick Switcher (⌘K) -->
+  <div class="cmdk-backdrop" id="cmdkModal">
+    <div class="cmdk-panel" role="dialog" aria-label="快速跳转">
+      <div class="cmdk-input-row">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input type="text" id="cmdkInput" placeholder="输入播客、信息源、会议、文章或工具名称…" autocomplete="off">
+        <span class="kbd-chip">Esc</span>
+      </div>
+      <div class="cmdk-results" id="cmdkResults"></div>
+      <div class="cmdk-foot">
+        <span>支持中英文与缩写匹配（如 dw / gtc / aie）</span>
+        <span>↑↓ 选择 · ↵ 跳转</span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const ITEMS = [
+  {
+    id: "ep-1",
+    place: ["latest", "show-acquired", "starred"],
+    title: "NVIDIA Part III: The Dawn of the AI Era",
+    source: "Acquired",
+    date: "今天 10:15",
+    read: false,
+    starred: true,
+    later: true,
+    bilingual: true,
+    snippet: "从 2012 年 AlexNet 到 Transformer 时代，复盘 CUDA 生态护城河与数据中心全栈架构的十年演进。",
+    toc: [
+      { id: "sec-1", text: "核心判断与三条主线", sub: false },
+      { id: "sec-2", text: "CUDA 如何从图形驱动变成计算平台", sub: false },
+      { id: "sec-3", text: "硬件与软件栈的协同节奏", sub: true },
+      { id: "sec-4", text: "对基础设施团队的启示", sub: false }
+    ],
+    notes: [
+      { quote: "真正的护城河不是单代芯片的峰值算力，而是每一代架构发布前三年就已经锁定的开发者工具链。", comment: "和我们自己做本地知识库的底层思路很像：格式和工具链的稳定比单点功能更值钱。" },
+      { quote: "当整个行业还在优化单卡利用率时，他们把问题重新定义为把整座数据中心当作一台计算机来设计。", comment: "系统边界的重划往往带来数量级的变化。" }
+    ],
+    summaryHtml: `
+      <h2 id="sec-1">核心判断与三条主线</h2>
+      <p>这期三小时的深度复盘拆解了 NVIDIA 在 2012 至 2024 年间完成的三次身份跃迁：从游戏显卡厂商，到通用并行计算平台，再到以 NVLink 和网络交换为核心的数据中心级系统公司。</p>
+      <p><mark>真正的护城河不是单代芯片的峰值算力，而是每一代架构发布前三年就已经锁定的开发者工具链。</mark> 在几乎所有竞争对手仍把硬件当作独立零件售卖时，黄仁勋坚持让软件团队在早期就承担与芯片架构师同等的话语权。</p>
+      <h2 id="sec-2">CUDA 如何从图形驱动变成计算平台</h2>
+      <ul>
+        <li>向所有消费级显卡免费开放 CUDA，哪怕当时只有不到 1% 的用户需要科学计算。</li>
+        <li>通过 cuDNN 与高校实验室建立直接反馈回路，第一时间吸收深度学习原语需求。</li>
+        <li>在收购 Mellanox 后，把计算瓶颈的视野从单颗 GPU 扩展到跨机柜互联。</li>
+      </ul>
+      <blockquote id="sec-3">当整个行业还在优化单卡利用率时，他们把问题重新定义为把整座数据中心当作一台计算机来设计。</blockquote>
+      <h2 id="sec-4">对基础设施团队的启示</h2>
+      <p>长期复利来自把复杂性收敛进少数深模块，而不是堆砌零散的工具脚本。对于个人与小团队的软件演进同样适用：先稳住单一真源与数据契约，再逐步迭代上层交互体验。</p>
+    `,
+    transcriptPairs: [
+      { zh: "如果只看 2016 年的财报，很难理解为什么一家游戏显卡公司愿意在数据中心网络和软件栈上持续投入十亿美元。", en: "Looking strictly at the 2016 financials, it was hard to see why a gaming GPU maker would pour a billion dollars into datacenter networking and software stacks." },
+      { zh: "但在内部，他们已经把每一个 AI 训练集群看作一台不可分割的超级计算机，而不仅仅是一堆插在 PCIe 插槽里的加速卡。", en: "Internally, however, they already treated every AI training cluster as a single indivisible supercomputer rather than a pile of PCIe accelerator cards." }
+    ]
+  },
+  {
+    id: "clip-1",
+    place: ["latest", "clips", "later"],
+    title: "Local-First Software: You Own Your Data, in spite of the Cloud",
+    source: "Ink & Switch",
+    date: "昨天",
+    read: false,
+    starred: false,
+    later: true,
+    bilingual: false,
+    snippet: "本地优先软件的七条原则：零延迟交互、离线可用、跨设备同步，以及把用户文件保留在开放可读的格式里。",
+    toc: [
+      { id: "sec-1", text: "为什么本地文件仍是可靠真源", sub: false },
+      { id: "sec-2", text: "离线优先与增量同步的权衡", sub: false }
+    ],
+    notes: [
+      { quote: "把 Markdown 文件留在用户自己的磁盘目录里，意味着软件可以更迭，但知识库永远不会锁死。", comment: "Spark 的 Obsidian 兼容原则正符合这条。" }
+    ],
+    summaryHtml: `
+      <h2 id="sec-1">为什么本地文件仍是可靠真源</h2>
+      <p>云端协作工具带来了便捷，却让用户失去了对响应速度与数据寿命的掌控。一旦服务端关闭或网络波动，最基本的阅读与检索都会受阻。</p>
+      <p><mark>把 Markdown 文件留在用户自己的磁盘目录里，意味着软件可以更迭，但知识库永远不会锁死。</mark></p>
+      <h2 id="sec-2">离线优先与增量同步的权衡</h2>
+      <p>客户端应当自带完整的阅读、检索与轻量处理能力；服务端负责重任务调度与多端状态汇聚。两者通过明确的冲突检测与版本基准保持一致。</p>
+    `,
+    transcriptPairs: []
+  },
+  {
+    id: "paper-1",
+    place: ["latest", "papers", "starred"],
+    title: "DeepSeek-R1: Incentivizing Reasoning Capability in LLMs via Reinforcement Learning",
+    source: "arXiv · 2501.12948",
+    date: "11-28",
+    read: true,
+    starred: true,
+    later: false,
+    bilingual: false,
+    snippet: "纯强化学习激发长思维链推理能力，并展示将推理模式蒸馏到轻量级稠密模型后的显著收益。",
+    toc: [
+      { id: "sec-1", text: "方法摘要", sub: false },
+      { id: "sec-2", text: "冷启动与多阶段训练", sub: false }
+    ],
+    notes: [],
+    summaryHtml: `
+      <h2 id="sec-1">方法摘要</h2>
+      <p>论文验证了在不依赖监督微调（SFT）的前提下，仅通过大规模强化学习即可促使模型自发涌现反思、验证与长链推理行为。</p>
+      <h2 id="sec-2">冷启动与多阶段训练</h2>
+      <p>引入少量高质量冷启动数据后，模型在可读性与多语言一致性上明显改善，同时在数学、代码与逻辑基准上达到前沿水准。</p>
+    `,
+    transcriptPairs: []
+  },
+  {
+    id: "feed-1",
+    place: ["latest", "show-simon", "later"],
+    title: "Designing SQLite-backed Task Queues for Single-User Local Apps",
+    source: "Simon Willison's Weblog",
+    date: "11-27",
+    read: false,
+    starred: false,
+    later: true,
+    bilingual: false,
+    snippet: "单人本地应用不需要重量级消息队列，一张带状态机和幂等键的 SQLite 表足以支撑暂停、续跑与重启恢复。",
+    toc: [
+      { id: "sec-1", text: "为什么单进程多线程加 SQLite 足够", sub: false }
+    ],
+    notes: [],
+    summaryHtml: `
+      <h2 id="sec-1">为什么单进程多线程加 SQLite 足够</h2>
+      <p>对于个人桌面端与自托管工具，引入 Redis 或 Celery 只会徒增运维复杂度。使用 WAL 模式的 SQLite 配合清晰的任务句柄与短事务，重启后即可精准标记中断任务并支持续跑。</p>
+    `,
+    transcriptPairs: []
+  },
+  {
+    id: "ep-2",
+    place: ["latest", "show-zhang"],
+    title: "对话张小珺：Agent 产品如何跨越从 Demo 到日常工作台的鸿沟",
+    source: "张小珺商业访谈录",
+    date: "11-25",
+    read: true,
+    starred: false,
+    later: false,
+    bilingual: false,
+    snippet: "决定留存的往往不是模型上限，而是信息架构是否足够克制、异常恢复是否透明。",
+    toc: [
+      { id: "sec-1", text: "从对话筐回到原生工作流", sub: false }
+    ],
+    notes: [],
+    summaryHtml: `
+      <h2 id="sec-1">从对话筐回到原生工作流</h2>
+      <p>当用户每天需要处理几十条信息源和数小时长音频时，聊天界面反而是低效的。把确定性的流程收进清晰的列表、状态与快捷键，才能真正进入日常节奏。</p>
+    `,
+    transcriptPairs: []
+  },
+  {
+    id: "rep-1",
+    place: ["latest", "reports"],
+    title: "2026 年 11 月知识库月度洞察：推理架构与端云协同",
+    source: "Notes2Insight 报告",
+    date: "11-24",
+    read: true,
+    starred: false,
+    later: false,
+    bilingual: false,
+    snippet: "汇总本月 42 篇剪藏、14 期播客与 6 篇论文，提炼三个高频主题与 5 条待验证假设。",
+    toc: [
+      { id: "sec-1", text: "本月主题聚类", sub: false }
+    ],
+    notes: [],
+    summaryHtml: `
+      <h2 id="sec-1">本月主题聚类</h2>
+      <p>本月收录内容高度集中在三个方向：本地优先存储架构、API 化的多模态转写工作流，以及以阅读体验为核心的桌面客户端设计。</p>
+    `,
+    transcriptPairs: []
+  }
+];
+
+const SOURCES = [
+  // 节目 (series)
+  { id: "show-acquired", kind: "series", name: "Acquired", alias: "acq nvidia", tag: "商业与投资", count: 41, unread: 2, updated: "今天 10:15", rank: 100, freqScore: 96, active: true, pinned: true, color: "#1E4E79", abbr: "AQ", desc: "深度复盘伟大科技公司与商业史，单期 3–4 小时，信息密度极高。" },
+  { id: "show-dwarkesh", kind: "series", name: "Dwarkesh Podcast", alias: "dw dp", tag: "深度访谈", count: 34, unread: 3, updated: "昨天", rank: 98, freqScore: 92, active: true, pinned: true, color: "#2F5E5B", abbr: "DW", desc: "围绕 AI 扩展定律、历史与前沿科学的深度人物对谈。" },
+  { id: "show-latent", kind: "series", name: "Latent Space", alias: "ls ai eng", tag: "AI 与工程", count: 52, unread: 4, updated: "2 天前", rank: 95, freqScore: 94, active: true, pinned: false, color: "#4C447A", abbr: "LS", desc: "面向 AI 工程师的技术播客，覆盖推理架构、Agent 与评测体系。" },
+  { id: "show-zhang", kind: "series", name: "张小珺商业访谈录", alias: "zxj shangye", tag: "深度访谈", count: 19, unread: 0, updated: "11-25", rank: 90, freqScore: 84, active: true, pinned: false, color: "#8A4F2B", abbr: "张", desc: "一线创业者与 AI 领域核心人物的中文长访谈。" },
+  { id: "show-lex", kind: "series", name: "Lex Fridman Podcast", alias: "lf lex", tag: "深度访谈", count: 28, unread: 1, updated: "11-22", rank: 86, freqScore: 76, active: true, pinned: false, color: "#3A4B5C", abbr: "LF", desc: "AI 研究者、工程师与思想家的超长对话。" },
+  { id: "show-latetalk", kind: "series", name: "晚点聊 LateTalk", alias: "wdl wandian", tag: "商业与投资", count: 24, unread: 2, updated: "11-20", rank: 82, freqScore: 72, active: true, pinned: false, color: "#7C3B4B", abbr: "晚", desc: "聚焦中国与全球科技商业一线变化的深度圆桌与访谈。" },
+  { id: "show-nopriors", kind: "series", name: "No Priors", alias: "np ai", tag: "AI 与工程", count: 31, unread: 0, updated: "11-16", rank: 75, freqScore: 64, active: true, pinned: false, color: "#2A6076", abbr: "NP", desc: "AI 创始人与研究者的前沿趋势对话。" },
+  { id: "show-bg2", kind: "series", name: "BG2 Pod", alias: "bg2 brad bill", tag: "商业与投资", count: 22, unread: 1, updated: "11-12", rank: 70, freqScore: 61, active: true, pinned: false, color: "#4E5D46", abbr: "BG", desc: "硅谷一级与二级市场视角下的科技与资本周期分析。" },
+  { id: "show-sv101", kind: "series", name: "硅谷101", alias: "gg101 sv", tag: "商业与投资", count: 17, unread: 0, updated: "10-28", rank: 50, freqScore: 45, active: false, pinned: false, color: "#5C5449", abbr: "硅", desc: "硅谷科技产业、芯片供应链与全球化观察。" },
+  { id: "show-allin", kind: "series", name: "All-In Podcast", alias: "allin", tag: "商业与投资", count: 14, unread: 0, updated: "09-18", rank: 35, freqScore: 30, active: false, pinned: false, color: "#555B66", abbr: "AI", desc: "宏观经济、科技投资与政策议题讨论。" },
+
+  // 信息源 (track)
+  { id: "show-simon", kind: "track", name: "Simon Willison's Weblog", alias: "sw simon sqlite", tag: "RSS 博客", count: 64, unread: 3, updated: "11-27", rank: 96, freqScore: 95, active: true, pinned: true, color: "#2E5B84", abbr: "SW", desc: "高密度工程笔记：LLM 工具链、SQLite 与个人软件实践。" },
+  { id: "show-karpathy", kind: "track", name: "Andrej Karpathy", alias: "ak karpathy", tag: "X / 专栏", count: 12, unread: 1, updated: "11-24", rank: 92, freqScore: 80, active: true, pinned: false, color: "#365446", abbr: "AK", desc: "关于模型训练、软件 3.0 与 AI 原生工作流的精炼长文。" },
+  { id: "show-stratechery", kind: "track", name: "Stratechery", alias: "ben thompson", tag: "Newsletter", count: 47, unread: 2, updated: "11-26", rank: 94, freqScore: 81, active: true, pinned: false, color: "#6F3F3F", abbr: "ST", desc: "Ben Thompson 的科技战略与商业模式分析专栏。" },
+  { id: "show-semi", kind: "track", name: "SemiAnalysis", alias: "dylan semi gpu", tag: "Newsletter", count: 29, unread: 1, updated: "11-21", rank: 88, freqScore: 78, active: true, pinned: false, color: "#384B73", abbr: "SA", desc: "半导体、算力集群、网络互联与 AI 基础设施深度研报。" },
+  { id: "show-lilian", kind: "track", name: "Lil'Log (Lilian Weng)", alias: "lw lillog", tag: "RSS 博客", count: 16, unread: 0, updated: "11-10", rank: 78, freqScore: 66, active: true, pinned: false, color: "#5B4A72", abbr: "LL", desc: "系统性的机器学习与大模型技术综述文章。" },
+  { id: "show-baoyu", kind: "track", name: "宝玉的分享", alias: "by baoyu", tag: "X / 专栏", count: 38, unread: 2, updated: "11-28", rank: 89, freqScore: 79, active: true, pinned: false, color: "#7B5536", abbr: "宝", desc: "AI 工程实践、前沿文章精译与开发效率思考。" },
+  { id: "show-oneuseful", kind: "track", name: "One Useful Thing", alias: "ethan mollick", tag: "Newsletter", count: 21, unread: 0, updated: "11-14", rank: 74, freqScore: 55, active: true, pinned: false, color: "#3E6268", abbr: "OU", desc: "AI 在组织工作流、教育与知识生产中的实证观察。" },
+  { id: "show-latepost", kind: "track", name: "晚点 LatePost", alias: "lp wandian", tag: "公众号", count: 33, unread: 0, updated: "11-19", rank: 80, freqScore: 68, active: true, pinned: false, color: "#6A4252", abbr: "LP", desc: "大模型公司、组织演进与科技行业一线深度报道。" },
+
+  // 会议 (summit)
+  { id: "show-aie", kind: "summit", name: "AI Engineer World's Fair 2026", alias: "aie ai engineer", year: 2026, location: "San Francisco", count: 15, unread: 3, updated: "11-26", rank: 97, freqScore: 89, active: true, pinned: false, color: "#28557A", abbr: "AE", desc: "Agent 工程、评测、上下文工程与本地模型部署专题演讲合集。" },
+  { id: "show-gtc26", kind: "summit", name: "NVIDIA GTC 2026", alias: "gtc nvidia 2026", year: 2026, location: "San Jose", count: 22, unread: 2, updated: "11-18", rank: 93, freqScore: 75, active: true, pinned: false, color: "#2F6644", abbr: "GT", desc: "下一代推理架构、数据中心互联与机器人仿真技术专场。" },
+  { id: "show-devday25", kind: "summit", name: "OpenAI DevDay 2025", alias: "devday openai", year: 2025, location: "San Francisco", count: 14, unread: 0, updated: "2025-10", rank: 65, freqScore: 42, active: false, pinned: false, color: "#3C4652", abbr: "OD", desc: "Realtime API、推理模型工具调用与开发者生态更新。" },
+  { id: "show-neurips25", kind: "summit", name: "NeurIPS 2025 精选议程", alias: "neurips 2025", year: 2025, location: "San Diego", count: 31, unread: 1, updated: "2025-12", rank: 68, freqScore: 58, active: false, pinned: false, color: "#584870", abbr: "NR", desc: "强化学习推理、测试时计算与高效注意力机制 Oral 论文整理。" },
+  { id: "show-ascent25", kind: "summit", name: "Sequoia AI Ascent 2025", alias: "sequoia ascent", year: 2025, location: "Menlo Park", count: 11, unread: 0, updated: "2025-05", rank: 60, freqScore: 38, active: false, pinned: false, color: "#3E5D50", abbr: "SQ", desc: "红杉年度 AI 峰会，聚焦应用层护城河与 Agent 商业化。" },
+  { id: "show-anthropic24", kind: "summit", name: "Anthropic Builder Summit 2024", alias: "anthropic claude", year: 2024, location: "San Francisco", count: 9, unread: 0, updated: "2024-11", rank: 40, freqScore: 28, active: false, pinned: false, color: "#7B4F3B", abbr: "AB", desc: "MCP 协议发布与可组合 Agent 架构设计实践。" },
+  { id: "show-wwdc24", kind: "summit", name: "WWDC 2024 SwiftUI & Local AI", alias: "wwdc apple", year: 2024, location: "Cupertino", count: 12, unread: 0, updated: "2024-06", rank: 30, freqScore: 24, active: false, pinned: false, color: "#4A5568", abbr: "WW", desc: "macOS 桌面端窗口规范、SwiftUI 性能与端侧推理框架。" }
+];
+
+const PLACE_NAMES = {
+  latest: "最新", later: "稍后再读", starred: "星标", clips: "剪藏", papers: "论文", reports: "报告"
+};
+const DIR_META = {
+  series: { title: "播客", short: "播客", desc: "所有订阅播客与音视频节目。可将高频常看的播客置顶到左侧栏。", filters: ["全部", "AI 与工程", "商业与投资", "深度访谈"], backLabel: "返回播客" },
+  track:  { title: "信息源", short: "信息源", desc: "从 RSS 或定期更新网页抓取的信息源，按类型或活跃度快速筛选。", filters: ["全部", "RSS 博客", "Newsletter", "X / 专栏", "公众号"], backLabel: "返回信息源" },
+  summit: { title: "会议", short: "会议", desc: "按年份时间轴组织的大会小结与专场演讲归档。", filters: ["全部年份", "2026", "2025", "2024"], backLabel: "返回会议" }
+};
+const SHELF_ITEMS = {
+  series:  { id: "series",  type: "dir",   label: "播客",   icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14"/></svg>` },
+  track:   { id: "track",   type: "dir",   label: "信息源", icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1"/></svg>` },
+  summit:  { id: "summit",  type: "dir",   label: "会议",   icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>` },
+  clips:   { id: "clips",   type: "place", label: "剪藏",   icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>` },
+  papers:  { id: "papers",  type: "place", label: "论文",   icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>` },
+  reports: { id: "reports", type: "place", label: "报告",   icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>` }
+};
+const WORKBENCH_TOOLS = [
+  { id: "transcribe", title: "转写队列", meta: "4 条等转写 · 3.2 小时" },
+  { id: "podcast", title: "Podcast 跟进", meta: "采集与处理" },
+  { id: "track", title: "信息跟进", meta: "采集与处理" },
+  { id: "summit", title: "Summit 总结", meta: "采集与处理" },
+  { id: "notes", title: "Notes2Insight", meta: "思考与整理" },
+  { id: "review", title: "复盘", meta: "思考与整理" },
+  { id: "readingNotes", title: "读书笔记与随手记", meta: "思考与整理" },
+  { id: "cleanup", title: "清理工具", meta: "系统" },
+  { id: "settings", title: "设置", meta: "系统" }
+];
+
+let state = {
+  mode: "read",          // "read" | "workbench"
+  readView: "list",      // "list" | "directory"
+  activeDir: "series",   // "series" | "track" | "summit"
+  dirSearch: "",
+  dirFilter: "全部",
+  dirUnreadOnly: false,
+  dirSort: "recent",     // "recent" | "unread" | "count" | "name"
+  place: "latest",
+  tool: "transcribe",
+  pickedId: "ep-1",
+  version: "summary",    // "summary" | "transcript"
+  lang: "both",          // "zh" | "en" | "both"
+  inspectorTab: "toc",   // "toc" | "notes" | "related"
+  search: "",
+  tagFilter: "all",
+  transcribeRunning: false,
+  shelfOrder: ["series", "track", "summit", "clips", "papers", "reports"],
+  pinnedOrder: ["show-acquired", "show-dwarkesh", "show-simon"],
+  recentSources: ["show-acquired", "show-dwarkesh", "show-simon", "show-aie"],
+  cmdkOpen: false,
+  cmdkQuery: "",
+  cmdkIndex: 0
+};
+
+function getSourceById(id) {
+  return SOURCES.find(s => s.id === id);
+}
+
+function ensureItemsForSource(source) {
+  if (ITEMS.some(it => it.place.includes(source.id))) return;
+  const isSummit = source.kind === "summit";
+  const prefix = isSummit ? "主题演讲" : source.kind === "track" ? "专栏精选" : "深度访谈";
+  ITEMS.push(
+    {
+      id: `gen-${source.id}-1`,
+      place: [source.id],
+      title: `${source.name} · ${prefix}：2026 关键架构演进与一线实践`,
+      source: source.name,
+      date: source.updated,
+      read: false,
+      starred: false,
+      later: false,
+      bilingual: source.kind === "series",
+      snippet: source.desc,
+      toc: [
+        { id: "sec-1", text: "核心观点提炼", sub: false },
+        { id: "sec-2", text: "方法论与可复用细节", sub: false }
+      ],
+      notes: [],
+      summaryHtml: `
+        <h2 id="sec-1">核心观点提炼</h2>
+        <p>来自 <strong>${source.name}</strong> 的最新整理内容。${source.desc}</p>
+        <p>通过目录解耦设计，你可以直接从「${DIR_META[source.kind].title}」或 <code>⌘K</code> 快速跳入任意来源，无需在极长的左侧栏里反复滚动查找。</p>
+        <h2 id="sec-2">方法论与可复用细节</h2>
+        <ul>
+          <li>高频常看的来源可点击左上角「置顶常看」，常驻侧栏底部 5–8 个位置。</li>
+          <li>历史会议与低频订阅留在目录页中，随时按年份、领域或关键词检索。</li>
+        </ul>
+      `,
+      transcriptPairs: source.kind === "series" ? [
+        { zh: "当你的信息源超过五十个以后，按平铺列表翻找会迅速失效，目录索引和键盘跳转才是真正的解法。", en: "Once you subscribe to more than fifty sources, flat sidebar scrolling breaks down quickly; a dedicated directory and quick switcher solve it cleanly." }
+      ] : []
+    },
+    {
+      id: `gen-${source.id}-2`,
+      place: [source.id],
+      title: `${source.name} · 往期归档整理（共收录 ${source.count} 篇）`,
+      source: source.name,
+      date: "更早",
+      read: true,
+      starred: false,
+      later: false,
+      bilingual: false,
+      snippet: "已归档的历史笔记与摘要，支持全文检索、划线批注与一键在 Obsidian 中打开。",
+      toc: [{ id: "sec-1", text: "归档说明", sub: false }],
+      notes: [],
+      summaryHtml: `<h2 id="sec-1">归档说明</h2><p>当前来源共收录 ${source.count} 篇本地 Markdown 笔记，全部保留原始双链与摘要结构。</p>`,
+      transcriptPairs: []
+    }
+  );
+}
+
+function getFrequentSources(limit = 3) {
+  return SOURCES
+    .filter(s => !s.pinned)
+    .sort((a, b) => b.freqScore - a.freqScore || b.rank - a.rank)
+    .slice(0, limit);
+}
+
+function wireDragReorder(container, orderArr, onReorder) {
+  let dragId = null;
+  container.querySelectorAll("[data-drag-id]").forEach(el => {
+    el.addEventListener("dragstart", (e) => {
+      dragId = el.dataset.dragId;
+      el.classList.add("dragging");
+      e.dataTransfer.effectAllowed = "move";
+    });
+    el.addEventListener("dragend", () => {
+      el.classList.remove("dragging");
+      container.querySelectorAll("[data-drag-id]").forEach(x => x.classList.remove("drag-over-top", "drag-over-bottom"));
+      dragId = null;
+    });
+    el.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      if (!dragId || dragId === el.dataset.dragId) return;
+      const rect = el.getBoundingClientRect();
+      const after = e.clientY > rect.top + rect.height / 2;
+      el.classList.toggle("drag-over-bottom", after);
+      el.classList.toggle("drag-over-top", !after);
+    });
+    el.addEventListener("dragleave", () => {
+      el.classList.remove("drag-over-top", "drag-over-bottom");
+    });
+    el.addEventListener("drop", (e) => {
+      e.preventDefault();
+      const targetId = el.dataset.dragId;
+      if (!dragId || dragId === targetId) return;
+      const rect = el.getBoundingClientRect();
+      const after = e.clientY > rect.top + rect.height / 2;
+      const next = orderArr.filter(id => id !== dragId);
+      let idx = next.indexOf(targetId);
+      if (after) idx += 1;
+      next.splice(idx, 0, dragId);
+      onReorder(next);
+    });
+  });
+}
+
+function renderShelfSidebar() {
+  const container = document.getElementById("shelfList");
+  const isRead = state.mode === "read";
+  const isDir = isRead && state.readView === "directory";
+  const isReader = isRead && state.readView === "list";
+
+  container.innerHTML = state.shelfOrder.map(id => {
+    const item = SHELF_ITEMS[id];
+    const isActive = item.type === "dir"
+      ? (isDir && state.activeDir === id)
+      : (isReader && state.place === id);
+    const count = item.type === "dir" ? SOURCES.filter(s => s.kind === id).length : "";
+    return `
+      <button class="nav-item ${isActive ? "active" : ""}" draggable="true" data-drag-id="${id}" ${item.type === "dir" ? `data-dir="${id}"` : `data-place="${id}"`}>
+        ${item.icon}
+        <span class="label">${item.label}</span>
+        ${count !== "" ? `<span class="count">${count}</span>` : ""}
+      </button>
+    `;
+  }).join("");
+
+  container.querySelectorAll(".nav-item").forEach(btn => {
+    btn.addEventListener("click", () => {
+      if (btn.dataset.dir) openDirectory(btn.dataset.dir);
+      else openSmartPlace(btn.dataset.place);
+    });
+  });
+
+  wireDragReorder(container, state.shelfOrder, (next) => {
+    state.shelfOrder = next;
+    renderShelfSidebar();
+  });
+}
+
+function renderPinnedSidebar() {
+  renderShelfSidebar();
+  const pinned = state.pinnedOrder.map(getSourceById).filter(s => s && s.pinned);
+  const frequent = getFrequentSources(3);
+  document.getElementById("pinnedCountHint").textContent = `${pinned.length}`;
+
+  const pinContainer = document.getElementById("pinnedList");
+  if (!pinned.length) {
+    pinContainer.innerHTML = `<div style="padding: 6px 9px; font-size: 12px; color: var(--ink-muted); line-height: 1.5;">暂无手动置顶</div>`;
+  } else {
+    pinContainer.innerHTML = pinned.map(s => `
+      <button class="nav-item show-row ${state.mode === "read" && state.readView === "list" && state.place === s.id ? "active" : ""}" draggable="true" data-drag-id="${s.id}" data-place="${s.id}">
+        <span class="pin-dot" style="background: ${s.color};">${s.abbr}</span>
+        <span class="label">${s.name}</span>
+        ${s.unread > 0 ? `<span class="count pin-unread">${s.unread}</span>` : ""}
+        <span class="unpin-x" data-toggle-pin="${s.id}" title="取消置顶">×</span>
+      </button>
+    `).join("");
+
+    wireDragReorder(pinContainer, state.pinnedOrder, (next) => {
+      state.pinnedOrder = next;
+      renderPinnedSidebar();
+    });
+  }
+
+  const freqContainer = document.getElementById("frequentList");
+  freqContainer.innerHTML = frequent.map(s => `
+    <button class="nav-item show-row ${state.mode === "read" && state.readView === "list" && state.place === s.id ? "active" : ""}" data-place="${s.id}">
+      <span class="pin-dot" style="background: ${s.color}; opacity: 0.85;">${s.abbr}</span>
+      <span class="label">${s.name}</span>
+      ${s.unread > 0 ? `<span class="count pin-unread">${s.unread}</span>` : ""}
+      <span class="unpin-x" data-toggle-pin="${s.id}" title="固定到置顶">＋</span>
+    </button>
+  `).join("");
+
+  [pinContainer, freqContainer].forEach(el => {
+    el.querySelectorAll(".nav-item").forEach(btn => {
+      btn.addEventListener("click", (e) => {
+        if (e.target.dataset.togglePin) {
+          e.stopPropagation();
+          togglePin(e.target.dataset.togglePin);
+          return;
+        }
+        openSource(btn.dataset.place);
+      });
+    });
+  });
+}
+
+function togglePin(sourceId) {
+  const s = getSourceById(sourceId);
+  if (!s) return;
+  s.pinned = !s.pinned;
+  if (s.pinned) {
+    if (!state.pinnedOrder.includes(sourceId)) state.pinnedOrder.push(sourceId);
+  } else {
+    state.pinnedOrder = state.pinnedOrder.filter(id => id !== sourceId);
+  }
+  renderPinnedSidebar();
+  if (state.readView === "directory") renderDirectory();
+  if (state.readView === "list") renderListBreadcrumb();
+}
+
+function openDirectory(kind) {
+  state.mode = "read";
+  state.readView = "directory";
+  state.activeDir = kind;
+  state.dirSearch = "";
+  state.dirFilter = DIR_META[kind].filters[0];
+  state.dirUnreadOnly = false;
+  syncModeUI();
+}
+
+function openSource(sourceId) {
+  const s = getSourceById(sourceId);
+  if (s) {
+    ensureItemsForSource(s);
+    s.freqScore += 8; // 模拟根据打开频次动态提升常看权重
+    state.recentSources = [sourceId, ...state.recentSources.filter(id => id !== sourceId)].slice(0, 6);
+  }
+  state.mode = "read";
+  state.readView = "list";
+  state.place = sourceId;
+  syncModeUI();
+}
+
+function openSmartPlace(place) {
+  state.mode = "read";
+  state.readView = "list";
+  state.place = place;
+  syncModeUI();
+}
+
+function renderListBreadcrumb() {
+  const crumb = document.getElementById("listBreadcrumb");
+  const source = getSourceById(state.place);
+  if (!source) {
+    crumb.classList.remove("visible");
+    return;
+  }
+  crumb.classList.add("visible");
+  document.getElementById("crumbBackLabel").textContent = DIR_META[source.kind].backLabel;
+  const pinBtn = document.getElementById("crumbPinBtn");
+  pinBtn.textContent = source.pinned ? "已置顶" : "置顶";
+  pinBtn.classList.toggle("pinned", source.pinned);
+}
+
+// Render Item List
+function getFilteredItems() {
+  return ITEMS.filter(it => {
+    if (state.place === "later" && !it.later) return false;
+    if (state.place === "starred" && !it.starred) return false;
+    if (!["latest", "later", "starred"].includes(state.place) && !it.place.includes(state.place)) return false;
+    if (state.tagFilter === "unread" && it.read) return false;
+    if (state.tagFilter === "starred" && !it.starred) return false;
+    if (state.search.trim()) {
+      const q = state.search.trim().toLowerCase();
+      return it.title.toLowerCase().includes(q) || it.source.toLowerCase().includes(q) || it.snippet.toLowerCase().includes(q);
+    }
+    return true;
+  });
+}
+
+function updateCounts() {
+  document.getElementById("laterCountBadge").textContent = ITEMS.filter(i => i.later).length;
+  document.getElementById("starCountBadge").textContent = ITEMS.filter(i => i.starred).length;
+}
+
+function renderList() {
+  const listEl = document.getElementById("itemList");
+  const filtered = getFilteredItems();
+  const source = getSourceById(state.place);
+  document.getElementById("listHeading").textContent = source ? source.name : (PLACE_NAMES[state.place] || "阅读");
+  document.getElementById("listCount").textContent = `${filtered.length} 篇`;
+  renderListBreadcrumb();
+
+  if (!filtered.length) {
+    listEl.innerHTML = `<div style="padding: 48px 16px; text-align: center; color: var(--ink-muted); font-size: 13px;">这里还没有匹配的内容</div>`;
+    return;
+  }
+
+  if (!filtered.some(i => i.id === state.pickedId)) {
+    state.pickedId = filtered[0].id;
+  }
+
+  listEl.innerHTML = filtered.map(it => `
+    <button class="item-row ${it.id === state.pickedId ? "active" : ""} ${it.read ? "read-state" : ""}" data-id="${it.id}">
+      <span class="unread-dot ${it.read ? "read" : ""}"></span>
+      <div class="item-body">
+        <div class="item-title-line">
+          <span class="item-title">${it.title}</span>
+          ${it.starred ? `<span class="item-flag-star" title="星标">★</span>` : ""}
+        </div>
+        <div class="item-meta">
+          <span>${it.source}</span>
+          <span>·</span>
+          <span>${it.date}</span>
+          ${it.later ? `<span>· 稍后再读</span>` : ""}
+        </div>
+        <div class="item-snippet">${it.snippet}</div>
+      </div>
+    </button>
+  `).join("");
+
+  listEl.querySelectorAll(".item-row").forEach(btn => {
+    btn.addEventListener("click", () => {
+      state.pickedId = btn.dataset.id;
+      const item = ITEMS.find(i => i.id === state.pickedId);
+      if (item) item.read = true;
+      renderList();
+      renderArticle();
+    });
+  });
+}
+
+// Render Directory Stage
+function renderDirectory() {
+  const stage = document.getElementById("directoryStage");
+  const kind = state.activeDir;
+  const meta = DIR_META[kind];
+  const allInKind = SOURCES.filter(s => s.kind === kind);
+
+  let filtered = allInKind.filter(s => {
+    if (state.dirUnreadOnly && s.unread === 0) return false;
+    if (kind === "summit") {
+      if (state.dirFilter !== "全部年份" && String(s.year) !== state.dirFilter) return false;
+    } else if (state.dirFilter !== "全部" && s.tag !== state.dirFilter) {
+      return false;
+    }
+    if (state.dirSearch.trim()) {
+      const q = state.dirSearch.trim().toLowerCase();
+      return s.name.toLowerCase().includes(q) || s.alias.toLowerCase().includes(q) || s.desc.toLowerCase().includes(q);
+    }
+    return true;
+  });
+
+  filtered.sort((a, b) => {
+    if (state.dirSort === "unread") return b.unread - a.unread || b.rank - a.rank;
+    if (state.dirSort === "count") return b.count - a.count;
+    if (state.dirSort === "name") return a.name.localeCompare(b.name, "zh-CN");
+    return b.rank - a.rank;
+  });
+
+  const renderCard = (s) => `
+    <div class="dir-card" data-open-source="${s.id}">
+      <div class="dir-card-top">
+        <span class="dir-avatar" style="background: ${s.color};">${s.abbr}</span>
+        <div class="dir-card-info">
+          <div class="dir-card-title">${s.name}</div>
+          <div class="dir-card-sub">
+            <span>${kind === "summit" ? s.location : s.tag}</span>
+            <span>·</span>
+            <span>${s.count} 篇</span>
+          </div>
+        </div>
+        <button class="dir-pin-btn ${s.pinned ? "pinned" : ""}" data-pin-source="${s.id}">
+          ${s.pinned ? "已置顶" : "置顶"}
+        </button>
+      </div>
+      <div class="dir-card-desc">${s.desc}</div>
+      <div class="dir-card-foot">
+        <span>更新于 ${s.updated}</span>
+        ${s.unread > 0 ? `<span class="dir-unread-pill">${s.unread} 篇未读</span>` : `<span>已全部读完</span>`}
+      </div>
+    </div>
+  `;
+
+  let bodyHtml = "";
+  if (!filtered.length) {
+    bodyHtml = `<div style="padding: 64px 0; text-align: center; color: var(--ink-muted); font-size: 13.5px;">没有匹配的来源，试试清空筛选条件或按 ⌘K 全局搜索。</div>`;
+  } else if (kind === "summit") {
+    const years = [...new Set(filtered.map(s => s.year))].sort((a, b) => b - a);
+    bodyHtml = years.map(y => {
+      const items = filtered.filter(s => s.year === y);
+      return `
+        <section class="dir-year-group">
+          <div class="dir-year-header">
+            <span class="dir-year-label">${y} 年</span>
+            <span class="dir-year-line"></span>
+            <span class="dir-year-count">${items.length} 场会议</span>
+          </div>
+          <div class="dir-grid">${items.map(renderCard).join("")}</div>
+        </section>
+      `;
+    }).join("");
+  } else {
+    bodyHtml = `<div class="dir-grid">${filtered.map(renderCard).join("")}</div>`;
+  }
+
+  stage.innerHTML = `
+    <div class="dir-container">
+      <div class="dir-header">
+        <div>
+          <h1>${meta.title} <span style="font-size: 15px; font-weight: 500; color: var(--ink-muted); margin-left: 6px;">${allInKind.length}</span></h1>
+          <p>${meta.desc}</p>
+        </div>
+        <div class="dir-controls">
+          <div class="dir-search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input type="text" id="dirSearchInput" value="${state.dirSearch.replace(/"/g, "&quot;")}" placeholder="筛选${meta.short}名称或缩写…">
+          </div>
+          <select class="dir-select" id="dirSortSelect" aria-label="排序方式">
+            <option value="recent" ${state.dirSort === "recent" ? "selected" : ""}>最近更新</option>
+            <option value="unread" ${state.dirSort === "unread" ? "selected" : ""}>未读优先</option>
+            <option value="count" ${state.dirSort === "count" ? "selected" : ""}>收录篇数</option>
+            <option value="name" ${state.dirSort === "name" ? "selected" : ""}>按名称</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="dir-filter-bar">
+        <div class="dir-pills">
+          ${meta.filters.map(f => `<button class="dir-pill ${state.dirFilter === f ? "active" : ""}" data-dir-filter="${f}">${f}</button>`).join("")}
+        </div>
+        <button class="dir-pill ${state.dirUnreadOnly ? "active" : ""}" id="dirUnreadBtn">仅看有未读</button>
+      </div>
+
+      ${bodyHtml}
+    </div>
+  `;
+
+  const searchInput = document.getElementById("dirSearchInput");
+  searchInput.addEventListener("input", (e) => {
+    state.dirSearch = e.target.value;
+    const pos = e.target.selectionStart;
+    renderDirectory();
+    const nextInput = document.getElementById("dirSearchInput");
+    nextInput.focus();
+    nextInput.setSelectionRange(pos, pos);
+  });
+  document.getElementById("dirSortSelect").addEventListener("change", (e) => {
+    state.dirSort = e.target.value;
+    renderDirectory();
+  });
+  document.getElementById("dirUnreadBtn").addEventListener("click", () => {
+    state.dirUnreadOnly = !state.dirUnreadOnly;
+    renderDirectory();
+  });
+  stage.querySelectorAll("[data-dir-filter]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      state.dirFilter = btn.dataset.dirFilter;
+      renderDirectory();
+    });
+  });
+  stage.querySelectorAll("[data-pin-source]").forEach(btn => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      togglePin(btn.dataset.pinSource);
+    });
+  });
+  stage.querySelectorAll("[data-open-source]").forEach(card => {
+    card.addEventListener("click", () => {
+      openSource(card.dataset.openSource);
+    });
+  });
+}
+
+// ⌘K Quick Switcher
+function buildCmdkEntries() {
+  const q = state.cmdkQuery.trim().toLowerCase();
+  const groups = [];
+
+  if (!q) {
+    const recents = state.recentSources.map(getSourceById).filter(Boolean);
+    if (recents.length) {
+      groups.push({
+        title: "最近访问",
+        items: recents.map(s => ({ type: "source", id: s.id, title: s.name, meta: DIR_META[s.kind].short, abbr: s.abbr, color: s.color }))
+      });
+    }
+    const pinned = SOURCES.filter(s => s.pinned && !state.recentSources.includes(s.id));
+    if (pinned.length) {
+      groups.push({
+        title: "手动置顶",
+        items: pinned.map(s => ({ type: "source", id: s.id, title: s.name, meta: `${s.count} 篇`, abbr: s.abbr, color: s.color }))
+      });
+    }
+    const frequent = getFrequentSources(3).filter(s => !state.recentSources.includes(s.id));
+    if (frequent.length) {
+      groups.push({
+        title: "常看（自动）",
+        items: frequent.map(s => ({ type: "source", id: s.id, title: s.name, meta: `${DIR_META[s.kind].short} · ${s.count} 篇`, abbr: s.abbr, color: s.color }))
+      });
+    }
+    groups.push({
+      title: "书架",
+      items: [
+        { type: "dir", id: "series", title: "打开播客", meta: `${SOURCES.filter(s => s.kind === "series").length} 档播客` },
+        { type: "dir", id: "track", title: "打开信息源", meta: `${SOURCES.filter(s => s.kind === "track").length} 个信息源` },
+        { type: "dir", id: "summit", title: "打开会议", meta: `${SOURCES.filter(s => s.kind === "summit").length} 场会议` }
+      ]
+    });
+    return groups;
+  }
+
+  const matchedSources = SOURCES.filter(s =>
+    s.name.toLowerCase().includes(q) || s.alias.toLowerCase().includes(q) || (s.tag && s.tag.toLowerCase().includes(q)) || String(s.year || "").includes(q)
+  );
+  if (matchedSources.length) {
+    groups.push({
+      title: "播客 / 信息源 / 会议",
+      items: matchedSources.slice(0, 8).map(s => ({
+        type: "source", id: s.id, title: s.name,
+        meta: s.kind === "summit" ? `${s.year} 会议` : `${s.tag} · ${s.count} 篇`,
+        abbr: s.abbr, color: s.color
+      }))
+    });
+  }
+
+  const matchedArticles = ITEMS.filter(it => it.title.toLowerCase().includes(q) || it.source.toLowerCase().includes(q));
+  if (matchedArticles.length) {
+    groups.push({
+      title: "笔记与文章",
+      items: matchedArticles.slice(0, 5).map(it => ({ type: "article", id: it.id, title: it.title, meta: it.source }))
+    });
+  }
+
+  const matchedTools = WORKBENCH_TOOLS.filter(t => t.title.toLowerCase().includes(q) || t.meta.toLowerCase().includes(q));
+  if (matchedTools.length) {
+    groups.push({
+      title: "工作台",
+      items: matchedTools.map(t => ({ type: "tool", id: t.id, title: t.title, meta: t.meta }))
+    });
+  }
+
+  return groups;
+}
+
+function renderCmdk() {
+  const resultsEl = document.getElementById("cmdkResults");
+  const groups = buildCmdkEntries();
+  const flat = groups.flatMap(g => g.items);
+
+  if (!flat.length) {
+    resultsEl.innerHTML = `<div style="padding: 36px 12px; text-align: center; color: var(--ink-muted); font-size: 13px;">未找到与 “${state.cmdkQuery}” 匹配的结果</div>`;
+    return;
+  }
+
+  if (state.cmdkIndex >= flat.length) state.cmdkIndex = 0;
+  if (state.cmdkIndex < 0) state.cmdkIndex = flat.length - 1;
+
+  let idx = 0;
+  resultsEl.innerHTML = groups.map(g => `
+    <div class="cmdk-group-title">${g.title}</div>
+    ${g.items.map(it => {
+      const currentIdx = idx++;
+      const badge = it.abbr
+        ? `<span class="pin-dot" style="background: ${it.color};">${it.abbr}</span>`
+        : `<span class="pin-dot" style="background: var(--bg-segment); color: var(--ink-secondary);">${it.type === "tool" ? "工" : it.type === "dir" ? "目" : "文"}</span>`;
+      return `
+        <button class="cmdk-item ${currentIdx === state.cmdkIndex ? "active" : ""}" data-cmdk-idx="${currentIdx}">
+          ${badge}
+          <span class="cmdk-item-title">${it.title}</span>
+          <span class="cmdk-item-meta">${it.meta}</span>
+        </button>
+      `;
+    }).join("")}
+  `).join("");
+
+  resultsEl.querySelectorAll(".cmdk-item").forEach(btn => {
+    btn.addEventListener("click", () => {
+      executeCmdkItem(flat[Number(btn.dataset.cmdkIdx)]);
+    });
+  });
+}
+
+function executeCmdkItem(item) {
+  if (!item) return;
+  closeCmdk();
+  if (item.type === "source") {
+    openSource(item.id);
+  } else if (item.type === "dir") {
+    openDirectory(item.id);
+  } else if (item.type === "article") {
+    state.mode = "read";
+    state.readView = "list";
+    state.place = "latest";
+    state.pickedId = item.id;
+    syncModeUI();
+  } else if (item.type === "tool") {
+    state.mode = "workbench";
+    state.tool = item.id;
+    syncModeUI();
+  }
+}
+
+function openCmdk() {
+  state.cmdkOpen = true;
+  state.cmdkQuery = "";
+  state.cmdkIndex = 0;
+  const modal = document.getElementById("cmdkModal");
+  const input = document.getElementById("cmdkInput");
+  modal.classList.add("open");
+  input.value = "";
+  renderCmdk();
+  setTimeout(() => input.focus(), 10);
+}
+
+function closeCmdk() {
+  state.cmdkOpen = false;
+  document.getElementById("cmdkModal").classList.remove("open");
+}
+
+function renderArticle() {
+  const item = ITEMS.find(i => i.id === state.pickedId) || ITEMS[0];
+  const sheet = document.getElementById("articleSheet");
+  const versionSwitch = document.getElementById("versionSwitch");
+  versionSwitch.style.visibility = (state.mode === "read" && item.bilingual) ? "visible" : "hidden";
+
+  let bodyContent = item.summaryHtml;
+  if (state.version === "transcript" && item.transcriptPairs.length) {
+    bodyContent = `
+      <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:20px;">
+        <span style="font-size:13px; color:var(--ink-muted);">整理稿语言视图</span>
+        <div class="segmented" id="langSwitch">
+          <button class="${state.lang === "zh" ? "active" : ""}" data-lang="zh">中文</button>
+          <button class="${state.lang === "en" ? "active" : ""}" data-lang="en">英文</button>
+          <button class="${state.lang === "both" ? "active" : ""}" data-lang="both">中英对照</button>
+        </div>
+      </div>
+      ${item.transcriptPairs.map(p => `
+        <div class="bilingual-pair">
+          ${state.lang !== "en" ? `<p style="margin-bottom:4px;">${p.zh}</p>` : ""}
+          ${state.lang !== "zh" ? `<p class="bilingual-en">${p.en}</p>` : ""}
+        </div>
+      `).join("")}
+    `;
+  }
+
+  sheet.innerHTML = `
+    <div class="article-header">
+      <h1>${item.title}</h1>
+      <div class="article-meta-bar">
+        <div class="article-meta-text">
+          <span>${item.source}</span>
+          <span>·</span>
+          <span>${item.date}</span>
+        </div>
+        <div class="article-actions">
+          <button class="icon-btn ${item.starred ? "starred" : ""}" id="actStar" title="${item.starred ? "取消星标" : "加星标"}">
+            <svg viewBox="0 0 24 24" fill="${item.starred ? "currentColor" : "none"}" stroke="currentColor"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+            <span>${item.starred ? "已星标" : "星标"}</span>
+          </button>
+          <button class="icon-btn ${item.later ? "active" : ""}" id="actLater" title="稍后再读">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+            <span>${item.later ? "已在稍后再读" : "稍后再读"}</span>
+          </button>
+          <button class="icon-btn" title="在 Obsidian 中打开">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+            <span>Obsidian</span>
+          </button>
+        </div>
+      </div>
+    </div>
+    <div class="prose">${bodyContent}</div>
+  `;
+
+  document.getElementById("actStar").addEventListener("click", () => {
+    item.starred = !item.starred;
+    updateCounts();
+    renderList();
+    renderArticle();
+  });
+  document.getElementById("actLater").addEventListener("click", () => {
+    item.later = !item.later;
+    updateCounts();
+    renderList();
+    renderArticle();
+  });
+  const langSwitch = document.getElementById("langSwitch");
+  if (langSwitch) {
+    langSwitch.querySelectorAll("button").forEach(b => {
+      b.addEventListener("click", () => {
+        state.lang = b.dataset.lang;
+        renderArticle();
+      });
+    });
+  }
+
+  renderInspector(item);
+}
+
+function renderInspector(item) {
+  const body = document.getElementById("inspectorBody");
+  const tabs = document.getElementById("inspectorTabs");
+  tabs.querySelector('[data-tab="notes"]').textContent = `批注 (${item.notes.length})`;
+
+  if (state.inspectorTab === "toc") {
+    body.innerHTML = item.toc.map((t, idx) => `
+      <button class="toc-link ${idx === 0 ? "active" : ""} ${t.sub ? "sub" : ""}">${t.text}</button>
+    `).join("");
+  } else if (state.inspectorTab === "notes") {
+    body.innerHTML = item.notes.length
+      ? item.notes.map(n => `
+          <div class="note-item">
+            <div class="note-quote">${n.quote}</div>
+            <div class="note-comment">${n.comment}</div>
+          </div>
+        `).join("")
+      : `<div style="padding: 24px 4px; font-size: 13px; color: var(--ink-muted);">选中正文中的任意句子即可添加划线与批注。</div>`;
+  } else {
+    body.innerHTML = `
+      <div class="note-item">
+        <div style="font-size: 13px; font-weight: 500; margin-bottom: 4px;">Local-First Software: You Own Your Data</div>
+        <div style="font-size: 12px; color: var(--ink-muted);">剪藏 · 共同主题：底层架构与数据真源</div>
+      </div>
+      <div class="note-item">
+        <div style="font-size: 13px; font-weight: 500; margin-bottom: 4px;">2026 年 11 月知识库月度洞察</div>
+        <div style="font-size: 12px; color: var(--ink-muted);">报告 · 引用了本篇的 2 条批注</div>
+      </div>
+    `;
+  }
+}
+
+// Render Native Workbench Views
+function renderWorkbench() {
+  const stage = document.getElementById("workbenchStage");
+  if (state.tool === "transcribe") {
+    stage.innerHTML = `
+      <div class="wb-container">
+        <div class="wb-header">
+          <div>
+            <h1>转写队列</h1>
+            <p>没有字幕或字幕不完整的节目会自动停在这里，不阻塞普通更新。确认识别接口后手动开始批次。</p>
+          </div>
+          <button class="btn-primary" id="startBatchBtn">${state.transcribeRunning ? "暂停转写批次" : "开始转写 (4 条)"}</button>
+        </div>
+
+        <div class="wb-summary-strip">
+          <div class="metric-block">
+            <div class="metric-label">待转写条目</div>
+            <div class="metric-val">4 条</div>
+          </div>
+          <div class="metric-block">
+            <div class="metric-label">预计音频总时长</div>
+            <div class="metric-val">3.2 小时</div>
+          </div>
+          <div class="metric-block">
+            <div class="metric-label">当前识别后端</div>
+            <div class="metric-val" style="font-size: 15px; padding-top: 4px;">本机 ASR 服务 (Qwen3-ASR API)</div>
+          </div>
+        </div>
+
+        <table class="queue-table">
+          <thead>
+            <tr>
+              <th>节目标题</th>
+              <th>所属订阅</th>
+              <th>时长</th>
+              <th>状态</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>
+                <div style="font-weight: 500;">Ep. 428 — Building Reliable Local Agents</div>
+                <div class="sub-text">生成小结 + 中英整理稿</div>
+              </td>
+              <td>Lex Fridman Podcast</td>
+              <td>1h 18m</td>
+              <td><span class="state-text ${state.transcribeRunning ? "running" : ""}">${state.transcribeRunning ? "识别中 38%" : "等转写"}</span></td>
+            </tr>
+            <tr>
+              <td>
+                <div style="font-weight: 500;">闭门对谈：AI 硬件的供应链真相</div>
+                <div class="sub-text">仅生成小结 · 推测发言人</div>
+              </td>
+              <td>张小珺商业访谈录</td>
+              <td>54m</td>
+              <td><span class="state-text">等转写</span></td>
+            </tr>
+            <tr>
+              <td>
+                <div style="font-weight: 500;">Keynote: Structured Outputs at Scale</div>
+                <div class="sub-text">生成小结 + 原文整理稿</div>
+              </td>
+              <td>AI Engineer World's Fair</td>
+              <td>38m</td>
+              <td><span class="state-text">等转写</span></td>
+            </tr>
+            <tr>
+              <td>
+                <div style="font-weight: 500;">SQLite Internals Walk-through</div>
+                <div class="sub-text">信息跟进 · YouTube 无字幕</div>
+              </td>
+              <td>Simon Willison's Weblog</td>
+              <td>22m</td>
+              <td><span class="state-text">等转写</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    `;
+    document.getElementById("startBatchBtn").addEventListener("click", () => {
+      state.transcribeRunning = !state.transcribeRunning;
+      renderWorkbench();
+    });
+  } else {
+    const names = {
+      podcast: ["Podcast 跟进", "统一管理 12 个播客订阅，支持一键检查更新、暂停续跑与单集重做。"],
+      track: ["信息跟进", "跟踪博客、YouTube 与新闻源，按批次抓取并生成每日简报。"],
+      summit: ["Summit 总结", "按会议议程批量整理演讲稿、分组专题并生成大会总览。"],
+      notes: ["Notes2Insight", "跨笔记库检索主题素材，生成结构化深度洞察报告与演示页。"],
+      review: ["复盘", "围绕周期目标与近期阅读记录，生成结构化复盘文档。"],
+      readingNotes: ["读书笔记与随手记", "集中查看全部文章的划线批注、读后感与移动端同步的随手记。"],
+      cleanup: ["清理工具", "检查处理记录一致性、清理孤立附件与重复缓存。"],
+      settings: ["设置", "配置笔记库路径、模型与识别 API、局域网设备入口与数据线同步。"]
+    };
+    const [title, desc] = names[state.tool] || ["工作台", ""];
+    stage.innerHTML = `
+      <div class="wb-container">
+        <div class="wb-header">
+          <div>
+            <h1>${title}</h1>
+            <p>${desc}</p>
+          </div>
+          <button class="btn-primary">立即检查更新</button>
+        </div>
+        <div style="padding: 36px 0; color: var(--ink-secondary); line-height: 1.7;">
+          原生工作台视图将取代原先的内嵌网页，共享统一的 macOS 视觉语言、快捷键与 <code>/api/v1/</code> 任务注册表，支持随时暂停、续跑与离线队列。
+        </div>
+      </div>
+    `;
+  }
+}
+
+function syncModeUI() {
+  const isRead = state.mode === "read";
+  const isDir = isRead && state.readView === "directory";
+  const isReader = isRead && state.readView === "list";
+
+  document.querySelectorAll("#modeSwitch button").forEach(b => {
+    b.classList.toggle("active", b.dataset.mode === state.mode);
+  });
+  document.getElementById("navRead").style.display = isRead ? "block" : "none";
+  document.getElementById("navWorkbench").style.display = isRead ? "none" : "block";
+  document.getElementById("listPane").classList.toggle("hidden", !isReader);
+  document.getElementById("readerStage").style.display = isReader ? "flex" : "none";
+  document.getElementById("directoryStage").classList.toggle("visible", isDir);
+  document.getElementById("workbenchStage").classList.toggle("visible", !isRead);
+  document.getElementById("versionSwitch").style.visibility = isReader ? "visible" : "hidden";
+  document.getElementById("toggleInspectorBtn").style.display = isReader ? "inline-flex" : "none";
+  document.getElementById("openAaBtn").style.display = isReader ? "inline-flex" : "none";
+
+  // Sync sidebar active highlights
+  document.querySelectorAll("#navRead .nav-item").forEach(b => {
+    if (b.dataset.dir) {
+      b.classList.toggle("active", isDir && b.dataset.dir === state.activeDir);
+    } else if (b.dataset.place) {
+      b.classList.toggle("active", isReader && b.dataset.place === state.place);
+    }
+  });
+  document.querySelectorAll("#navWorkbench .nav-item").forEach(b => {
+    b.classList.toggle("active", !isRead && b.dataset.tool === state.tool);
+  });
+
+  renderPinnedSidebar();
+
+  if (isDir) {
+    renderDirectory();
+  } else if (isReader) {
+    renderList();
+    renderArticle();
+  } else {
+    renderWorkbench();
+  }
+}
+
+// Event Wiring
+document.querySelectorAll("#modeSwitch button").forEach(btn => {
+  btn.addEventListener("click", () => {
+    state.mode = btn.dataset.mode;
+    syncModeUI();
+  });
+});
+
+document.querySelectorAll("#navRead .nav-item[data-place]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    openSmartPlace(btn.dataset.place);
+  });
+});
+
+document.querySelectorAll("#navRead .nav-item[data-dir]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    openDirectory(btn.dataset.dir);
+  });
+});
+
+document.getElementById("crumbBackBtn").addEventListener("click", () => {
+  const source = getSourceById(state.place);
+  openDirectory(source ? source.kind : "series");
+});
+
+document.getElementById("crumbPinBtn").addEventListener("click", () => {
+  togglePin(state.place);
+});
+
+document.getElementById("openCmdkBtn").addEventListener("click", openCmdk);
+document.getElementById("cmdkModal").addEventListener("click", (e) => {
+  if (e.target.id === "cmdkModal") closeCmdk();
+});
+document.getElementById("cmdkInput").addEventListener("input", (e) => {
+  state.cmdkQuery = e.target.value;
+  state.cmdkIndex = 0;
+  renderCmdk();
+});
+document.addEventListener("keydown", (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+    e.preventDefault();
+    state.cmdkOpen ? closeCmdk() : openCmdk();
+    return;
+  }
+  if (!state.cmdkOpen) return;
+  if (e.key === "Escape") {
+    e.preventDefault();
+    closeCmdk();
+  } else if (e.key === "ArrowDown") {
+    e.preventDefault();
+    state.cmdkIndex += 1;
+    renderCmdk();
+  } else if (e.key === "ArrowUp") {
+    e.preventDefault();
+    state.cmdkIndex -= 1;
+    renderCmdk();
+  } else if (e.key === "Enter") {
+    e.preventDefault();
+    const flat = buildCmdkEntries().flatMap(g => g.items);
+    executeCmdkItem(flat[state.cmdkIndex]);
+  }
+});
+
+document.querySelectorAll("#navWorkbench .nav-item").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("#navWorkbench .nav-item").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    state.tool = btn.dataset.tool;
+    renderWorkbench();
+  });
+});
+
+document.querySelectorAll("#versionSwitch button").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("#versionSwitch button").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    state.version = btn.dataset.version;
+    renderArticle();
+  });
+});
+
+document.querySelectorAll("#inspectorTabs button").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("#inspectorTabs button").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    state.inspectorTab = btn.dataset.tab;
+    renderInspector(ITEMS.find(i => i.id === state.pickedId) || ITEMS[0]);
+  });
+});
+
+document.getElementById("searchInput").addEventListener("input", e => {
+  state.search = e.target.value;
+  renderList();
+});
+document.getElementById("tagFilter").addEventListener("change", e => {
+  state.tagFilter = e.target.value;
+  renderList();
+});
+
+// Toggles & Popovers
+document.getElementById("toggleSidebarBtn").addEventListener("click", () => {
+  document.getElementById("sidebar").classList.toggle("collapsed");
+});
+document.getElementById("toggleInspectorBtn").addEventListener("click", (e) => {
+  const el = document.getElementById("inspector");
+  el.classList.toggle("collapsed");
+  e.currentTarget.classList.toggle("active", !el.classList.contains("collapsed"));
+});
+document.getElementById("toggleThemeBtn").addEventListener("click", () => {
+  const html = document.documentElement;
+  const isDark = html.dataset.appearance === "dark" || (!html.dataset.appearance && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  html.dataset.appearance = isDark ? "light" : "dark";
+});
+
+const aaPop = document.getElementById("aaPopover");
+const statusPop = document.getElementById("statusPopover");
+document.getElementById("openAaBtn").addEventListener("click", (e) => {
+  e.stopPropagation();
+  statusPop.classList.remove("open");
+  aaPop.classList.toggle("open");
+});
+document.getElementById("statusTriggerBtn").addEventListener("click", (e) => {
+  e.stopPropagation();
+  aaPop.classList.remove("open");
+  statusPop.classList.toggle("open");
+});
+document.addEventListener("click", (e) => {
+  if (!aaPop.contains(e.target)) aaPop.classList.remove("open");
+  if (!statusPop.contains(e.target)) statusPop.classList.remove("open");
+});
+
+// Reading Prefs Controls
+document.querySelectorAll("#paperSwitch button").forEach(b => b.addEventListener("click", () => {
+  document.querySelectorAll("#paperSwitch button").forEach(x => x.classList.remove("active"));
+  b.classList.add("active");
+  document.documentElement.dataset.paper = b.dataset.paper;
+}));
+document.querySelectorAll("#fontSwitch button").forEach(b => b.addEventListener("click", () => {
+  document.querySelectorAll("#fontSwitch button").forEach(x => x.classList.remove("active"));
+  b.classList.add("active");
+  document.documentElement.dataset.font = b.dataset.font;
+}));
+document.querySelectorAll("#sizeSwitch button").forEach(b => b.addEventListener("click", () => {
+  document.querySelectorAll("#sizeSwitch button").forEach(x => x.classList.remove("active"));
+  b.classList.add("active");
+  document.documentElement.style.setProperty("--read-size", b.dataset.size + "px");
+}));
+document.querySelectorAll("#widthSwitch button").forEach(b => b.addEventListener("click", () => {
+  document.querySelectorAll("#widthSwitch button").forEach(x => x.classList.remove("active"));
+  b.classList.add("active");
+  document.documentElement.style.setProperty("--read-measure", b.dataset.width);
+}));
+
+// Quick Capture Modal
+const modal = document.getElementById("captureModal");
+document.getElementById("openCaptureBtn").addEventListener("click", () => {
+  modal.classList.add("open");
+  document.getElementById("captureUrlInput").focus();
+});
+document.getElementById("closeCaptureBtn").addEventListener("click", () => modal.classList.remove("open"));
+document.getElementById("submitCaptureBtn").addEventListener("click", () => {
+  const url = document.getElementById("captureUrlInput").value.trim();
+  if (url) {
+    ITEMS.unshift({
+      id: "new-" + Date.now(),
+      place: ["latest", "clips", "later"],
+      title: url.replace(/^https?:\/\//, "").slice(0, 56),
+      source: "新收录剪藏",
+      date: "刚刚",
+      read: false,
+      starred: false,
+      later: document.getElementById("captureLaterCheck").checked,
+      bilingual: false,
+      snippet: "正文已抓取并存入本地笔记库，摘要正在后台生成。",
+      toc: [{ id: "sec-1", text: "原文预览", sub: false }],
+      notes: [],
+      summaryHtml: `<h2 id="sec-1">原文预览</h2><p>来源链接：${url}</p><p>正文内容已写入本地 Markdown 笔记库，可随时离线阅读与划线批注。</p>`,
+      transcriptPairs: []
+    });
+    state.mode = "read";
+    state.readView = "list";
+    state.place = "latest";
+    state.pickedId = ITEMS[0].id;
+    document.getElementById("captureUrlInput").value = "";
+    updateCounts();
+    syncModeUI();
+  }
+  modal.classList.remove("open");
+});
+
+document.getElementById("quickSyncBtn").addEventListener("click", (e) => {
+  const btn = e.currentTarget;
+  btn.textContent = "已同步";
+  setTimeout(() => btn.textContent = "立即检查", 1500);
+});
+
+// Init
+updateCounts();
+syncModeUI();
+</script>
+</body>
+</html>
