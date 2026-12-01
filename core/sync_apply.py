@@ -13,6 +13,7 @@ remote_tasks.save_file 走到这里）、以后的 HTTP 接口都只是传输方
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import os
 import sys
@@ -138,10 +139,35 @@ def note_conflicts_dir() -> str:
     return os.path.join(os.path.dirname(settings.settings_path()), "note-conflicts")
 
 
+# 冲突副本文件夹的总量上限（字节）。默认不限（数据线、GitHub 任务队列照旧）；/api/v1/ 在自己的请求里设上
+# （core/api_v1/sync.py）。超了不存副本、任务失败（kind=conflicts_full），不删已有的副本。
+CONFLICTS_CAP: contextvars.ContextVar = contextvars.ContextVar("spark_conflicts_cap", default=None)
+
+
+def conflicts_size(folder: str) -> int:
+    """冲突副本文件夹里普通文件的总大小。文件夹不存在算 0。"""
+    total = 0
+    try:
+        with os.scandir(folder) as it:
+            for e in it:
+                try:
+                    if e.is_file(follow_symlinks=False):
+                        total += e.stat(follow_symlinks=False).st_size
+                except OSError:
+                    continue
+    except FileNotFoundError:
+        return 0
+    return total
+
+
 def keep_phone_version(folder: str, rel: str, content: str, kind: str = "conflict") -> None:
     """两边都改过：电脑上的不动，手机这一版存进 folder（note-conflicts/），报错让手机上看得到。
     kind=taken：手机上新建的一篇，电脑上这个名字已经是另一篇（手机换个名字重交，见手机 Vault.moveNewJotting）。
     folder 由调用方给：remote_tasks._keep_phone_version 传 remote_tasks.note_conflicts_dir()（测试换的是那个名字）。"""
+    cap = CONFLICTS_CAP.get()
+    if cap is not None and conflicts_size(folder) + len(content.encode("utf-8")) > cap:
+        raise TaskError(f"冲突副本已经超过 {cap // (1024 * 1024)}MB，手机这一版没存：`{rel}`。"
+                        "先处理掉 note-conflicts 里的旧副本再重交", kind="conflicts_full")
     os.makedirs(folder, exist_ok=True)
     stem = os.path.splitext(os.path.basename(rel))[0]
     keep = os.path.join(folder, f"{stem}-{time.strftime('%Y%m%d-%H%M%S')}.md")
@@ -151,5 +177,8 @@ def keep_phone_version(folder: str, rel: str, content: str, kind: str = "conflic
         n += 1
     atomic.write_text(keep, content)
     if kind == "taken":
-        raise TaskError(f"电脑上这个名字已经是另一篇了，没覆盖：`{rel}`。手机上的版本存在 {keep}", kind="taken")
-    raise TaskError(f"电脑上这篇在手机改之后又变过，没覆盖：`{rel}`。手机上的版本存在 {keep}", kind="conflict")
+        err = TaskError(f"电脑上这个名字已经是另一篇了，没覆盖：`{rel}`。手机上的版本存在 {keep}", kind="taken")
+    else:
+        err = TaskError(f"电脑上这篇在手机改之后又变过，没覆盖：`{rel}`。手机上的版本存在 {keep}", kind="conflict")
+    err.conflict_copy = keep   # 冲突副本的完整路径：/api/v1/ 只把文件名带回客户端（core/api_v1/sync.py）
+    raise err

@@ -307,9 +307,18 @@ def parse_file_list(table: str, folder: str) -> list[str]:
 
 # ---------------------------------------------------------------- 打包
 
+def _fold(name: str) -> str:
+    """比较文件名用的写法：NFC 规范化再转小写。macOS 的 APFS 不分大小写、也不分 NFC/NFD，
+    .EDITS.JSON 和 .edits.json 是同一个文件，跳过规则要按同一个文件认。"""
+    import unicodedata
+    return unicodedata.normalize("NFC", name).lower()
+
+
 def _skip(name: str) -> bool:
     # .edits.json：剪藏收下的手机修改记录，只有电脑自己用；.bad-：挪开的坏记录（core/clips.py）
-    return name in (".DS_Store", ".edits.json") or name.endswith(SKIP_SUFFIXES) or ".bad-" in name
+    # 不分大小写（_fold）：/api/v1/ 下载时客户端可以换个大小写写同一个文件
+    name = _fold(name)
+    return name in (".ds_store", ".edits.json") or name.endswith(SKIP_SUFFIXES) or ".bad-" in name
 
 
 def deleted_versions(root: str, files: dict) -> dict[str, list[str]]:
@@ -329,45 +338,74 @@ def deleted_versions(root: str, files: dict) -> dict[str, list[str]]:
 blob_sha = vault_media.blob_sha_file   # 搬到 core/vault_media.py，这里转出
 
 
-def stage(root: str, staging: str, sha_cache: dict) -> dict[str, list]:
-    """把要同步的文件硬链接到 staging（同一个盘上不占空间，修改时间也跟原文件一样，
-    devicectl 据此跳过没变的），返回 {相对路径: [sha, 大小]}。staging 里多出来的旧文件删掉。"""
-    files: dict[str, list] = {}
-    keep: set[str] = set()
+def _skip_dir(name: str) -> bool:
+    # 点开头的文件夹（.cache、整理时留的备份）都不同步；.manifest.json 这类点开头的文件照常同步。不分大小写（同 _skip）
+    return _fold(name) in SKIP_DIRS or name.startswith(".")
+
+
+def sync_files(root: str):
+    """要同步给手机的文件：(相对路径, 完整路径, os.stat 结果)。数据线打包（stage）和 /api/v1/sync/tree 共用这一份规则：
+    只要 SYNC_DIRS 下的；跳过 _skip_dir 的文件夹和 _skip 的文件。"""
     for top in SYNC_DIRS:
         base = os.path.join(root, top)
         if not os.path.isdir(base):
             continue
         for dirpath, dirnames, filenames in os.walk(base):
-            # 点开头的文件夹（.cache、整理时留的备份）都不同步；.manifest.json 这类点开头的文件照常同步
-            dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and not d.startswith(".")]
+            dirnames[:] = [d for d in dirnames if not _skip_dir(d)]
             for name in filenames:
                 if _skip(name):
                     continue
                 src = os.path.join(dirpath, name)
-                rel = os.path.relpath(src, root).replace(os.sep, "/")
-                st = os.stat(src)
-                # 带上 inode：整篇重写（原子替换）总是新的 inode，修改时间照旧、大小碰巧一样（tools/migrate_times.py
-                # 只换链接里的日期）也会重算指纹
-                key = f"{st.st_size}:{st.st_mtime_ns}:{st.st_ino}"
-                cached = sha_cache.get(rel)
-                sha = cached[1] if cached and cached[0] == key else blob_sha(src)
-                sha_cache[rel] = [key, sha]
-                files[rel] = [sha, st.st_size]
-                keep.add(rel)
-                dst = os.path.join(staging, rel)
                 try:
-                    dst_st = os.stat(dst)
-                    if dst_st.st_ino == st.st_ino:
-                        continue
-                    os.remove(dst)
-                except FileNotFoundError:
-                    pass
-                os.makedirs(os.path.dirname(dst), exist_ok=True)
-                try:
-                    os.link(src, dst)
-                except OSError:
-                    shutil.copy2(src, dst)
+                    st = os.stat(src)
+                except FileNotFoundError:   # 列出来以后刚被移走（或是断了的符号链接）：不算
+                    continue
+                yield os.path.relpath(src, root).replace(os.sep, "/"), src, st
+
+
+def is_synced_path(rel: str) -> bool:
+    """一个相对路径在不在 sync_files 的范围里（只看写法，不碰磁盘）。/api/v1/ 下载单个文件时用。
+    每段按 _fold 比（不分大小写、NFC/NFD）：宁可多拒。文件夹名是不是磁盘上的写法，由调用方另外核对
+    （core/api_v1/sync._readable）。"""
+    parts = rel.split("/") if isinstance(rel, str) else []
+    if len(parts) < 2 or _fold(parts[0]) not in {_fold(d) for d in SYNC_DIRS} or any(not p for p in parts):
+        return False
+    return not any(_skip_dir(p) for p in parts[1:-1]) and not _skip(parts[-1]) and parts[-1] not in (".", "..")
+
+
+def sha_cached(rel: str, src: str, st: os.stat_result, sha_cache: dict) -> str:
+    """文件的 blob sha，按 (大小, 修改时刻, inode) 用缓存。
+    带上 inode：整篇重写（原子替换）总是新的 inode，修改时间照旧、大小碰巧一样（tools/migrate_times.py
+    只换链接里的日期）也会重算指纹。"""
+    key = f"{st.st_size}:{st.st_mtime_ns}:{st.st_ino}"
+    cached = sha_cache.get(rel)
+    sha = cached[1] if cached and cached[0] == key else blob_sha(src)
+    sha_cache[rel] = [key, sha]
+    return sha
+
+
+def stage(root: str, staging: str, sha_cache: dict) -> dict[str, list]:
+    """把要同步的文件硬链接到 staging（同一个盘上不占空间，修改时间也跟原文件一样，
+    devicectl 据此跳过没变的），返回 {相对路径: [sha, 大小]}。staging 里多出来的旧文件删掉。"""
+    files: dict[str, list] = {}
+    keep: set[str] = set()
+    for rel, src, st in sync_files(root):
+        sha = sha_cached(rel, src, st, sha_cache)
+        files[rel] = [sha, st.st_size]
+        keep.add(rel)
+        dst = os.path.join(staging, rel)
+        try:
+            dst_st = os.stat(dst)
+            if dst_st.st_ino == st.st_ino:
+                continue
+            os.remove(dst)
+        except FileNotFoundError:
+            pass
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        try:
+            os.link(src, dst)
+        except OSError:
+            shutil.copy2(src, dst)
     for dirpath, _dirs, filenames in os.walk(staging):
         for name in filenames:
             rel = os.path.relpath(os.path.join(dirpath, name), staging).replace(os.sep, "/")
@@ -589,12 +627,20 @@ def _merge_readlog(folder: str) -> int:
     for name in os.listdir(folder) if os.path.isdir(folder) else []:
         if name.endswith(".jsonl"):
             with open(os.path.join(folder, name), encoding="utf-8", errors="replace") as f:
-                for line in f:
-                    try:
-                        events.append(json.loads(line))
-                    except ValueError:
-                        continue
+                events.extend(readlog_events(f))
     return readlog.merge(events)
+
+
+def readlog_events(lines) -> list:
+    """手机阅读记录的一行一条 JSON → 记录列表。解不开的行跳过；字段由 readlog.merge 再挑。
+    数据线（_merge_readlog）和 /api/v1/sync/readlog 共用。"""
+    events = []
+    for line in lines:
+        try:
+            events.append(json.loads(line))
+        except ValueError:
+            continue
+    return events
 
 
 def export_subscriptions(root: str) -> list[dict]:

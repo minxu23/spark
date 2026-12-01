@@ -5,5 +5,6 @@
 - sandbox：路径沙箱；
 - idempotency：Idempotency-Key 存储；
 - credentials：设备令牌、自签证书、证书指纹；
-- device：设备入口的 TLS 服务。
+- device：设备入口的 TLS 服务；
+- sync：同步接口（D3）：文件树、下载、批量下载、推送、上传附件、删除、阅读记录。
 """

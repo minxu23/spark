@@ -28,8 +28,11 @@ def _bad(message: str) -> ApiError:
     return ApiError(400, "bad_path", message)
 
 
-def check_relative(rel) -> list[str]:
-    """只看写法，不碰磁盘。合规返回分好的段，不合规抛 ApiError(400, "bad_path")。"""
+def check_relative(rel, *, dot_file: bool = False) -> list[str]:
+    """只看写法，不碰磁盘。合规返回分好的段，不合规抛 ApiError(400, "bad_path")。
+
+    dot_file：放行最后一段（文件名）以点开头，例如 .manifest.json。只给读接口用（/api/v1/sync/file 下载）：
+    数据线同步本来就把这类文件拷给手机（core/cable_sync.sync_files）。"." 和 ".." 照样拒绝；文件夹段照样不许点开头。"""
     if not isinstance(rel, str) or not rel:
         raise _bad("路径不能为空")
     if len(rel) > MAX_PATH_LEN:
@@ -45,10 +48,10 @@ def check_relative(rel) -> list[str]:
     if rel.startswith("~"):
         raise _bad("路径不能以 ~ 开头")
     parts = rel.split("/")
-    for p in parts:
+    for i, p in enumerate(parts):
         if p == "":
             raise _bad("路径里有空段或多余的 /")
-        if p.startswith("."):
+        if p.startswith(".") and not (dot_file and i == len(parts) - 1 and p not in (".", "..")):
             raise _bad("路径里不能有以 . 开头的段（包括 . 和 ..）")
     return parts
 
@@ -57,13 +60,13 @@ def _inside(root_real: str, target: str) -> bool:
     return target == root_real or target.startswith(root_real.rstrip(os.sep) + os.sep)
 
 
-def resolve(root: str, rel) -> str:
+def resolve(root: str, rel, *, dot_file: bool = False) -> str:
     """把相对笔记库的路径换成安全的绝对路径（已解开符号链接）。
 
     root：笔记库根目录。rel：客户端给的相对路径。
     不合规或越界抛 ApiError(400, "bad_path")。文件不存在不算错，由调用方判断。
     """
-    parts = check_relative(rel)
+    parts = check_relative(rel, dot_file=dot_file)
     if not root:
         raise ApiError(500, "vault_unavailable", "没有设置笔记库")
     root_real = os.path.realpath(root)
@@ -73,7 +76,7 @@ def resolve(root: str, rel) -> str:
     return target
 
 
-def vault_path(rel) -> str:
+def vault_path(rel, *, dot_file: bool = False) -> str:
     """按当前设置的笔记库根目录做 resolve。"""
     from core import vault
-    return resolve(vault.vault_root(), rel)
+    return resolve(vault.vault_root(), rel, dot_file=dot_file)

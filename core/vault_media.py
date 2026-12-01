@@ -229,3 +229,60 @@ def blob_sha_file(path: str) -> str:
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+# ---------------------------------------------------------------- 客户端交来的文章图片（/api/v1/sync/attachment）
+
+class ImageRejected(ValueError):
+    pass
+
+
+# 文件头：扩展名跟内容对得上才收
+_IMAGE_MAGIC = {
+    ".jpg": lambda h: h.startswith(b"\xff\xd8\xff"),
+    ".png": lambda h: h.startswith(b"\x89PNG\r\n\x1a\n"),
+    ".gif": lambda h: h.startswith((b"GIF87a", b"GIF89a")),
+    ".webp": lambda h: h[:4] == b"RIFF" and h[8:12] == b"WEBP",
+}
+
+
+def image_folder(key: str) -> str:
+    """图片路径 <文章文件夹>/attachments/<名> 里的文章文件夹；写法不对给空串。"""
+    if not isinstance(key, str):
+        return ""
+    folder, sep, _name = key.rpartition("/attachments/")
+    return folder if sep else ""
+
+
+def receive_image(root: str, key: str, src: str) -> tuple[str, bool]:
+    """收下客户端交来的一张文章图片 src，放到笔记库的 key。返回 (给人看的一句话, 这次是不是新放上的)。
+    规则跟数据线收论文 PDF（core/cable_sync.receive_pdf）一样，只是名字规则换成图片的：
+    - 路径：<文章文件夹>/attachments/<16 位小写十六进制>.(jpg|png|gif|webp)（clips.image_key_ok_for）；
+    - attachments/ 不经符号链接指到笔记库外面；src 是普通文件；不超过 clips.MAX_IMAGE_BYTES；文件头跟扩展名对得上；
+    - 只新建：电脑上已有同名的普通文件算已有，不覆盖（图片按原地址起名，同名即同一张）；同名的不是普通文件报错。
+    文件名不是内容哈希，不按内容核对名字。不合规抛 ImageRejected，什么都不写。"""
+    from core import atomic, clips
+    if not clips.image_key_ok_for(image_folder(key), key):
+        raise ImageRejected("路径不对：只收文章文件夹 attachments/ 下 16 位小写十六进制加 .jpg/.png/.gif/.webp 的图片")
+    full = os.path.join(root, *key.split("/"))
+    real_root = os.path.realpath(root)
+    if os.path.commonpath([os.path.realpath(os.path.dirname(full)), real_root]) != real_root:
+        raise ImageRejected("attachments/ 指到了笔记库外面，不写")
+    if os.path.islink(src) or not os.path.isfile(src):
+        raise ImageRejected("不是普通文件")
+    if os.path.getsize(src) > clips.MAX_IMAGE_BYTES:
+        raise ImageRejected(f"超过 {clips.MAX_IMAGE_BYTES // (1024 * 1024)}MB 上限")
+    with open(src, "rb") as f:
+        head = f.read(16)
+    if not _IMAGE_MAGIC[os.path.splitext(key)[1].lower()](head):
+        raise ImageRejected("内容跟扩展名对不上")
+    if os.path.lexists(full):
+        if os.path.isfile(full) and not os.path.islink(full):
+            return "电脑上已经有了", False
+        raise ImageRejected("电脑上同名的不是普通文件，没动它")
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    if atomic.copy_new(src, full):
+        return "收下了", True
+    if os.path.isfile(full) and not os.path.islink(full):
+        return "电脑上已经有了", False
+    raise ImageRejected("电脑上同名的不是普通文件，没动它")

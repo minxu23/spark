@@ -72,6 +72,7 @@ SOURCES = frozenset({
     # C7b 补上的：
     "remote_images",       # core/remote_tasks.py 手机交来的图、彻底删除后清掉的图（edit）
     "cable_save",          # core/cable_sync.py 数据线同步就地收下的存、删、图（按实际写了什么发 kind）
+    "api_sync",            # core/api_v1/sync.py 同步接口收下的推送、删除、附件、补下的图（按实际写了什么发 kind）
     "reader_edit",         # apps/reader/server.py 阅读页改一篇：批注、读后感、划线、星标、撤销、改名、删图、补图、会议时间
     "reader_excerpt",      # apps/reader/server.py 摘录本（第一次写是 new，之后 edit）
     "reader_delete",       # apps/reader/server.py Mac 应用删一篇文章、复盘（remove）

@@ -593,6 +593,18 @@ def _run_cable_save(env, lib, mp):
     assert cable_sync._save_now(book) == 1, book.done
 
 
+def _run_api_sync(env, lib, mp):
+    import hashlib
+    from werkzeug.test import Client
+    from core.api_v1 import app as api_app
+    body = "# 复盘\n".encode("utf-8")
+    r = Client(api_app.create_app(api_app.LOCAL)).put(
+        "/sync/file", query_string={"path": REVIEW_REL}, data=body,
+        headers={api_app.CLIENT_VERSION_HEADER: "1", "Idempotency-Key": "k-api-sync",
+                 "X-Content-SHA256": hashlib.sha256(body).hexdigest()})
+    assert r.status_code == 200, r.get_data(as_text=True)
+
+
 def _flag(lib, rel="剪藏/20261115_a.md", key="starred", on=True):
     import spark
     from werkzeug.test import Client
@@ -704,6 +716,7 @@ DRIVERS = {
     "legacy": _run_legacy,
     "remote_images": _run_remote_images,
     "cable_save": _run_cable_save,
+    "api_sync": _run_api_sync,
     "reader_edit": _run_reader_edit,
     "reader_excerpt": _run_reader_excerpt,
     "reader_delete": _run_reader_delete,
@@ -736,6 +749,7 @@ EXPECT = {
     "remote_track_item": ["new"],
     "remote_images": ["edit"],
     "cable_save": ["new"],
+    "api_sync": ["new"],
     "reader_edit": ["edit"],
     "reader_excerpt": ["edit", "new"],   # 原文加了高亮（edit），摘录本第一次建（new）
     "reader_delete": ["remove"],

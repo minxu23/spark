@@ -88,6 +88,30 @@
 | 409 | `conflict` | 服务函数报冲突（例如输出目录被别的任务占着） |
 | 429 | `busy` | 重任务名额满了，稍后再提交 |
 
+同步接口（D3）另外用到的 `code`：
+
+| HTTP | code | 什么时候 |
+|---|---|---|
+| 400 | `bad_hash` | 没带 `X-Content-SHA256`，或者写法不对 |
+| 400 | `incomplete_body` | 请求体没传完（不记幂等结果） |
+| 400 | `hash_mismatch` | 请求体跟 `X-Content-SHA256` 对不上（不记幂等结果） |
+| 400 | `bad_encoding` | 推送的正文不是 UTF-8 |
+| 400 | `bad_if_match` | `If-Match` 写法不对 |
+| 400 | `bad_edit_header` | `X-Spark-Edit` 不是 JSON 对象、有不收的字段、有非 ASCII 字符或太长 |
+| 400 | `bad_request` | 请求格式不对（例如批量下载的 `paths`、`Content-Length` 写法） |
+| 404 | `file_not_found` | 文件不存在，或者不在同步范围里 |
+| 409 | `conflict` | 两边都改过（推送存了冲突副本；删除没删） |
+| 409 | `taken` | 手机新建的一篇跟电脑上同名的另一篇撞名（存了冲突副本） |
+| 410 | `gone` | 电脑上已经没有这篇了 |
+| 411 | `length_required` | 上传类接口没带 `Content-Length` |
+| 413 | `payload_too_large` | 超过大小上限 |
+| 422 | `rejected` | 电脑收不了这份内容（规则同数据线结果里的 `rejected`） |
+| 500 | `vault_unavailable` | 没有设置笔记库 |
+| 503 | `sync_busy` | 笔记库同步锁被占，等了 10 秒没拿到 |
+| 507 | `conflicts_full` | 冲突副本文件夹超过总量上限，这次没存副本 |
+| 507 | `readlog_full` | 电脑上的阅读记录超过总量上限，这次没收 |
+| 503 | `file_changing` | 下载时文件正在被就地改写 |
+
 ## 版本协商
 
 - 客户端每个请求都带 `X-Spark-Client-Version: <正整数>`。这个数是客户端支持的接口格式版本。
@@ -97,6 +121,12 @@
 - 读请求可以不带版本头。版本低也照常返回。
 - 版本头不是正整数：读写都回 400。
 - 现在 `format_version` 是 1，`min_client_version` 是 1。接口有不兼容的改动时，把格式版本加 1。
+
+## 请求体上限
+
+- 整个应用设了 `MAX_CONTENT_LENGTH`：51 MB（最大的合法请求体是 50 MB 的论文 PDF，再留 1 MB）。werkzeug 按它拦 `Content-Length` 和分块传输，超过回 413 `payload_too_large`。
+- 幂等指纹要读整个请求体的写请求（`/sync/files`、D2 的任务提交这类小请求体的 POST）：算指纹之前先看 `Content-Length`，超过 1 MB 回 413，不读请求体。接口函数可以用 `max_body` 属性另定上限。分块传输、不带 `Content-Length` 的回 411。
+- 流式上传的接口（推送一篇、上传附件、交阅读记录）不读请求体算指纹，由各自的上限先拦（见「同步接口」）。
 
 ## 幂等键
 
@@ -131,6 +161,13 @@
 - 定下 Unicode 规范化的规则。macOS 上同一个文件名可能是 NFC，也可能是 NFD。手机和电脑给的写法不同时，要能认成同一个文件，也不能借此建出两个看起来一样的文件。现在的沙箱不做规范化。
 - 以 `.` 开头的段已经一律拒绝。确实要放行某个点开头目录时，单独加白名单，并写清理由。
 - 大文件上传不要整个读进内存。现在的幂等指纹会读整个请求体，上传接口要换一种指纹（例如客户端给的内容哈希）。
+
+D3 怎么做的（详见下一节「同步接口」）：
+
+- 读文件：从根目录起逐级 `O_NOFOLLOW` 打开，用 `fstat` 确认是普通文件。
+- 写文件：拿到同步锁以后再跑一遍路径沙箱，跟锁外的结果对不上就不写。实际写入沿用数据线的写法（`atomic.write_text`：同目录临时文件加 `os.replace`；附件用 `atomic.copy_new`：同目录临时文件加硬链接，不覆盖）。剩下的窗口：再核对之后、打开之前，本机别的程序把某一级换成符号链接。客户端没有建符号链接的接口，所以只有本机的程序能做到。
+- Unicode：不做规范化，见「同步接口 → 公共规则」。
+- 上传接口的幂等指纹用 `X-Content-SHA256`，不读请求体（接口函数的 `idempotency_body = False`）。
 
 ## 接口
 
@@ -269,6 +306,144 @@
 - 不带 `path`：返回整份推荐，格式同 `Spark/.related.json`：`{"version": 1, "docs": {"<主文件，相对 Spark/>": [{"p": "...", "r": "共同：..."}]}}`。
 - 带 `path`（相对笔记库，例如 `Spark/剪藏/x.md`）：返回 `{"path": "...", "items": [{"path": "Spark/剪藏/y.md", "reason": "共同：..."}]}`。`items` 里的 `path` 也相对笔记库。不是条目、没有推荐、推荐的那篇已经不在了，都返回空列表。
 - `path` 走路径沙箱：不合规或越界回 400 `bad_path`。推荐文件里写了越界路径的那一条丢掉。
+
+## 同步接口（D3）
+
+代码在 `core/api_v1/sync.py`。两个入口都挂。这里只是传输方式：收不收、冲突、冲突副本、墓碑、废纸篓的规则跟数据线同步是同一套（决定 7）。规则本身在 `core/sync_apply.py` 和 `core/remote_tasks.py`，本节不重复。
+
+### 公共规则
+
+- 写笔记库时拿笔记库同步锁（`core/sync_lock`），跟数据线、GitHub 同步互斥。锁被占时最多等 10 秒，等不到回 503，code 是 `sync_busy`，带 `Retry-After`。客户端用同一个幂等键重试。
+- 写进笔记库以后按实际写了什么发「笔记库变了」，来源名是 `api_sync`。没写（已经是这一版、冲突只存了副本）不发。
+- 上传类接口（推送一篇、上传附件、交阅读记录）必须带 `Content-Length` 和 `X-Content-SHA256`（请求体的 SHA-256，64 位小写十六进制）。
+  - 没带 `Content-Length`：411，`length_required`。不收分块传输。
+  - 超过上限：413，`payload_too_large`。在读请求体之前就回。
+  - 哈希写法不对：400，`bad_hash`。
+  - 请求体没传完：400，`incomplete_body`。哈希对不上：400，`hash_mismatch`。这两种不记幂等结果，客户端用同一个键重传。
+- 上传类接口的幂等指纹不读请求体，改用 `X-Content-SHA256`、`Content-Length` 和 `If-Match`、`X-Spark-Edit`。`DELETE` 的指纹也算上 `If-Match`、`X-Spark-Edit`。同一个键换了这些头，回 422。
+- 请求体按 1 MB 一块读。推送一篇的正文先收在内存里（上限 8 MB），写文件由 `remote_tasks.save_file` 做：同目录临时文件加 `os.replace`。附件先收进 `SPARK_HOME/sync-uploads/` 下的临时文件，核对过才放进笔记库。没传完、哈希不对时，笔记库里不留任何文件。
+- 路径都经过路径沙箱（上一节）。下载接口另外放行以点开头的**文件名**（例如 `.manifest.json`）：数据线本来就把这类文件拷给手机。文件夹段照样不许点开头。
+- Unicode 和大小写：路径按客户端给的写法原样用，不做规范化，跟数据线同步一样。文件树返回磁盘上的写法。macOS 的 APFS 不分大小写、也不分 NFC/NFD：几种写法指同一个文件，也建不出两个看起来一样的文件。
+  - 下载接口（单个、批量）要求路径的每一段跟磁盘上的实际名字逐字相同。换了大小写或 NFC/NFD 的写法回 404。客户端照文件树给的写法要。
+  - 同步范围的跳过规则（`logs/`、`.edits.json`、`.DS_Store`、`.log`/`.tmp`/`.partial` 等）按 NFC 加小写比，不分大小写。数据线打包用的是同一个函数：磁盘上就叫 `X.LOG`、`Logs/` 的，数据线和文件树也都不带。
+  - 别的文件系统（D5 的 Linux）上的规则到时再定。
+
+### `GET /api/v1/sync/tree`
+
+要同步给手机的文件清单。范围跟数据线清单 `.spark-cable.json` 一样（`core/cable_sync.sync_files`）：`Spark/` 和 `output/` 下的文件，跳过点开头的文件夹、`logs/`、`.DS_Store`、`.edits.json`、`.log`/`.tmp`/`.partial` 和 `.bad-` 坏记录。没有增量（数据线也没有），每次给全量。
+
+```json
+{"version": 1, "generated_at": "2026-12-01T10:00:00+00:00",
+ "files": [{"path": "Spark/剪藏/a.md", "sha": "<blob sha>", "size": 123, "mtime_ms": 1795000000000}],
+ "deleted": {"Spark/剪藏/b.md": ["<删掉的各版内容的 SHA-256>"]}}
+```
+
+- `sha` 是 git blob sha，跟数据线清单、GitHub 上的一样。
+- `deleted` 是墓碑，同数据线清单的 `deleted`。
+
+### `GET /api/v1/sync/file?path=…`
+
+下载一个文件，流式返回原样的字节。
+
+- `ETag` 是内容的 SHA-256（带引号）。推送、删除时 `If-Match` 用的就是这个值。
+- `X-Spark-Blob-Sha` 是文件树里的 `sha`。
+- 只给文件树范围里的文件。客户端给的路径和解开符号链接后的真实路径都要在范围里，每一段还要是磁盘上的实际名字（两道都核对）。不在范围里、不存在、写法跟磁盘上不一样：404，`file_not_found`。
+- 打开文件时从笔记库根目录起逐级打开，每一级带 `O_NOFOLLOW`。
+
+### `POST /api/v1/sync/files`
+
+批量下载。请求体 `{"paths": ["Spark/a.md", …]}`，1 到 500 个，重复的只给一次。是 POST，所以要带版本头和 `Idempotency-Key`（流式响应不记幂等结果）。
+
+- 有一个路径不合规：整个请求 400，`bad_path`。
+- 加起来超过 64 MB：413，分几批要。
+- 流式返回一个 JSON，按清单顺序：
+
+```json
+{"files": [
+  {"path": "Spark/a.md", "data": "<base64>", "size": 123, "sha": "<blob sha>", "sha256": "<SHA-256>"},
+  {"path": "Spark/没有.md", "error": "not_found"}]}
+```
+
+- `error` 还可能是 `too_large`（核对之后文件变大，超了总上限）、`changed`（读的时候被就地截短；这一项没有指纹，客户端重新要一次）。
+
+### `PUT /api/v1/sync/file?path=…`：推送一篇
+
+请求体是正文的 UTF-8 原文，上限 8 MB（正文另有 200 万字的上限）。效果跟数据线发件箱里一个 `save` 任务一样，字段这样放：
+
+| 发件箱任务里的字段 | 接口里放在 |
+|---|---|
+| `type`、`path` | 方法和查询参数 `path` |
+| `content` | 请求体 |
+| `base`、`bases` | `If-Match`：带引号的 SHA-256，逗号分隔，最多 32 个。第一个当 `base`，全部当 `bases` |
+| 其余：`replace`、`new`、`restore`、`key`、`cancels`、`later`、`images`、`restored_from`、`edited_at` | `X-Spark-Edit`：一个 JSON 对象。只用 ASCII，非 ASCII 字符写成 `\uXXXX`。最长 60000 字符 |
+
+- `If-Match` 不是 HTTP 的「对不上就 412」：它就是手机改之前可能是的那几版。电脑上不是其中任何一版、改动也不在里面时，按冲突处理（见下）。不收 `*` 和 `W/`。
+- `X-Spark-Edit` 里出现别的字段（包括 `path`、`content`、`base`、`bases`、`type`）：400，`bad_edit_header`。
+- `X-Spark-Edit` 里放不下的大 `images`（几十张图、很长的地址）：先用上传附件把图交上来。
+- 带 `images` 的文章：收下以后放开锁，交给后台按地址下图（同数据线）。后台是一个全局队列，配 2 个固定的工作线程，最多排 64 篇。响应里 `images_pending` 是排上队的有几张。
+- 队列满了：这一篇的图这次不下，只把原地址记进来源表，记一行日志。以后打开文章时按来源表补下；也可以再推送一次，或者走数据线同步的 `images` 任务。
+
+成功：200。
+
+```json
+{"ok": true, "path": "Spark/剪藏/a.md", "result": "<跟数据线结果一样的那句话>", "applied_sha": "<写进去那一版的 blob sha>"}
+```
+
+- `applied_sha` 只在写了、或者已经是这一版时有。电脑上已经删了、这份是删之前交的（不再建）时，也回 200，没有 `applied_sha`，同数据线的 done。
+
+失败（`kind` 的含义同数据线结果里的 `kind`）：
+
+| HTTP | code | 什么时候 |
+|---|---|---|
+| 409 | `conflict` | 两边都改过。电脑上的不动，手机这一版存进冲突副本 |
+| 409 | `taken` | 手机新建的一篇，电脑上这个名字已经是另一篇。手机这一版存进冲突副本，换个名字重交 |
+| 410 | `gone` | 电脑上已经没有这篇了（删了、移进了废纸篓），这次没存 |
+| 422 | `rejected` | 内容不合规、路径不让存、修改记录读不了。message 是跟数据线结果一样的那句话 |
+
+冲突副本有总量上限：`SPARK_HOME/note-conflicts/` 里的文件加上这一份超过 200 MB 时，不存副本，回 507 `conflicts_full`，笔记库也不动。不自动删已有的副本：用户处理掉一些以后，用同一个键重交（507 不记幂等结果）。数据线和 GitHub 任务队列不受这个上限管。
+
+409 的响应体在 `error` 旁边多两项：`path`（客户端给的路径）、`conflict_copy`（冲突副本的名字，形如 `note-conflicts/<名>-<时刻>.md`，在 `SPARK_HOME` 下，不在笔记库里）。409 照常记幂等结果：同一个键重放回同样的 409，不再存第二份副本。
+
+### `DELETE /api/v1/sync/file?path=…`：删一篇
+
+效果跟数据线发件箱里一个 `delete` 任务一样：移进 macOS 废纸篓，记墓碑，从不直接删。只能删复盘、文章（剪藏、论文、信息文章）和随手记。已经没有了也算成功。
+
+- `X-Spark-Edit` 可以放 `key`、`keys`、`shas`、`edited_at`，含义同数据线。
+- `If-Match` 可选。带了就比基准版本：电脑上这篇在手机删之前又改过，回 409 `conflict`，不删，没有冲突副本。不带跟数据线一样（数据线的删除任务不比基准版本）。
+- 成功：200，`{"ok": true, "path": …, "result": …}`。路径不让删：422 `rejected`。
+
+### `POST /api/v1/sync/attachment?path=…`：上传附件
+
+请求体是文件原样的字节。只新建，不覆盖。两种：
+
+| 路径 | 上限 | 校验 |
+|---|---|---|
+| `Spark/论文/attachments/<16 位小写十六进制>.pdf` | 50 MB | 同数据线收论文 PDF（`cable_sync.receive_pdf`）：以 `%PDF-` 开头，内容 SHA-256 前 16 位等于文件名 |
+| `<文章文件夹>/attachments/<16 位小写十六进制>.(jpg\|png\|gif\|webp)` | 8 MB | `vault_media.receive_image`：文件头跟扩展名对得上。文件名按原地址起名，不按内容核对 |
+
+- 文章文件夹是 `Spark/剪藏`、`Spark/论文` 或一个信息订阅文件夹。别的路径：400，`bad_path`。
+- 电脑上已有同名的普通文件：算已有，回 200，`created` 是 false，不重写。
+- 校验没过、同名的不是普通文件、`attachments/` 经符号链接指到库外：422 `rejected`（指到库外的，路径沙箱先回 400）。
+- 成功：200，`{"ok": true, "path": …, "result": …, "created": true}`。
+
+### `POST /api/v1/sync/readlog`、`GET /api/v1/sync/readlog`：阅读记录
+
+- POST：请求体是手机的阅读记录，一行一条 JSON，跟手机写进 App Group `readlog/*.jsonl` 的一样。上限 4 MB。电脑上的 `reading-log.jsonl` 加上这一次超过 50 MB 时不收，回 507 `readlog_full`，已有的记录不动、不自动删。解不开的行跳过，字段由 `core/readlog.merge` 挑，按 `id` 去重。回 `{"ok": true, "received": <解开几行>, "added": <新增几条>}`。不写笔记库，不拿同步锁，不发通知。
+- GET：电脑上的阅读记录（`SPARK_HOME/reading-log.jsonl`，含之前收到的手机记录），一行一条 JSON。数据线带给手机的 `.spark-readlog.jsonl` 也是这一份。没有记录时回空。
+
+### 已知限制
+
+- 图片名可以被抢占：图片按原地址起名，接口不按内容核对文件名，只核对文件头和扩展名，而且只新建。客户端可以先放上一张名字对、内容不是那张的图，之后真的那张就放不上了。
+- 幂等键存在内存里。服务重启后用同一个键重放一次冲突，会再存一份冲突副本。
+- 文件树里，库内指向库外的符号链接会带出目标文件的 `sha` 和 `size`（跟数据线清单一样）。下载接口不给它的内容（路径沙箱拒绝）。
+- 下图用的 User-Agent、图片文件头的检查都沿用数据线的做法，接口没有另加。
+- `/api/v1/subscriptions` 原样返回订阅 url。带私密令牌的订阅链接只靠设备入口令牌保护。数据线同步也会把这些地址写到手机上。用户 2026-12-01 决定接受现状。
+
+### 跟数据线的差别
+
+- 数据线按任务 id 记账（`cable-tasks.json`），同一个任务不会做第二遍。接口靠幂等键，存在内存里，服务重启后清空。重启后重放：内容已经收下的算做过；冲突的会再存一份冲突副本。
+- 数据线拉论文 PDF 时，电脑上已有同名文件就不拉、直接算收下。接口收到的是内容，先校验再看同名文件：内容跟文件名对不上时拒收。
+- 数据线的 `images`、`purge_images`、`track_item`、`episode_item` 任务，D3 没有对应的接口。
 
 ## 其他
 

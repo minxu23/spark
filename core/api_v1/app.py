@@ -18,11 +18,12 @@ from __future__ import annotations
 import hashlib
 import logging
 
-from flask import Flask, g, jsonify, request
+from flask import Flask, current_app, g, jsonify, request
 from werkzeug.exceptions import HTTPException
 
 from core import web_guard
 from core.api_v1 import credentials, library, tasks
+from core.api_v1 import sync as sync_api
 from core.api_v1.errors import ApiError, error_response, for_http_status, from_api_error
 from core.api_v1.idempotency import IdempotencyStore, valid_key
 
@@ -42,6 +43,12 @@ IDEMPOTENCY_HEADER = "Idempotency-Key"
 REPLAYED_HEADER = "Idempotency-Replayed"
 
 WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+# 整个应用的请求体上限：所有接口里最大的合法请求体（论文 PDF 50 MB，core/sources.PDF_MAX_BYTES）再留 1 MB。
+# werkzeug 按它拦 Content-Length 和分块传输；各接口另有自己更小的上限
+MAX_CONTENT_LENGTH = 51 * 1024 * 1024
+# 幂等指纹要读整个请求体的写请求（接口函数没设 idempotency_body = False 的）：读之前先看 Content-Length，
+# 超过就 413。接口函数可以用 max_body 属性另定
+SMALL_BODY_MAX = 1024 * 1024
 # 暂时性的结果：跟 5xx 一样不记，删掉登记，客户端可以用同一个键重试
 TRANSIENT_STATUSES = {408, 409, 423, 425, 429}
 # 重放时带回去的响应头；别的（Date、Content-Length 等）由服务器重新生成
@@ -84,14 +91,33 @@ def _check_local_origin() -> None:
         raise ApiError(status, "forbidden_origin", message)
 
 
-def _fingerprint() -> str:
+def _fingerprint(view=None) -> str:
+    """请求的指纹：方法、路径和查询、请求体。
+    接口函数可以带两个属性（core/api_v1/sync.py 用）：
+    - idempotency_headers：这几个请求头也算进指纹（If-Match 这类改变语义的头）；
+    - idempotency_body = False：不读请求体（大文件流式上传），由 idempotency_headers 里客户端给的内容哈希代替。"""
     h = hashlib.sha256()
     h.update(request.method.encode())
     h.update(b"\0")
     h.update(request.full_path.encode("utf-8", "surrogateescape"))
-    h.update(b"\0")
-    h.update(request.get_data(cache=True))
+    for name in getattr(view, "idempotency_headers", ()):
+        h.update(b"\0")
+        h.update(name.lower().encode())
+        h.update(b"=")
+        h.update(request.headers.get(name, "").encode("utf-8", "surrogateescape"))
+    if getattr(view, "idempotency_body", True):
+        h.update(b"\0")
+        h.update(request.get_data(cache=True))
     return h.hexdigest()
+
+
+def _check_small_body(limit: int) -> None:
+    """算指纹前看请求体多大：只看请求头，不读请求体。"""
+    length = request.content_length
+    if length is None and request.headers.get("Transfer-Encoding"):
+        raise ApiError(411, "length_required", "要带 Content-Length")
+    if length is not None and length > limit:
+        raise ApiError(413, "payload_too_large", f"请求体超过 {max(limit // 1024, 1)}KB 上限")
 
 
 def _begin_idempotent(store: IdempotencyStore):
@@ -103,7 +129,10 @@ def _begin_idempotent(store: IdempotencyStore):
         raise ApiError(400, "idempotency_key_required", f"写请求要带 {IDEMPOTENCY_HEADER} 头")
     if not valid_key(key):
         raise ApiError(400, "bad_idempotency_key", f"{IDEMPOTENCY_HEADER} 应该是 1 到 200 个可见 ASCII 字符")
-    fp = _fingerprint()
+    view = current_app.view_functions.get(request.endpoint)
+    if getattr(view, "idempotency_body", True):
+        _check_small_body(getattr(view, "max_body", SMALL_BODY_MAX))
+    fp = _fingerprint(view)
     state, entry = store.begin(key, fp)
     if state == "new":
         g.idem = (key, fp)
@@ -124,6 +153,7 @@ def create_app(entry: str, *, idempotency_store: IdempotencyStore | None = None)
         raise ValueError(f"不认识的入口：{entry}")
     app = Flask(f"spark_api_v1_{entry}", static_folder=None)
     app.config["SPARK_ENTRY"] = entry
+    app.config["MAX_CONTENT_LENGTH"] = MAX_CONTENT_LENGTH
     store = idempotency_store or IdempotencyStore()
     app.extensions["spark_idempotency"] = store
 
@@ -141,7 +171,13 @@ def create_app(entry: str, *, idempotency_store: IdempotencyStore | None = None)
         idem = g.pop("idem", None)
         if idem is not None:
             key, fp = idem
-            if (resp.status_code < 500 and resp.status_code not in TRANSIENT_STATUSES
+            # 接口可以改判（core/api_v1/sync.py）：
+            # - g.idem_final：这个 409 是确定的结果（同步冲突已经存了冲突副本），照常记，重放不再执行；
+            # - g.idem_transient：这个 4xx 是传输出错（请求体没传完、内容哈希对不上），不记，同一个键可以重试
+            final = g.pop("idem_final", False)
+            transient = g.pop("idem_transient", False)
+            if (not transient and resp.status_code < 500
+                    and (resp.status_code not in TRANSIENT_STATUSES or final)
                     and not resp.is_streamed):
                 headers = [(k, v) for k, v in resp.headers.items() if k.lower() in _REPLAY_HEADERS]
                 store.finish(key, fp, resp.status_code, headers, resp.get_data())
@@ -191,5 +227,6 @@ def create_app(entry: str, *, idempotency_store: IdempotencyStore | None = None)
 
     tasks.register(app)   # 任务接口（D2）
     library.register(app)   # D4：订阅、标签、相关推荐（只读）
+    sync_api.register(app)   # D3：同步接口
 
     return app
