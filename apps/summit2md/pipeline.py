@@ -196,17 +196,8 @@ def summit_output_path(output_base_dir, summit_title, collection=None):
     return output_path(output_base_dir, summit_title, sanitize_filename, collection)
 
 
-def sanitize_filename(name: str, maxlen: int = 120) -> str:
-    name = (name or "untitled").strip()
-    name = re.sub(r'[\\/:*?"<>|]', " ", name)
-    name = re.sub(r"\s+", " ", name).strip()
-    # "." / ".." 当目录名会指向当前/上级目录；开头的点会变成隐藏文件
-    name = name.lstrip(". ")
-    if not name:
-        name = "untitled"
-    # 截断后可能刚好停在空格后面；不去掉的话再清洗一遍会得到另一个名字（少了末尾
-    # 空格），订阅记下的文件夹和实际写入的文件夹就对不上了
-    return name[:maxlen].rstrip()
+# 规则搬到 core/filenames.py（core/subscriptions_store 也要用，core 不 import apps），这里转出同一个对象
+from core.filenames import sanitize_filename  # noqa: E402,F401
 
 
 # --------------------------------------------------------------------------

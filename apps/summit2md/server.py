@@ -50,6 +50,7 @@ from core import model_catalog
 from core import settings as core_settings
 from core import services
 from core.errors import ServiceError
+from core.services import item_save
 from core.services import meeting_run
 from core.services import subscription_run
 
@@ -1990,6 +1991,20 @@ class _SubscriptionHost:
 
 
 subscription_run.register(_SubscriptionHost())
+
+
+# 「存一期节目」「存一篇信息文章」（core/services/item_save）：手机写好的单集、文章落盘时用 tracking 现有的函数。
+# 每次调用现取 tracking 上的函数（测试会换掉它们），参数原样转过去。
+def _save_episode(folder, entry, summary, paragraphs, lang, *, speech=None, speakers=None, speaker_mode=None):
+    return tracking.save_episode(folder, entry, summary, paragraphs, lang,
+                                 speech=speech, speakers=speakers, speaker_mode=speaker_mode)
+
+
+def _save_track_item(folder, entry, summary, rel, content, *, images=None):
+    return tracking.save_item(folder, entry, summary, rel, content, images=images)
+
+
+item_save.register(save_episode=_save_episode, save_track_item=_save_track_item)
 
 
 def _unregister_job(job_id: str, output_key: str) -> None:

@@ -16,6 +16,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core import cable_sync as cs
 from core import taihe_sync as cs_taihe
+# 同 spark.py：apps/summit2md 启动时登记「存一期节目」「存一篇信息文章」（core/services/item_save）。
+# 以前 remote_tasks 自己延迟导入 tracking；现在没登记会抛 NotRegistered，单跑这里的用例也要先登记
+import apps.summit2md.server  # noqa: E402,F401
 
 
 def _write(path, text="x"):

@@ -48,6 +48,7 @@ from core import search_index  # noqa: E402
 from core import services  # noqa: E402
 from core.services import meeting_run  # noqa: E402
 from core.services import notes_run  # noqa: E402
+from core.services import review_run  # noqa: E402
 from core.services import subscription_run  # noqa: E402
 from core import settings as core_settings  # noqa: E402
 from core import web_guard  # noqa: E402
@@ -340,15 +341,19 @@ _DIRECT_CALLS = {
     ("POST", "/summit/api/track/run"): subscription_run.track_run,
     ("POST", "/notes/api/search"): notes_run.search,
     ("POST", "/notes/api/run"): notes_run.run,
+    ("POST", "/review/api/run"): review_run.run,
 }
 
 # _DIRECT_CALLS 里请求体不按 force 读的接口：交给 core/services.call_direct 的参数，跟各自的路由一致。
 # notes2insight 的路由是 get_json(silent=True) or {}，字段类型不对时没有转成 400（走 HTTP 是 500）。
 # 轮询类（/notes/api/progress/<id>、/notes/api/result/<id>）还没抽成服务函数，照旧走 werkzeug（第 5 小批）。
+# 复盘的 /review/api/run 同样是 get_json(silent=True) or {}、字段类型不对时没有转成 400；/review/api/progress/<id> 留到第 5 小批。
 _NOTES_ROUTE = {"body_mode": "silent", "bad_field_status": 500}
+_REVIEW_ROUTE = {"body_mode": "silent", "bad_field_status": 500}
 _DIRECT_CALL_OPTIONS = {
     ("POST", "/notes/api/search"): _NOTES_ROUTE,
     ("POST", "/notes/api/run"): _NOTES_ROUTE,
+    ("POST", "/review/api/run"): _REVIEW_ROUTE,
 }
 
 # 路径里带参数（订阅 id、?kind=）的接口：(方法, 路径的正则, 由 (匹配, 查询参数) 做出服务函数, 请求体怎么读)。

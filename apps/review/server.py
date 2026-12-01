@@ -22,6 +22,9 @@ from core import readlog
 from core import review
 from core import vault as core_vault
 from core import web_guard
+from core import services
+from core.errors import ServiceError
+from core.services import review_run
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 JOB_RETENTION_SECONDS = 6 * 3600
@@ -33,7 +36,7 @@ common_static.register(app)
 JOBS: dict[str, dict] = {}
 LOCK = threading.Lock()
 # 一问一答的任务：讨论、论文的追问（core/paper_read.py，阅读页里发过来）。两种共用一个位子，不跟生成复盘抢
-CHAT_KINDS = ("discuss", "paper_ask")
+CHAT_KINDS = review_run.CHAT_KINDS
 # 任务注册表（core/jobs.REGISTRY）：复盘、讨论、追问都登记成 review 这一类；/api/activity 和
 # clip_capture.review_jobs 从那里数。table 每次现取（测试会换掉 JOBS）；LOCK 别整个替换，登记时就固定了。
 core_jobs.REGISTRY.register("review", table=lambda: JOBS, lock=LOCK)
@@ -48,9 +51,9 @@ def _prune(table: dict) -> None:
         table.pop(jid, None)
 
 
-def _admit_and_start(kind: str, params: dict, refuse) -> tuple:
+def _admit(kind: str, params: dict, refuse) -> tuple:
     """在 LOCK 里（REGISTRY.start 的 admit）：清旧记录，refuse(表) 返回提示就不让启动，再占模型闸门。
-    返回 (句柄, 闸门)；不让启动时返回 (None, 给页面的 429 回复)。
+    返回 (句柄, 闸门)；不让启动时抛 _Refused（带给页面的提示）。
     锁的顺序同原来：LOCK 在外；_one_at_a_time 里数剪藏任务位（clips 的锁）、占闸门都在 LOCK 里。"""
     from core import llm_gate
     got: dict = {}
@@ -66,13 +69,18 @@ def _admit_and_start(kind: str, params: dict, refuse) -> tuple:
         got["held"] = held
 
     job_id = uuid.uuid4().hex[:12]
+    handle = core_jobs.REGISTRY.start("review", job_id, {
+        "id": job_id, "kind": kind, "params": params, "done": False, "ok": False, "stage": "排队",
+        "error": "", "result": None, "created_at": time.time(), "finished_at": 0}, admit=admit)
+    return handle, got["held"]
+
+
+def _admit_and_start(kind: str, params: dict, refuse) -> tuple:
+    """同 _admit：返回 (句柄, 闸门)；不让启动时返回 (None, 给页面的 429 回复)。讨论、追问用。"""
     try:
-        handle = core_jobs.REGISTRY.start("review", job_id, {
-            "id": job_id, "kind": kind, "params": params, "done": False, "ok": False, "stage": "排队",
-            "error": "", "result": None, "created_at": time.time(), "finished_at": 0}, admit=admit)
+        return _admit(kind, params, refuse)
     except _Refused as e:
         return None, (jsonify({"error": str(e)}), 429)
-    return handle, got["held"]
 
 
 def _run_in_thread(handle, held, fn, thread_name: str) -> None:
@@ -182,39 +190,12 @@ def _model_busy_elsewhere() -> bool:
 
 @app.route("/api/run", methods=["POST"])
 def api_run():
-    data = request.get_json(silent=True) or {}
-    kind = data.get("kind")
-    if kind not in review.KINDS or kind in CHAT_KINDS:
-        return jsonify({"error": "复盘类型只能是 " + " / ".join(k for k in review.KINDS if k != "discuss")}), 400
-    params = {k: data.get(k) for k in ("days", "topic", "months", "paths", "tag") if data.get(k) not in (None, "")}
-    if kind == "picked":
-        paths = params.get("paths")
-        if not isinstance(paths, list) or not 2 <= len(paths) <= review.MAX_PICKED:
-            return jsonify({"error": f"综合小结要选 2 到 {review.MAX_PICKED} 篇"}), 400
-    if kind in ("topic",) and not str(params.get("topic") or "").strip():
-        return jsonify({"error": "主题来龙去脉要填一个主题"}), 400
-    if kind == "tag" and not str(params.get("tag") or "").strip():
-        return jsonify({"error": "主题综述要指定一个标签"}), 400
-    def refuse(table: dict) -> str:
-        if any(not job["done"] and job["kind"] not in CHAT_KINDS for job in table.values()):
-            return "已经有一份复盘在生成，等它结束再开始"
-        if _one_at_a_time() and any(not job["done"] for job in table.values()):
-            return "讨论还在回答，本地模型一次只跑一件事，等它结束再开始"
-        if _one_at_a_time() and _model_busy_elsewhere():
-            return "阅读页有剪藏、论文在写摘要或翻译，本地模型一次只跑一件事，等它结束再开始"
-        return ""
-
-    handle, held = _admit_and_start(kind, params, refuse)
-    if handle is None:
-        return held
-
-    def make(progress):
-        path = review.run(kind, params, progress)
-        return {"path": path, "url": _reader_url(path),
-                "rel": os.path.relpath(path, core_vault.vault_root()).replace(os.sep, "/")}
-
-    _run_in_thread(handle, held, make, "spark-review")
-    return jsonify({"job_id": handle.id})
+    # 逻辑在 core/services/review_run.run（手机任务也直接调它）；任务表、闸门、后台线程由下面的 _ReviewHost 提供
+    try:
+        return jsonify(review_run.run(request.get_json(silent=True)))
+    except ServiceError as e:
+        body, status = services.to_response(e)
+        return jsonify(body), status
 
 
 @app.route("/api/progress/<job_id>")
@@ -289,3 +270,29 @@ def api_discuss_save():
         return jsonify({"error": f"写文件失败：{e}"}), 500
     return jsonify({"path": path, "url": _reader_url(path),
                     "rel": os.path.relpath(path, core_vault.vault_root()).replace(os.sep, "/")})
+
+
+class _ReviewHost:
+    """core/services/review_run 要的实现（ReviewHost）。每个方法现取本模块的全局：
+    测试会换掉 JOBS、_one_at_a_time、_model_busy_elsewhere 这些。"""
+
+    def one_at_a_time(self):
+        return _one_at_a_time()
+
+    def model_busy_elsewhere(self):
+        return _model_busy_elsewhere()
+
+    def admit_and_start(self, kind, params, refuse):
+        try:
+            return _admit(kind, params, refuse)
+        except _Refused as e:   # 同改前：429 和那句话
+            raise ServiceError(str(e), "busy") from e
+
+    def run_in_thread(self, handle, held, fn, thread_name):
+        _run_in_thread(handle, held, fn, thread_name)
+
+    def reader_url(self, path):
+        return _reader_url(path)
+
+
+review_run.register(_ReviewHost())

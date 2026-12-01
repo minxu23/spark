@@ -56,6 +56,7 @@ from core import keys
 from core import settings as core_settings
 from core import manifest as core_manifest
 from core import vault
+from core.services import item_save
 from core.errors import Busy, TaskError  # noqa: F401  搬到 core/errors.py，这里转出
 from core.vault_media import (  # noqa: F401  搬到 core/vault_media.py，这里转出
     BINARY_EXTS, EXTRA_MAX_BYTES, JSON_EXTS, MAX_PURGE_IMAGES, TEXT_EXTS, UTF16_BOMS, NameMatcher, _IMAGE_NAME_RE,
@@ -759,26 +760,28 @@ def _save_part_ok(part: str) -> bool:
 
 
 def save_episode_item(task: dict) -> str:
-    """手机上写好的一期节目存进笔记库，记进那个节目的 manifest。"""
-    from apps.summit2md import tracking
+    """手机上写好的一期节目存进笔记库，记进那个节目的 manifest。
+    写法是 apps/summit2md 登记的「存一期节目」（tracking.save_episode）；没登记抛 NotRegistered。"""
+    save_episode = item_save.EPISODE.get()
     root = os.path.realpath(vault.vault_root())
     folder = os.path.realpath(os.path.join(root, *task["folder"].split("/")))
     if os.path.commonpath([folder, root]) != root:
         raise TaskError("路径不在笔记库里")
-    return tracking.save_episode(folder, task["entry"], task["summary"], task["paragraphs"], task["lang"],
+    return save_episode(folder, task["entry"], task["summary"], task["paragraphs"], task["lang"],
                                  speech=task.get("speech"), speakers=task.get("speakers"),
                                  speaker_mode=task.get("speaker_mode"))
 
 
 def save_track_item(task: dict) -> str:
-    """手机上写好的一条信息跟进存进笔记库，记进那个订阅的 manifest。"""
-    from apps.summit2md import tracking   # 这里才用：不让任务队列一启动就把整个处理流程加载进来
+    """手机上写好的一条信息跟进存进笔记库，记进那个订阅的 manifest。
+    写法是 apps/summit2md 登记的「存一篇信息文章」（tracking.save_item）；没登记抛 NotRegistered。"""
+    save_track_item = item_save.TRACK_ITEM.get()
     root = os.path.realpath(vault.vault_root())
     folder = os.path.realpath(os.path.join(root, *task["folder"].split("/")))
     if os.path.commonpath([folder, root]) != root:
         raise TaskError("路径不在笔记库里")
     images = {k.rsplit("/", 1)[1]: v for k, v in (task.get("images") or {}).items()}   # 来源表里的写法：只要文件名
-    return tracking.save_item(folder, task["entry"], task["summary"], task["name"], task["content"], images=images)
+    return save_track_item(folder, task["entry"], task["summary"], task["name"], task["content"], images=images)
 
 
 def _note_path_ok(path: str) -> bool:

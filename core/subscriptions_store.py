@@ -28,6 +28,7 @@ from contextlib import contextmanager
 from typing import Iterator
 
 from core import atomic, paths
+from core.filenames import sanitize_filename
 
 # 测试用：设成一个路径就只用它（不看 core/paths 的新旧位置，也不拿跨进程锁）。平时是 None。
 STORE_PATH: str | None = None
@@ -57,8 +58,7 @@ def is_dialogue(sub: dict) -> bool:
 
 
 def default_folder(output_dir: str, name: str, kind: str = "track") -> str:
-    # 还依赖 apps 里的这一个函数：节目文件夹名要跟 pipeline 的完全一样（搬进 core 要改 pipeline.py，留给以后）
-    from apps.summit2md.pipeline import sanitize_filename
+    # 节目文件夹名要跟 pipeline 的完全一样：规则在 core/filenames.py，pipeline.sanitize_filename 是同一个对象
     if kind == "podcast":
         # 跟 pipeline.process_job 的 输出目录/节目名 保持一致
         return os.path.join(output_dir, sanitize_filename(name))
