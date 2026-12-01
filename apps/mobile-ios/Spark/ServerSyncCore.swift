@@ -292,7 +292,7 @@ enum ServerSyncCore {
                     payload["idem_key"] = UUID().uuidString.lowercased()
                     payload["rekeyed"] = true
                     let next = ServerQueue.Item(id: item.id, kind: item.kind, path: item.path, payload: payload,
-                                                created: item.created, editedAt: item.editedAt,
+                                                created: item.created, editedAt: item.editedAt, seq: item.seq,
                                                 attempts: item.attempts + 1, lastError: d.error)
                     try? ServerQueue.write(next, to: dir)
                     setInFlight(nil)

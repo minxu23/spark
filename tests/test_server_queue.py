@@ -82,7 +82,8 @@ func date(_ s: Double) -> Date { Date(timeIntervalSince1970: s) }
 func item(_ d: [String: Any]) -> ServerQueue.Item {
     ServerQueue.Item(id: d["id"] as! String, kind: ServerQueue.Kind(rawValue: d["kind"] as? String ?? "sync")!,
                      path: d["path"] as? String, payload: d["payload"] as? [String: Any] ?? [:],
-                     created: date(d["created"] as! Double), editedAt: date(d["edited"] as! Double))
+                     created: date(d["created"] as! Double), editedAt: date(d["edited"] as! Double),
+                     seq: d["seq"] as? Int ?? 0)
 }
 
 if let items = input["order"] as? [[String: Any]] {
@@ -123,7 +124,7 @@ if let dirPath = input["dir"] as? String {
                                       "payload": $0.payload, "attempts": $0.attempts,
                                       "last_error": $0.lastError ?? NSNull(),
                                       "edited": $0.editedAt.timeIntervalSince1970,
-                                      "created": $0.created.timeIntervalSince1970] }]
+                                      "created": $0.created.timeIntervalSince1970, "seq": $0.seq] }]
     }
     var made: [String: ServerQueue.Item] = [:]
     for step in input["steps"] as! [[String: Any]] {
@@ -143,6 +144,9 @@ if let dirPath = input["dir"] as? String {
                                                 "terminal": .terminal][step["outcome"] as! String]!
             let next = try! ServerQueue.finish(current, outcome: outcome, error: step["error"] as? String, in: dir)
             r["kept"] = next != nil
+        case "raw":
+            // 直接写一个文件（旧版本写的、没有 seq 的那种）
+            try! JSONSerialization.data(withJSONObject: step["obj"]!).write(to: dir.appending(path: step["file"] as! String))
         case "garbage":
             try! Data((step["text"] as! String).utf8).write(to: dir.appending(path: step["file"] as! String))
         default: break
@@ -175,6 +179,38 @@ def test_排序_按edited_at再created再id():
     ]
     out = _probe().run({"order": items})
     assert out["ordered"] == [_id(2), _id(3), _id(4), _id(1)]
+
+
+@needs_swiftc
+def test_排序_时刻完全一样按入队序号_不按id():
+    """时刻只存到毫秒：同一毫秒入队的几件按 seq 排，id（随机 UUID）只在 seq 也一样时才用。"""
+    items = [
+        {"id": _id(1), "created": 7, "edited": 7, "seq": 30},
+        {"id": _id(2), "created": 7, "edited": 7, "seq": 10},
+        {"id": _id(3), "created": 7, "edited": 7, "seq": 20},
+        {"id": _id(4), "created": 7, "edited": 7},          # 旧文件没有 seq：按 0，排最前
+        {"id": _id(5), "created": 7, "edited": 7},
+    ]
+    out = _probe().run({"order": items})
+    assert out["ordered"] == [_id(4), _id(5), _id(2), _id(3), _id(1)]
+
+
+@needs_swiftc
+def test_同一毫秒连着入队_读回按入队顺序_旧文件没有seq照常读(tmp_path):
+    d = tmp_path / "server-queue"
+    old = {"id": _id(9), "kind": "task", "path": None, "payload": {"type": "podcast_update"},
+           "created": "1970-01-01T00:01:40.000Z", "edited_at": "1970-01-01T00:01:40.000Z",
+           "attempts": 0, "last_error": None}
+    steps = [{"do": "enqueue", "name": f"n{i}", "kind": "task", "payload": {"n": i}, "now": 100} for i in range(8)]
+    steps.append({"do": "raw", "file": f"{_id(9)}.json", "obj": old})
+    out = _probe().run({"dir": str(d), "steps": steps})["steps"]
+    ids = [s["id"] for s in out[:8]]
+    seqs = [it["seq"] for it in out[7]["items"]]
+    assert [it["id"] for it in out[7]["items"]] == ids, "同一毫秒入队：按入队顺序排，不按随机 id"
+    assert seqs == sorted(seqs) and len(set(seqs)) == 8, "同一进程里 seq 严格递增"
+    last = out[8]["items"]
+    assert last[0]["id"] == _id(9) and last[0]["seq"] == 0, "旧文件没有 seq：照常读，按 0 排"
+    assert [it["id"] for it in last[1:]] == ids
 
 
 @needs_swiftc
@@ -243,13 +279,14 @@ def test_原子写入后读回_出队(tmp_path):
 
     # 入队：一件一个 <id>.json，没留下临时文件；读回的字段跟写进去的一样
     assert out[1]["files"] == sorted([f"{a_id}.json", f"{b_id}.json"])
-    a = out[1]["items"][0]
+    a = dict(out[1]["items"][0])
+    assert a.pop("seq") > 0
     assert a == {"id": a_id, "kind": "sync", "path": "Spark/剪藏/a.md", "payload": payload, "attempts": 0,
                  "last_error": None, "edited": 90.125, "created": 100}
     b = out[1]["items"][1]
     assert b["kind"] == "task" and b["path"] is None and b["edited"] == b["created"] == 101
     # 文件里的字段名（E2、E3 和以后的工具按它读）
-    assert out[1]["rawKeys"] == sorted(["id", "kind", "path", "payload", "created", "edited_at", "attempts", "last_error"])
+    assert out[1]["rawKeys"] == sorted(["id", "kind", "path", "payload", "created", "edited_at", "seq", "attempts", "last_error"])
     # 解不开的文件跳过，不影响别的
     assert len(out[2]["items"]) == 2 and "坏.json" in out[2]["files"]
     # 暂时性、停队列：留着，attempts 加一，记下 last_error

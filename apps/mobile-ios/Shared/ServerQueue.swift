@@ -8,7 +8,7 @@ import Foundation
 /// tests/test_server_queue.py 钉着）。
 ///
 /// 规则：
-/// - 按 (edited_at, created, id) 排先后；
+/// - 按 (edited_at, created, seq, id) 排先后。时刻只存到毫秒，同一毫秒入队的几件靠 seq 分先后；
 /// - 同一路径串行：同一 path 只放出最前面那件，交完（拿到终结结果）才放下一件。path 比较不分大小写和 Unicode 写法；
 /// - 拿到终结结果（成功或终结的失败）才删文件；暂时性的失败记一次 attempts 和 last_error，留着下次再交；
 /// - 写文件先写同目录的临时文件再 rename，中途断电不会留下半个文件。
@@ -36,17 +36,20 @@ enum ServerQueue {
         let created: Date
         /// 用户改这件东西的时刻：排先后的第一关键字
         let editedAt: Date
+        /// 序号（入队时给）：排先后的第三关键字（见 nextSeq）。旧文件没有这个字段，按 0 读
+        let seq: Int
         var attempts: Int
         var lastError: String?
 
         init(id: String = UUID().uuidString.lowercased(), kind: Kind, path: String?, payload: [String: Any],
-             created: Date = Date(), editedAt: Date? = nil, attempts: Int = 0, lastError: String? = nil) {
+             created: Date = Date(), editedAt: Date? = nil, seq: Int = 0, attempts: Int = 0, lastError: String? = nil) {
             self.id = id
             self.kind = kind
             self.path = path
             self.payload = payload
             self.created = created
             self.editedAt = editedAt ?? created
+            self.seq = seq
             self.attempts = attempts
             self.lastError = lastError
         }
@@ -64,7 +67,7 @@ enum ServerQueue {
         let f = formatter()
         var obj: [String: Any] = ["id": item.id, "kind": item.kind.rawValue, "payload": item.payload,
                                   "created": f.string(from: item.created), "edited_at": f.string(from: item.editedAt),
-                                  "attempts": item.attempts]
+                                  "seq": item.seq, "attempts": item.attempts]
         obj["path"] = item.path ?? NSNull()
         obj["last_error"] = item.lastError ?? NSNull()
         return try JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys, .withoutEscapingSlashes])
@@ -80,7 +83,7 @@ enum ServerQueue {
         guard let created = (obj["created"] as? String).flatMap(f.date(from:)),
               let edited = (obj["edited_at"] as? String).flatMap(f.date(from:)) else { return nil }
         return Item(id: id, kind: kind, path: obj["path"] as? String, payload: payload, created: created, editedAt: edited,
-                    attempts: obj["attempts"] as? Int ?? 0, lastError: obj["last_error"] as? String)
+                    seq: obj["seq"] as? Int ?? 0, attempts: obj["attempts"] as? Int ?? 0, lastError: obj["last_error"] as? String)
     }
 
     /// 文件名用 id：只收小写 UUID 写法，挡住 ../ 之类
@@ -90,11 +93,12 @@ enum ServerQueue {
 
     // MARK: 排先后
 
-    /// 按 (edited_at, created, id) 从早到晚
+    /// 按 (edited_at, created, seq, id) 从早到晚
     static func ordered(_ items: [Item]) -> [Item] {
         items.sorted { a, b in
             if a.editedAt != b.editedAt { return a.editedAt < b.editedAt }
             if a.created != b.created { return a.created < b.created }
+            if a.seq != b.seq { return a.seq < b.seq }
             return a.id < b.id
         }
     }
@@ -187,11 +191,26 @@ enum ServerQueue {
         }
     }
 
+    private static let seqLock = NSLock()
+    private static var lastSeq = 0
+
+    /// 下一个入队序号：墙上时钟的纳秒数，同一进程里严格递增（时钟回拨或同一纳秒也比上一个大 1）。
+    /// 主 App 和分享扩展各数各的，不加文件锁（App Group 里挂起时拿着文件锁会被系统杀掉）：
+    /// 两个进程同时入队时按纳秒时刻排，碰巧一样再按 id 排；各写各的 <id>.json，不丢件
+    static func nextSeq() -> Int {
+        seqLock.lock()
+        defer { seqLock.unlock() }
+        var ts = timespec()
+        clock_gettime(CLOCK_REALTIME, &ts)
+        lastSeq = max(lastSeq + 1, Int(ts.tv_sec) * 1_000_000_000 + Int(ts.tv_nsec))
+        return lastSeq
+    }
+
     /// 入队：新建一件写进 dir，返回这件
     @discardableResult
     static func enqueue(kind: Kind, path: String?, payload: [String: Any], editedAt: Date? = nil,
                         now: Date = Date(), in dir: URL) throws -> Item {
-        let item = Item(kind: kind, path: path, payload: payload, created: now, editedAt: editedAt)
+        let item = Item(kind: kind, path: path, payload: payload, created: now, editedAt: editedAt, seq: nextSeq())
         try write(item, to: dir)
         return item
     }

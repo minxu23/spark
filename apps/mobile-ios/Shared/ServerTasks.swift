@@ -291,7 +291,7 @@ enum ServerTasks {
         payload["idem_key"] = UUID().uuidString.lowercased()
         payload["rekeyed"] = true
         return ServerQueue.Item(id: item.id, kind: item.kind, path: item.path, payload: payload, created: item.created,
-                                editedAt: item.editedAt, attempts: item.attempts + 1, lastError: "这个任务的幂等键在电脑上被占了，换一个再交")
+                                editedAt: item.editedAt, seq: item.seq, attempts: item.attempts + 1, lastError: "这个任务的幂等键在电脑上被占了，换一个再交")
     }
 
     /// 队里还没交的任务（给列表、书架上的数字）。队列目录的修改时刻没变就用上次读的：
