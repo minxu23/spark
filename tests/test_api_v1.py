@@ -922,6 +922,46 @@ def test_证书指纹读失败_记进状态_不抛(home, token, fresh_status, mo
 
 
 @needs_openssl
+def test_证书指纹抛CertError_已建的服务器被关掉(home, token, fresh_status, monkeypatch, capfd):
+    monkeypatch.setenv(device.HOST_ENV, "127.0.0.1")
+    monkeypatch.setenv(device.PORT_ENV, "0")
+    made = []
+    real = device.make_server
+
+    def spy(*a, **k):
+        srv = real(*a, **k)
+        made.append(srv)
+        return srv
+    monkeypatch.setattr(device, "make_server", spy)
+
+    def bad(*a, **k):
+        raise credentials.CertError("证书坏了")
+    monkeypatch.setattr(credentials, "fingerprint", bad)
+    assert device.start(force=True) is None
+    assert len(made) == 1 and made[0].socket.fileno() == -1   # 监听套接字已关
+    assert device._status["state"] == "failed" and "证书坏了" in device._status["error"]
+
+
+@needs_openssl
+def test_dup失败_请求套接字被关_槽位释放(home, token, monkeypatch):
+    srv = device.make_server("127.0.0.1", 0)
+    a, b = socket.socketpair()
+    try:
+        def no_fd(fd):
+            raise OSError(errno.EMFILE, "Too many open files")
+        monkeypatch.setattr(device.os, "dup", no_fd)
+        assert srv._slots.acquire(blocking=False)
+        srv.process_request_thread(a, ("127.0.0.1", 1))   # 不抛
+        assert a.fileno() == -1
+        assert srv._slots.acquire(blocking=False)   # 槽位已还
+        srv._slots.release()
+    finally:
+        a.close()
+        b.close()
+        srv.server_close()
+
+
+@needs_openssl
 def test_端口被占_真的调spark_main_主服务照常启动(home, fresh_status, monkeypatch, capfd):
     """设备入口打开、端口被占：spark.main() 不抛，照样走到 run_simple。阻塞和后台启动项都换成替身。"""
     import atexit

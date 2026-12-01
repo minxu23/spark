@@ -171,7 +171,10 @@ class TLSServer(ThreadedWSGIServer):
 
     def process_request_thread(self, request, client_address):
         try:
-            self._set_deadline(request)
+            try:
+                self._set_deadline(request)
+            except OSError:
+                return   # 拿不到文件描述符（如 EMFILE）：_set_deadline 已关掉连接
             try:
                 request.settimeout(HANDSHAKE_TIMEOUT)
                 tls_sock = self._tls.wrap_socket(request, server_side=True)
@@ -187,7 +190,11 @@ class TLSServer(ThreadedWSGIServer):
     # ---- 握手加请求头的整体时限
     def _set_deadline(self, request) -> None:
         # 存一个 dup 出来的副本：shutdown 作用在连接本身，wrap_socket 之后原对象会被摘掉
-        dup = socket.socket(fileno=os.dup(request.fileno()))
+        try:
+            dup = socket.socket(fileno=os.dup(request.fileno()))
+        except OSError:
+            self.shutdown_request(request)   # dup 失败（如 EMFILE）：连接不能漏
+            raise
         with self._deadline_lock:
             self._deadlines[threading.get_ident()] = (time.monotonic() + self.header_deadline, dup)
 
@@ -248,6 +255,7 @@ def start(force: bool = False) -> TLSServer | None:
                 msg = f"监听 {addr} 失败：{e.strerror}"
             return _failed(p, msg)
         except credentials.CertError as e:
+            _close_quietly(srv)
             return _failed(p, str(e))
         except OSError as e:
             _close_quietly(srv)
