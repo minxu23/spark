@@ -309,11 +309,11 @@ def _episode_groups(root: str) -> list[dict]:
     folder 是主文件所在的来源文件夹（相对笔记库，去掉 notes/ speech/ transcripts/ 这一层，folder_of）。"""
     spark_dir = vault.spark_dir(root)
     sp = vault.SPARK_DIRNAME
-    brief = f"{catalog.TRACK_DIRNAME}/{catalog.BRIEF_DIRNAME}"
+    briefs = {f"{d}/{catalog.BRIEF_DIRNAME}" for d in catalog.TRACK_DIRNAMES}   # 新老名字都认（core/layout）
     groups: list[dict] = []
     seen: set[str] = set()
     for rel, _place in sorted(catalog.folders(spark_dir), key=lambda fp: (-fp[0].count("/"), fp[0])):
-        if rel == brief:
+        if rel in briefs:
             continue
         full = os.path.join(spark_dir, *rel.split("/"))
         name, where, data, files = catalog.inputs(full, spark_dir, broken_ok=True)

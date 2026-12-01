@@ -22,7 +22,7 @@ from datetime import datetime
 from typing import Optional
 
 from core import atomic
-from core import doctime
+from core import doctime, layout
 from core import vault
 
 CLIPS_DIR = f"{vault.SPARK_DIRNAME}/剪藏"
@@ -35,8 +35,10 @@ MAX_IMAGE_BYTES = 8 * 1024 * 1024
 _RE_IMAGE_KEY = re.compile(rf"^(?:{'|'.join(map(re.escape, CLIP_DIRS))})/attachments/[0-9a-f]{{16}}\.(?:jpg|png|gif|webp)\Z")
 # 图片文件名的写法，任意文章文件夹（剪藏式文件夹、信息订阅文件夹）共用：<文件夹>/attachments/<16 位十六进制>.ext
 _RE_IMAGE_NAME = re.compile(r"^attachments/[0-9a-f]{16}\.(?:jpg|png|gif|webp)\Z")
-FEED_DIR = f"{vault.SPARK_DIRNAME}/信息跟进"   # 信息文章所在：Spark/信息跟进/<订阅>/x.md
-FEED_BRIEF_DIRNAME = "简报"
+# 信息文章所在：Spark/信息/<订阅>/x.md（新布局）或 Spark/信息跟进/<订阅>/x.md（老布局），规则在 core/layout
+FEED_DIRS = tuple(f"{vault.SPARK_DIRNAME}/{d}" for d in layout.TRACK_DIRNAMES)
+FEED_DIR = f"{vault.SPARK_DIRNAME}/{layout.LEGACY_TRACK_DIRNAME}"   # 老名字，留给还按它拼路径的调用方
+FEED_BRIEF_DIRNAME = layout.BRIEF_DIRNAME
 # 论文的 PDF 原件（只在论文文件夹）：手机交来的是「库内路径 → 网址」，电脑按网址下（core/papers.py）
 _RE_PDF_KEY = re.compile(rf"^{re.escape(PAPERS_DIR)}/attachments/[0-9a-f]{{16}}\.pdf\Z")
 
@@ -66,20 +68,17 @@ def is_clip_path(path: str) -> bool:
 
 
 def is_feed_article(path: str) -> bool:
-    """信息文章：Spark/信息跟进/<订阅>/x.md（不含简报、<订阅>/<订阅>.md 总览页、点开头的、子文件夹里的）。
-    path 相对笔记库根目录（同手机 PathRules.isFeedArticle）。"""
-    rel = str(path or "").replace("\\", "/").strip("/")
-    parts = rel.split("/")
-    if len(parts) != 4 or not _is_feed_folder("/".join(parts[:3])) or not parts[3].endswith(".md"):
-        return False
-    return not parts[3].startswith(".") and parts[3] != parts[2] + ".md"
+    """信息文章：Spark/信息/<订阅>/x.md 或 Spark/信息跟进/<订阅>/x.md（不含简报、<订阅>/<订阅>.md 总览页、
+    点开头的、子文件夹里的）。path 相对笔记库根目录（同手机 PathRules.isFeedArticle）。规则在 core/layout.is_track_article。"""
+    rel = layout.spark_rel(path)
+    return rel is not None and str(path or "").replace("\\", "/").strip("/").count("/") == 3 \
+        and layout.is_track_article(rel)
 
 
 def _is_feed_folder(folder: str) -> bool:
-    """一个订阅的文件夹：Spark/信息跟进/<订阅>（不是简报、不点开头）。"""
-    parts = folder.split("/")
-    return (len(parts) == 3 and "/".join(parts[:2]) == FEED_DIR and bool(parts[2])
-            and parts[2] != FEED_BRIEF_DIRNAME and not parts[2].startswith("."))
+    """一个订阅的文件夹：Spark/信息/<订阅> 或 Spark/信息跟进/<订阅>（不是简报、不点开头）。"""
+    rel = layout.spark_rel(folder)
+    return rel is not None and folder.count("/") == 2 and layout.is_track_folder(rel)
 
 
 def article_folder(path: str) -> str:

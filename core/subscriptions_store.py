@@ -2,9 +2,9 @@
 
 两种订阅放在同一个文件里，用 kind 区分，页面上各看各的：
 - "track"：「信息跟进」的信息源。新内容逐条出笔记 + 一份跨订阅的本批简报，
-  文件夹在 输出目录/信息跟进/订阅名/；
+  文件夹在 输出目录/信息跟进/订阅名/（新布局是 输出目录/信息/订阅名/，规则在 core/layout）；
 - "podcast"：「Podcast 跟进」的节目。新单集走跟临时链接同一套逐期处理，刷新
-  节目总结，文件夹就是 输出目录/节目名/——跟手动处理同一个节目是同一个文件夹，
+  节目总结，文件夹就是 输出目录/节目名/（新布局是 播客/节目名/）——跟手动处理同一个节目是同一个文件夹，
   以前处理过的单集照样算已处理。
 
 跟每个订阅文件夹里的 .manifest.json 是两回事——manifest 记的是"这个源已经
@@ -27,15 +27,18 @@ import uuid
 from contextlib import contextmanager
 from typing import Iterator
 
-from core import atomic, paths
+from core import atomic, layout, paths
 from core.filenames import sanitize_filename
 
 # 测试用：设成一个路径就只用它（不看 core/paths 的新旧位置，也不拿跨进程锁）。平时是 None。
 STORE_PATH: str | None = None
 
-# 信息跟进的产出统一放在输出根目录下的这个子目录里，跟会议/播客的目录分开。
-TRACK_DIRNAME = "信息跟进"
-BRIEF_DIRNAME = "简报"
+# 信息订阅的产出统一放在输出根目录下的这个子目录里，跟会议/播客的目录分开。目录规则在 core/layout：
+# 新布局叫「信息」，老布局叫「信息跟进」，新订阅的位置按库里实际用的那个（layout.track_dirname）。
+# TRACK_DIRNAME 这个名字还留着老布局的值，给还没改到 layout 的调用方（apps/summit2md 的简报目录、
+# 转写批次、节目文件夹查名字，第 2 批改）；新代码别用它，用 layout.track_dirname(输出目录)。
+TRACK_DIRNAME = layout.LEGACY_TRACK_DIRNAME
+BRIEF_DIRNAME = layout.BRIEF_DIRNAME
 
 KINDS = ("track", "podcast")
 
@@ -58,11 +61,27 @@ def is_dialogue(sub: dict) -> bool:
 
 
 def default_folder(output_dir: str, name: str, kind: str = "track") -> str:
-    # 节目文件夹名要跟 pipeline 的完全一样：规则在 core/filenames.py，pipeline.sanitize_filename 是同一个对象
+    """订阅默认的文件夹。名字按 core/filenames 清洗（pipeline.sanitize_filename 是同一个对象）。
+    - podcast：节目文件夹，跟 pipeline.process_job 的 输出目录/节目名 一致。输出目录本身是「会议/」「播客/」
+      （设置给的分层默认目录）就直接放在下面；已有同名节目（core/layout.resolve_show）就用它；输出目录是分层的 Spark/（有 会议/ 或 播客/）就放进 播客/；
+      老布局照旧放在输出目录下（core/layout.default_show_root）。
+    - track：输出目录/<信息 或 信息跟进>/订阅名（core/layout.track_dirname）。"""
     if kind == "podcast":
-        # 跟 pipeline.process_job 的 输出目录/节目名 保持一致
-        return os.path.join(output_dir, sanitize_filename(name))
-    return os.path.join(output_dir, TRACK_DIRNAME, sanitize_filename(name))
+        # 已有同名节目（播客/、会议/ 或根目录老位置；迁移做了一半时老节目还在根目录）：用它，跟它共用历史
+        spark = _spark_root(output_dir)
+        existing = layout.resolve_show(spark, sanitize_filename(name)) if spark else ""
+        if existing:
+            return os.path.join(spark, *existing.split("/"))
+        if os.path.basename(os.path.normpath(output_dir)) in layout.CONTAINERS:
+            return os.path.join(output_dir, sanitize_filename(name))
+        return os.path.join(layout.default_show_root(output_dir, "series"), sanitize_filename(name))
+    return os.path.join(output_dir, layout.track_dirname(output_dir), sanitize_filename(name))
+
+
+def _spark_root(output_dir: str) -> str:
+    """输出目录对应的 Spark/：输出目录是「会议/」「播客/」时取上一级。"""
+    norm = os.path.normpath(output_dir) if output_dir else ""
+    return os.path.dirname(norm) if os.path.basename(norm) in layout.CONTAINERS else norm
 
 
 def normalize_kind(kind) -> str:
@@ -171,6 +190,8 @@ def get(sub_id: str) -> dict | None:
 
 def add(*, url: str, name: str, category: str, output_dir: str, source_type: str,
         auto_check: bool = True, kind: str = "track", skip_shorts: bool = False) -> dict:
+    """加一条订阅。名字按 core/layout.show_name 的规则定（去掉「 - Videos」，重名时播客加「 Podcast」，
+    再重名接「 2」「 3」）：在锁里拿订阅列表和磁盘上已有的名字算，name 和 folder 都用定下来的名字。"""
     kind = normalize_kind(kind)
     item = {
         "id": uuid.uuid4().hex,
@@ -179,7 +200,7 @@ def add(*, url: str, name: str, category: str, output_dir: str, source_type: str
         "name": name,
         "category": category,
         "output_dir": output_dir,
-        "folder": default_folder(output_dir, name, kind),
+        "folder": "",
         "source_type": source_type,
         "ignored_ids": [],
         # 打开页面 / 点「重新检查」时要不要检查它；关掉的只在手动点「检查」时才查
@@ -194,6 +215,9 @@ def add(*, url: str, name: str, category: str, output_dir: str, source_type: str
         # 同一个链接可以既在信息跟进里、又在 Podcast 跟进里，各订各的
         if any(it.get("url") == url and it.get("kind") == kind for it in items):
             raise DuplicateSubscription(url)
+        final = layout.show_name(name, kind, layout.taken_names(_spark_root(output_dir), items))
+        item["name"] = final
+        item["folder"] = default_folder(output_dir, final, kind)
         items.append(item)
         _save_locked(items)
     return item

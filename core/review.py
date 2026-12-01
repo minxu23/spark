@@ -20,7 +20,6 @@
 
 from __future__ import annotations
 
-import glob
 import json
 import os
 import re
@@ -30,6 +29,7 @@ from typing import Any, Callable, Optional
 
 from core import annotations, atomic
 from core import clips
+from core import layout
 from core import llm as core_llm
 from core import llm_config
 from core import manifest as core_manifest
@@ -85,15 +85,17 @@ def build_index(root: str = "") -> dict:
     items: dict[tuple, dict] = {}
     by_path: dict[str, tuple] = {}
     spark = vault.spark_dir(root)
-    for mf in glob.glob(os.path.join(spark, "*", ".manifest.json")) + \
-            glob.glob(os.path.join(spark, "信息跟进", "*", ".manifest.json")):
-        folder = os.path.dirname(mf)
+    # 节目文件夹（新布局 会议/X、播客/Y，老布局根目录的 X）和信息订阅文件夹（信息/、信息跟进/），规则在 core/layout
+    for rel in layout.show_dirs(spark) + layout.track_dirs(spark):
+        folder = os.path.join(spark, *rel.split("/"))
+        if not os.path.isfile(os.path.join(folder, ".manifest.json")):
+            continue
         folder_rel = os.path.relpath(folder, root).replace(os.sep, "/")
         try:
             m = core_manifest.load(folder)
         except core_manifest.ManifestCorrupt:
             continue
-        track = "/信息跟进/" in f"/{folder_rel}/"
+        track = layout.layer_of(rel) == "track"
         for key, row in (m.get("entries") or {}).items():
             if not isinstance(row, dict) or not row.get("ok"):
                 continue
@@ -621,7 +623,11 @@ def picked_items(root: str, paths: list[str]) -> list[dict]:
         name = os.path.basename(p)[:-3]
         d = re.search(r"(20\d{2})[-_]?(\d{2})[-_]?(\d{2})", name)
         parts = p.split("/")
-        out.append({"name": name, "title": h.group(1).strip() if h else name, "source": parts[1] if parts[0] == vault.SPARK_DIRNAME else "报告",
+        rel = layout.spark_rel(p)
+        # 节目、会议：节目名（新布局跳过 会议/ 播客/ 这一层）；剪藏、论文、信息等：第一层的名字，同原来
+        source = (layout.show_label(rel) or parts[1]) if rel is not None and layout.layer_of(rel) in ("summit", "series", "legacy") \
+            else parts[1] if parts[0] == vault.SPARK_DIRNAME else "报告"
+        out.append({"name": name, "title": h.group(1).strip() if h else name, "source": source,
                     "clipped": f"{d[1]}-{d[2]}-{d[3]}" if d else "", "tags": [], "note": "", "summary": "",
                     "body": _cut(_strip_images(body), each), "path": p})
     return sorted(out, key=lambda c: (c["clipped"], c["name"]))

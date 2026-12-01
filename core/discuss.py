@@ -18,7 +18,7 @@ import time
 from typing import Any, Optional
 from urllib.parse import quote
 
-from core import review, search_index, tags, vault
+from core import layout, review, search_index, tags, vault
 
 MAX_DOCS = 12           # 材料最多几篇
 MAX_PER_DOC = 2         # 同一篇最多留几个片段
@@ -158,7 +158,8 @@ def _origin(rel: str, fields: dict) -> str:
         return fields["source"]
     parts = rel.split("/")
     if parts[0] == vault.SPARK_DIRNAME and len(parts) > 2:
-        if parts[1] == "信息跟进" and len(parts) > 3:
+        # 信息订阅（信息/、信息跟进/）给订阅名；新布局的会议/、播客/ 给节目名（规则在 core/layout）
+        if (layout.is_track_dir(parts[1]) or parts[1] in layout.CONTAINERS) and len(parts) > 3:
             return parts[2]
         return parts[1]
     return "报告" if parts[0] == vault.REPORTS_DIRNAME else "笔记库"

@@ -93,8 +93,9 @@ def default_vault() -> str:
 # 剪藏、论文（core/clips.clip_folder：剪藏式文件夹）、随手记（Spark/笔记/ 下直接的一篇，core/jottings.DIR）、
 # 复盘（output/复盘/）、总览页（core/annotations.annotatable 为假：节目 / 会议文件夹的总览页、索引、摘录）。
 # 再按单集子目录（apps/reader/server.py 的 _KIND_DIRS / _DRAFT_KINDS）：notes 单集小结、speech 整理稿、
-# transcripts 文字记录、topics 专题。最后：output/ 报告；信息跟进/简报/ 简报（core/track_translate.BRIEF_DIRNAME）；
-# 信息跟进/<订阅>/x.md 信息文章（core/track_translate.is_article_path）；剩下的是会议资料。
+# transcripts 文字记录、topics 专题。最后：output/ 报告；信息/简报/ 简报（core/track_translate.BRIEF_DIRNAME）；
+# 信息/<订阅>/x.md 信息文章（core/track_translate.is_article_path）；剩下的是会议资料。
+# 「信息」新老名字（信息、信息跟进）都认，规则在 core/layout。
 KINDS = ("剪藏", "论文", "随手记", "复盘", "总览页", "单集小结", "整理稿", "文字记录", "专题",
          "报告", "简报", "信息文章", "会议资料")
 _EPISODE_DIRS = {"notes": "单集小结", "speech": "整理稿", "transcripts": "文字记录", "topics": "专题"}
@@ -115,7 +116,7 @@ def kind_of(rel: str) -> str:
         return _EPISODE_DIRS[parts[-2]]
     if parts[0] == "output":
         return "报告"
-    if rel.startswith(track_translate.TRACK_DIR + "/"):
+    if rel.startswith(tuple(d + "/" for d in track_translate.TRACK_DIRS)):
         if len(parts) >= 3 and parts[2] == track_translate.BRIEF_DIRNAME:
             return "简报"
         if track_translate.is_article_path(rel):

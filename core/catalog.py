@@ -27,22 +27,25 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Literal, Optional, Union
 
-from core import doctime
+from core import doctime, layout
 from core import manifest as core_manifest
 
 # 简讯的时长上限（秒）。apps/summit2md/pipeline.py 的 SHORT_VIDEO_SECONDS、tracking.SHORT_VIDEO_SECONDS、
 # 手机 EpisodeRunner.shortSeconds 都必须等于它。这里不导入 apps/，所以单写一份，改的时候几处一起改。
 SHORT_VIDEO_SECONDS = 180
 
-TRACK_DIRNAME = "信息跟进"
-BRIEF_DIRNAME = "简报"   # 信息跟进/简报：订阅位置，只有散文档；不进标签（同 core/track_translate.BRIEF_DIRNAME）
+# 目录规则在 core/layout（两种布局都认：老布局 节目在 Spark/ 下第一层、订阅在 信息跟进/；
+# 新布局 节目在 会议/ 播客/ 下、订阅在 信息/）。
+TRACK_DIRNAME = layout.LEGACY_TRACK_DIRNAME   # 老名字，留给还按它拼路径的调用方；认目录用 layout.TRACK_DIRNAMES
+TRACK_DIRNAMES = layout.TRACK_DIRNAMES
+BRIEF_DIRNAME = layout.BRIEF_DIRNAME   # <信息>/简报：订阅位置，只有散文档；不进标签（同 core/track_translate.BRIEF_DIRNAME）
 # Spark 下第一层不归这里认的文件夹：剪藏、论文（core/clips.CLIP_DIRS）、随手记（core/jottings.DIRNAME）。
-# 这里不导入那两个模块，单写一份；tests/test_catalog.py 核对一致。
-OTHER_TOP_DIRS = ("剪藏", "论文", "笔记")
+# tests/test_catalog.py 核对一致。
+OTHER_TOP_DIRS = layout.OTHER_TOP_DIRS
 HEAD_BYTES = 16384      # 读文件头时最多读这么多字符（同阅读页原来的 _file_info）
 
-# 位置：track 是「信息跟进/」下直接的订阅文件夹（含简报）；top 是 Spark 下第一层的文件夹；
-# topic 是分组大会下面的专题文件夹（不上书架）。
+# 位置：track 是「信息/」「信息跟进/」下直接的订阅文件夹（含简报）；top 是节目文件夹（新布局 会议/X、播客/Y，
+# 老布局 Spark 下第一层的文件夹）；topic 是分组大会下面的专题文件夹（不上书架）。
 Place = Literal["track", "top", "topic"]
 
 # 一期里文件的角色，也是「主文件」的先后：小结、整理稿、文字记录、文章、英文整理稿
@@ -435,26 +438,35 @@ def _rel_parts(folder: str, spark_root: str) -> list[str]:
     return rel.split("/")
 
 
+def _show_depth(parts: list[str]) -> int:
+    """节目文件夹在第几层：会议/、播客/ 下是 2，老位置是 1。"""
+    return 2 if parts[0] in layout.CONTAINERS else 1
+
+
 def _place(folder: str, spark_root: str) -> Place:
     parts = _rel_parts(folder, spark_root)
-    if len(parts) == 2 and parts[0] == TRACK_DIRNAME:
+    if len(parts) == 2 and parts[0] in TRACK_DIRNAMES:
         return "track"
-    return "top" if len(parts) == 1 else "topic"
+    return "top" if len(parts) == _show_depth(parts) else "topic"
 
 
 def place(folder: str, spark_root: str) -> Optional[Place]:
     """这个目录归不归这里认；归的话在什么位置，不归是 None。归这里认的：
-    Spark 下第一层的文件夹（不含剪藏、论文、随手记、信息跟进本身）；信息跟进下直接的文件夹（含简报）；
-    第一层文件夹（信息跟进除外）下面更深、自己有处理记录的文件夹（分组大会的专题）。
+    节目文件夹（新布局 会议/、播客/ 下直接的文件夹；老布局 Spark 下第一层的文件夹，不含剪藏、论文、随手记、
+    信息、信息跟进、会议、播客本身）；信息、信息跟进下直接的文件夹（含简报）；
+    节目文件夹下面更深、自己有处理记录的文件夹（分组大会的专题）。
     点开头的、跑出 Spark 的不归。别的目录（notes/ 这样的子目录、没有处理记录的深层目录，比如「旧版产物」）不归。"""
     parts = _rel_parts(folder, spark_root)
     if parts[0] in ("", ".", "..") or any(p.startswith(".") for p in parts) or not os.path.isdir(folder):
         return None
-    if parts[0] == TRACK_DIRNAME:
+    if parts[0] in TRACK_DIRNAMES:
         return "track" if len(parts) == 2 else None
     if parts[0] in OTHER_TOP_DIRS:
         return None
-    if len(parts) == 1:
+    depth = _show_depth(parts)
+    if len(parts) < depth:
+        return None   # 容器本身（会议/、播客/）
+    if len(parts) == depth:
         return "top"
     return "topic" if os.path.isfile(core_manifest.path(folder)) else None
 
@@ -470,18 +482,27 @@ def folders(spark_root: str) -> Iterator[tuple[str, Place]]:
             return []
 
     manifest_name = os.path.basename(core_manifest.path(spark_root))
-    for top in subdirs(spark_root):
-        full = os.path.join(spark_root, top)
-        if top == TRACK_DIRNAME:
-            out += [(f"{top}/{sub}", "track") for sub in subdirs(full)]
-            continue
-        if top in OTHER_TOP_DIRS:
-            continue
-        out.append((top, "top"))
+
+    def show(rel: str) -> None:
+        full = os.path.join(spark_root, *rel.split("/"))
+        out.append((rel, "top"))
         for dirpath, dirnames, filenames in os.walk(full):
             dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
             if dirpath != full and manifest_name in filenames:
                 out.append((os.path.relpath(dirpath, spark_root).replace(os.sep, "/"), "topic"))
+
+    for top in subdirs(spark_root):
+        full = os.path.join(spark_root, top)
+        if top in TRACK_DIRNAMES:
+            out += [(f"{top}/{sub}", "track") for sub in subdirs(full)]
+            continue
+        if top in OTHER_TOP_DIRS:
+            continue
+        if top in layout.CONTAINERS:
+            for sub in subdirs(full):
+                show(f"{top}/{sub}")
+            continue
+        show(top)
     yield from sorted(out)
 
 

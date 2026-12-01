@@ -16,10 +16,12 @@ import re
 import threading
 from typing import Callable, Optional
 
-from core import annotations, clip_compose, clips, vault
+from core import annotations, clip_compose, clips, layout, vault
 
-TRACK_DIR = f"{vault.SPARK_DIRNAME}/信息跟进"   # 笔记库里的文件夹名，界面上叫「信息」
-BRIEF_DIRNAME = "简报"
+# 笔记库里的文件夹：新布局 Spark/信息，老布局 Spark/信息跟进（规则在 core/layout），界面上都叫「信息」
+TRACK_DIRS = tuple(f"{vault.SPARK_DIRNAME}/{d}" for d in layout.TRACK_DIRNAMES)
+TRACK_DIR = f"{vault.SPARK_DIRNAME}/{layout.LEGACY_TRACK_DIRNAME}"   # 老名字，留给还按它拼路径的调用方
+BRIEF_DIRNAME = layout.BRIEF_DIRNAME
 HEADING = "原文"
 # 有正文可译的来源：RSS、公众号、网页文章、Substack。视频（YouTube，没有 source_type）走节目那套，有自己的对照整理稿
 TEXT_SOURCE_TYPES = ("rss", "wechat", "article", "substack")
@@ -27,7 +29,7 @@ MAX_FILL = 50
 
 
 def is_article_path(rel: str) -> bool:
-    """rel 相对笔记库根目录：Spark/信息跟进/<订阅>/x.md。规则在 core/clips.is_feed_article。"""
+    """rel 相对笔记库根目录：Spark/信息/<订阅>/x.md 或 Spark/信息跟进/<订阅>/x.md。规则在 core/clips.is_feed_article。"""
     return clips.is_feed_article(rel)
 
 

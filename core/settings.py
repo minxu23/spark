@@ -566,15 +566,25 @@ def model_for(backend_name: str) -> str:
 
 
 def output_dir(module: str, fallback: str = "") -> str:
-    """某个模块的默认输出目录（已展开 ~）。设置里没填就按原来的规则：
-    笔记洞察 → 笔记库/output；其它 → 笔记库/Spark（库不在时退回 fallback）。"""
-    from core import vault
+    """某个模块的默认输出目录（已展开 ~）。设置里填了的照用户的。没填就按内置规则（_builtin_output_dir）。"""
     saved = get(f"storage.{module}_output_dir") if module in OUTPUT_MODULES else ""
     if saved:
         return os.path.expanduser(saved)
+    return _builtin_output_dir(module, fallback)
+
+
+def _builtin_output_dir(module: str, fallback: str = "") -> str:
+    """内置默认：笔记洞察 → 笔记库/output；其它 → 笔记库/Spark（库不在时退回 fallback）。
+    Spark/ 是新布局（有 会议/ 或 播客/，core/layout.is_layered，每次现查）时，summit → Spark/会议、
+    podcast → Spark/播客，新节目自动按类型进这两层（笔记库分层方案 §2.5）；track 仍是 Spark（下面再拼信息目录）。
+    老布局照旧都是 Spark。"""
+    from core import layout, vault
     if module == "notes":
         return vault.reports_dir()
-    return vault.default_output_dir(fallback) if fallback else vault.spark_dir()
+    base = vault.default_output_dir(fallback) if fallback else vault.spark_dir()
+    if module in ("summit", "podcast"):
+        return layout.default_show_root(base, "summit" if module == "summit" else "series")
+    return base
 
 
 # ---------------------------------------------------------------- 给设置页的说明
@@ -645,7 +655,7 @@ def describe() -> dict:
     for m in OUTPUT_MODULES:
         k = f"storage.{m}_output_dir"
         s = saved["storage"][f"{m}_output_dir"]
-        builtin_value = vault.reports_dir() if m == "notes" else vault.default_output_dir(summit_fallback)
+        builtin_value = _builtin_output_dir(m, summit_fallback)
         fields[k] = {"saved": s, "value": os.path.expanduser(s) if s else builtin_value,
                      "default": builtin_value, "source": "settings" if s else "default", "env_var": ""}
 
