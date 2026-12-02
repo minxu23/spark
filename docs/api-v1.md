@@ -209,7 +209,7 @@ D3 怎么做的（详见下一节「同步接口」）：
 
 - 提交走 `core/services/direct.DIRECT`，跟手机任务调同一批服务函数，也跟旧路由调同一个服务函数。
 - 详情里的进度走各类任务的状态服务函数。
-- 暂停、续跑、取消走 `core/services/job_control`。旧路由（`/summit/api/stop|pause|resume`、`/summit/api/track/stop|pause|resume`、`/notes/api/stop`）也调它。
+- 暂停、续跑、取消走 `core/services/job_control`。旧路由（`/summit/api/stop|pause|resume`、`/summit/api/track/stop|pause|resume`、`/insight/api/stop`）也调它。
 
 任务用 `(kind, id)` 认。`kind` 是任务注册表（`core/jobs.REGISTRY`）里的类型。
 
@@ -239,8 +239,8 @@ D3 怎么做的（详见下一节「同步接口」）：
 | `summit` | `meeting_run.start` | `POST /summit/api/run` | `summit` |
 | `podcast_update` | `subscription_run.update_podcast` | `POST /summit/api/subscriptions/<id>/update` | `summit` |
 | `track` | `subscription_run.track_run` | `POST /summit/api/track/run` | `track` |
-| `notes` | `notes_run.run` | `POST /notes/api/run` | `notes` |
-| `notes_search` | `notes_run.search` | `POST /notes/api/search` | `notes` |
+| `notes` | `notes_run.run` | `POST /insight/api/run` | `notes` |
+| `notes_search` | `notes_run.search` | `POST /insight/api/search` | `notes` |
 | `review` | `review_run.run` | `POST /review/api/run` | `review` |
 
 - `podcast_update` 要在 `params` 里给 `sub_id`。
@@ -283,7 +283,7 @@ D3 怎么做的（详见下一节「同步接口」）：
 |---|---|---|
 | `summit` | `meeting_run.status` | `GET /summit/api/status/<id>` |
 | `track` | `subscription_run.track_status` | `GET /summit/api/track/status/<id>` |
-| `notes` | `notes_run.progress` | `GET /notes/api/progress/<id>` |
+| `notes` | `notes_run.progress` | `GET /insight/api/progress/<id>` |
 | `review` | `review_run.progress` | `GET /review/api/progress/<id>` |
 | 别的 | `null` | — |
 

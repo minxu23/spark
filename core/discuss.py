@@ -190,7 +190,7 @@ def _material(info: dict, snippets: list[str]) -> dict:
 
 def source_url(rel: str) -> str:
     """阅读页里打开这篇的地址：Spark/ 下的（含新布局的 Spark/报告/）走 /read/f/，老布局 output/ 下的走 /read/r/
-    （同 apps/reader 的 _url；新布局里老的 /read/r/ 会跳到新地址）。"""
+    （同 apps/read 的 _url；新布局里老的 /read/r/ 会跳到新地址）。"""
     head, _, tail = rel.partition("/")
     return f"/read/{'r' if head == vault.REPORTS_DIRNAME else 'f'}/{quote(tail)}"
 

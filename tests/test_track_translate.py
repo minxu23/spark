@@ -1,4 +1,4 @@
-"""「信息」里抓来的外文文章自动配中文译文（core/track_translate.py、apps/summit2md/tracking.py）。
+"""「信息」里抓来的外文文章自动配中文译文（core/track_translate.py、apps/summit/tracking.py）。
 模型调用全部 mock，不联网；文件都写在临时目录里。"""
 
 import os
@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from apps.summit2md import pipeline, subscriptions_store, tracking
+from apps.summit import pipeline, subscriptions_store, tracking
 from core import clip_capture, clip_compose, review, sources, track_translate as tt
 from tests.test_reader import _client, _get, _post
 
@@ -382,7 +382,7 @@ def test_highlight_and_unhighlight_on_original_and_translation(vault):
 # ---------------------------------------------------------------- 下游：复盘、笔记洞察只读原文
 
 def test_review_and_notes2insight_read_original_only(vault):
-    from apps.notes2insight import search, vault as n2i_vault
+    from apps.insight import search, vault as n2i_vault
     write_article(vault, "\n\n".join(f"{e}\n\n> {z}" for e, z in zip(EN, ZH_TR)))
     rel = "Spark/信息跟进/AI Insider/20261101_A.md"
     items = review.picked_items(str(vault), [rel])
@@ -436,7 +436,7 @@ def test_translate_without_stop_is_same_as_before():
 # ---------------------------------------------------------------- 本机 Ollama 一次只跑一件事
 
 def _fill_setup(tmp_path, monkeypatch, backend, busy):
-    from apps.reader import server as reader
+    from apps.read import server as reader
     monkeypatch.setenv("SPARK_VAULT", str(tmp_path))
     monkeypatch.setattr(clip_capture, "_JOBS", {})
     # 笔记库变了的通知（vault_events）：conftest 默认不分发
@@ -495,8 +495,8 @@ def test_fill_not_blocked_on_cloud_backend(tmp_path, monkeypatch):
 def test_reader_busy_jobs_counts_running_track_batch(monkeypatch):
     """阅读页用的 busy_jobs 就是 /api/activity 那一套：summit2md 的 track 批次在跑也算。"""
     import spark  # noqa: F401  接上 reader_server.busy_jobs
-    from apps.reader import server as reader
-    from apps.summit2md import server as summit_server
+    from apps.read import server as reader
+    from apps.summit import server as summit_server
     monkeypatch.setattr(clip_capture, "_JOBS", {})
     idle = reader.busy_jobs()
     monkeypatch.setitem(summit_server.TRACK_JOBS, "fake", {"done": False})

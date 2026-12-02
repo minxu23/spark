@@ -5,7 +5,7 @@ werkzeug==3.1.8        # spark.py 直接 import 它的 DispatcherMiddleware / ru
 anthropic==0.122.0
 certifi==2026.7.22
 yt-dlp==2026.10.26
-# YouTube 没有字幕时下载音频转成 WAV 交给语音识别服务（apps/summit2md/local_asr.py）；识别模型不在项目里跑
+# YouTube 没有字幕时下载音频转成 WAV 交给语音识别服务（apps/summit/local_asr.py）；识别模型不在项目里跑
 imageio-ffmpeg==0.7.0; sys_platform == "darwin" and platform_machine == "arm64"   # 自带 ffmpeg，不用 Homebrew
 beautifulsoup4==4.15.0
 lxml==6.1.1
@@ -13,5 +13,5 @@ feedparser==6.0.14
 pypdf==6.18.1
 python-docx==1.2.0
 python-pptx==1.0.2
-mistune==3.3.4         # apps/reader 把 Markdown 渲染成网页
-tinycss2==1.5.1        # apps/reader 导入 Typora / Obsidian 主题时解析 CSS
+mistune==3.3.4         # apps/read 把 Markdown 渲染成网页
+tinycss2==1.5.1        # apps/read 导入 Typora / Obsidian 主题时解析 CSS

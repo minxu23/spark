@@ -1,7 +1,7 @@
 """
 五个模型后端：本地 claude CLI、Anthropic API、OpenRouter、OpenAI 兼容第三方、本地 Ollama。
 
-这份是 summit2md/pipeline.py 与 notes2insight/llm.py 两份实现的合并版，取各自更完整的
+这份是 summit/pipeline.py 与 insight/llm.py 两份实现的合并版，取各自更完整的
 那一半：
 
 - claude CLI 报错同时读 stdout 和 stderr（登录过期的提示就走 stdout，只看 stderr 会

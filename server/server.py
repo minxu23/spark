@@ -46,6 +46,11 @@ def build(cfg: server_config.ServerConfig) -> Built:
     loaded = server_plugins.load(cfg.plugins)
     server_plugins.attach_all(loaded)
     mounts = {item.plugin.mount: item.module.app for item in loaded if item.plugin.mount}
+    # 老前缀（/notes）挂同一个 app 对象：GET、POST 原样到 app，不经转发（server/plugins.py）
+    for item in loaded:
+        if item.plugin.mount:
+            for prefix in item.plugin.legacy_mounts:
+                mounts[prefix] = item.module.app
     # 决定 8：本机入口加挂 /api/v1/，防护是本机来源检查，不要求令牌（core/api_v1/app.py）
     mounts["/api/v1"] = api_v1.create_app(api_v1.LOCAL)
     return Built(DispatcherMiddleware(hub.hub, mounts), hub.hub, loaded, mounts)
@@ -75,7 +80,7 @@ def run(cfg: server_config.ServerConfig, built: Built) -> None:
     from core.services import direct as services_direct
 
     url = f"http://{cfg.host}:{cfg.port}"
-    print(f"Spark：{url}\n  /summit/  会议整理、播客订阅、信息订阅\n  /notes/   洞察分析\n  /read/    在网页里读 Spark 产物\n  按 Ctrl+C 停止")
+    print(f"Spark：{url}\n  /summit/  会议整理、播客订阅、信息订阅\n  /insight/ 洞察分析（老路径 /notes/ 照常可用）\n  /read/    在网页里读 Spark 产物\n  按 Ctrl+C 停止")
 
     if cfg.open_browser:
         import webbrowser

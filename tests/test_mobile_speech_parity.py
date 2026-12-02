@@ -4,7 +4,7 @@ Swift 那边的文字是从 pipeline.py 生成过去的，这里防止以后只�
 import os
 import re
 
-from apps.summit2md import pipeline
+from apps.summit import pipeline
 
 SWIFT = os.path.join(os.path.dirname(__file__), "..", "apps", "mobile-ios", "Spark", "SpeechScript.swift")
 

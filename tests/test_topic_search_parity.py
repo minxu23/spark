@@ -1,5 +1,5 @@
 """F0（决定 9）：手机自己跑的「主题检索」，纯函数跟电脑端同名逻辑对照。
-手机端：Spark/TopicSearch.swift（TopicSearch）。电脑端：apps/notes2insight/search.py。
+手机端：Spark/TopicSearch.swift（TopicSearch）。电脑端：apps/insight/search.py。
 比的是：切词、含义行和检索词行的解析、含义的取舍（自动选还是问人）、检索词去重、全文打分（BM25 变体）、片段、
 主题词上下文抽样、相关度行的解析、整理稿路径和版本优先级、两份提示词。
 模型调用换成固定回复（Swift 里换掉 LLM.complete，Python 里换掉 llm.complete），不联网。笔记读自临时目录。"""
@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from apps.notes2insight import search
+from apps.insight import search
 from tests.swift_probe import build, decl, needs_swiftc, swift_src, triple
 
 pytestmark = needs_swiftc

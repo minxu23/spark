@@ -723,7 +723,7 @@ def post_item():
     except clips.JournalError:
         return error_response(422, "rejected", "电脑上的修改记录读不了，这次没做")
     except NotRegistered:
-        log.error("api/v1 /sync/item：%s 的写法没有登记（apps/summit2md 没加载）", kind)
+        log.error("api/v1 /sync/item：%s 的写法没有登记（apps/summit 没加载）", kind)
         return error_response(503, "item_unavailable", "电脑上没加载存这类内容的模块，请稍后再试",
                               {"Retry-After": "60"})
     finally:

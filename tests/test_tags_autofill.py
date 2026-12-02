@@ -207,7 +207,7 @@ def _flush_until_one():
 
 
 def test_summit2md_simple_job_triggers(seen):
-    from apps.summit2md import server
+    from apps.summit import server
     job_id = server._start_simple_job(lambda stop_flag: "ok")
     for _ in range(500):
         if server.SIMPLE_JOBS[job_id]["done"]:
@@ -219,7 +219,7 @@ def test_summit2md_simple_job_triggers(seen):
 
 
 def test_summit2md_generate_job_triggers(seen):
-    from apps.summit2md import server
+    from apps.summit import server
     with server.JOBS_LOCK:
         server._mark_done_locked("nope", {})
     _flush_until_one()
@@ -228,7 +228,7 @@ def test_summit2md_generate_job_triggers(seen):
 
 
 def test_notes2insight_job_triggers(seen):
-    from apps.notes2insight import server
+    from apps.insight import server
     server._finish("nope", source="notes_report", ok=True)
     _flush_until_one()
     _join()
@@ -239,7 +239,7 @@ def test_notes2insight_job_triggers(seen):
 def test_remote_task_item_triggers(seen, monkeypatch, typ, tmp_path):
     from core import remote_tasks as rt
     from core.services import item_save
-    # 换掉登记进来的写法（apps/summit2md/tracking），不换 save_track_item 本身：kind 是它记的（C7b）
+    # 换掉登记进来的写法（apps/summit/tracking），不换 save_track_item 本身：kind 是它记的（C7b）
     def saved(*a, **k):
         rt.wrote("new")   # 真的写法（tracking）在写了文件的地方记
         return "存进了笔记库"

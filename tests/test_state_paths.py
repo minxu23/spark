@@ -12,8 +12,8 @@ import pytest
 
 from core import paths, settings as core_settings
 from core import subscriptions_store as store
-from apps.summit2md import pending_tasks
-from apps.notes2insight import activity, pipeline as n2i_pipeline, vault as n2i_vault
+from apps.summit import pending_tasks
+from apps.insight import activity, pipeline as n2i_pipeline, vault as n2i_vault
 
 
 @pytest.fixture
@@ -152,7 +152,7 @@ def test_订阅_读写时拿着跨进程锁(env):
 
 
 def test_老模块路径是同一个对象():
-    from apps.summit2md import subscriptions_store as legacy
+    from apps.summit import subscriptions_store as legacy
     assert legacy is store
 
 

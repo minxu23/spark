@@ -7,7 +7,7 @@
 - C6 第 5 小批：查进度 progress、取结果 result 也是服务函数，直接调和走路由一样；
 - 复盘的主题检索（core/review._search）直接调服务函数，结果跟全程走路由时一样；
 - Ollama 闸门：直调时闸门持有者身份照旧带进检索、报告的后台线程（不会等自己占着的闸门）；
-- apps/notes2insight 没登记实现时调用直接报 NotRegistered，不悄悄放行；
+- apps/insight 没登记实现时调用直接报 NotRegistered，不悄悄放行；
 - core/services 不 import apps/。
 
 不向真实 Ollama 发请求：检索（search.find）和写报告（pipeline.run）都换成假的；所有等待都有超时。
@@ -27,7 +27,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import spark  # noqa: E402  导入时 apps/notes2insight 把实现登记进来
+import spark  # noqa: E402  导入时 apps/insight 把实现登记进来
 from core import jobs, llm_gate, remote_tasks  # noqa: E402
 from core import settings as core_settings  # noqa: E402
 from core.services.direct import DIRECT  # noqa: E402
@@ -301,9 +301,9 @@ def test_没登记就调用_直接报错_不留痕(env, monkeypatch):
     monkeypatch.setattr(remote_tasks, "JOB_POLL_SECONDS", 0.01)
     before = _state(env)
     with _unregistered() as impl:
-        assert impl is not None, "apps/notes2insight 导入时应当已经登记"
+        assert impl is not None, "apps/insight 导入时应当已经登记"
         for call in (lambda: notes_run.search(_search_body()), lambda: notes_run.run(_run_body())):
-            with pytest.raises(NotRegistered, match="apps/notes2insight"):
+            with pytest.raises(NotRegistered, match="apps/insight"):
                 call()
         # 手机任务那条路也不吞掉（查进度要材料摘要、结果页链接，也走登记的实现）
         for call in (lambda: DIRECT.notes_search(_search_body()), lambda: DIRECT.notes_run(_run_body()),

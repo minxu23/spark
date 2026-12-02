@@ -77,7 +77,7 @@ def probe(tmp_path_factory):
 ])
 def test_正文是不是英文(probe, name, want):
     got, _ = probe
-    assert got[("body", name)] == [str(want).lower()], "阈值同 apps/reader/server.py body_language：拉丁字母 >= 200 且汉字 < 10%"
+    assert got[("body", name)] == [str(want).lower()], "阈值同 apps/read/server.py body_language：拉丁字母 >= 200 且汉字 < 10%"
 
 
 def test_一段话是不是主要拉丁字母(probe):

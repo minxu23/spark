@@ -68,7 +68,7 @@
 
 ### 1.5 为什么文件名不改
 - `[[文件名]]` 照旧能打开。三篇数据中心供电之间的 6 处互链也不受影响。
-- md、deck、pptx 在代码里靠「同一文件夹里同名」配对（`notes2insight/server.py:759-760、807、859`，`reader/server.py:979、1499、2366-2371`）。整组一起搬，这部分不用改。
+- md、deck、pptx 在代码里靠「同一文件夹里同名」配对（`insight/server.py:759-760、807、859`，`read/server.py:979、1499、2366-2371`）。整组一起搬，这部分不用改。
 - 阅读页、手机、搜索显示的标题都取正文里的 `# 标题`，不看文件夹名。
 - 撤回时按日志原样搬回，不依赖取名规则。
 
@@ -86,9 +86,9 @@
 ### 2.1 写文件的地方
 | 位置 | 改法 |
 |---|---|
-| `notes2insight/pipeline.py:934-936`、`output_paths.py:6` | 报告写进 `<报告根>/洞察分析/YYYYMMDD 主题/`，规则见 §5.2 |
-| `notes2insight/server.py:288` | YouTube 资料放进同一个文件夹 |
-| `summit2md/tracking.py:1277-1278` | 简报目录改用 `brief_dir`。订阅目录不在库里时，保持原来的写法 |
+| `insight/pipeline.py:934-936`、`output_paths.py:6` | 报告写进 `<报告根>/洞察分析/YYYYMMDD 主题/`，规则见 §5.2 |
+| `insight/server.py:288` | YouTube 资料放进同一个文件夹 |
+| `summit/tracking.py:1277-1278` | 简报目录改用 `brief_dir`。订阅目录不在库里时，保持原来的写法 |
 | `tracking.py:1021、1031` | 不改。`relpath` 会自动算出 `../../信息/<订阅>/x.md` |
 | `core/review.py:66、892`、`review/server.py:127、264` | 复盘写进 `<报告根>/复盘/` |
 | `core/sync_apply.py:30、39`、`remote_tasks.py:405、1180、1602` | 手机交来的复盘和报告：允许 `Spark/报告/`；旧的 `output/…` 按别名表换成新路径 |
@@ -100,18 +100,18 @@
 | 位置 | 改法 |
 |---|---|
 | `core/layout.py:32-34` | `OTHER_TOP_DIRS` 加「报告」，`RESERVED_NAMES` 随之包含它。不加的话，`layer_of` 会把 `Spark/报告` 判成 legacy，`catalog.place` 会把它当成节目放上书架。真库里目前没有叫「报告」的订阅或节目 |
-| `core/vault.py:57-61` | `reports_dir` 改为调用 `output_layout.reports_root`。要逐个核对的调用点：`annotations.py:126、562`、`clips.py:48`、`discuss.py:165、192、345`、`vault_media.py:206`、`notes2insight/server.py:53、996`、`reader/server.py:106` |
+| `core/vault.py:57-61` | `reports_dir` 改为调用 `output_layout.reports_root`。要逐个核对的调用点：`annotations.py:126、562`、`clips.py:48`、`discuss.py:165、192、345`、`vault_media.py:206`、`insight/server.py:53、996`、`read/server.py:106` |
 | `github_sync.py:31`、`cable_sync.py:80` | `SYNC_DIRS` 过渡期继续保留 `output`，用来把旧路径的删除传到手机，也用来接住老手机写进 `output/复盘/` 的复盘。所有手机换新版后再去掉 |
 | `core/vault_moves.py:122`、`normalize` | 加 `files: {旧: 新}` 精确对照，精确匹配优先于前缀。前缀映射：`Spark/信息/简报/`、`output/复盘/`、Scale Across 文件夹 |
 
 ### 2.3 列表和分类
 | 位置 | 改法 |
 |---|---|
-| `notes2insight/server.py:744-748`、`activity.py:99-100` | 扫描 `洞察分析/` 下两层，跳过 `简报/` 和 `复盘/` |
-| `notes2insight/server.py:411-413、654-658`、`services/notes_run.py:125` | 检索时排除报告根，但保留 `简报/`（§6 第 2 条） |
+| `insight/server.py:744-748`、`activity.py:99-100` | 扫描 `洞察分析/` 下两层，跳过 `简报/` 和 `复盘/` |
+| `insight/server.py:411-413、654-658`、`services/notes_run.py:125` | 检索时排除报告根，但保留 `简报/`（§6 第 2 条） |
 | `core/search_index.py:54、96-124` | `kind_of` 依次判断 `Spark/报告/简报`、`复盘`、`洞察分析`。来源材料的子文件夹不进检索（§6 第 1 条）。`SUBDIRS` 暂时保留 `output` |
 | `core/discuss.py:40、165` | 简报不再按「报告」跳过 |
-| `reader/server.py:23、105-137、959-971、1088、1115、1848-1857、2258、2369、2897-2906` | 去掉 `/read/r/` 和 `@r/` 这个第二个根，报告并到 `/read/f/报告/…`。旧的 `/read/r/<路径>` 按别名表 302 跳转到新地址。新增简报列表；书架上的「简报」格改为指向新目录 |
+| `read/server.py:23、105-137、959-971、1088、1115、1848-1857、2258、2369、2897-2906` | 去掉 `/read/r/` 和 `@r/` 这个第二个根，报告并到 `/read/f/报告/…`。旧的 `/read/r/<路径>` 按别名表 302 跳转到新地址。新增简报列表；书架上的「简报」格改为指向新目录 |
 | `tools/search_bench.py:192` | 简报目录改为调用 `brief_dir` |
 
 ### 2.4 iOS
@@ -122,10 +122,10 @@
 - `VaultMoves.swift:18-60、99`、`Vault.swift:597、1236`：支持 `files`，并按它在本地复制文件。
 
 ### 2.5 界面文字
-`summit2md/static/app.js:1585`、`static/settings.js:20`、`tracking.py:7`、`notes2insight/static/app.js:1729-1730`、`review/static/index.html:155`。
+`summit/static/app.js:1585`、`static/settings.js:20`、`tracking.py:7`、`insight/static/app.js:1729-1730`、`review/static/index.html:155`。
 
 ### 2.6 核对后不改
-`catalog.py:41`、`tags.py:312`、`track_translate.py:24`、`clips.py:41`、`subscriptions_store.py:41`、`remote_tasks.py:674`、`summit2md/server.py:578`、`services/sources.py`、`core/api_v1/*`、`RelatedViews.swift:104`、`TagViews.swift:47`、Mac `Model.swift:210`。
+`catalog.py:41`、`tags.py:312`、`track_translate.py:24`、`clips.py:41`、`subscriptions_store.py:41`、`remote_tasks.py:674`、`summit/server.py:578`、`services/sources.py`、`core/api_v1/*`、`RelatedViews.swift:104`、`TagViews.swift:47`、Mac `Model.swift:210`。
 这些都是老位置 `<信息>/简报` 的规则，老库还要用。
 
 ## 3. 链接（真库只读统计）

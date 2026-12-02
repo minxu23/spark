@@ -82,7 +82,8 @@ h = {"Host": "127.0.0.1:8760"}
 codes = {}
 bodies = {}
 for path in ("/api/v1/health", "/api/v1/info", "/api/v1/tasks", "/", "/api/apps", "/api/activity",
-             "/settings", "/summit/", "/summit/api/env", "/notes/", "/notes/api/env", "/read/", "/review/"):
+             "/settings", "/summit/", "/summit/api/env", "/insight/", "/insight/api/env", "/notes/", "/notes/api/env",
+             "/read/", "/review/"):
     r = c.get(path, headers=h)
     codes[path] = r.status_code
     if path.startswith("/api/"):
@@ -134,7 +135,7 @@ def test_挡住macOS专有模块_平台当成linux_服务能组装并通过接�
     assert out["blocker_works"] is True
     assert out["loaded_blocked"] == []
     assert out["plugins"] == ["summit", "notes", "read", "review"]
-    assert out["mounts"] == ["/api/v1", "/notes", "/read", "/review", "/summit"]
+    assert out["mounts"] == ["/api/v1", "/insight", "/notes", "/read", "/review", "/summit"]
     assert "插件 cable 没加载：只在 darwin 上用，当前平台是 linux" in err
     bad = {p: c for p, c in out["codes"].items() if c != 200}
     assert bad == {}, bad
@@ -233,8 +234,8 @@ def test_spark_py和server默认配置_挂的app_后台服务_端口都一样(sp
     # 两边挂的东西一样：同一组前缀，网页 app 是同一个模块对象的 app
     new_app = new_run[3]
     assert sorted(new_app.mounts) == sorted(spark.application.mounts) \
-        == ["/api/v1", "/notes", "/read", "/review", "/summit"]
-    for prefix in ("/summit", "/notes", "/read", "/review"):
+        == ["/api/v1", "/insight", "/notes", "/read", "/review", "/summit"]
+    for prefix in ("/summit", "/insight", "/notes", "/read", "/review"):
         assert new_app.mounts[prefix] is spark.application.mounts[prefix]
     assert new_app.app is spark.application.app is spark.hub
     assert spark.BUILT.plugin_names == list(server_plugins.DEFAULT)
@@ -395,14 +396,17 @@ def test_插件表_默认就是改前spark_py加载的那些():
     assert server_plugins.DEFAULT == ("summit", "notes", "read", "review", "cable")
     reg = server_plugins.REGISTRY
     assert {n: (reg[n].module, reg[n].mount) for n in server_plugins.DEFAULT} == {
-        "summit": ("apps.summit2md.server", "/summit"),
-        "notes": ("apps.notes2insight.server", "/notes"),
-        "read": ("apps.reader.server", "/read"),
+        "summit": ("apps.summit.server", "/summit"),
+        "notes": ("apps.insight.server", "/insight"),
+        "read": ("apps.read.server", "/read"),
         "review": ("apps.review.server", "/review"),
         "cable": ("core.cable_sync", ""),
     }
     assert reg["cable"].platforms == ("darwin",) and not reg["cable"].required
     assert all(reg[n].required for n in ("summit", "notes", "read", "review"))
+    # /notes 是老路径：同一个 app 再挂一次（Mac App 和 web/ 改完以后删）
+    assert reg["notes"].legacy_mounts == ("/notes",)
+    assert all(not reg[n].legacy_mounts for n in ("summit", "read", "review", "cable"))
 
 
 # ---------------------------------------------------------------- Mac 客户端

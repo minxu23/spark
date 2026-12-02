@@ -9,7 +9,7 @@ import pathlib
 
 import pytest
 
-from apps.notes2insight import output_paths, youtube_import
+from apps.insight import output_paths, youtube_import
 from core import output_layout as ol
 from core import remote_tasks as rt
 from core import review, settings, sync_apply, vault
@@ -167,7 +167,7 @@ def test_设置里改过的输出目录_照旧(tmp_path):
 
 def test_pipeline_写进报告文件夹(tmp_path, monkeypatch):
     """pipeline.run 的写盘一段：迁移过写进「YYYYMMDD 主题」，没迁移写进「主题」（模型全换成假的）。"""
-    from apps.notes2insight import pipeline
+    from apps.insight import pipeline
     for kind in ("old", "stray", "new"):
         root = _build(tmp_path, kind)
         out = str(root / "Spark" / "报告" / "洞察分析") if kind == "new" else str(root / "output")

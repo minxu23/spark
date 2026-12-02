@@ -2,7 +2,7 @@
 改名或重写摘要后更新行里存的标题和摘要。
 
 行里的 entry.title、summary 是建这一行时写进去的，简报、复盘、标签、手机书架都在读；文件头才是准的，这里只顺手跟上。
-删除后的一行写成 ok: false、no_content: true、deleted: true（apps/summit2md/tracking.find_new 不再列出，
+删除后的一行写成 ok: false、no_content: true、deleted: true（apps/summit/tracking.find_new 不再列出，
 手机只为 ok 的行建条目），entry、summary 留着，relative_path 挪到 deleted_path，放回原处时挪回来。
 
 每次写都是一个短事务（core/manifest.update(ledger=True, create=False)）：拿锁重读一遍再改、原子写；没有处理记录就不新建。

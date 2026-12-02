@@ -9,7 +9,7 @@ import urllib.parse
 
 import pytest
 
-from apps.reader import server as reader
+from apps.read import server as reader
 from core import search_index as core_search
 from core import tags
 

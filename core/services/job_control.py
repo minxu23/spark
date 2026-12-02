@@ -5,7 +5,7 @@
   停止、暂停、续跑都清掉 pause_after_current（预约暂停）。
 - track（信息跟进，/summit/api/track/stop|pause|resume）：已结束的也能停止；已结束、正在停止、
   过了最后一个暂停点（pause_closed）的不能暂停；续跑总回 ok。
-- notes（出报告、检索、生成演示，/notes/api/stop）：只能停止，只标 stop_requested，不写 paused。
+- notes（出报告、检索、生成演示，/insight/api/stop）：只能停止，只标 stop_requested，不写 paused。
 - transcribe（转写批次，/summit/api/transcribe_queue/stop）：已结束的也能停止；已结束、正在停止的不能暂停；续跑总回 ok。
   暂停在当前这一条做完后生效（transcribe_batch.run 的 pause_flag），等的时候让出 Ollama 闸门。
 - remote（手机交来的组合任务，E3）：规则同 track，没有 pause_closed；子任务由组合任务的线程跟着暂停、停止。

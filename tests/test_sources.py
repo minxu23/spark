@@ -1109,8 +1109,8 @@ def test_fulltext_quota_unlimited_outside_batch(tmp_path):
 
 def test_fulltext_batch_scopes_in_callers(tmp_path):
     """名额的「一批」：订阅批次里每个订阅一份、一次下载任务一份、链接导入里每个链接一份。"""
-    from apps.summit2md import pipeline, tracking
-    from apps.notes2insight import link_import
+    from apps.summit import pipeline, tracking
+    from apps.insight import link_import
     seen = []
 
     def fake_item(sub, entry, **kw):

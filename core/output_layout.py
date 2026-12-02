@@ -35,7 +35,7 @@ REVIEW_DIR = "复盘"                  # 复盘（同 core/review.OUT_SUBDIR）
 SUB_DIRS = (INSIGHT_DIR, BRIEF_DIR, REVIEW_DIR)
 REPORTS_REL = f"{SPARK_DIRNAME}/{REPORTS_DIR}"   # 新布局报告根（相对库根）
 
-FOLDER_MAX_BYTES = 150   # 报告文件夹名的上限（同 apps/notes2insight/output_paths.topic_directory）
+FOLDER_MAX_BYTES = 150   # 报告文件夹名的上限（同 apps/insight/output_paths.topic_directory）
 MAX_NUMBER = 1000        # 重名时「 2」「 3」…最多试到这里，再重名抛 ValueError（防死循环）
 _BAD_CHARS = re.compile(r'[\x00-\x1f<>:"/\\|?*]')   # 同 topic_directory 的清洗规则
 _DATE8 = re.compile(r"[0-9]{8}\Z")

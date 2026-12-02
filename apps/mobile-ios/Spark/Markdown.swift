@@ -281,7 +281,7 @@ enum Markdown {
     private static func hasHan(_ s: String) -> Bool { s.range(of: #"\p{Han}"#, options: .regularExpression) != nil }
 
     /// 是不是中英对照的稿子：至少 3 段配成对，并且占了正文段落的三成以上；
-    /// 或者是只有一两段的短文章（短新闻），但每一段外文后面都跟着中文译文。电脑上同一条：apps/reader/server.py 的 _looks_bilingual
+    /// 或者是只有一两段的短文章（短新闻），但每一段外文后面都跟着中文译文。电脑上同一条：apps/read/server.py 的 _looks_bilingual
     static func isBilingual(_ blocks: [MDBlock]) -> Bool {
         let paired = pairs(blocks)
         let paras = blocks.indices.filter { if case .paragraph = blocks[$0] { return true }; return false }

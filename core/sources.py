@@ -8,7 +8,7 @@
 需要同一套抓取/解析逻辑——两边只是"抓到内容之后怎么用"不同，"怎么把内容
 抓下来"应该只有一份实现。
 
-对 summit2md/pipeline.py 暴露的两种统一形状：
+对 summit/pipeline.py 暴露的两种统一形状：
   - fetch_xxx_playlist(url) -> {summit_title, playlist_id, entries, content_type}
   - fetch_source_text(entry, cache_dir) -> {paragraphs, speakers, speaker_mode, lang} | None
   - fetch_source_article(entry, cache_dir) -> {markdown, images, lang, paragraphs, …} | None（信息文章写成剪藏写法用）
@@ -361,7 +361,7 @@ def _gunzip_capped(data: bytes, max_bytes: int) -> bytes:
 
 
 
-# 给 summit2md/pipeline.py 这类在别处直接发请求的代码用，走同一套公网/大小检查
+# 给 summit/pipeline.py 这类在别处直接发请求的代码用，走同一套公网/大小检查
 http_get = _http_get
 
 def _guess_lang(text: str) -> str:

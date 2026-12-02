@@ -7,9 +7,9 @@ from datetime import datetime, timezone
 import pytest
 from bs4 import BeautifulSoup
 
-from apps.notes2insight import vault as n2i_vault
-from apps.reader import server as reader
-from apps.summit2md import label_speakers, pipeline, tracking
+from apps.insight import vault as n2i_vault
+from apps.read import server as reader
+from apps.summit import label_speakers, pipeline, tracking
 from core import clip_capture, clips, doctime, remote_tasks, sources
 from tests.test_clip_capture import capture, payload, wait  # noqa: F401  （fixture）
 

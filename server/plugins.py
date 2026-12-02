@@ -2,6 +2,13 @@
 
 插件是一行数据：名字 → 导入路径。默认那一份（DEFAULT）就是 spark.py 一直加载的全部。
 - 网页 app（summit、notes、read、review）是必需的：导入失败说明代码有错，服务不起，直接报出来；
+- 各网页 app 的目录和挂载前缀：
+    apps/summit   → /summit
+    apps/insight  → /insight，另挂老路径 /notes（同一个 app 对象挂两次，见下面 legacy_mounts）
+    apps/read     → /read
+    apps/review   → /review
+  /notes 是老路径：Mac App（apps/macos/）和 web/ 还在用 /notes/... 的页面和 JSON 接口。
+  这两处改成 /insight 以后再删掉 /notes。插件名 "notes" 不跟着改：它是配置里的值（--plugins、server.json）；
 - 数据线同步（cable）只在 macOS 上加载（要 Xcode 的 xcrun）。别的平台上跳过，记一行日志；
   它是可选的：导入或启动出错也只记一行日志，主服务照常起。
 
@@ -28,6 +35,7 @@ class Plugin:
     name: str
     module: str                                   # 导入路径
     mount: str = ""                               # 网页 app 挂在哪个前缀下（挂的是模块的 app）
+    legacy_mounts: tuple[str, ...] = ()           # 老前缀：同一个 app 再挂一次，老客户端照常用（GET、POST 都不转发）
     required: bool = False                        # 必需的导入失败时服务不起；可选的跳过并记日志
     platforms: tuple[str, ...] = ()               # 只在这些平台上加载；空表示所有平台
     attach: Optional[Callable[[ModuleType], None]] = None   # 组装网页时调（不起线程）
@@ -49,9 +57,10 @@ def _start_cable(mod: ModuleType) -> None:
 
 
 REGISTRY: dict[str, Plugin] = {p.name: p for p in (
-    Plugin("summit", "apps.summit2md.server", mount="/summit", required=True),
-    Plugin("notes", "apps.notes2insight.server", mount="/notes", required=True),
-    Plugin("read", "apps.reader.server", mount="/read", required=True, attach=_attach_reader),
+    Plugin("summit", "apps.summit.server", mount="/summit", required=True),
+    # /notes 是老路径，计划在 Mac App 和 web/ 改用 /insight 以后删掉
+    Plugin("notes", "apps.insight.server", mount="/insight", legacy_mounts=("/notes",), required=True),
+    Plugin("read", "apps.read.server", mount="/read", required=True, attach=_attach_reader),
     Plugin("review", "apps.review.server", mount="/review", required=True),
     Plugin("cable", "core.cable_sync", platforms=("darwin",), start=_start_cable),
 )}

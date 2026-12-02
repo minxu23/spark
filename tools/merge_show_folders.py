@@ -648,7 +648,7 @@ def apply_plan(vault_root: str, plan: dict, *, trash: Optional[Callable[[str], s
 
     try:
         done.update(_move_tags(vault_root, fresh))
-        from apps.summit2md import pipeline
+        from apps.summit import pipeline
         pipeline.refresh_series_outputs(tdir)
         if not skip_related:
             from core import related_store

@@ -1,13 +1,13 @@
 """笔记库全文索引：一个 SQLite 文件，FTS5 trigram 分词，按段落块建。
 
 给谁用：
-- 阅读页搜索（apps/reader/server.py 的 /read/api/search）调 search_docs：按文件归并的结果；
+- 阅读页搜索（apps/read/server.py 的 /read/api/search）调 search_docs：按文件归并的结果；
 - 以后「基于知识库的问答」调 search_chunks：取出最相关的若干段落块交给模型。
-  notes2insight/search.py 的主题检索（模型扩词 + BM25 + 模型筛选）也可以拿扩好的词调
+  insight/search.py 的主题检索（模型扩词 + BM25 + 模型筛选）也可以拿扩好的词调
   search_chunks(" ".join(词), mode="any") 当召回，这次没有接。
 
 范围：跟原来扫文件的搜索一样，笔记库 Spark/ 和 output/ 下的 .md，跳过点开头的目录和文件
-（apps/reader/server.py 的 _search_files）。
+（apps/read/server.py 的 _search_files）。
 
 存储（SCHEMA_VERSION 变了就整库重建）：
 - docs：一个文件一行。路径（相对笔记库根目录）、文件名、种类、标题、日期、修改时间（纳秒）、
@@ -92,7 +92,7 @@ def default_vault() -> str:
 # 种类按路径推，顺序和手机 ReaderPlace.doc 一样（apps/mobile-ios/Spark/ReaderPlace.swift）：
 # 剪藏、论文（core/clips.clip_folder：剪藏式文件夹）、随手记（Spark/笔记/ 下直接的一篇，core/jottings.DIR）、
 # 复盘（output/复盘/ 或 Spark/报告/复盘/，core/output_layout）、总览页（core/annotations.annotatable 为假：节目 / 会议文件夹的总览页、索引、摘录）。
-# 再按单集子目录（apps/reader/server.py 的 _KIND_DIRS / _DRAFT_KINDS）：notes 单集小结、speech 整理稿、
+# 再按单集子目录（apps/read/server.py 的 _KIND_DIRS / _DRAFT_KINDS）：notes 单集小结、speech 整理稿、
 # transcripts 文字记录、topics 专题。最后：output/ 或 Spark/报告/洞察分析/ 报告；Spark/报告/简报/ 和老位置 信息/简报/ 简报；
 # 信息/<订阅>/x.md 信息文章（core/track_translate.is_article_path）；剩下的是会议资料。
 # 「信息」新老名字（信息、信息跟进）都认，规则在 core/layout。
@@ -138,7 +138,7 @@ def kind_of(rel: str) -> str:
 
 # ---------------------------------------------------------------- 解析一篇
 
-_FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n", re.S)          # 同 apps/reader/server.py
+_FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n", re.S)          # 同 apps/read/server.py
 _WIKILINK_RE = re.compile(r"\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\]")
 _DATE_PREFIX_RE = re.compile(r"^(\d{4})(\d{2})(\d{2})[ _](.+)$")
 _H1_RE = re.compile(r"^# (.+)$", re.M)

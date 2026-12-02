@@ -38,8 +38,8 @@ SUBMIT_KINDS: dict[str, tuple[str, str]] = {
     "summit": ("run_meeting", "summit"),             # 会议、节目链接的批量处理（/summit/api/run）
     "podcast_update": ("update_podcast", "summit"),  # 播客订阅更新（/summit/api/subscriptions/<id>/update）
     "track": ("track_run", "track"),                 # 信息跟进（/summit/api/track/run）
-    "notes": ("notes_run", "notes"),                 # 用勾选的笔记写报告（/notes/api/run）
-    "notes_search": ("notes_search", "notes"),       # 按主题检索笔记（/notes/api/search）
+    "notes": ("notes_run", "notes"),                 # 用勾选的笔记写报告（/insight/api/run）
+    "notes_search": ("notes_search", "notes"),       # 按主题检索笔记（/insight/api/search）
     "review": ("review_run", "review"),              # 复盘（/review/api/run）
 }
 

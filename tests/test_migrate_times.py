@@ -264,7 +264,7 @@ def test_m1_summit_file_named_by_rank_keeps_its_date(vault):
 
 
 def test_m1_pipeline_rerender_keeps_existing_date(vault):
-    from apps.summit2md import pipeline
+    from apps.summit import pipeline
     path = vault / "s.md"
     path.write_text(SUMMIT, encoding="utf-8")
     entry = {"id": "s", "title": "议题", "url": "https://x", "duration": 1800}

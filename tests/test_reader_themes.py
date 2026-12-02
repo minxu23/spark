@@ -11,7 +11,7 @@ import tinycss2
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import spark
-from apps.reader import themes
+from apps.read import themes
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "themes")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

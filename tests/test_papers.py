@@ -293,7 +293,7 @@ def test_clip_capture_存到论文文件夹(capture):
     assert clip_capture._unique_path(str(capture), "x.md", clips.PAPERS_DIR) == f"{P}/x.md"
 
 
-# ---------------------------------------------------------------- 阅读页、Mac App 的列表（apps/reader/server.py）
+# ---------------------------------------------------------------- 阅读页、Mac App 的列表（apps/read/server.py）
 
 def test_reader_论文有自己的列表_不当节目(capture):
     from tests.test_reader import _client

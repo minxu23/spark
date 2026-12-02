@@ -12,7 +12,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import spark
-from apps.reader import server as reader
+from apps.read import server as reader
 from core import clips
 
 
@@ -869,7 +869,7 @@ def test_article_images_fills_missing_from_sources_table(vault, monkeypatch):
     assert (folder / "attachments" / names[0]).read_bytes() == b"img" and f.read_bytes() == before
     assert c.post("/read/api/article/images", json={"path": "Show/Show.md"}).status_code == 400
     assert c.post("/read/api/article/images", json={"path": "../x.md"}).status_code == 400
-    js = (Path(__file__).resolve().parent.parent / "apps" / "reader" / "static" / "reader.js").read_text(encoding="utf-8")
+    js = (Path(__file__).resolve().parent.parent / "apps" / "read" / "static" / "reader.js").read_text(encoding="utf-8")
     assert "/article/images" in js and "dataset.reloaded" in js   # 阅读页先补图，补不到才显示重新下载
 
 
@@ -877,7 +877,7 @@ def test_reader_js_local_image_key_ignores_reload_query_and_reensures():
     """补下以后重新加载的图 src 带 ?t=…：还认得是本地图（有「删除」）；正文换过以后补图重新问一次。"""
     import shutil
     import subprocess
-    js = (Path(__file__).resolve().parent.parent / "apps" / "reader" / "static" / "reader.js").read_text(encoding="utf-8")
+    js = (Path(__file__).resolve().parent.parent / "apps" / "read" / "static" / "reader.js").read_text(encoding="utf-8")
     assert js.count("getAttribute('src')") == 1 and "localKey(img.getAttribute('src'))" in js   # 只有一处认本地图
     post = js[js.index("async function post("):js.index("const isClip")]
     assert post.index("ensured = null") < post.index("setupImages()")
@@ -980,7 +980,7 @@ def test_clip_star_and_pin_in_front_matter(vault):
 
 
 def test_clip_reflection_draft_from_marks_and_notes(vault, monkeypatch):
-    from apps.reader import server as rs
+    from apps.read import server as rs
     f = _clip(vault, _CLIP + "\n[^note-1]: 我的看法\n")
     f.write_text(f.read_text(encoding="utf-8").replace("==划过的==", "==划过的==[^note-1]"), encoding="utf-8")
     asked = []
@@ -1003,7 +1003,7 @@ def test_clip_reflection_draft_from_marks_and_notes(vault, monkeypatch):
 
 
 def test_clip_reflection_draft_needs_marks(vault, monkeypatch):
-    from apps.reader import server as rs
+    from apps.read import server as rs
     _clip(vault, _CLIP.replace("==划过的==", "划过的"))
     monkeypatch.setattr(rs, "_draft_model", lambda: ("api", lambda p: "x"))
     c = _client()
@@ -1163,7 +1163,7 @@ def test_信息文章改名_跟上处理记录里的标题(vault, monkeypatch):
 
 
 def test_信息文章删除_进废纸篓_不再列出也不显示(vault, tmp_path, monkeypatch):
-    from apps.summit2md import tracking
+    from apps.summit import tracking
     from core import remote_tasks
     trash = tmp_path / "Trash"
     monkeypatch.setattr(remote_tasks, "trash_dir", lambda: str(trash))

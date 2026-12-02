@@ -3,7 +3,7 @@
 这层直接对应真金白银——一次失效就是一批模型调用。
 """
 
-from apps.notes2insight import pipeline
+from apps.insight import pipeline
 
 import pytest
 

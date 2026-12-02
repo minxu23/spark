@@ -11,9 +11,9 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import spark
-from apps.notes2insight import activity as n2i_activity
-from apps.notes2insight import vault as n2i_vault
-from apps.reader import server as reader
+from apps.insight import activity as n2i_activity
+from apps.insight import vault as n2i_vault
+from apps.read import server as reader
 from core import discuss, output_layout, search_index
 
 DECK = ('<!doctype html><html><body><div id="stage"></div></body></html>')

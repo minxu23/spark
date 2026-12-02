@@ -7,8 +7,8 @@ import urllib.parse
 
 import pytest
 
-from apps.notes2insight import search as n2i_search
-from apps.reader import server as reader
+from apps.insight import search as n2i_search
+from apps.read import server as reader
 from core import layout
 from tools import backfill_summit_dates as bf
 from tools import migrate_feed_articles as mfa

@@ -23,7 +23,7 @@
 | 层 | 载体 | 负责什么 | 不再负责什么 |
 |---|---|---|---|
 | **原生客户端** | iOS / iPadOS / macOS（共享 `SparkCore` + `SparkUI`） | 书架、阅读、划线批注、读后感、随手记、稍后再读、离线剪藏/收论文、离线搜索、任务控制台、订阅管理 | 不再在 Mac 上用 10 个 `WKWebView` 抓网页 DOM |
-| **独立服务端** | 无头 Python（`server`） | 真源同步中枢（增量文件/大 PDF/编辑冲突/墓碑/阅读日志）、重算引擎（`yt-dlp`、ASR、大会/播客/信息批处理、报告/复盘/PPTX）、定时订阅巡检、全库 FTS5/标签/相关推荐、定时孤儿图清理 | **冻结并逐步退役旧 Web 前端**（不重构 `summit2md/static/app.js` 4,540 行、`notes2insight/static/app.js` 2,224 行、`reader/server.py` HTML 模板） |
+| **独立服务端** | 无头 Python（`server`） | 真源同步中枢（增量文件/大 PDF/编辑冲突/墓碑/阅读日志）、重算引擎（`yt-dlp`、ASR、大会/播客/信息批处理、报告/复盘/PPTX）、定时订阅巡检、全库 FTS5/标签/相关推荐、定时孤儿图清理 | **冻结并逐步退役旧 Web 前端**（不重构 `summit/static/app.js` 4,540 行、`insight/static/app.js` 2,224 行、`read/server.py` HTML 模板） |
 | **本地可选插件** | 仅 macOS `local` 模式加载 | 数据线同步（`cable_sync` / `taihe_sync`）、本地 Apple Silicon MLX ASR、兼容期老 Web 界面 | 不进入云端核心路径 |
 
 > 2026-12-01 更新：本机 MLX 识别已去掉（见 `docs/电脑端演进方案.md` 决定 12、T3）。项目里不跑识别模型，本机和云端都只调识别服务的 API；下文提到本机 MLX 识别的地方按此理解。
@@ -64,13 +64,13 @@
 
 #### S0-1：底层资源锁与并发止血
 - **`core/llm.py`**：新增模块级 `_OLLAMA_LOCK = threading.Lock()`（可配置最大并发，默认 1），包住 `_call_ollama_api()`（[core/llm.py:315-348](file:///Users/minxu/Developer/spark/core/llm.py#L315-L348)）。从根上保证全进程任何入口（`summit2md`、`notes2insight`、`review`、`clip_capture`、`papers`、`reader`）同时只向本地 Ollama 发一个请求，不再靠每个调用方自觉检查 `busy_jobs`。
-- **`spark.py`**：`_other_jobs()`（[spark.py:164-170](file:///Users/minxu/Developer/spark/spark.py#L164-L170)）与 `clip_capture.review_jobs`（[spark.py:186](file:///Users/minxu/Developer/spark/spark.py#L186)）改由各表持锁快照读取，消灭无锁遍历字典竞态；将 `apps/reader/server.py` 的 `_DRAFT_LOCK` 计入 `_job_count()`。
+- **`spark.py`**：`_other_jobs()`（[spark.py:164-170](file:///Users/minxu/Developer/spark/spark.py#L164-L170)）与 `clip_capture.review_jobs`（[spark.py:186](file:///Users/minxu/Developer/spark/spark.py#L186)）改由各表持锁快照读取，消灭无锁遍历字典竞态；将 `apps/read/server.py` 的 `_DRAFT_LOCK` 计入 `_job_count()`。
 - **`core/cleanup.py`**：`start_job()`（[core/cleanup.py:1139-1145](file:///Users/minxu/Developer/spark/core/cleanup.py#L1139-L1145)）检查与置 `running = True` 纳入同一把锁，消除 TOCTOU 竞态。
-- **`apps/reader/server.py`**：为所有原地写盘端点补齐 `core_clips.DOC_LOCK`：`api_flag`（:2622）、`api_undo`（:2647）、`api_retitle`（:2897）、`api_clip_image`（:2962）、`api_deck_highlight`（:3094）、`api_excerpt`（:3120）；给 `_SHOW_COUNT_CACHE` / `_EVENT_CACHE` / `_SHOW_TYPE_CACHE` 加锁，给 `_LAST_EDIT` 加上限（例如最近 64 篇）。
+- **`apps/read/server.py`**：为所有原地写盘端点补齐 `core_clips.DOC_LOCK`：`api_flag`（:2622）、`api_undo`（:2647）、`api_retitle`（:2897）、`api_clip_image`（:2962）、`api_deck_highlight`（:3094）、`api_excerpt`（:3120）；给 `_SHOW_COUNT_CACHE` / `_EVENT_CACHE` / `_SHOW_TYPE_CACHE` 加锁，给 `_LAST_EDIT` 加上限（例如最近 64 篇）。
 
 #### S0-2：安全响应头与路径边界修补
-- **`core/web_guard.py`**：在 `install(app)` 中统一注册 `after_request` 安全响应头（CSP、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`frame-ancestors 'none'`，支持各 app 声明允许放开的个别指令如 `.deck.html`），移除 4 处手写副本，自动补齐 [apps/review/server.py](file:///Users/minxu/Developer/spark/apps/review/server.py) 的完全裸奔和 [apps/notes2insight/server.py:86-93](file:///Users/minxu/Developer/spark/apps/notes2insight/server.py#L86-L93) `/deck/` 分支漏头。
-- **`apps/notes2insight/server.py`**：
+- **`core/web_guard.py`**：在 `install(app)` 中统一注册 `after_request` 安全响应头（CSP、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`frame-ancestors 'none'`，支持各 app 声明允许放开的个别指令如 `.deck.html`），移除 4 处手写副本，自动补齐 [apps/review/server.py](file:///Users/minxu/Developer/spark/apps/review/server.py) 的完全裸奔和 [apps/insight/server.py:86-93](file:///Users/minxu/Developer/spark/apps/insight/server.py#L86-L93) `/deck/` 分支漏头。
+- **`apps/insight/server.py`**：
   - `_safe_report_path`（:673-692）不再信任请求传入的任意 `output_dir`，改为限制在配置好的 `vault_root()` 或 `reports_dir()` 内；
   - `/api/notes`（:194）、`/api/preview`（:307）校验 `root` 合法性；
   - :621 `out.startswith(root)` 补全 `+ os.sep`（或 `os.path.commonpath`）。
@@ -78,13 +78,13 @@
 #### S0-3：完成 `core/manifest.py` 收口（原阶段 1b + 1c + 锁补全）
 - 在 [core/manifest.py](file:///Users/minxu/Developer/spark/core/manifest.py) 补齐 `new_row`、`entry_fields`、`next_rank`、`ok_rows`、`files_of`、`publish_day`。
 - 收敛全部手写建行与裸读写：
-  - 5 处建行（`pipeline.py:4483, 5953`、`tracking.py:463, 498, 623`）+ 3 处漏算写入（`recording_organizer.py`、`summit2md/server.py:2070`、`redo_speech.py`）；
-  - `apps/reader/server.py` 5 处裸 `open(".manifest.json")`；
+  - 5 处建行（`pipeline.py:4483, 5953`、`tracking.py:463, 498, 623`）+ 3 处漏算写入（`recording_organizer.py`、`summit/server.py:2070`、`redo_speech.py`）；
+  - `apps/read/server.py` 5 处裸 `open(".manifest.json")`；
   - `recording_guide.py:48-53`、`recording_batch.py:193` 改为走 `core.manifest.load`（不再吞掉损坏错误返回 `{}`）。
 - **补全读改写锁区间**：`pipeline.py:process_job` 与 `tracking.py` 在读→改→写 `.manifest.json` 期间统一持有 `core.manifest.manifest_lock(folder)`。
 
 #### S0-4：运行态迁移与同步止血
-- 引入统一的 `core/paths.py`（由 `SPARK_HOME` 决定，默认 `~/.spark`）：将仓库内的 `apps/summit2md/subscriptions.json`（78 KB）、`apps/summit2md/.state/pending_meetings.json`（738 KB）、`apps/notes2insight/.cache`（3.4 MB）平滑迁移至 `$SPARK_HOME/`（首次自动迁移并保留兼容读取）。
+- 引入统一的 `core/paths.py`（由 `SPARK_HOME` 决定，默认 `~/.spark`）：将仓库内的 `apps/summit/subscriptions.json`（78 KB）、`apps/summit/.state/pending_meetings.json`（738 KB）、`apps/insight/.cache`（3.4 MB）平滑迁移至 `$SPARK_HOME/`（首次自动迁移并保留兼容读取）。
 - **下线冻结且损坏的 `core/drive_sync.py`**（iOS 已冻结 `DriveSync.available = false`，且回推 worker 代码已坏）；如后续确实需要云盘，由云端 Spark Server 替代。
 - **修复 `core/taihe_sync.py` 与 `core/cable_sync.py`**：
   - `taihe_sync.Engine.write()` 接入 `clips.DOC_LOCK`、写入 `.edits.json`、调用 `search_index.mark_dirty()` 和统一收尾事件；
@@ -178,7 +178,7 @@
    - 用共享的 SwiftUI 视图替换 `WebPane.swift`（彻底删除 DOM 抓取与 10 个常驻 `WKWebView`）。
    - Mac 端特有能力保留在 `apps/macos`：菜单栏托盘、**一键拉起/停止本地 `spark-server`**、连接本地 Obsidian 库或切换连 Google Cloud 服务端、快捷键与三栏窗口布局、触发本地数据线插件。
 4. **有序退场**：
-   - 待 Mac 原生与云端运行稳定一个周期后，将 `apps/reader/server.py` HTML 模板、`apps/summit2md/static/app.js`、`apps/notes2insight/static/app.js`、`apps/review/static/` 及 GitHub Issue RPC 归档移除，服务端代码体量可净减 **~15,000+ 行**。
+   - 待 Mac 原生与云端运行稳定一个周期后，将 `apps/read/server.py` HTML 模板、`apps/summit/static/app.js`、`apps/insight/static/app.js`、`apps/review/static/` 及 GitHub Issue RPC 归档移除，服务端代码体量可净减 **~15,000+ 行**。
 
 ---
 

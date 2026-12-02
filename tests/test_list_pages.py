@@ -8,7 +8,7 @@ from unittest import mock
 
 import pytest
 
-from apps.summit2md import pipeline, tracking
+from apps.summit import pipeline, tracking
 from core import sources, tags
 
 BASE = "https://www.anthropic.com"

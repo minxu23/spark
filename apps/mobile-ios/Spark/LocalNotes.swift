@@ -1,7 +1,7 @@
 import Foundation
 
 /// 手机上那份笔记库（Vault.root 下的 Spark/、output/）的扫描和读取，给手机上跑的复盘、出报告用。
-/// 跟电脑端 apps/notes2insight/vault.py、core/review.py 的 build_index 同一套认法。
+/// 跟电脑端 apps/insight/vault.py、core/review.py 的 build_index 同一套认法。
 /// 只看已经下载到手机上的文件：GitHub 同步的「轻量」模式下整理稿和文字记录没下，检索就只在小结、报告里找。
 struct LocalNotes: Sendable {
     let root: URL

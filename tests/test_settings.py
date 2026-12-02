@@ -147,8 +147,8 @@ def test_模型后端_请求里给的优先_没给才用设置(no_env):
 
 
 def test_任务上的值不会写回设置文件(tmp_path, no_env):
-    from apps.summit2md import pipeline as summit_pipeline
-    from apps.summit2md import server as summit_server
+    from apps.summit import pipeline as summit_pipeline
+    from apps.summit import server as summit_server
     settings.save({"storage": {"summit_output_dir": str(tmp_path / "设置目录")}, "ai": {"backend": "cli"}})
     before = open(_path(), "rb").read()
     mtime = os.stat(_path()).st_mtime_ns
@@ -241,7 +241,7 @@ def test_key_状态只说来源_不带内容(tmp_path, monkeypatch, no_env):
 # ---------------------------------------------------------------- 各 app 用上保存的默认值
 
 def test_summit_的表单默认值来自设置(tmp_path, no_env):
-    from apps.summit2md import server as summit_server
+    from apps.summit import server as summit_server
     c = summit_server.app.test_client()
     before = c.get("/api/env").get_json()
     assert before["defaults"]["backend"] == "api"
@@ -263,7 +263,7 @@ def test_summit_的表单默认值来自设置(tmp_path, no_env):
 
 
 def test_笔记洞察的默认值来自设置(tmp_path, no_env):
-    from apps.notes2insight import server as notes_server
+    from apps.insight import server as notes_server
     c = notes_server.app.test_client()
     lib, out = tmp_path / "库", tmp_path / "报告"
     lib.mkdir()
@@ -298,7 +298,7 @@ def test_设置页和各处入口():
     assert c.get("/static/settings.js").status_code == 200
     assert 'href="/settings"' in c.get("/").get_data(as_text=True)
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    for app in ("summit2md", "notes2insight"):
+    for app in ("summit", "insight"):
         with open(os.path.join(root, "apps", app, "static", "index.html"), encoding="utf-8") as f:
             assert 'href="/settings"' in f.read(), app
 
@@ -350,7 +350,7 @@ def test_老设置只有一个总结模型_读进来归到当时的默认后端(
 def test_Summit_的总结模型按这次用的后端取设置(tmp_path, no_env):
     import threading
     from unittest import mock
-    from apps.summit2md import server as summit_server
+    from apps.summit import server as summit_server
     settings.save({"ai": {"overall_models": {"api": "claude-sonnet-5-5",
                                              "openrouter": "~anthropic/claude-sonnet-latest"}}})
     assert settings.describe()["fields"]["ai.overall_models.api"]["source"] == "settings"
@@ -385,7 +385,7 @@ def test_YouTube借用浏览器登录状态_只认列表里的浏览器(tmp_path
 
 def test_访问YouTube平时不带登录状态_被要求验证后才带(tmp_path, no_env):
     from unittest import mock
-    from apps.summit2md import pipeline
+    from apps.summit import pipeline
     with mock.patch.object(pipeline.yt_dlp, "YoutubeDL") as ydl, \
             mock.patch.object(pipeline, "_COOKIE_CHECK", {}), \
             mock.patch.object(pipeline, "_yt_cookies_until", [0.0]), \
@@ -427,7 +427,7 @@ def _cookie_line(domain="youtube.com", name="SID"):
 
 def test_导出的cookies文件优先于浏览器设置(tmp_path, no_env):
     from unittest import mock
-    from apps.summit2md import pipeline
+    from apps.summit import pipeline
     path = settings.youtube_cookies_path()
     assert os.path.dirname(path) == os.path.dirname(settings.settings_path())
     assert settings.youtube_cookies_file() == ("", "")

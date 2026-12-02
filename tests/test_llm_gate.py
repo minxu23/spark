@@ -292,7 +292,7 @@ class TestCompleteRequestLayer:
 
 class TestHeavyJobEntryPoints:
     def test_summit_simple_job_waits_and_stops_cleanly(self):
-        from apps.summit2md import server as s_server
+        from apps.summit import server as s_server
 
         addr = "http://127.0.0.1:11434"
         entered = threading.Event()
@@ -333,8 +333,8 @@ class TestHeavyJobEntryPoints:
             t.join(timeout=2)
 
     def test_notes2insight_run_job_waits_and_stops_cleanly(self, tmp_path):
-        from apps.notes2insight import pipeline as n_pipeline
-        from apps.notes2insight import server as n_server
+        from apps.insight import pipeline as n_pipeline
+        from apps.insight import server as n_server
 
         addr = "http://127.0.0.1:11434"
         entered = threading.Event()
@@ -369,7 +369,7 @@ class TestHeavyJobEntryPoints:
             t.join(timeout=2)
 
     def test_summit_map_parallel_carries_gate_holder(self):
-        from apps.summit2md import pipeline as s_pipeline
+        from apps.summit import pipeline as s_pipeline
 
         addr = "http://127.0.0.1:11434"
         with llm_gate.hold(addr):
@@ -456,7 +456,7 @@ class TestBatch2TryHoldAndScripts:
             t.join(timeout=2)
 
     def test_reader_draft_returns_409_when_ollama_busy(self, tmp_path, monkeypatch):
-        from apps.reader import server as rd_server
+        from apps.read import server as rd_server
 
         monkeypatch.setenv("SPARK_VAULT", str(tmp_path))
         core_settings.save({"ai": {"backend": "ollama", "models": {"ollama": "qwen3"}}})
@@ -476,8 +476,8 @@ class TestBatch2TryHoldAndScripts:
             t.join(timeout=2)
 
     def test_sync_endpoints_return_409_when_ollama_busy(self, tmp_path, monkeypatch):
-        from apps.notes2insight import server as n_server
-        from apps.summit2md import server as s_server
+        from apps.insight import server as n_server
+        from apps.summit import server as s_server
 
         t, release = self._hold_in_thread()
         try:
@@ -503,7 +503,7 @@ class TestBatch2TryHoldAndScripts:
             t.join(timeout=2)
 
     def test_cli_script_fill_translations_waits_for_gate(self, tmp_path, monkeypatch):
-        from apps.summit2md import fill_translations
+        from apps.summit import fill_translations
 
         speech = tmp_path / "ep.md"
         speech.write_text("# ep\n\nEnglish paragraph without translation.\n", encoding="utf-8")

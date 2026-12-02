@@ -342,7 +342,7 @@ def test_重写摘要_翻译_改标题后追问还在(url):
     assert ("[阅读原文](" in translated) == bool(url)
     resummarized = clip_compose.with_summary(text, {"tldr": "新的一句话", "tags": ["新"], "body": "- 要点"})
     assert resummarized.endswith(sec) and "新的一句话" in resummarized
-    from apps.reader.server import _retitled
+    from apps.read.server import _retitled
     assert _retitled(text, "新标题").endswith(sec)
     # 需不需要补翻译只看正文（追问里的英文不算）
     english = _with_followup(url=url).replace("答一", "This answer is entirely English and long enough to look like a paragraph.")
@@ -530,8 +530,8 @@ def test_手机翻译和重写摘要在最新那份上写回():
 
 
 def test_网页存进本文不冲掉没存的读后感_和别的写排开():
-    js = open(os.path.join(ROOT, "apps", "reader", "static", "paper-read.js"), encoding="utf-8").read()
-    reader = open(os.path.join(ROOT, "apps", "reader", "static", "reader.js"), encoding="utf-8").read()
+    js = open(os.path.join(ROOT, "apps", "read", "static", "paper-read.js"), encoding="utf-8").read()
+    reader = open(os.path.join(ROOT, "apps", "read", "static", "reader.js"), encoding="utf-8").read()
     assert "window.SparkDocWrite = {" in reader and ".refl-input" in reader and '.refl-draft[aria-busy="true"]' in reader
     save = js[js.index("async function save(turns)"):]
     assert save.index("w?.busy()") < save.index("w?.setBusy(true)") < save.index("paper_ask/save")

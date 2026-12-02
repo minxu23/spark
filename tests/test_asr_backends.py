@@ -18,7 +18,7 @@ from unittest import mock
 
 import pytest
 
-from apps.summit2md import asr_backends, local_asr, pipeline
+from apps.summit import asr_backends, local_asr, pipeline
 from core import settings as core_settings
 from core.llm import Stopped
 

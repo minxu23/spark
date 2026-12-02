@@ -5,7 +5,7 @@
 仍写在「## 原文」一节里，不另起小节。哪些算外文、怎么分段、哪些不译、怎么认已经译过的，都跟剪藏是同一套规则，
 只是正文在「## 原文」一节（到下一个「## 」或批注脚注为止），不是剪藏的「## 正文」。
 
-- 抓取时自动翻译：apps/summit2md/tracking.process_item；
+- 抓取时自动翻译：apps/summit/tracking.process_item；
 - 已有的文章单篇补译：start_fill（阅读页 /read/api/track/translate），只补没译的段落；
 - 下游只要原文的（复盘挑的篇目、笔记洞察的检索和报告）用 original_only 去掉译文。
 """

@@ -1,6 +1,6 @@
 """文件名、文件夹名的清洗规则。
 
-sanitize_filename 原本在 apps/summit2md/pipeline.py（C6 第 4 小批搬来，那里转出同一个对象）。
+sanitize_filename 原本在 apps/summit/pipeline.py（C6 第 4 小批搬来，那里转出同一个对象）。
 节目文件夹名、订阅的默认文件夹（core/subscriptions_store.default_folder）都用它，规则只有这一份。
 """
 

@@ -652,7 +652,7 @@ def describe() -> dict:
         "env_var": "SPARK_VAULT" if env_vault else "",
     }
     summit_fallback = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                                   "apps", "summit2md", "output")
+                                   "apps", "summit", "output")
     for m in OUTPUT_MODULES:
         k = f"storage.{m}_output_dir"
         s = saved["storage"][f"{m}_output_dir"]

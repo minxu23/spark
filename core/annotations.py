@@ -9,7 +9,7 @@
 
 哪些文件能做笔记只看 annotatable()：新加的资料类型只要是笔记库 Spark/ 或 output/ 下的 Markdown，
 自动就能划线、批注、写读后感，不用逐类开。手机端 DocEdit.annotatable 是同一条规则。
-阅读页（apps/reader）、复盘（core/review.py）、手机发回来的改动（core/remote_tasks.py）都走这里。
+阅读页（apps/read）、复盘（core/review.py）、手机发回来的改动（core/remote_tasks.py）都走这里。
 """
 from __future__ import annotations
 

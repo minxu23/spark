@@ -652,10 +652,10 @@ def test_review_skips_stub_clips(capture):
 
 def test_track_refetch_keeps_later(tmp_path, monkeypatch):
     import shutil
-    from apps.summit2md import pipeline, tracking
+    from apps.summit import pipeline, tracking
     from core import sources
     from tests import test_track_translate as ttt
-    from apps.summit2md import subscriptions_store
+    from apps.summit import subscriptions_store
     monkeypatch.setattr(subscriptions_store, "STORE_PATH", str(tmp_path / "subscriptions.json"))
     monkeypatch.setattr(sources, "_fetch_generic_article_paragraphs", lambda url: None)
     monkeypatch.setattr(sources, "_fetch_generic_article_body", lambda url: None)   # 写成剪藏写法时取文章页走这个

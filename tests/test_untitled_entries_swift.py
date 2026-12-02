@@ -9,8 +9,8 @@ import subprocess
 
 import pytest
 
-from apps.summit2md import pipeline
-from apps.summit2md.tests.test_untitled_entries import CASES
+from apps.summit import pipeline
+from apps.summit.tests.test_untitled_entries import CASES
 
 SHARED = os.path.join(os.path.dirname(__file__), "..", "apps", "mobile-ios", "Shared")
 

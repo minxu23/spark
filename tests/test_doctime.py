@@ -588,6 +588,6 @@ def test_sort_option_ids_unchanged_label_renamed():
     with open(os.path.join(ROOT, "apps", "macos", "Sources", "Spark", "Model.swift"), encoding="utf-8") as f:
         mac = f.read()
     assert 'case .published: return "发布时间"' in mac and "发表时间" not in mac
-    from apps.reader import server as reader
+    from apps.read import server as reader
     import inspect
     assert 'by == "published"' in inspect.getsource(reader._clip_items)

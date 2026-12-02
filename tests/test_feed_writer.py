@@ -1,4 +1,4 @@
-"""「信息」新抓的文章写成剪藏写法（apps/summit2md/tracking.process_item、core/sources.fetch_source_article）。
+"""「信息」新抓的文章写成剪藏写法（apps/summit/tracking.process_item、core/sources.fetch_source_article）。
 不联网（sources._http_get、页面抓取都换成替身），不调真实模型（pipeline._cached_summarize 换成替身），
 文件都写在临时目录里。"""
 
@@ -9,7 +9,7 @@ from unittest import mock
 
 import pytest
 
-from apps.summit2md import pipeline, tracking
+from apps.summit import pipeline, tracking
 from core import annotations, clip_capture, clip_compose, clips, doctime, feed_migrate, sources, track_translate
 
 LLM = {"backend": "api", "api_key": "k", "model": "m", "api_base": ""}

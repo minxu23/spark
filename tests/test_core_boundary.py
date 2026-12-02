@@ -82,18 +82,18 @@ def test_core下所有模块都不导入apps():
 
 
 @pytest.mark.parametrize("snippet, hit", [
-    ("def f():\n    from apps.summit2md import tracking\n", True),
-    ("def f():\n    import apps.summit2md.pipeline as p\n", True),
+    ("def f():\n    from apps.summit import tracking\n", True),
+    ("def f():\n    import apps.summit.pipeline as p\n", True),
     ("import importlib\nm = importlib.import_module('apps.review.server')\n", True),
     ("from importlib import import_module\nm = import_module('apps')\n", True),
-    ("m = __import__('apps.summit2md')\n", True),
-    ("import sys\nm = sys.modules['apps.summit2md.tracking']\n", True),
+    ("m = __import__('apps.summit')\n", True),
+    ("import sys\nm = sys.modules['apps.summit.tracking']\n", True),
     ("import importlib\nname = 'x'\nm = importlib.import_module(name)\n", True),   # 拼出来的名字也算
     ("from ... import apps\n", True),   # core/services/x.py 往上三层就是仓库根
     ("from .. import jobs\n", False),
     ("from core import jobs\n", False),
-    ('"""见 apps/summit2md/server.py"""\n', False),   # 说明文字里的路径不算
-    ("x = 'apps/summit2md/subscriptions.json'\n", False),
+    ('"""见 apps/summit/server.py"""\n', False),   # 说明文字里的路径不算
+    ("x = 'apps/summit/subscriptions.json'\n", False),
 ])
 def test_检查本身_认得各种写法(tmp_path, monkeypatch, snippet, hit):
     pkg = tmp_path / "core" / "services"
@@ -107,7 +107,7 @@ def test_检查本身_认得各种写法(tmp_path, monkeypatch, snippet, hit):
 # ---------------------------------------------------------------- sanitize_filename 搬进 core
 
 def _old_sanitize_filename(name: str, maxlen: int = 120) -> str:
-    """0fb0814 的 apps/summit2md/pipeline.sanitize_filename 原样抄来。"""
+    """0fb0814 的 apps/summit/pipeline.sanitize_filename 原样抄来。"""
     name = (name or "untitled").strip()
     name = re.sub(r'[\\/:*?"<>|]', " ", name)
     name = re.sub(r"\s+", " ", name).strip()
@@ -123,7 +123,7 @@ NAMES = ["", None, "   ", ".", "..", "../etc/passwd", ". .hidden", "a/b\\c:d*e?f
 
 
 def test_sanitize_filename_pipeline转出同一个对象():
-    from apps.summit2md import pipeline
+    from apps.summit import pipeline
     from core import filenames
     assert pipeline.sanitize_filename is filenames.sanitize_filename
 

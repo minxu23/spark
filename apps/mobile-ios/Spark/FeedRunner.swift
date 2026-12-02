@@ -25,7 +25,7 @@ struct Subscription: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
-/// 手机上检查信息跟进：跟电脑端 apps/summit2md/tracking.py 同一套流程、提示词和笔记格式。
+/// 手机上检查信息跟进：跟电脑端 apps/summit/tracking.py 同一套流程、提示词和笔记格式。
 /// 写好的一条存进手机上的笔记库，再交一个 track_item 任务给电脑记进处理记录，电脑以后不会再处理这一条。
 enum FeedRunner {
     static let maxChars = 120_000        // pipeline.DEFAULT_MAX_TRANSCRIPT_CHARS

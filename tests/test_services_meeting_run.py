@@ -2,7 +2,7 @@
 
 - 直接调服务函数：成功返回 {"job_id"}；各种拒绝抛 ServiceError，kind 对、话对、不留痕；
 - 路由层按 kind 转状态码，跟改前一样；
-- apps/summit2md 没登记实现时调用直接报 NotRegistered，不悄悄放行；
+- apps/summit 没登记实现时调用直接报 NotRegistered，不悄悄放行；
 - core/services 不 import apps/；
 - 手机任务的入口（core/services/direct.DIRECT）直接调服务函数，(状态码, 内容) 跟走 HTTP 时一样；
 - C6 第 5 小批：读链接 discover、查进度 status 也是服务函数，直接调和走路由一样。"""
@@ -19,7 +19,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import spark  # noqa: E402  导入时 apps/summit2md 把实现登记进来
+import spark  # noqa: E402  导入时 apps/summit 把实现登记进来
 from core import jobs, services  # noqa: E402
 from core.errors import NotRegistered, ServiceError  # noqa: E402
 from core.services import meeting_run  # noqa: E402
@@ -179,8 +179,8 @@ def _unregistered():
 
 def test_没登记就调用_直接报错_不留痕(env):
     with _unregistered() as impl:
-        assert impl is not None, "apps/summit2md 导入时应当已经登记"
-        with pytest.raises(NotRegistered, match="apps/summit2md"):
+        assert impl is not None, "apps/summit 导入时应当已经登记"
+        with pytest.raises(NotRegistered, match="apps/summit"):
             meeting_run.start(_payload(env.root))
         # 手机任务那条路也不吞掉
         with pytest.raises(NotRegistered):
@@ -225,8 +225,8 @@ def test_core_services不导入apps():
 
 def test_导入检查认得出延迟导入(tmp_path):
     f = tmp_path / "x.py"
-    f.write_text("def g():\n    from apps.summit2md import tracking\n    import apps.review\n", encoding="utf-8")
-    assert _apps_imports(f) == ["apps.summit2md", "apps.review"]
+    f.write_text("def g():\n    from apps.summit import tracking\n    import apps.review\n", encoding="utf-8")
+    assert _apps_imports(f) == ["apps.summit", "apps.review"]
 
 
 # ---------------------------------------------------------------- 手机任务：入口直接调服务函数

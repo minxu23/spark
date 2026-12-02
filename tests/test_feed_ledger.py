@@ -7,7 +7,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from apps.summit2md import pipeline, tracking
+from apps.summit import pipeline, tracking
 from core import feed_ledger, summit_dates
 from core import manifest as core_manifest
 from core import settings as core_settings

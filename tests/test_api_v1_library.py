@@ -10,7 +10,7 @@ from datetime import datetime
 import pytest
 from werkzeug.test import Client
 
-from apps.reader import server as reader_server
+from apps.read import server as reader_server
 from core import cable_sync, readlog, related_store, subscriptions_store, tags
 from core.api_v1 import app as api_app
 from core.api_v1 import credentials, device

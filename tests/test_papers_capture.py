@@ -672,7 +672,7 @@ PAPER_LINES = ['authors: ["A", "B \\"b\\""]', 'arxiv: "1706.03762"', 'pdf: "atta
 
 
 def test_新字段经各种改文件头操作后保留():
-    from apps.reader import server
+    from apps.read import server
     text = _paper_text()
     assert all(ln in text.split("\n") for ln in PAPER_LINES)
     ops = {

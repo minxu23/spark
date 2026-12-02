@@ -47,12 +47,12 @@ def kinds_for(action: str) -> frozenset:
 
 # 所有合法的来源名。加调用点时先在这里登记；tests/test_vault_events.py 要求每个来源都有一条驱动用例。
 SOURCES = frozenset({
-    # apps/summit2md/server.py
+    # apps/summit/server.py
     "summit_job",          # 大会总结、播客这类生成任务结束（_mark_done_locked）
     "summit_simple_job",   # 按议程排序、聚焦总结这类小任务（_start_simple_job）
     "summit_track",        # 信息跟进批量处理（_SubscriptionHost.start_track_worker）
     "summit_transcribe",   # 转写队列（_start_transcribe_batch）
-    # apps/notes2insight/server.py（主题检索不写笔记库，不通知）
+    # apps/insight/server.py（主题检索不写笔记库，不通知）
     "notes_import",        # 导入链接
     "notes_report",        # 出报告
     "notes_deck",          # 报告转演示
@@ -73,16 +73,16 @@ SOURCES = frozenset({
     "remote_images",       # core/remote_tasks.py 手机交来的图、彻底删除后清掉的图（edit）
     "cable_save",          # core/cable_sync.py 数据线同步就地收下的存、删、图（按实际写了什么发 kind）
     "api_sync",            # core/api_v1/sync.py 同步接口收下的推送、删除、附件、补下的图（按实际写了什么发 kind）
-    "reader_edit",         # apps/reader/server.py 阅读页改一篇：批注、读后感、划线、星标、撤销、改名、删图、补图、会议时间
-    "reader_excerpt",      # apps/reader/server.py 摘录本（第一次写是 new，之后 edit）
-    "reader_delete",       # apps/reader/server.py Mac 应用删一篇文章、复盘（remove）
+    "reader_edit",         # apps/read/server.py 阅读页改一篇：批注、读后感、划线、星标、撤销、改名、删图、补图、会议时间
+    "reader_excerpt",      # apps/read/server.py 摘录本（第一次写是 new，之后 edit）
+    "reader_delete",       # apps/read/server.py Mac 应用删一篇文章、复盘（remove）
     "jotting_save",        # core/jottings.py 随手记新建（new）、修改（edit）
     "review_save",         # core/review.py 复盘、讨论存成复盘（new；同名覆盖时 edit）
     "review_followup",     # core/review.py 复盘继续追问（edit）
     "paper_ask_save",      # core/paper_read.py 论文追问存进本文（edit）
     "tag_edit",            # core/tags.py 改别名、类别、来源标签（.tags.json，edit）
-    "summit_organize",     # apps/summit2md/server.py 大会录像按专题整理（移动文件，new）
-    "summit_rename",       # apps/summit2md/server.py 节目按播出日期改名（移动文件，new）
+    "summit_organize",     # apps/summit/server.py 大会录像按专题整理（移动文件，new）
+    "summit_rename",       # apps/summit/server.py 节目按播出日期改名（移动文件，new）
 })
 
 WINDOW = 0.2            # 合并窗口（秒）

@@ -1,4 +1,4 @@
-"""开一个会议/节目处理任务（C6 第 1 小批，从 apps/summit2md/server.py 的 _launch_run 搬来）。
+"""开一个会议/节目处理任务（C6 第 1 小批，从 apps/summit/server.py 的 _launch_run 搬来）。
 
 start(request) 收的就是原来 /summit/api/run 的请求内容，成功返回 {"job_id": ...}，不接时抛 ServiceError。
 网页的 /summit/api/run、podcast 订阅的「更新」、待完成会议的「重试」、手机任务（core/services/direct）都调它。
@@ -8,7 +8,7 @@ C6 第 5 小批又搬来两个：
 - status(job_id)：会议任务的进度（GET /summit/api/status/<id>）。
 
 这里管：请求的校验、选项的默认值、任务参数和任务记录、登记进任务注册表、写任务日志、出错时回滚。
-会议这类任务特有的部分（原任务快照、模型配置、目录怎么分、名额、续跑清单、后台线程）在 apps/summit2md 里，
+会议这类任务特有的部分（原任务快照、模型配置、目录怎么分、名额、续跑清单、后台线程）在 apps/summit 里，
 导入时通过 HOST 登记进来（见 MeetingRunHost）。没登记就调 start 抛 NotRegistered。
 """
 
@@ -30,7 +30,7 @@ from core import subscriptions_store
 from core.errors import ServiceError
 from core.services import Hook
 
-# 任务注册表里的类型名（apps/summit2md 登记这张表）
+# 任务注册表里的类型名（apps/summit 登记这张表）
 JOB_KIND = "summit"
 
 # 条目 id 会直接拼进缓存/产物的文件名，只接受本应用各来源会生成的那种 id
@@ -39,7 +39,7 @@ ENTRY_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 
 class MeetingRunHost(Protocol):
-    """apps/summit2md 登记进来的实现。方法每次调用时现取它自己模块里的全局（测试会整个换掉名额、函数）。"""
+    """apps/summit 登记进来的实现。方法每次调用时现取它自己模块里的全局（测试会整个换掉名额、函数）。"""
 
     def job_config(self, from_job: str) -> dict:
         """按任务号取原任务的配置快照（附带 task_out_dir）。取不到抛 ServiceError。"""
@@ -92,7 +92,7 @@ class MeetingRunHost(Protocol):
         """播放列表里跳过了几条没有标题的条目时的那句提醒；没跳过返回空串。"""
 
 
-HOST: Hook[MeetingRunHost] = Hook("开会议/节目处理任务", "apps/summit2md/server.py")
+HOST: Hook[MeetingRunHost] = Hook("开会议/节目处理任务", "apps/summit/server.py")
 
 
 def register(host: MeetingRunHost) -> None:

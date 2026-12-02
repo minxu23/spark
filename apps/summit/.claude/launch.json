@@ -1,0 +1,14 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "summit",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "cd ../.. && exec python3 -m apps.summit.server"
+      ],
+      "port": 8765
+    }
+  ]
+}

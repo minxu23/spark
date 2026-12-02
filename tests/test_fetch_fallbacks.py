@@ -7,7 +7,7 @@ from unittest import mock
 
 import pytest
 
-from apps.summit2md import pipeline, tracking
+from apps.summit import pipeline, tracking
 from core import sources
 
 BODY = "<html><head><title>正文页</title></head><body><article>" + "<p>这是一段足够长的正文内容，讲模型怎样工作。</p>" * 8 + "</article></body></html>"

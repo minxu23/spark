@@ -30,7 +30,7 @@ from typing import Any, Literal, Optional, Union
 from core import doctime, layout
 from core import manifest as core_manifest
 
-# 简讯的时长上限（秒）。apps/summit2md/pipeline.py 的 SHORT_VIDEO_SECONDS、tracking.SHORT_VIDEO_SECONDS、
+# 简讯的时长上限（秒）。apps/summit/pipeline.py 的 SHORT_VIDEO_SECONDS、tracking.SHORT_VIDEO_SECONDS、
 # 手机 EpisodeRunner.shortSeconds 都必须等于它。这里不导入 apps/，所以单写一份，改的时候几处一起改。
 SHORT_VIDEO_SECONDS = 180
 

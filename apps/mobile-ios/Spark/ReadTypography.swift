@@ -2,7 +2,7 @@ import Foundation
 
 /// 阅读页排版里不依赖 UIKit 的几条规则：正文是不是英文、英文行距收紧多少、标题大小的倍数。
 /// 单独成文件，tests/test_mobile_typography.py 用 swiftc 把它单独编出来核对。
-/// 判英文的阈值跟电脑阅读页 apps/reader/server.py 的 body_language 一样：
+/// 判英文的阈值跟电脑阅读页 apps/read/server.py 的 body_language 一样：
 /// 拉丁字母至少 200 个，汉字占（汉字 + 拉丁字母）不到 10%。
 enum TextLanguage {
     static let minLatin = 200

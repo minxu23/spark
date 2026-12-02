@@ -8,11 +8,11 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from apps.reader import server as reader
+from apps.read import server as reader
 
 SWIFT = os.path.join(ROOT, "apps", "mobile-ios", "Spark", "MathArticle.swift")
 IOS_KATEX = os.path.join(ROOT, "apps", "mobile-ios", "Spark", "KaTeX")
-WEB = os.path.join(ROOT, "apps", "reader", "static")
+WEB = os.path.join(ROOT, "apps", "read", "static")
 
 
 def _swift_const(name):

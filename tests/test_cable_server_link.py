@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from core import cable_sync as cs
 from core import settings
 from core.api_v1 import credentials
-import apps.summit2md.server  # noqa: E402,F401  同 test_cable_sync：登记服务函数
+import apps.summit.server  # noqa: E402,F401  同 test_cable_sync：登记服务函数
 
 needs_openssl = pytest.mark.skipif(not shutil.which("openssl"), reason="没有 openssl")
 

@@ -421,7 +421,7 @@ def test_ollama_backend_is_not_used(monkeypatch):
 
 @pytest.fixture
 def client(lib):
-    from apps.reader import server
+    from apps.read import server
     return server.app.test_client()
 
 
@@ -523,7 +523,7 @@ def test_source_folder_rules(lib):
 
 def test_source_api(lib, monkeypatch):
     """/api/tags/source：记下、去掉来源规则；写法不对的 400。"""
-    from apps.reader import server
+    from apps.read import server
     monkeypatch.setattr(server.core_vault, "vault_root", lambda: lib)
     monkeypatch.setattr(tags.vault, "vault_root", lambda: lib)
     c = server.app.test_client()

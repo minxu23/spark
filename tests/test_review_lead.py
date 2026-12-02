@@ -111,7 +111,7 @@ def test_leads_swift_match_python(tmp_path):
 
 def test_导语在阅读页折起来的元信息之外_列表之后():
     """阅读页只折元信息列表；导语是列表后面的一段，折不到它。搜索摘要的取法也不被它带偏。"""
-    from apps.reader import server
+    from apps.read import server
     from core import search_index
     doc = ("# 选篇复盘\n\n- 生成时间：2026-11-29 08:30\n- 选了 2 篇：《a》《b》\n\n"
            "本复盘针对选定的 2 篇内容，写于 2026年11月29日。\n\n## 这几篇在讲什么\n\nx\n")

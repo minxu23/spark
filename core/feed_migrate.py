@@ -1,6 +1,6 @@
 """旧写法的信息文章（Spark/信息跟进/<订阅>/x.md）换成剪藏写法。只是纯函数，不碰文件。
 
-旧写法（apps/summit2md/tracking.render_note）：
+旧写法（apps/summit/tracking.render_note）：
     # 标题
     - 来源：…  - 发布时间：…  - 收录时间：…  - 原文链接：…  （- 正文取自：…）
     ## 小结

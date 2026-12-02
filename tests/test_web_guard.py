@@ -6,10 +6,10 @@ import unittest
 from unittest import mock
 
 import spark
-from apps.notes2insight import server as notes_server
-from apps.notes2insight import vault
-from apps.summit2md import pipeline
-from apps.summit2md import server as summit_server
+from apps.insight import server as notes_server
+from apps.insight import vault
+from apps.summit import pipeline
+from apps.summit import server as summit_server
 from core import keys
 
 

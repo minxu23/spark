@@ -1,4 +1,4 @@
-"""YouTube 没有字幕时的语音识别（apps/summit2md/local_asr.py）：下载音频、后处理、缓存。
+"""YouTube 没有字幕时的语音识别（apps/summit/local_asr.py）：下载音频、后处理、缓存。
 不真的跑模型，也不连识别服务：识别后端换成假的。"""
 
 import contextlib
@@ -9,7 +9,7 @@ from unittest import mock
 
 import pytest
 
-from apps.summit2md import asr_backends, local_asr, pipeline
+from apps.summit import asr_backends, local_asr, pipeline
 from core.llm import Stopped
 
 # 假的识别服务配置：transcribe 按它走 asr_server 分支（具体请求由 _fake_server 替掉）
@@ -284,7 +284,7 @@ def test_recent_short_video_without_captions_is_not_pending(tmp_path, monkeypatc
 
 def test_silent_short_video_is_not_listed_again(monkeypatch):
     """短视频没有字幕也没有人声：处理记录里记了 no_content，检查新单集时不再列出；普通的失败照旧列出、能重试。"""
-    from apps.summit2md import tracking
+    from apps.summit import tracking
     rows = {"silent": {"ok": False, "no_content": True, "error": "这个短视频没有字幕，也没有识别出人声；不会再列出来"},
             "failed": {"ok": False, "error": "网络出错"},
             "done": {"ok": True, "error": None}}

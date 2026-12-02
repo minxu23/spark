@@ -1,7 +1,7 @@
 """「存一期节目」「存一篇信息文章」两个登记接口（C6 第 4 小批，core/services/item_save）。
 
 - core/remote_tasks.save_episode_item、save_track_item 经登记接口调 tracking 现有的函数：
-  在临时笔记库里跟改前的写法（函数里直接 import apps.summit2md.tracking）各跑一遍同样的几步，
+  在临时笔记库里跟改前的写法（函数里直接 import apps.summit.tracking）各跑一遍同样的几步，
   每一步的返回值（或异常）和写出的全部文件（含 .manifest.json、来源表）一字不差；
 - 登记的是 tracking 上现取的函数（测试换掉 tracking.save_item 也生效），参数原样转过去；
 - 没登记就调用直接抛 NotRegistered，什么都不写，不悄悄放行。
@@ -18,8 +18,8 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import apps.summit2md.server  # noqa: E402,F401  启动时登记（同 spark.py）
-from apps.summit2md import tracking  # noqa: E402
+import apps.summit.server  # noqa: E402,F401  启动时登记（同 spark.py）
+from apps.summit import tracking  # noqa: E402
 from core import feed_ledger  # noqa: E402
 from core import manifest as core_manifest  # noqa: E402
 from core import remote_tasks as rt  # noqa: E402
@@ -31,7 +31,7 @@ from core.services import item_save  # noqa: E402
 # ---------------------------------------------------------------- 改前的写法（0fb0814 的 core/remote_tasks.py 原样抄来）
 
 def _old_save_episode_item(task: dict) -> str:
-    from apps.summit2md import tracking
+    from apps.summit import tracking
     root = os.path.realpath(vault.vault_root())
     folder = os.path.realpath(os.path.join(root, *task["folder"].split("/")))
     if os.path.commonpath([folder, root]) != root:
@@ -42,7 +42,7 @@ def _old_save_episode_item(task: dict) -> str:
 
 
 def _old_save_track_item(task: dict) -> str:
-    from apps.summit2md import tracking
+    from apps.summit import tracking
     root = os.path.realpath(vault.vault_root())
     folder = os.path.realpath(os.path.join(root, *task["folder"].split("/")))
     if os.path.commonpath([folder, root]) != root:

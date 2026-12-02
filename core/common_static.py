@@ -1,5 +1,5 @@
 """两个 app 共用的前端文件（static/common/）。每个 app 各挂一条 /common/<文件> 路由，
-页面用相对路径 common/xxx.js 加载——挂在总入口 /summit/、/notes/ 下，或者单独跑某个
+页面用相对路径 common/xxx.js 加载——挂在总入口 /summit/、/insight/ 下，或者单独跑某个
 app 时都能加载到同一份文件。"""
 
 from __future__ import annotations

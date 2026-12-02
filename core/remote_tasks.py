@@ -597,7 +597,7 @@ def vault_kinds():
 
 
 def wrote(kind: str) -> None:
-    """记一笔写进笔记库的 kind（没在 vault_kinds() 里时什么都不做）。登记进来的写法（apps/summit2md/tracking
+    """记一笔写进笔记库的 kind（没在 vault_kinds() 里时什么都不做）。登记进来的写法（apps/summit/tracking
     的 save_item、save_episode）在真的写了文件的地方调：已经有了、删掉了、等转写这些没写的情况不记。"""
     got = _VAULT_KINDS.get()
     if got is not None:
@@ -872,7 +872,7 @@ def trash_dir() -> str:
 def delete_file(task: dict) -> str:
     """手机上删掉的复盘或剪藏：移进废纸篓（不直接删，想要回来还能从废纸篓拖出来）。已经没有了也算完成。
     剪藏删了要重写索引；文章用过的图片留在 attachments/ 里不动，记进墓碑（数据清理不动它们，见 clips.held_images）。
-    task["source"] == "mac"：Mac 应用、网页删的（apps/reader 的 /api/delete 传进来）；手机交来的任务经过 parse_task，
+    task["source"] == "mac"：Mac 应用、网页删的（apps/read 的 /api/delete 传进来）；手机交来的任务经过 parse_task，
     不会带这个字段，一律按手机算。"""
     with clips.DOC_LOCK:
         return _delete_file(task)
@@ -947,7 +947,7 @@ def _save_part_ok(part: str) -> bool:
 
 def save_episode_item(task: dict) -> str:
     """手机上写好的一期节目存进笔记库，记进那个节目的 manifest。
-    写法是 apps/summit2md 登记的「存一期节目」（tracking.save_episode）；没登记抛 NotRegistered。"""
+    写法是 apps/summit 登记的「存一期节目」（tracking.save_episode）；没登记抛 NotRegistered。"""
     save_episode = item_save.EPISODE.get()
     root = os.path.realpath(vault.vault_root())
     folder = os.path.realpath(os.path.join(root, *task["folder"].split("/")))
@@ -961,7 +961,7 @@ def save_episode_item(task: dict) -> str:
 
 def save_track_item(task: dict) -> str:
     """手机上写好的一条信息跟进存进笔记库，记进那个订阅的 manifest。
-    写法是 apps/summit2md 登记的「存一篇信息文章」（tracking.save_item）；没登记抛 NotRegistered。"""
+    写法是 apps/summit 登记的「存一篇信息文章」（tracking.save_item）；没登记抛 NotRegistered。"""
     save_track_item = item_save.TRACK_ITEM.get()
     root = os.path.realpath(vault.vault_root())
     folder = os.path.realpath(os.path.join(root, *task["folder"].split("/")))

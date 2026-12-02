@@ -1,6 +1,6 @@
 """F0（决定 9）：手机自己跑的「订阅和单集处理」，纯函数跟电脑端同名逻辑对照。
 手机端：Spark/FeedRunner.swift（FeedRunner、EpisodeRunner）、Shared/FeedParser.swift（Feed）。
-电脑端：apps/summit2md/pipeline.py、tracking.py，core/sources.py（RSS 解析）。
+电脑端：apps/summit/pipeline.py、tracking.py，core/sources.py（RSS 解析）。
 只比不联网、不调模型、不读写笔记库的函数：Swift 摘出来编成小程序，同一组输入两边各算一遍。
 （用 swiftc；没有就跳过。电脑端读 RSS 时把 core.sources._http_get 换成本地字节，不联网。）"""
 
@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from apps.summit2md import pipeline, tracking
+from apps.summit import pipeline, tracking
 from core import doctime, sources
 from tests.swift_probe import build, decl, needs_swiftc, swift_src, triple
 

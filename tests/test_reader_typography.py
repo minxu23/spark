@@ -11,7 +11,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import spark
-from apps.reader import server as reader
+from apps.read import server as reader
 
 ROOT = Path(__file__).resolve().parent.parent
 EN = ("The quick brown fox jumps over the lazy dog while the market was closed for the holiday. " * 6)
@@ -105,9 +105,9 @@ def test_对齐偏好在面板和脚本里(vault):
     js = (ROOT / "static" / "common" / "read-prefs.js").read_text(encoding="utf-8")
     assert "ALIGNS" in js and "align: 'left'" in js, "默认左对齐"
     assert "el.dataset.align" in js
-    rjs = (ROOT / "apps" / "reader" / "static" / "reader.js").read_text(encoding="utf-8")
+    rjs = (ROOT / "apps" / "read" / "static" / "reader.js").read_text(encoding="utf-8")
     assert rjs.count("'align'") == 2
-    css = (ROOT / "apps" / "reader" / "static" / "reader.css").read_text(encoding="utf-8")
+    css = (ROOT / "apps" / "read" / "static" / "reader.css").read_text(encoding="utf-8")
     assert 'html.reader[data-align="justify"] article.doc :is(p, li)' in css
     # 两端对齐不碰标题、表格、代码
     assert "text-align: justify" not in css.replace('data-align="justify"', "").split("{")[0]
@@ -122,7 +122,7 @@ def test_中档栏宽是700():
 
 
 def test_标题字重字号和英文行距():
-    css = (ROOT / "apps" / "reader" / "static" / "reader.css").read_text(encoding="utf-8")
+    css = (ROOT / "apps" / "read" / "static" / "reader.css").read_text(encoding="utf-8")
     assert "h1, h2, h3, h4, h5, h6 { font-weight: 600; line-height: 1.25; margin: 1.4em 0 .6em;" in css
     for sel, size in (("h1", "2em"), ("h2", "1.47em"), ("h3", "1.2em"), ("h4", "1.08em")):
         assert re.search(r"^%s \{ font-size: %s;" % (sel, re.escape(size)), css, re.M), sel

@@ -13,9 +13,9 @@ from pathlib import Path
 
 import pytest
 
-from apps.reader import server as reader_server
-from apps.summit2md import pipeline
-from apps.summit2md import tracking
+from apps.read import server as reader_server
+from apps.summit import pipeline
+from apps.summit import tracking
 from core import atomic
 from core import cleanup
 from core import manifest as core_manifest

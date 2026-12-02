@@ -5,7 +5,7 @@
 - 手机任务的入口（core/services/direct.DIRECT）直接调这几个服务函数，(状态码, 内容) 跟走 HTTP 时一样，
   含各种拒绝、信息批量占目录冲突、简报条数上限；
 - C6 第 5 小批：信息跟进的进度 track_status 也是服务函数，直接调和走路由一样；
-- apps/summit2md 没登记实现时调用直接报 NotRegistered，不悄悄放行；
+- apps/summit 没登记实现时调用直接报 NotRegistered，不悄悄放行；
 - core/services 不 import apps/。"""
 
 import contextlib
@@ -20,7 +20,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import spark  # noqa: E402  导入时 apps/summit2md 把实现登记进来
+import spark  # noqa: E402  导入时 apps/summit 把实现登记进来
 from core import jobs, subscriptions_store  # noqa: E402
 from core.services.direct import DIRECT  # noqa: E402
 from tests.http_services import via_http  # noqa: E402
@@ -298,12 +298,12 @@ def test_没登记就调用_直接报错_不留痕(env):
     sub, a = _podcast(env), _track(env)
     before = _state(env)
     with _unregistered() as impl:
-        assert impl is not None, "apps/summit2md 导入时应当已经登记"
+        assert impl is not None, "apps/summit 导入时应当已经登记"
         for call in (lambda: subscription_run.list_subscriptions("podcast"),
                      lambda: subscription_run.check(sub["id"], {}),
                      lambda: subscription_run.update_podcast(sub["id"], {"api_key": "k"}),
                      lambda: subscription_run.track_run(_track_body(a))):
-            with pytest.raises(NotRegistered, match="apps/summit2md"):
+            with pytest.raises(NotRegistered, match="apps/summit"):
                 call()
         # 手机任务那条路也不吞掉
         for call in (lambda: DIRECT.subscriptions("podcast"),

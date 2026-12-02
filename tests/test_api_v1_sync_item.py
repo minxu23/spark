@@ -21,8 +21,8 @@ import uuid
 import pytest
 from werkzeug.test import Client
 
-# apps/summit2md 启动时登记「存一期节目」「存一篇信息文章」（core/services/item_save），同 tests/test_cable_sync.py
-import apps.summit2md.server  # noqa: F401
+# apps/summit 启动时登记「存一期节目」「存一篇信息文章」（core/services/item_save），同 tests/test_cable_sync.py
+import apps.summit.server  # noqa: F401
 from core import cable_sync as cs
 from core import remote_tasks
 from core.api_v1 import app as api_app

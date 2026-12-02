@@ -285,7 +285,7 @@ def bench(vault: str, index_path: str, *, old: bool, repeat: int = 5, out=print)
 def bench_old(vault: str, out=print) -> dict:
     """旧实现（逐个文件整篇读进来找子串）：直接调阅读页里保留的那份 _scan_search。"""
     os.environ["SPARK_VAULT"] = vault
-    from apps.reader import server as reader
+    from apps.read import server as reader
     res = {}
     with reader.app.test_request_context("/read/api/search"):
         for group, qs in QUERIES.items():

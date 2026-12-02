@@ -97,8 +97,8 @@ class FetchAndCacheTests(unittest.TestCase):
 class RouteTests(unittest.TestCase):
     def test_两个app和总入口都能取到模型目录_测试里不联网(self):
         import spark
-        from apps.notes2insight import server as notes_server
-        from apps.summit2md import server as summit_server
+        from apps.insight import server as notes_server
+        from apps.summit import server as summit_server
         for app in (notes_server.app, summit_server.app, spark.hub):
             r = app.test_client().get("/api/model_catalog")
             self.assertEqual(r.status_code, 200)

@@ -1,4 +1,4 @@
-"""订阅类任务（C6 第 2 小批，从 apps/summit2md/server.py 的几个订阅路由搬来）。
+"""订阅类任务（C6 第 2 小批，从 apps/summit/server.py 的几个订阅路由搬来）。
 
 - list_subscriptions(kind)：订阅列表（GET /summit/api/subscriptions?kind=）。
 - check(sub_id, data)：检查一条订阅有没有新内容（POST /summit/api/subscriptions/<id>/check）。
@@ -10,7 +10,7 @@
 路由层按 core/services.HTTP_STATUS 转状态码。返回内容、状态码、那句话都跟搬之前一样。
 
 要用 summit2md 的实现（tracking 的抓取和比对、流水线、输出计划、任务表和目录占用、后台线程）时走 HOST，
-apps/summit2md/server.py 导入时登记（见 SubscriptionHost）。没登记就调用抛 NotRegistered。
+apps/summit/server.py 导入时登记（见 SubscriptionHost）。没登记就调用抛 NotRegistered。
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ from core import services
 from core.errors import ServiceError
 from core.services import Hook
 
-# 任务注册表里信息跟进的类型名（apps/summit2md 登记这张表）
+# 任务注册表里信息跟进的类型名（apps/summit 登记这张表）
 TRACK_JOB_KIND = "track"
 
 # 更新时照搬给会议任务的那些选项；其它（节目名、输出目录、来源、内容类型）
@@ -41,7 +41,7 @@ PODCAST_UPDATE_PASSTHROUGH = (
 
 
 class SubscriptionHost(Protocol):
-    """apps/summit2md 登记进来的实现。方法每次调用时现取它自己模块里的全局（测试会换掉 tracking 的函数、名额、_launch_run）。"""
+    """apps/summit 登记进来的实现。方法每次调用时现取它自己模块里的全局（测试会换掉 tracking 的函数、名额、_launch_run）。"""
 
     # -- 列表、检查
     def sub_host_name(self, sub: dict) -> str:
@@ -102,7 +102,7 @@ class SubscriptionHost(Protocol):
         """回滚：从任务表拿掉记录、放开目录。"""
 
 
-HOST: Hook[SubscriptionHost] = Hook("订阅类任务", "apps/summit2md/server.py")
+HOST: Hook[SubscriptionHost] = Hook("订阅类任务", "apps/summit/server.py")
 
 
 def register(host: SubscriptionHost) -> None:

@@ -209,7 +209,7 @@ def test_summit_dates里的老名字就是新模块里的同一个函数():
 
 
 def test_pipeline里的老名字转到新模块(tmp_path):
-    from apps.summit2md import pipeline
+    from apps.summit import pipeline
     assert pipeline.ManifestCorrupt is manifest.ManifestCorrupt
     assert pipeline._manifest_path(str(tmp_path)) == manifest.path(str(tmp_path))
     pipeline._save_manifest(str(tmp_path), {"entries": {}})

@@ -1,15 +1,15 @@
-"""出报告和检索（C6 第 3 小批，从 apps/notes2insight/server.py 的两个路由搬来）。
+"""出报告和检索（C6 第 3 小批，从 apps/insight/server.py 的两个路由搬来）。
 
-- search(data)：按主题检索笔记（POST /notes/api/search）。返回 {"job_id"}，结果走 progress、result。
-- run(data)：用勾选的笔记写报告（POST /notes/api/run）。返回 {"job_id"}，进度走 progress。
-- progress(job_id)：任务进度（GET /notes/api/progress/<id>，C6 第 5 小批）。
-- result(job_id)：检索、报告的结果（GET /notes/api/result/<id>，C6 第 5 小批）。
+- search(data)：按主题检索笔记（POST /insight/api/search）。返回 {"job_id"}，结果走 progress、result。
+- run(data)：用勾选的笔记写报告（POST /insight/api/run）。返回 {"job_id"}，进度走 progress。
+- progress(job_id)：任务进度（GET /insight/api/progress/<id>，C6 第 5 小批）。
+- result(job_id)：检索、报告的结果（GET /insight/api/result/<id>，C6 第 5 小批）。
 
 网页路由、手机任务和复盘的主题检索（都经 core/services/direct）调同一个函数。成功返回普通的 dict；不接时抛 ServiceError，
 路由层按 core/services.HTTP_STATUS 转状态码。返回内容、状态码、那句话都跟搬之前一样。
 
 要用 notes2insight 的实现（模型配置、目录检查、整数参数、含义解析、任务表、名额、后台线程）时走 HOST，
-apps/notes2insight/server.py 导入时登记（见 NotesHost）。没登记就调用抛 NotRegistered。
+apps/insight/server.py 导入时登记（见 NotesHost）。没登记就调用抛 NotRegistered。
 
 Ollama 闸门：服务函数在调用方的线程里跑，后台线程由名额对象（core/jobs.JobSlots.start）起，
 它带上调用线程的闸门持有者身份（llm_gate.carry）。改前手机任务走 werkzeug，也在调用方线程里跑路由，跟现在直接调一样。
@@ -25,12 +25,12 @@ from core import services
 from core.errors import ServiceError
 from core.services import Hook
 
-# 任务注册表里出报告这一类的名字（apps/notes2insight 登记这张表）
+# 任务注册表里出报告这一类的名字（apps/insight 登记这张表）
 JOB_KIND = "notes"
 
 
 class NotesHost(Protocol):
-    """apps/notes2insight 登记进来的实现。方法每次调用时现取它自己模块里的全局（测试会换掉名额、pipeline、search）。"""
+    """apps/insight 登记进来的实现。方法每次调用时现取它自己模块里的全局（测试会换掉名额、pipeline、search）。"""
 
     def resolve_llm(self, data: dict) -> dict:
         """按请求解析模型配置（后端、Key、Base、模型）。不行抛 ServiceError（400）。"""
@@ -87,7 +87,7 @@ class NotesHost(Protocol):
         """报告和它的演示在不在、阅读页打不打得开（结果页的链接用）。每次现查。"""
 
 
-HOST: Hook[NotesHost] = Hook("出报告和检索", "apps/notes2insight/server.py")
+HOST: Hook[NotesHost] = Hook("出报告和检索", "apps/insight/server.py")
 
 
 def register(host: NotesHost) -> None:

@@ -12,7 +12,7 @@ from unittest import mock
 
 import pytest
 
-from apps.summit2md import pipeline, session_types
+from apps.summit import pipeline, session_types
 
 SPARK = os.path.join(os.path.dirname(__file__), "..", "apps", "mobile-ios", "Spark")
 LABELS = os.path.join(SPARK, "SpeakerLabels.swift")

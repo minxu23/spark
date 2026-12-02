@@ -623,7 +623,7 @@ def test_导入时不算():
     """import spark、阅读器（收集测试时就 import 了，那时还没换成空的 refresh_async）不排重算、不起线程。"""
     import threading
     import spark  # noqa: F401
-    from apps.reader import server  # noqa: F401
+    from apps.read import server  # noqa: F401
     sched = related_store._SCHEDULER
     assert sched.timer is None and sched.proc is None and sched.pending == [] and sched.last_start is None
     assert not [t for t in threading.enumerate() if t.name.startswith("spark-related-")]
@@ -632,7 +632,7 @@ def test_导入时不算():
 # ---------------------------------------------------------------- 阅读器
 
 import spark  # noqa: E402
-from apps.reader import server as reader  # noqa: E402
+from apps.read import server as reader  # noqa: E402
 
 
 @pytest.fixture

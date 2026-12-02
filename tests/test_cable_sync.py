@@ -16,9 +16,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core import cable_sync as cs
 from core import taihe_sync as cs_taihe
-# 同 spark.py：apps/summit2md 启动时登记「存一期节目」「存一篇信息文章」（core/services/item_save）。
+# 同 spark.py：apps/summit 启动时登记「存一期节目」「存一篇信息文章」（core/services/item_save）。
 # 以前 remote_tasks 自己延迟导入 tracking；现在没登记会抛 NotRegistered，单跑这里的用例也要先登记
-import apps.summit2md.server  # noqa: E402,F401
+import apps.summit.server  # noqa: E402,F401
 
 
 def _write(path, text="x"):
@@ -461,7 +461,7 @@ def _track_task(eid="0123456789abcdef", name="20261103_一篇文章.md"):
 
 def test_phone_track_item_saved_once_and_recorded(env):
     """手机写好的信息跟进：同步时存进订阅文件夹、记进 manifest，再收到一次不重复。"""
-    from apps.summit2md import pipeline
+    from apps.summit import pipeline
     v = cs.vault.vault_root()
     t = cs.remote_tasks.parse_task(_track_task())
     assert cs.remote_tasks.save_track_item(t).startswith("存进了笔记库")
@@ -485,7 +485,7 @@ def test_phone_track_item_rejects_bad_paths(bad):
 
 
 def test_subscriptions_shipped_with_relative_folders(tmp_path, monkeypatch):
-    from apps.summit2md import subscriptions_store as store
+    from apps.summit import subscriptions_store as store
     root = tmp_path / "vault"
     root.mkdir()
     monkeypatch.setattr(store, "list_all", lambda kind=None: [
@@ -510,7 +510,7 @@ def _episode_task(**over):
 
 def test_phone_episode_saved_with_computer_templates(env):
     """手机写好的一期节目：文字记录和笔记都由电脑的模板写，记进 manifest，再收到一次不重复。"""
-    from apps.summit2md import pipeline
+    from apps.summit import pipeline
     t = cs.remote_tasks.parse_task(_episode_task())
     assert cs.remote_tasks.save_episode_item(t).startswith("存进了笔记库")
     folder = os.path.join(cs.vault.vault_root(), "Spark", "某节目")
@@ -528,7 +528,7 @@ def test_phone_episode_saved_with_computer_templates(env):
 
 def test_phone_short_video_saved_as_flash_with_script_only(env):
     """手机写好的简讯（频道里的短视频）：只有整理稿、没有小结，记进 manifest 标着 short，不写单集笔记。"""
-    from apps.summit2md import pipeline
+    from apps.summit import pipeline
     entry = dict(_episode_task()["entry"], duration=62, short=True)
     with pytest.raises(cs.remote_tasks.TaskError, match="整理稿"):
         cs.remote_tasks.parse_task(_episode_task(entry=entry, summary=None))
@@ -569,7 +569,7 @@ def _read(*parts):
 
 
 def test_手机带来的整理稿用电脑模板存下来(env):
-    from apps.summit2md import pipeline
+    from apps.summit import pipeline
     speech = {"text": "大家好，今天聊芯片。", "mode": "zh"}
     assert cs.remote_tasks.save_episode_item(cs.remote_tasks.parse_task(_episode_task(speech=speech))).startswith("存进了笔记库")
     text = _read("speech", SPEECH_NAME)
@@ -594,7 +594,7 @@ SPEAKERS = ["Ada Wren", "未知发言人"]
 
 
 def test_手机带来的发言人写进文字记录和整理稿(env):
-    from apps.summit2md import pipeline
+    from apps.summit import pipeline
     speech = {"text": "**Ada Wren**: 大家好。\n\n**Bo**: 今天聊芯片。", "mode": "zh"}
     t = cs.remote_tasks.parse_task(_episode_task(speech=speech, speakers=SPEAKERS, speaker_mode="multi"))
     assert t["speakers"] == SPEAKERS and t["speaker_mode"] == "multi"
@@ -1774,7 +1774,7 @@ def test_phone_track_item_images_only_recorded_not_downloaded(env, monkeypatch):
 
 def test_phone_track_item_images_not_recorded_when_not_written(env):
     """这条已经有了、或者电脑上删掉了：笔记没写，图片地址也不记进来源表。"""
-    from apps.summit2md import pipeline
+    from apps.summit import pipeline
     from core import clips
     folder = os.path.join(cs.vault.vault_root(), "Spark", "信息跟进", "AI Insider")
     k1 = "Spark/信息跟进/AI Insider/attachments/0123456789abcdef.png"

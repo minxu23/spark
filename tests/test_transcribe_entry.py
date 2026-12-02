@@ -136,7 +136,7 @@ def test_转写批次_暂停在条目之间_让出闸门_续跑接着做_停止�
     import contextlib
     import threading
     import time as _time
-    from apps.summit2md import transcribe_batch as tb
+    from apps.summit import transcribe_batch as tb
 
     monkeypatch.setattr(tb, "PAUSE_POLL_SECONDS", 0.01)
     monkeypatch.setattr(tb.local_asr, "unavailable_reason", lambda cfg=None: "")
@@ -232,7 +232,7 @@ def threading_lock():
 def test_转写批次_信息订阅逐条暂停_会议节目把pause_flag交给流水线(monkeypatch, tmp_path):
     """_run_track_folder 每条开始前看暂停；_run_pipeline_folder 把 pause_flag 交给 pipeline.process_job。"""
     import contextlib
-    from apps.summit2md import transcribe_batch as tb
+    from apps.summit import transcribe_batch as tb
 
     monkeypatch.setattr(tb, "PAUSE_POLL_SECONDS", 0.001)
     monkeypatch.setattr(tb.llm_gate, "released", lambda **kw: contextlib.nullcontext())

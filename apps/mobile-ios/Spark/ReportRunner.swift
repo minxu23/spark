@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 
-/// 手机上出报告：按主题检索选材料，再走跟电脑端 apps/notes2insight/pipeline.py 一样的三段：
+/// 手机上出报告：按主题检索选材料，再走跟电脑端 apps/insight/pipeline.py 一样的三段：
 ///   摘取（每篇一张摘要卡，长文分块再合卡，按内容缓存）→ 归纳（报告骨架）→ 成文（开篇、逐章、收尾）。
 /// 选材料的规矩跟手机交给电脑的「出报告」任务一样（core/remote_tasks.py _report）：相关度 ≥3 的最多 15 篇，
 /// 一篇都没有就取检索前 5 篇。深度用「标准」。
@@ -399,7 +399,7 @@ enum ReportRunner {
         return s
     }
 
-    /// 文件夹名：同 apps/notes2insight/output_paths.py 的 topic_directory
+    /// 文件夹名：同 apps/insight/output_paths.py 的 topic_directory
     static func topicDirectory(_ topic: String) -> String {
         var name = RX.sub(#"[\x00-\x1f<>:"/\\|?*]"#, "_", topic.trimmingCharacters(in: .whitespaces)).trimmingCharacters(in: CharacterSet(charactersIn: " ."))
         // 按码点一个一个去掉末尾（同 Python 的 name[:-1]），两边建的文件夹名一致

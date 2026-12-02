@@ -1,12 +1,12 @@
 """F0（决定 9）：手机自己跑的「出报告」，纯函数跟电脑端同名逻辑对照。
-手机端：Spark/ReportRunner.swift（ReportRunner）。电脑端：apps/notes2insight/pipeline.py、output_paths.py，core/digest.py。
+手机端：Spark/ReportRunner.swift（ReportRunner）。电脑端：apps/insight/pipeline.py、output_paths.py，core/digest.py。
 比的是：关注点句子、去噪和分块、摘要卡拼接（含长度预算）、归纳分批、骨架解析、章节标题层级整理、文件名短标题、
 frontmatter 值的引号规则、日期范围、报告文件夹名，还有各段提示词的模板文字。
 报告整篇的组装（assemble）两边有意不同（手机版的说明文字、检索词附录写法不一样），不比。"""
 
 import pytest
 
-from apps.notes2insight import output_paths, pipeline
+from apps.insight import output_paths, pipeline
 from core import digest
 from tests.swift_probe import build, decl, needs_swiftc, swift_src, triple
 

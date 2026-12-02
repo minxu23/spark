@@ -18,7 +18,7 @@ import uuid
 import pytest
 from werkzeug.test import Client
 
-import spark  # noqa: F401  导入时 apps/summit2md 把实现登记进来（存一期节目、存一篇信息文章）
+import spark  # noqa: F401  导入时 apps/summit 把实现登记进来（存一期节目、存一篇信息文章）
 from core import cable_sync as cs
 from core import layout, readlog, remote_tasks as rt, subscriptions_store, sync_apply, vault_moves
 from core.api_v1 import app as api_app
@@ -592,7 +592,7 @@ def test_add_没有同名文件夹_仍改名为a16z_Podcast_新布局(layered):
 
 
 def test_候选订阅回来_落回原文件夹(flat):
-    from apps.summit2md import server
+    from apps.summit import server
     folder = flat / "Spark/a16z - Videos"
     _write(folder / ".manifest.json", json.dumps({"content_type": "series", "source_url": "https://yt/a16z",
                                                   "entries": {}}))

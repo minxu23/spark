@@ -59,7 +59,7 @@ Fetch = Callable[[str], dict]
 
 
 def _pipeline():
-    from apps.summit2md import pipeline
+    from apps.summit import pipeline
     return pipeline
 
 

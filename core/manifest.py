@@ -65,7 +65,7 @@ class Entry(TypedDict, total=False):
     captured_at: str                # 收录的时刻，ISO 带时差；老记录没有
     publish_guessed: bool           # 发表日期是猜的（手机上按处理那天记的）
     session_date: str               # 会议：议程上这一场是哪天开的，YYYY-MM-DD（会场当地日期）
-    session_type: str               # 会议：这一场的类型（apps/summit2md/session_types.py）
+    session_type: str               # 会议：这一场的类型（apps/summit/session_types.py）
     session_type_override: Optional[str]
     agenda_meta: Optional[dict]     # 会议：官网议程上这一场的信息
     sub_kind: Optional[str]         # 字幕来源：manual / auto / asr
@@ -100,7 +100,7 @@ class Row(TypedDict, total=False):
     updated_at: str                         # 这一行最后一次写的时刻，本地时间，不带时差
     last_error: str                         # 信息：以前成功过、后来再处理失败的原因（原记录不动）
     blocked_count: int                      # 信息：被网站拦了几次
-    speech_checked_complete: float  # 播客：人工核对过整理稿完整时记下的覆盖率，以后不再算截断（apps/summit2md/redo_speech.py）
+    speech_checked_complete: float  # 播客：人工核对过整理稿完整时记下的覆盖率，以后不再算截断（apps/summit/redo_speech.py）
     no_content: bool                        # 没有可处理的内容，以后不再列出来
     awaiting_transcription: dict            # 没有字幕、等转写批次：这一条的设置（WAIT_SETTING_KEYS），这时 ok 是假
     deleted: bool                           # 信息：文章被删掉了（移进了废纸篓）；这时 ok 是假、no_content 是真（core/feed_ledger.py）
@@ -117,7 +117,7 @@ class Manifest(TypedDict, total=False):
     summary_merged_ids: list[str]           # 总结里已经并进去的条目
     topic_groups: dict[str, list[str]]      # 主题 → 条目 id
     custom_topic_labels: Any
-    topic_plan: list[dict]                  # 输出计划里的主题（apps/summit2md/output_plan.py）
+    topic_plan: list[dict]                  # 输出计划里的主题（apps/summit/output_plan.py）
     topic_plan_applied: Any
     event_dates: dict                       # 会议时间 {start, end, source}（core/summit_dates.py）
     collection: dict                        # 这个文件夹是某个大会目录下的一个专题

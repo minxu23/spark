@@ -2,7 +2,7 @@ import SwiftUI
 import WebKit
 
 /// 带公式的文章：原生的 Text 排不了公式，整篇正文换成网页，用打包进 App 的 KaTeX 排版（跟电脑阅读页同一套）。
-/// 认公式的规则跟 apps/reader/server.py 的 _take_math 一字不差（tests/test_mobile_math_parity.py 对比）。
+/// 认公式的规则跟 apps/read/server.py 的 _take_math 一字不差（tests/test_mobile_math_parity.py 对比）。
 enum MathHTML {
     // MARK: 认公式
 

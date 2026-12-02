@@ -1,5 +1,5 @@
 """随手记（core/jottings.py）：写法、改正文不动读后感和批注、卡片上的数字；手机 Jottings.swift 编出来跟电脑一字不差；
-手机交来的存、改、删（core/remote_tasks）；阅读页的笔记页、编辑页、保存接口（apps/reader）。"""
+手机交来的存、改、删（core/remote_tasks）；阅读页的笔记页、编辑页、保存接口（apps/read）。"""
 
 import hashlib
 import json
@@ -729,7 +729,7 @@ def _get(c, path):
 
 
 def test_reader_jottings_pages(vault):
-    from apps.reader import server as reader
+    from apps.read import server as reader
     c = _client()
     empty = _get(c, "/read/jottings").get_data(as_text=True)
     assert "还没有笔记" in empty and 'href="/read/jottings/new"' in empty and "jt-card" not in empty

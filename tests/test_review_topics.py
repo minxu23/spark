@@ -38,7 +38,7 @@ def test_复盘页有主题入口和脚本(lib):
 
 
 def test_标签下的文章带来源(lib):
-    from apps.reader import server
+    from apps.read import server
     client = server.app.test_client()
     got = client.get("/api/tags/items?tag=DIY").get_json()["items"]
     assert got and all("source" in it for it in got)

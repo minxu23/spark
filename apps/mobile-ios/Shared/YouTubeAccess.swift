@@ -5,7 +5,7 @@ import Foundation
 ///
 /// 被要求登录验证（playabilityStatus 是 LOGIN_REQUIRED，原话 "Sign in to confirm you're not a bot"）多半是同一网络
 /// 短时间请求太多被临时拦下，跟视频本身无关，换个客户端常能打开。几个客户端都被拦：这一期不算处理过，
-/// 下次检查还列出来再试；同时提示用户可以交给电脑（电脑能借用浏览器里的登录状态，见 apps/summit2md/pipeline.py）。
+/// 下次检查还列出来再试；同时提示用户可以交给电脑（电脑能借用浏览器里的登录状态，见 apps/summit/pipeline.py）。
 enum YouTubeAccess {
     struct Client {
         let label: String

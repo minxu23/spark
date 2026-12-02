@@ -38,7 +38,7 @@ APPS = [
     {
         "key": "notes",
         "name": "洞察分析",
-        "path": "/notes/",
+        "path": "/insight/",
         "tagline": "笔记库 → 技术洞察报告",
         "detail": "按主题检索或手工勾选笔记，逐篇压成摘要卡，跨卡归纳出带证据编号、"
                   "分歧梳理与展望的长篇报告，还能压成交互 HTML / PPTX 演示。",

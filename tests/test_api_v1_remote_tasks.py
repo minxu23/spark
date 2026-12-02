@@ -595,7 +595,7 @@ def test_transcribe_提交_详情_取消(tx, env, v1):
 
 
 def test_transcribe_没配语音识别_回人能看懂的错误_不建记录不占名额(tx, env, v1, monkeypatch):
-    from apps.summit2md import asr_backends
+    from apps.summit import asr_backends
     monkeypatch.setattr(summit_server.transcribe_batch.local_asr, "unavailable_reason",
                         lambda cfg=None: asr_backends.NOT_CONFIGURED)
     r = _submit(v1, "transcribe", {})
@@ -660,7 +660,7 @@ def test_transcribe_queue_detail_每一条和识别状态_路径相对Spark_不�
     d2 = v1.get("/transcribe-queue?detail=1", headers=HOST).get_json()
     assert len(d2["items"]) == 2 and d2["truncated"] is True and d2["count"] == 3
 
-    from apps.summit2md import asr_backends
+    from apps.summit import asr_backends
     monkeypatch.setattr(summit_server.transcribe_batch.local_asr, "unavailable_reason",
                         lambda cfg=None: asr_backends.NOT_CONFIGURED)
     monkeypatch.setattr(summit_server._TranscribeHost, "asr_label", lambda self: "")
@@ -675,7 +675,7 @@ def test_transcribe_queue_detail_每一条和识别状态_路径相对Spark_不�
     ("", "", ""),
 ])
 def test_转写队列_识别后端的名字不含地址(monkeypatch, backend, model, want):
-    from apps.summit2md import asr_backends
+    from apps.summit import asr_backends
     cfg = asr_backends.current_config()
     monkeypatch.setattr(asr_backends, "current_config", lambda: cfg.__class__(**{**cfg.__dict__, "backend": backend, "model": model}))
     assert summit_server._TranscribeHost().asr_label() == want

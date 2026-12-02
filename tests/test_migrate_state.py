@@ -11,8 +11,8 @@ import pytest
 
 from core import paths
 from core import subscriptions_store as store
-from apps.summit2md import pending_tasks
-from apps.notes2insight import vault as n2i_vault
+from apps.summit import pending_tasks
+from apps.insight import vault as n2i_vault
 from tools import migrate_state as ms
 
 IDLE = {"jobs": 0, "syncing": False, "phone_tasks": False}

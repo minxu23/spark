@@ -139,8 +139,8 @@ def main() -> None:
     subprocess.run(["iconutil", "-c", "icns", iconset, "-o", icns], check=True)
     shutil.rmtree(iconset)
     # 网页 favicon：三个页面都用同一枚图标（它们本来就是同一个服务）
-    for dest in ("static", os.path.join("apps", "summit2md", "static"),
-                 os.path.join("apps", "notes2insight", "static")):
+    for dest in ("static", os.path.join("apps", "summit", "static"),
+                 os.path.join("apps", "insight", "static")):
         shutil.copy(os.path.join(ASSETS, "icon-64.png"),
                     os.path.join(ROOT, dest, "icon.png"))
 

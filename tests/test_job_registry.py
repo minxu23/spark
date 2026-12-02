@@ -634,7 +634,7 @@ def test_会议任务_停止暂停续跑的返回同改前(summit_env):
 
 
 def _track_sub(root, url="https://x/feed"):
-    from apps.summit2md import subscriptions_store
+    from apps.summit import subscriptions_store
     return subscriptions_store.add(url=url, name=url, category="测试", output_dir=root, source_type="rss")
 
 
@@ -643,7 +643,7 @@ def _track_body(root, sub):
 
 
 def test_信息跟进_启动走注册表_目录冲突先于名额_拒绝不留痕(summit_env, monkeypatch):
-    from apps.summit2md import subscriptions_store
+    from apps.summit import subscriptions_store
     monkeypatch.setattr(subscriptions_store, "STORE_PATH", os.path.join(summit_env.root, "subs.json"))
     sub, sub2 = _track_sub(summit_env.root), _track_sub(summit_env.root, "https://y/feed")
     client = summit_server.app.test_client()
@@ -666,7 +666,7 @@ def test_信息跟进_启动走注册表_目录冲突先于名额_拒绝不留�
 
 
 def test_信息跟进_线程起不来时回滚(summit_env, monkeypatch):
-    from apps.summit2md import subscriptions_store
+    from apps.summit import subscriptions_store
     monkeypatch.setattr(subscriptions_store, "STORE_PATH", os.path.join(summit_env.root, "subs.json"))
     sub = _track_sub(summit_env.root)
     _thread_fails(monkeypatch, summit_env.slots)
@@ -718,7 +718,7 @@ def _thread_fails_odd(monkeypatch, slots):
 
 
 def test_信息跟进_清旧记录出错时不占名额(summit_env, monkeypatch):
-    from apps.summit2md import subscriptions_store
+    from apps.summit import subscriptions_store
     monkeypatch.setattr(subscriptions_store, "STORE_PATH", os.path.join(summit_env.root, "subs.json"))
     sub = _track_sub(summit_env.root)
     _prune_fails(monkeypatch)
@@ -729,7 +729,7 @@ def test_信息跟进_清旧记录出错时不占名额(summit_env, monkeypatch)
 
 
 def test_信息跟进_线程起不来时只还一次名额(summit_env, monkeypatch):
-    from apps.summit2md import subscriptions_store
+    from apps.summit import subscriptions_store
     monkeypatch.setattr(subscriptions_store, "STORE_PATH", os.path.join(summit_env.root, "subs.json"))
     sub = _track_sub(summit_env.root)
     assert summit_env.slots.try_acquire()   # 别的任务占着一个名额
@@ -740,7 +740,7 @@ def test_信息跟进_线程起不来时只还一次名额(summit_env, monkeypat
 
 
 def test_信息跟进_线程起不来_别的异常也删记录放目录(summit_env, monkeypatch):
-    from apps.summit2md import subscriptions_store
+    from apps.summit import subscriptions_store
     monkeypatch.setattr(subscriptions_store, "STORE_PATH", os.path.join(summit_env.root, "subs.json"))
     sub = _track_sub(summit_env.root)
     _thread_fails_odd(monkeypatch, summit_env.slots)

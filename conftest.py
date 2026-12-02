@@ -168,7 +168,7 @@ socket.getaddrinfo = _nonet_getaddrinfo
 def _isolate_notes2insight_cache(tmp_path, monkeypatch):
     """notes2insight 的笔记库索引和摘要卡缓存默认写在 app 目录下的 .cache 里——
     那是真实在用的缓存。测试一律改写到临时目录，不往里面塞测试用的假数据。"""
-    from apps.notes2insight import pipeline, vault
+    from apps.insight import pipeline, vault
 
     cache = tmp_path / "_n2i_cache"
     monkeypatch.setattr(vault, "CACHE_DIR", str(cache))
@@ -207,7 +207,7 @@ def _no_network_model_catalog(monkeypatch):
 @pytest.fixture(autouse=True)
 def _no_youtube_pacing(monkeypatch):
     """YouTube 请求之间的全局间隔（防被判成机器人）在测试里关掉，不然每条用例白等几秒。"""
-    from apps.summit2md import pipeline
+    from apps.summit import pipeline
     monkeypatch.setattr(pipeline, "YOUTUBE_MIN_INTERVAL", 0)
     monkeypatch.setattr(pipeline, "YOUTUBE_RATE_LIMIT_COOLDOWN", 0)
     monkeypatch.setattr(pipeline, "_yt_last_finish", [0.0])
@@ -217,13 +217,13 @@ def _no_youtube_pacing(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _isolate_pending_meetings(tmp_path, monkeypatch):
-    from apps.summit2md import pending_tasks
+    from apps.summit import pending_tasks
     monkeypatch.setattr(pending_tasks, "STATE_PATH", tmp_path / "pending_meetings.json")
 
 
 @pytest.fixture(autouse=True)
 def _isolate_youtube_materials(tmp_path, monkeypatch):
-    from apps.notes2insight import youtube_import
+    from apps.insight import youtube_import
     from contextvars import ContextVar
     monkeypatch.setattr(youtube_import, "_ROOT", ContextVar("test_youtube_root", default=str(tmp_path / "youtube_materials")))
 
@@ -238,7 +238,7 @@ def _no_real_harmony_devices(monkeypatch):
 @pytest.fixture(autouse=True)
 def _fresh_subscription_list_cache(monkeypatch):
     """订阅检查会把抓到的列表缓存 10 分钟；每条用例从空缓存开始，免得上一条 mock 的列表串过来。"""
-    from apps.summit2md import tracking
+    from apps.summit import tracking
     monkeypatch.setattr(tracking, "_list_cache", {})
 
 

@@ -110,7 +110,7 @@ def test_notify不同步回调_在锁里调不卡():
 
 
 def test_summit收尾在JOBS_LOCK里通知_订阅方拿这把锁也不卡():
-    from apps.summit2md import server
+    from apps.summit import server
     got = []
 
     def fn(kinds, sources):
@@ -288,7 +288,7 @@ def test_after_task薄壳_转调notify_legacy():
 @pytest.fixture
 def summit_env(tmp_path, monkeypatch):
     """summit2md 的任务表清空、名额换成就地跑（同 tests/test_job_registry.py 的 summit_env + _run_inline）。"""
-    from apps.summit2md import server
+    from apps.summit import server
     from core import jobs
     slots = jobs.JobSlots(2)
 
@@ -308,7 +308,7 @@ def summit_env(tmp_path, monkeypatch):
 
 @pytest.fixture
 def notes_env(tmp_path, monkeypatch):
-    from apps.notes2insight import server
+    from apps.insight import server
     from core import jobs
     slots = jobs.JobSlots(2)
 
@@ -348,7 +348,7 @@ def _wait_clip(job_id):
 
 
 def _run_summit_job(env, lib, mp):
-    from apps.summit2md import server
+    from apps.summit import server
 
     def fake_process_job(**kw):
         return {"output_dir": lib, "index_path": "", "rows": [], "failed_entries": [], "unprocessed_entries": []}
@@ -362,13 +362,13 @@ def _run_summit_job(env, lib, mp):
 
 
 def _run_summit_simple_job(env, lib, mp):
-    from apps.summit2md import server
+    from apps.summit import server
     job_id = server._start_simple_job(lambda stop_flag: "ok")
     assert _wait(lambda: server.SIMPLE_JOBS[job_id]["done"])
 
 
 def _run_summit_track(env, lib, mp):
-    from apps.summit2md import server, subscriptions_store
+    from apps.summit import server, subscriptions_store
     mp.setattr(subscriptions_store, "STORE_PATH", os.path.join(lib, "subs.json"))
     mp.setattr(server.tracking, "run_batch", lambda selections, **kw: {
         "processed": 0, "failed": [], "stopped": False, "warnings": [],
@@ -382,7 +382,7 @@ def _run_summit_track(env, lib, mp):
 
 
 def _run_summit_transcribe(env, lib, mp):
-    from apps.summit2md import server
+    from apps.summit import server
     mp.setattr(server.transcribe_batch, "scan", lambda roots: [{"rows": [1, 2]}])
     mp.setattr(server.llm_config, "resolve", lambda *a, **k: {"backend": "api"})
     mp.setattr(server.transcribe_batch, "run", lambda items, **kw: {"done": 2})
@@ -391,7 +391,7 @@ def _run_summit_transcribe(env, lib, mp):
 
 
 def _run_notes_import(env, lib, mp):
-    from apps.notes2insight import link_import, server, uploads
+    from apps.insight import link_import, server, uploads
     mp.setattr(uploads, "UPLOADS_ROOT", os.path.join(lib, "_uploads"))
     mp.setattr(link_import, "import_urls", lambda dest, urls, progress, stop_flag=None, youtube_root=None: ([], []))
     r = server.app.test_client().post("/api/import_links", json={"text": "https://example.com/a"})
@@ -400,7 +400,7 @@ def _run_notes_import(env, lib, mp):
 
 
 def _run_notes_report(env, lib, mp):
-    from apps.notes2insight import pipeline, server
+    from apps.insight import pipeline, server
     mp.setattr(pipeline, "run", lambda cfg, progress: {"ok": 1})
     job_id = server._new_job("report", 1, "x")
     server._run_job(job_id, pipeline.RunConfig(vault_root=lib, notes=[], backend="api", output_dir=lib))
@@ -408,7 +408,7 @@ def _run_notes_report(env, lib, mp):
 
 
 def _run_notes_deck(env, lib, mp):
-    from apps.notes2insight import server
+    from apps.insight import server
     md = os.path.join(lib, "报告.md")
     with open(md, "w", encoding="utf-8") as f:
         f.write("# 报告\n")
@@ -548,7 +548,7 @@ EPISODE_TASK = {"type": "episode_item", "folder": "Spark/某节目",
 
 def _real_item_hooks(mp):
     """用真的 tracking.save_item / save_episode（它们在真写了文件的地方记 kind）。"""
-    from apps.summit2md import tracking
+    from apps.summit import tracking
     from core.services import item_save
     _hook(mp, item_save.TRACK_ITEM, tracking.save_item)
     _hook(mp, item_save.EPISODE, tracking.save_episode)
@@ -672,7 +672,7 @@ def _run_tag_edit(env, lib, mp):
 
 def _run_summit_organize(env, lib, mp):
     import pathlib as _pl
-    from apps.summit2md import server
+    from apps.summit import server
     src = "https://example.com/summit"
     mp.setattr(server.recording_guide, "source_url", lambda s: s)
     mp.setattr(server.recording_guide, "guide_directory", lambda out, s: _pl.Path(lib) / "大会")
@@ -684,7 +684,7 @@ def _run_summit_organize(env, lib, mp):
 
 
 def _run_summit_rename(env, lib, mp):
-    from apps.summit2md import server
+    from apps.summit import server
     mp.setattr(server.pipeline, "rename_series_by_date", lambda out, content_type=None: {"renamed": 0})
     r = server.app.test_client().post("/api/rename_by_date", json={"output_dir": lib})
     assert r.status_code == 200, r.get_json()
@@ -797,7 +797,7 @@ def test_信息和节目_重复交来没写_不发(monkeypatch, lib, summit_env,
 
 def test_节目补上整理稿发edit(monkeypatch, lib, summit_env):
     import copy
-    from apps.summit2md import tracking
+    from apps.summit import tracking
     _real_item_hooks(monkeypatch)
     _runner()._track_item(copy.deepcopy(EPISODE_TASK))
     monkeypatch.setattr(tracking, "_save_episode_speech", lambda *a, **k: a[2].__setitem__(
@@ -819,7 +819,7 @@ def test_占位之外的重新抓取_force_发edit(lib, monkeypatch):
 
 
 def test_主题检索不通知(notes_env, lib, monkeypatch):
-    from apps.notes2insight import server
+    from apps.insight import server
     monkeypatch.setattr(server.search, "find", lambda *a, **k: {"candidates": [], "senses": [], "chosen": "",
                                                                "meaning": ""})
     monkeypatch.setattr(server, "activity", SimpleNamespace(recent_activity=lambda d: [],
@@ -876,7 +876,7 @@ def uses(path: pathlib.Path) -> dict:
 def test_除了vault_events和github_sync_没人直接调after_task和kick():
     files = list(_code_files(ROOT))
     rels = {str(p.relative_to(ROOT)) for p in files}
-    assert {"spark.py", "core/clip_capture.py", "apps/summit2md/server.py"} <= rels
+    assert {"spark.py", "core/clip_capture.py", "apps/summit/server.py"} <= rels
     bad, sched = {}, {}
     for p in files:
         rel = str(p.relative_to(ROOT))
@@ -983,8 +983,8 @@ def _main_calls(path: pathlib.Path) -> set:
     return out
 
 
-@pytest.mark.parametrize("rel", ["apps/reader/server.py", "apps/summit2md/server.py",
-                                 "apps/notes2insight/server.py"])
+@pytest.mark.parametrize("rel", ["apps/read/server.py", "apps/summit/server.py",
+                                 "apps/insight/server.py"])
 def test_各app单独启动时也登记订阅方(rel):
     calls = _main_calls(ROOT / rel)
     assert "github_sync.subscribe_vault_events" in calls and "vault_events.start" in calls, calls

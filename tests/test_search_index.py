@@ -320,7 +320,7 @@ def reader_lib(tmp_path, monkeypatch):
     _w(v, "Spark/剪藏/20261101_hello.md", "# 另一篇\n\nsay hello to the world\n")
     _w(v, "Spark/剪藏/20261102_世界地图.md", "# 世界地图\n\n地图。\n")
     _w(v, "output/报告_世界.md", "# 报告\n\n世界很大。HELLO WORLD!\n")
-    from apps.reader import server as reader
+    from apps.read import server as reader
     yield v, reader
 
 

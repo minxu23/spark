@@ -201,7 +201,7 @@ def test_裁定6_所有种类的文件夹同一条():
 
 def test_裁定6_时长上限和流水线同一个数():
     assert catalog.SHORT_VIDEO_SECONDS == 180
-    for rel in ("apps/summit2md/pipeline.py", "apps/summit2md/tracking.py"):
+    for rel in ("apps/summit/pipeline.py", "apps/summit/tracking.py"):
         with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
             m = re.search(r"^SHORT_VIDEO_SECONDS\s*=\s*(\d+)", f.read(), re.M)
         if m:

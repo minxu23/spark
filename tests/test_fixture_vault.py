@@ -2,7 +2,7 @@
 
 书架怎么认（Library.build）、剪藏和随手记的文件名和文件头、对照稿、划线和批注、读后感、公式，
 都照手机和电脑的同一套规则查（能用电脑端的纯函数就用，见 core/clip_compose、core/jottings、core/annotations、
-apps/reader/server._take_math）。只读仓库里的样例库，不读真实笔记库。"""
+apps/read/server._take_math）。只读仓库里的样例库，不读真实笔记库。"""
 
 import json
 import os
@@ -15,7 +15,7 @@ import pytest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from apps.reader import server as reader  # noqa: E402
+from apps.read import server as reader  # noqa: E402
 from core import annotations, clip_compose, clips, doctime, jottings  # noqa: E402
 
 VAULT = os.path.join(ROOT, "apps", "mobile-ios", "dev", "fixture-vault")

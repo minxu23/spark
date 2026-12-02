@@ -200,7 +200,7 @@ def test_去掉选区两头的等号和空白():
 
 
 def test_网页渲染和划线统计用同一条规则():
-    from apps.reader import server as reader
+    from apps.read import server as reader
     for text, want in PARSE_CASES:
         html = reader._md(text)
         assert html.count("<mark>") == len(want), (text, html)
@@ -271,7 +271,7 @@ def test_手机和电脑一样(tmp_path):
     assert got["withNotes"] == [["甲 = 乙", "[^note-1][^note-2]"]]
 
 
-# ---- 网页阅读页的高亮、取消高亮（apps/reader/server.py）按同一条规则
+# ---- 网页阅读页的高亮、取消高亮（apps/read/server.py）按同一条规则
 
 from tests.test_reader import NOTE, _client, _note_path, _post, _write_note, vault  # noqa: E402,F401
 

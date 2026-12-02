@@ -592,7 +592,7 @@ def subscription_changes(items: list[dict], pm: PathMap, spark_dir: str, renamed
 
 
 def _pending_key(path: str) -> str:
-    return hashlib.sha256(os.path.realpath(path).encode()).hexdigest()[:24]   # 同 apps/summit2md/pending_tasks.key
+    return hashlib.sha256(os.path.realpath(path).encode()).hexdigest()[:24]   # 同 apps/summit/pending_tasks.key
 
 
 def pending_changes(records: dict, pm: PathMap, spark_dir: str, renamed: dict) -> tuple[dict, int, list[str]]:

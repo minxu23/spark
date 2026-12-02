@@ -480,7 +480,7 @@ NOTE = "# 一\n\n正文\n"
 
 @pytest.fixture
 def server(tmp_path, monkeypatch):
-    import apps.summit2md.server  # noqa: F401  登记「存一篇信息文章」（同 tests/test_cable_sync.py）
+    import apps.summit.server  # noqa: F401  登记「存一篇信息文章」（同 tests/test_cable_sync.py）
     from core import remote_tasks
     home = tmp_path / "home"
     home.mkdir()

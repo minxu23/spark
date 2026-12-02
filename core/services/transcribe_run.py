@@ -1,4 +1,4 @@
-"""转写批次的入口（阶段 E3，从 apps/summit2md/server.py 的 _start_transcribe_batch 搬来；决定 12）。
+"""转写批次的入口（阶段 E3，从 apps/summit/server.py 的 _start_transcribe_batch 搬来；决定 12）。
 
 - start(require_asr=False)：开始一批转写。返回 {"job_id"}。旧路由 /summit/api/transcribe_queue/start、
   设置里打开的自动转写、/api/v1/tasks 的 transcribe 类型都调它。
@@ -11,7 +11,7 @@
 - queue_detail(limit)：queue() 再加每一条（items）和语音识别的状态（asr），给 Mac 的原生转写队列用
   （GET /api/v1/transcribe-queue?detail=1）。路径相对笔记库的 Spark/，不含本机绝对路径。
 
-任务表、锁、扫描、模型配置、名额、批次本身都在 apps/summit2md 里，导入时通过 HOST 登记进来（见 TranscribeHost）。
+任务表、锁、扫描、模型配置、名额、批次本身都在 apps/summit 里，导入时通过 HOST 登记进来（见 TranscribeHost）。
 锁的顺序同原来：任务表的锁（JOBS_LOCK）在外，admit 里查有没有在跑的批次、清旧记录，最后占名额。
 Ollama 闸门在批次里按任务占（transcribe_batch.run 里 llm_gate.hold_for），这里不碰。
 """
@@ -29,13 +29,13 @@ from core import services
 from core.errors import ServiceError
 from core.services import Hook
 
-# 任务注册表里转写批次的类型名（apps/summit2md 登记这张表）
+# 任务注册表里转写批次的类型名（apps/summit 登记这张表）
 JOB_KIND = "transcribe"
 STATUS_KEYS = ("log", "stage", "current", "total", "done", "error", "result", "stop_requested", "paused")
 
 
 class TranscribeHost(Protocol):
-    """apps/summit2md 登记进来的实现。方法每次调用时现取它自己模块里的全局（测试会换掉 scan、llm_config、HEAVY_JOBS）。"""
+    """apps/summit 登记进来的实现。方法每次调用时现取它自己模块里的全局（测试会换掉 scan、llm_config、HEAVY_JOBS）。"""
 
     def scan(self) -> list:
         """扫等转写的行（transcribe_batch.scan 三个输出目录）。"""
@@ -78,7 +78,7 @@ class TranscribeHost(Protocol):
         """当前语音识别后端给人看的名字（不含地址）；没配置返回空串。老的登记实现可以没有这个方法。"""
 
 
-HOST: Hook[TranscribeHost] = Hook("转写批次", "apps/summit2md/server.py")
+HOST: Hook[TranscribeHost] = Hook("转写批次", "apps/summit/server.py")
 
 
 def register(host: TranscribeHost) -> None:

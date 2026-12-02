@@ -600,7 +600,7 @@ def test_服务函数的错误话里的路径也换掉(vault, v1, monkeypatch):
 # ---------------------------------------------------------------- 审查修正：播客更新名额满了不联网
 
 def test_播客更新_名额满了先回429_不去拉单集列表(tables, v1, monkeypatch):
-    from apps.summit2md import tracking
+    from apps.summit import tracking
     sub = {"id": "s1", "kind": "podcast", "folder": "/不存在/节目", "url": "https://x/feed", "name": "节目"}
     monkeypatch.setattr(subscription_run.subscriptions_store, "get", lambda sid: sub if sid == "s1" else None)
     monkeypatch.setattr(summit_server, "_podcast_folder_problem", lambda folder: None)

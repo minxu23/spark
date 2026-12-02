@@ -69,19 +69,19 @@ class DirectServices:
 
     # ---- notes2insight：检索、出报告
     def notes_search(self, body: Optional[dict]) -> "tuple[int, Any]":
-        """POST /notes/api/search"""
+        """POST /insight/api/search"""
         return services.call_direct(notes_run.search, body, **_SILENT_500)
 
     def notes_run(self, body: Optional[dict]) -> "tuple[int, Any]":
-        """POST /notes/api/run"""
+        """POST /insight/api/run"""
         return services.call_direct(notes_run.run, body, **_SILENT_500)
 
     def notes_progress(self, job_id: str) -> "tuple[int, Any]":
-        """GET /notes/api/progress/<id>"""
+        """GET /insight/api/progress/<id>"""
         return _get(notes_run.progress, job_id, bad_field_status=500)
 
     def notes_result(self, job_id: str) -> "tuple[int, Any]":
-        """GET /notes/api/result/<id>"""
+        """GET /insight/api/result/<id>"""
         return _get(notes_run.result, job_id, bad_field_status=500)
 
     # ---- 复盘
