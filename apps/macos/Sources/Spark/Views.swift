@@ -81,6 +81,10 @@ struct RootView: View {
             }
         }
         .frame(minWidth: 960, minHeight: 600)
+        // 标题栏和侧栏用同一个底色（设计文档 3.1 bg.sidebar）：系统默认侧栏是半透明材质、标题栏是另一种底色，
+        // 窗口在前台时两块交界处颜色不一样
+        .toolbarBackground(SparkTheme.bgSidebar, for: .windowToolbar)
+        .toolbarBackground(.visible, for: .windowToolbar)
         .preferredColorScheme(colorScheme)
         .sheet(isPresented: $model.quickCaptureVisible) {
             QuickCaptureSheet(clipComposer: model.clipComposer, paperComposer: model.paperComposer, model: model)
@@ -100,17 +104,22 @@ struct RootView: View {
     /// 阅读模式主舞台：三栏列表+正文保持存活；播客、信息、会议是宽屏目录页（第 3 批）
     private var readingStage: some View {
         ZStack {
-            HSplitView {
-                ItemList(model: model)
-                    .frame(minWidth: 260, idealWidth: 316, maxWidth: 440)
-                HStack(spacing: 0) {
-                    ReaderPane(model: model, pane: model.reader)
-                        .frame(minWidth: 420)
-                    if model.inspectorOpen {
-                        Divider()
-                        InspectorView(model: model, pane: model.reader)
+            GeometryReader { geo in
+                HSplitView {
+                    ItemList(model: model)
+                        .frame(minWidth: ReadingLayout.listMin, idealWidth: 316, maxWidth: 440)
+                    HStack(spacing: 0) {
+                        ReaderPane(model: model, pane: model.reader)
+                            .frame(minWidth: ReadingLayout.readerMin)
+                        // 放不下检视栏时不硬塞：各列最小宽度加起来超过窗口，SwiftUI 会把整排往左推，侧栏被挤出窗口
+                        if model.inspectorOpen && ReadingLayout.inspectorFits(geo.size.width) {
+                            Divider()
+                            InspectorView(model: model, pane: model.reader)
+                        }
                     }
                 }
+                .onAppear { model.inspectorFits = ReadingLayout.inspectorFits(geo.size.width) }
+                .onChange(of: geo.size.width) { model.inspectorFits = ReadingLayout.inspectorFits(geo.size.width) }
             }
             .opacity(model.readPlace.isDirectory ? 0 : 1)
             .allowsHitTesting(!model.readPlace.isDirectory)
@@ -566,7 +575,9 @@ private struct ReaderPane: View {
                         Button { model.inspectorOpen.toggle() } label: {
                             Image(systemName: "sidebar.right")
                         }
-                        .help(model.inspectorOpen ? "收起检视栏（目录、批注、相关）" : "展开检视栏（目录、批注、相关）")
+                        .disabled(!model.inspectorFits)
+                        .help(!model.inspectorFits ? "窗口太窄，放宽一些才能显示检视栏"
+                              : model.inspectorOpen ? "收起检视栏（目录、批注、相关）" : "展开检视栏（目录、批注、相关）")
                         .accessibilityLabel(model.inspectorOpen ? "收起检视栏" : "展开检视栏")
                     }
                 }
@@ -765,4 +776,17 @@ struct WebHost: NSViewRepresentable {
     let pane: WebPane
     func makeNSView(context: Context) -> WKWebView { pane.webView }
     func updateNSView(_ view: WKWebView, context: Context) {}
+}
+
+
+/// 阅读区三栏的宽度：列表、正文的最小宽度和检视栏的宽度。检视栏只在放得下时显示
+enum ReadingLayout {
+    static let listMin: CGFloat = 260
+    static let readerMin: CGFloat = 400
+    static let inspectorWidth: CGFloat = 268
+
+    /// 侧栏右边整块阅读区有多宽，能不能再放下检视栏（两条分隔线各算 1）
+    static func inspectorFits(_ width: CGFloat) -> Bool {
+        width >= listMin + readerMin + inspectorWidth + 2
+    }
 }

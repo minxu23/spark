@@ -344,6 +344,8 @@ final class AppModel: ObservableObject {
         didSet { UserDefaults.standard.set(inspectorOpen, forKey: "reader.inspectorOpen") }
     }
     @Published var inspectorTab: InspectorTab = .toc
+    /// 当前窗口放不放得下检视栏（阅读区量出来的）；放不下时检视栏先不显示，开关记录不变
+    @Published var inspectorFits = true
     /// 侧栏「稍后再读」后面的条数（/read/api/later 的 count）
     @Published var laterCount = 0
     /// 侧栏「转写队列」后面的条数（/api/v1/transcribe-queue 的 count）

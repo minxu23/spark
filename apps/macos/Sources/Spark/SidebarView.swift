@@ -23,6 +23,8 @@ struct SidebarView: View {
             }
         }
         .safeAreaInset(edge: .bottom) { StatusDockView(model: model) }
+        // 实色底，不用系统的半透明侧栏材质：和标题栏同一个颜色，交界处看不出缝
+        .background(SparkTheme.bgSidebar.ignoresSafeArea())
     }
 
     // MARK: - 阅读模式侧栏（流式入口 / 书架 / 固定 / 常看）
@@ -89,6 +91,7 @@ struct SidebarView: View {
             }
         }
         .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
     }
 
     // MARK: - 工作台模式侧栏（采集与处理 / 思考与整理 / 系统）
@@ -119,6 +122,7 @@ struct SidebarView: View {
             }
         }
         .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
     }
 }
 
