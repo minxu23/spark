@@ -1,0 +1,157 @@
+/* 与 apps/mobile-ios/Spark/Theme.swift 和 static/common/read-prefs.css 对齐的 6 套纸色 */
+
+:root,
+:root[data-theme="kami"],
+:root[data-theme="auto"] {
+  --paper: #f5f4ed;
+  --paper-2: #efeee5;
+  --surface: #fcfbf7;
+  --surface-elevated: #ffffff;
+  --ink: #1f1d18;
+  --ink-2: #6a655b;
+  --ink-3: #8c877c;
+  --accent: #1e4a8c;
+  --accent-soft: rgba(30, 74, 140, 0.09);
+  --rule: #d4d1c5;
+  --line: rgba(31, 29, 24, 0.09);
+  --line-strong: rgba(31, 29, 24, 0.15);
+  --chip: #e6e3d7;
+  --danger: #b42318;
+  --danger-soft: rgba(180, 35, 24, 0.1);
+  --ok: #2f7d4f;
+  --ok-soft: rgba(47, 125, 79, 0.12);
+  --topbar-bg: rgba(245, 244, 237, 0.94);
+  --shadow-card: 0 2px 10px rgba(31, 29, 24, 0.035);
+  --shadow-pop: 0 12px 32px rgba(31, 29, 24, 0.12);
+  --is-dark: 0;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="auto"] {
+    --paper: #1c1b18;
+    --paper-2: #24231f;
+    --surface: #252420;
+    --surface-elevated: #2c2a25;
+    --ink: #e8e4d8;
+    --ink-2: #a39e90;
+    --ink-3: #858075;
+    --accent: #9fb6d8;
+    --accent-soft: rgba(159, 182, 216, 0.14);
+    --rule: #3a3831;
+    --line: rgba(232, 228, 216, 0.1);
+    --line-strong: rgba(232, 228, 216, 0.18);
+    --chip: #2e2c27;
+    --danger: #ff8a80;
+    --danger-soft: rgba(255, 138, 128, 0.14);
+    --ok: #5bc286;
+    --ok-soft: rgba(91, 194, 134, 0.14);
+    --topbar-bg: rgba(28, 27, 24, 0.94);
+    --shadow-card: 0 2px 12px rgba(0, 0, 0, 0.28);
+    --shadow-pop: 0 16px 36px rgba(0, 0, 0, 0.45);
+    --is-dark: 1;
+  }
+}
+
+:root[data-theme="white"] {
+  --paper: #ffffff;
+  --paper-2: #f4f4f2;
+  --surface: #fafaf8;
+  --surface-elevated: #ffffff;
+  --ink: #1b1b1b;
+  --ink-2: #5f5f5f;
+  --ink-3: #8a8a8a;
+  --accent: #1a56b0;
+  --accent-soft: rgba(26, 86, 176, 0.08);
+  --rule: #dcdcdc;
+  --line: rgba(27, 27, 27, 0.09);
+  --line-strong: rgba(27, 27, 27, 0.15);
+  --chip: #ececea;
+  --danger: #b42318;
+  --danger-soft: rgba(180, 35, 24, 0.08);
+  --ok: #2f7d4f;
+  --ok-soft: rgba(47, 125, 79, 0.1);
+  --topbar-bg: rgba(255, 255, 255, 0.94);
+  --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.04);
+  --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.12);
+}
+
+:root[data-theme="sepia"] {
+  --paper: #f8f0e0;
+  --paper-2: #efe4cc;
+  --surface: #fcf7eb;
+  --surface-elevated: #fffcf4;
+  --ink: #4b3a2a;
+  --ink-2: #715e4a;
+  --ink-3: #927e68;
+  --accent: #8b4a1c;
+  --accent-soft: rgba(139, 74, 28, 0.1);
+  --rule: #dccdb0;
+  --line: rgba(75, 58, 42, 0.1);
+  --line-strong: rgba(75, 58, 42, 0.17);
+  --chip: #e9dcc0;
+  --danger: #b42318;
+  --danger-soft: rgba(180, 35, 24, 0.1);
+  --ok: #2f7d4f;
+  --ok-soft: rgba(47, 125, 79, 0.12);
+  --topbar-bg: rgba(248, 240, 224, 0.94);
+  --shadow-card: 0 2px 10px rgba(75, 58, 42, 0.04);
+  --shadow-pop: 0 12px 32px rgba(75, 58, 42, 0.14);
+}
+
+:root[data-theme="gray"] {
+  --paper: #4a4a4f;
+  --paper-2: #55555b;
+  --surface: #525258;
+  --surface-elevated: #5a5a61;
+  --ink: #ececee;
+  --ink-2: #d6d6d9;
+  --ink-3: #b1b1b7;
+  --accent: #b3cdf7;
+  --accent-soft: rgba(179, 205, 247, 0.16);
+  --rule: #66666d;
+  --line: rgba(236, 236, 238, 0.12);
+  --line-strong: rgba(236, 236, 238, 0.22);
+  --chip: #5d5d63;
+  --danger: #ffd0ca;
+  --danger-soft: rgba(255, 208, 202, 0.16);
+  --ok: #7ce0a5;
+  --ok-soft: rgba(124, 224, 165, 0.14);
+  --topbar-bg: rgba(74, 74, 79, 0.94);
+  --shadow-card: 0 2px 12px rgba(0, 0, 0, 0.2);
+  --shadow-pop: 0 14px 34px rgba(0, 0, 0, 0.35);
+}
+
+:root[data-theme="night"] {
+  --paper: #121212;
+  --paper-2: #1c1c1c;
+  --surface: #181818;
+  --surface-elevated: #222222;
+  --ink: #d2d2d2;
+  --ink-2: #8f8f8f;
+  --ink-3: #707070;
+  --accent: #8ab4f8;
+  --accent-soft: rgba(138, 180, 248, 0.15);
+  --rule: #2c2c2c;
+  --line: rgba(210, 210, 210, 0.1);
+  --line-strong: rgba(210, 210, 210, 0.18);
+  --chip: #262626;
+  --danger: #ff8a80;
+  --danger-soft: rgba(255, 138, 128, 0.14);
+  --ok: #68d391;
+  --ok-soft: rgba(104, 211, 145, 0.14);
+  --topbar-bg: rgba(18, 18, 18, 0.94);
+  --shadow-card: 0 2px 12px rgba(0, 0, 0, 0.38);
+  --shadow-pop: 0 16px 36px rgba(0, 0, 0, 0.55);
+}
+
+:root {
+  --c-note: #8a6a12;
+  --c-clip: #a8436b;
+  --c-paper: #1f7a7a;
+  --c-summit: #6a4bb5;
+  --c-series: #2563a8;
+  --c-track: #b4531c;
+  --c-report: #2f7d4f;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}

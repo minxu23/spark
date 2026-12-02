@@ -1,0 +1,256 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_DIST = path.join(__dirname, 'dist');
+const DEFAULT_UPSTREAM = process.env.SPARK_SERVER_URL || 'http://127.0.0.1:8760';
+
+const LOCAL_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '::1']);
+const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.ico': 'image/x-icon',
+};
+
+const PROXY_PREFIXES = [
+  '/api',
+  '/read',
+  '/summit/api',
+  '/summit/static',
+  '/insight/api',
+  '/insight/deck',
+  '/insight/static',
+  '/review/api',
+  '/review/static',
+  '/static',
+];
+
+export function extractHostname(hostHeader = '') {
+  const host = String(hostHeader).trim().toLowerCase();
+  if (!host) return '';
+  if (host.startsWith('[')) {
+    return host.slice(1).split(']', 1)[0];
+  }
+  const firstColon = host.indexOf(':');
+  if (firstColon !== -1 && host.indexOf(':', firstColon + 1) === -1) {
+    return host.slice(0, firstColon);
+  }
+  return host;
+}
+
+export function isProxyPath(pathname) {
+  return PROXY_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
+  );
+}
+
+export function shouldRelaxFrameAncestors(pathname) {
+  return (
+    pathname === '/read' ||
+    pathname.startsWith('/read/') ||
+    pathname === '/insight/deck' ||
+    pathname.startsWith('/insight/deck/')
+  );
+}
+
+function sendJson(res, statusCode, payload) {
+  const body = JSON.stringify(payload);
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body),
+    'X-Content-Type-Options': 'nosniff',
+  });
+  res.end(body);
+}
+
+function checkLocalRequest(req, res) {
+  const host = req.headers.host || '';
+  if (!LOCAL_HOSTNAMES.has(extractHostname(host))) {
+    sendJson(res, 403, { error: '只接受本机访问' });
+    return false;
+  }
+  const method = (req.method || 'GET').toUpperCase();
+  if (UNSAFE_METHODS.has(method)) {
+    const origin = req.headers.origin;
+    if (origin !== undefined) {
+      const normalized = String(origin).replace(/\/+$/, '').toLowerCase();
+      if (normalized !== `http://${host}`.toLowerCase()) {
+        sendJson(res, 403, { error: '拒绝来自其它网站的请求' });
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function forwardToUpstream(req, res, upstreamUrl, pathname, apiToken) {
+  const isHttps = upstreamUrl.protocol === 'https:';
+  const client = isHttps ? https : http;
+
+  const headers = { ...req.headers };
+  headers.host = upstreamUrl.host;
+  if (headers.origin !== undefined) {
+    headers.origin = upstreamUrl.origin;
+  }
+  if (apiToken) {
+    headers.authorization = `Bearer ${apiToken}`;
+  }
+  // Remove hop-by-hop headers when re-issuing request
+  delete headers.connection;
+
+  const proxyReq = client.request(
+    {
+      protocol: upstreamUrl.protocol,
+      hostname: upstreamUrl.hostname,
+      port: upstreamUrl.port || (isHttps ? 443 : 80),
+      method: req.method,
+      path: req.url,
+      headers,
+    },
+    (proxyRes) => {
+      const outHeaders = { ...proxyRes.headers };
+      if (shouldRelaxFrameAncestors(pathname)) {
+        const csp = outHeaders['content-security-policy'];
+        if (typeof csp === 'string') {
+          outHeaders['content-security-policy'] = csp.replace(
+            /frame-ancestors\s+'none'/i,
+            "frame-ancestors 'self'",
+          );
+        } else if (Array.isArray(csp)) {
+          outHeaders['content-security-policy'] = csp.map((item) =>
+            String(item).replace(/frame-ancestors\s+'none'/i, "frame-ancestors 'self'"),
+          );
+        }
+      }
+      res.writeHead(proxyRes.statusCode || 502, outHeaders);
+      proxyRes.pipe(res);
+    },
+  );
+
+  proxyReq.on('error', () => {
+    if (!res.headersSent) {
+      sendJson(res, 502, {
+        error: '无法连接到 Spark 后端服务',
+        upstream: upstreamUrl.origin,
+      });
+    } else if (!res.destroyed) {
+      res.destroy();
+    }
+  });
+
+  req.on('aborted', () => {
+    proxyReq.destroy();
+  });
+
+  req.pipe(proxyReq);
+}
+
+function serveStaticFile(res, filePath, method) {
+  const ext = path.extname(filePath).toLowerCase();
+  const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+  const stat = fs.statSync(filePath);
+  const headers = {
+    'Content-Type': contentType,
+    'Content-Length': stat.size,
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=31536000, immutable',
+  };
+  res.writeHead(200, headers);
+  if (method === 'HEAD') {
+    res.end();
+    return;
+  }
+  fs.createReadStream(filePath).pipe(res);
+}
+
+function safeResolveDist(distDir, pathname) {
+  let decoded;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return null;
+  }
+  const rel = decoded.replace(/^\/+/, '');
+  const resolved = path.resolve(distDir, rel);
+  const rootWithSep = distDir.endsWith(path.sep) ? distDir : `${distDir}${path.sep}`;
+  if (resolved !== distDir && !resolved.startsWith(rootWithSep)) {
+    return null;
+  }
+  return resolved;
+}
+
+export function createAppServer(options = {}) {
+  const distDir = path.resolve(options.distDir || DEFAULT_DIST);
+  const upstreamUrl = new URL(options.upstreamUrl || DEFAULT_UPSTREAM);
+  const apiToken = options.apiToken ?? (process.env.SPARK_API_TOKEN || '');
+
+  return http.createServer((req, res) => {
+    if (!checkLocalRequest(req, res)) return;
+
+    const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+    const pathname = reqUrl.pathname;
+
+    if (isProxyPath(pathname)) {
+      forwardToUpstream(req, res, upstreamUrl, pathname, apiToken);
+      return;
+    }
+
+    const method = (req.method || 'GET').toUpperCase();
+    if (method !== 'GET' && method !== 'HEAD') {
+      sendJson(res, 405, { error: '方法不支持' });
+      return;
+    }
+
+    const candidate = safeResolveDist(distDir, pathname === '/' ? '/index.html' : pathname);
+    if (candidate && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+      serveStaticFile(res, candidate, method);
+      return;
+    }
+
+    // Asset extensions missing from dist should 404 rather than serving HTML
+    if (pathname.startsWith('/assets/') || /\.[a-z0-9]{1,8}$/i.test(pathname)) {
+      sendJson(res, 404, { error: '资源不存在' });
+      return;
+    }
+
+    const indexPath = path.join(distDir, 'index.html');
+    if (fs.existsSync(indexPath)) {
+      serveStaticFile(res, indexPath, method);
+      return;
+    }
+
+    const fallback = '<!DOCTYPE html><meta charset="utf-8"><title>Spark Web</title><body style="font-family:sans-serif;padding:40px;background:#f5f4ed;color:#1f1d18"><h2>Spark Web 尚未构建</h2><p>请先在 web 目录运行 <code>npm run build</code>，或使用 <code>npm run dev</code> 启动开发服务器。</p></body>';
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Length': Buffer.byteLength(fallback),
+    });
+    res.end(method === 'HEAD' ? undefined : fallback);
+  });
+}
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  const host = process.env.SPARK_WEB_HOST || '127.0.0.1';
+  const port = Number(process.env.SPARK_WEB_PORT || 8761);
+  const upstreamUrl = new URL(DEFAULT_UPSTREAM);
+  const server = createAppServer({ upstreamUrl: upstreamUrl.origin });
+  server.listen(port, host, () => {
+    console.log(`Spark Web 运行在 http://${host}:${port}（上游 API：${upstreamUrl.origin}）`);
+  });
+}

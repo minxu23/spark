@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Spark</title>
+  <link rel="icon" type="image/png" href="/static/icon.png" />
+  <script>
+    (function () {
+      try {
+        var raw = localStorage.getItem('spark-read-prefs');
+        var prefs = raw ? JSON.parse(raw) : {};
+        var theme = prefs && prefs.theme ? prefs.theme : 'kami';
+        var valid = ['auto', 'kami', 'white', 'sepia', 'gray', 'night'];
+        if (valid.indexOf(theme) === -1) theme = 'kami';
+        document.documentElement.dataset.theme = theme;
+      } catch (e) {
+        document.documentElement.dataset.theme = 'kami';
+      }
+    })();
+  </script>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="module" src="/src/main.tsx"></script>
+</body>
+</html>
