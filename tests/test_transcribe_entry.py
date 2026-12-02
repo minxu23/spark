@@ -168,7 +168,7 @@ def test_转写批次_暂停在条目之间_让出闸门_续跑接着做_停止�
         pause_flag=lambda: state["paused"], progress_cb=lambda kw: logs.append(kw))))
     t.start()
     for _ in range(200):
-        if any(kw.get("stage") == "paused" for kw in logs):
+        if any(kw.get("stage") == "paused" for kw in logs) and released:
             break
         _time.sleep(0.01)
     assert done_items == ["/x/信息/甲0"]            # 停在第二条前面
@@ -226,3 +226,47 @@ def test_转写批次_暂停续跑停止的规则(monkeypatch):
 def threading_lock():
     import threading
     return threading.Lock()
+
+
+
+def test_转写批次_信息订阅逐条暂停_会议节目把pause_flag交给流水线(monkeypatch, tmp_path):
+    """_run_track_folder 每条开始前看暂停；_run_pipeline_folder 把 pause_flag 交给 pipeline.process_job。"""
+    import contextlib
+    from apps.summit2md import transcribe_batch as tb
+
+    monkeypatch.setattr(tb, "PAUSE_POLL_SECONDS", 0.001)
+    monkeypatch.setattr(tb.llm_gate, "released", lambda **kw: contextlib.nullcontext())
+    rows = {"e1": {"ok": False, tb.core_manifest.WAIT_KEY: {}, "entry": {"title": "一"}},
+            "e2": {"ok": False, tb.core_manifest.WAIT_KEY: {}, "entry": {"title": "二"}}}
+    monkeypatch.setattr(tb.core_manifest, "load", lambda folder: {"entries": rows})
+    monkeypatch.setattr(tb, "_track_sub", lambda folder: {"name": "甲", "kind": "track"})
+    state = {"paused": False}
+    order = []
+
+    def fake_process_item(sub, entry, **kw):
+        order.append(("item", entry["id"]))
+        state["paused"] = True          # 做完第一条后点了暂停
+        return {"ok": True}
+    monkeypatch.setattr(tb.tracking, "process_item", fake_process_item)
+
+    def pause_flag():
+        if state["paused"]:
+            order.append(("paused",))
+            state["paused"] = False     # 等了一轮就续跑
+            return True
+        return False
+
+    got = tb._run_track_folder({"folder": "/x/信息/甲", "rows": rows}, llm={}, max_chars=1000,
+                               stop_flag=lambda: False, report=lambda kw: None, pause_flag=pause_flag)
+    assert got["ok"] == 2
+    assert order[:3] == [("item", "e1"), ("paused",), ("item", "e2")]   # 第二条开始前停过
+
+    seen = {}
+    monkeypatch.setattr(tb.pipeline, "process_job", lambda **kw: seen.update(kw) or {"rows": []})
+    monkeypatch.setattr(tb.pipeline, "_read_summit_title_from_readme", lambda folder: "T")
+    monkeypatch.setattr(tb.core_manifest, "load", lambda folder: {"entries": rows})
+    flag = lambda: False   # noqa: E731
+    tb._run_pipeline_folder({"folder": str(tmp_path / "播客" / "乙"), "kind": "series", "rows": rows},
+                            llm={"backend": "api"}, max_chars=1000, overall_model="", stop_flag=lambda: False,
+                            report=lambda kw: None, pause_flag=flag)
+    assert seen["pause_flag"] is flag

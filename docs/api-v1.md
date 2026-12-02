@@ -355,7 +355,7 @@ D3 怎么做的（详见下一节「同步接口」）：
 | `remote` | 已结束、正在停止的不能暂停 | 总是成功 | 已结束的也成功；放开暂停 |
 | `transcribe` | 已结束、正在停止的不能暂停 | 总是成功 | 已结束的也成功（同旧路由 `/summit/api/transcribe_queue/stop`）；放开暂停 |
 
-- 组合任务的线程把暂停、续跑、取消转给当前子任务（子任务这类支持才转，最多晚 5 秒）。洞察分析的子任务只能停不能暂停：暂停在它跑完后生效。
+- 组合任务的线程把暂停、续跑、取消转给当前子任务（子任务这类支持才转，最多晚 5 秒）。转写批次的子任务也能暂停、续跑。洞察分析的子任务只能停不能暂停：暂停在它跑完后生效。
 - 暂停中不起下一个子任务。取消后不再起子任务。
 
 转写批次：
@@ -364,7 +364,7 @@ D3 怎么做的（详见下一节「同步接口」）：
 - 语音识别没配好：回 400 `asr_unavailable`，`message` 是识别后端给的那句（例如「没有配置语音识别……」）。不建记录，不占名额。旧路由不查这一条，照旧开始、在日志里写明原因。
 - 没有等转写的条目：回 400 `invalid_request`「没有等转写的条目」。已经有一批在跑：回 409 `conflict`。名额满：回 429 `busy`。
 - 详情的 `progress`：`log`、`stage`、`current`、`total`、`done`、`error`、`result`、`stop_requested`、`paused`。
-- 暂停在当前这一条做完后生效（条目之间、文件夹之间停下），等的时候让出 Ollama 闸门，停止能打断等待。暂停中 `stage` 是 `paused`，续跑后是 `running`。旧路由 `/summit/api/transcribe_queue/status/<id>` 也多了 `paused`。
+- 暂停在当前这一条做完后生效（条目之间、文件夹之间停下），等的时候让出 Ollama 闸门，停止能打断等待。暂停中 `stage` 是 `paused`。续跑后：在文件夹之间、信息订阅的条目之间暂停的，`stage` 回到 `running`；在会议、节目文件夹里的条目之间暂停的，回到流水线当时的阶段（例如 `subtitle`）。客户端判断暂停看 `paused`，不要只看 `stage`。旧路由 `/summit/api/transcribe_queue/status/<id>` 也多了 `paused`。
 
 #### `GET /api/v1/transcribe-queue`
 

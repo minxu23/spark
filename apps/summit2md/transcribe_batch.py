@@ -134,9 +134,10 @@ def _wait_if_paused(pause_flag, stop_flag, report) -> None:
 
     if not (pause_flag and pause_flag()) or stopped():
         return
-    report({"log": "⏸️ 已暂停，等待继续……", "stage": "paused"})
     with llm_gate.released(stop_flag=stop_flag,
                            on_wait=lambda: report({"log": f"⏳ {llm_gate.WAIT_MESSAGE}", "stage": "paused"})):
+        # 先让出闸门再报「已暂停」：别人看到 paused 时闸门已经空出来了
+        report({"log": "⏸️ 已暂停，等待继续……", "stage": "paused"})
         while pause_flag() and not stopped():
             time.sleep(PAUSE_POLL_SECONDS)
     if not stopped():
