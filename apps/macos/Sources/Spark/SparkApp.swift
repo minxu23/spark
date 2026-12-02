@@ -24,9 +24,11 @@ struct SparkApp: App {
             }
             CommandGroup(after: .toolbar) {
                 Button("重新载入") { model.currentPane.webView.reload() }.keyboardShortcut("r")
-                Button("放大") { model.stepZoom(0.1) }.keyboardShortcut("=")
-                Button("缩小") { model.stepZoom(-0.1) }.keyboardShortcut("-")
-                Button("实际大小") { model.stepZoom(0) }.keyboardShortcut("0")
+                Button("放大字号") { model.stepZoom(0.1) }.keyboardShortcut("=")
+                Button("缩小字号") { model.stepZoom(-0.1) }.keyboardShortcut("-")
+                Button("默认字号") { model.stepZoom(0) }.keyboardShortcut("0")
+                Button(model.inspectorOpen ? "收起检视栏" : "展开检视栏") { model.inspectorOpen.toggle() }
+                    .keyboardShortcut("i", modifiers: [.command, .option])
             }
             CommandMenu("前往") {
                 Button("快速跳转…") { model.togglePalette() }.keyboardShortcut("k")

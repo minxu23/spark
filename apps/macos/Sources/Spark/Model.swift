@@ -338,6 +338,12 @@ final class AppModel: ObservableObject {
     @Published var quickCaptureVisible = false
     @Published var clipComposer = ClipComposer()
     @Published var paperComposer = PaperComposer()
+    // 第 4 批：检视栏
+    /// 右侧检视栏开着没有，重启后保持（设计文档 6.2 reader.inspectorOpen）
+    @Published var inspectorOpen: Bool = UserDefaults.standard.object(forKey: "reader.inspectorOpen") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(inspectorOpen, forKey: "reader.inspectorOpen") }
+    }
+    @Published var inspectorTab: InspectorTab = .toc
     /// 侧栏「稍后再读」后面的条数（/read/api/later 的 count）
     @Published var laterCount = 0
     /// 侧栏「转写队列」后面的条数（/api/v1/transcribe-queue 的 count）
@@ -1010,9 +1016,37 @@ final class AppModel: ObservableObject {
         if visible.indices.contains(next) { picked = visible[next].id }
     }
 
+    /// ⌘= / ⌘- / ⌘0：阅读页改的是阅读设置里的字号（和「Aa」、网页阅读页同一份），不是网页缩放；
+    /// 工具页没有阅读设置，照旧缩放网页
     func stepZoom(_ delta: CGFloat) {
+        if mode == .read, !readPlace.isDirectory {
+            let step = delta == 0 ? 0 : (delta > 0 ? 1 : -1)
+            reader.webView.evaluateJavaScript(ReaderFontSize.script(step: step))
+            return
+        }
         let view = currentPane.webView
         view.pageZoom = delta == 0 ? 1 : min(max(view.pageZoom + delta, 0.5), 2.5)
+    }
+
+    /// 检视栏「相关」：/api/v1/related?path=Spark/…
+    func related(_ path: String) async -> [RelatedEntry] {
+        var parts = URLComponents()
+        parts.path = "api/v1/related"
+        parts.queryItems = [URLQueryItem(name: "path", value: path)]
+        guard let url = parts.url(relativeTo: SparkServer.baseURL),
+              let (data, _) = try? await SparkServer.session.data(from: url),
+              let list = try? JSONDecoder().decode(RelatedList.self, from: data) else { return [] }
+        return list.items
+    }
+
+    /// 点检视栏里的相关文章：文章（剪藏、论文、信息订阅里的）换到它所在的列表；别的直接在阅读区打开
+    func openRelated(_ path: String) {
+        let rel = String(path.dropFirst("Spark/".count))
+        if Place.isArticleID(rel) {
+            openClip(path)
+        } else if let sub = InspectorLogic.readerPath(forDocPath: path), let url = URL(string: sub, relativeTo: SparkServer.baseURL) {
+            reader.load(url)
+        }
     }
 
     private func loadList() {

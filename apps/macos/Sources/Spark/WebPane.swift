@@ -57,22 +57,33 @@ final class WebPane: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     @Published var hasObsidian = false
     @Published var isBilingual = false
     @Published var toc: [TocEntry] = []
+    /// 检视栏「批注」：页面上的划线和批注，按文档顺序（第 4 批）
+    @Published var marks: [MarkEntry] = []
+    /// 当前页面对应的文件（Spark/…），不是单篇文档时为 nil：检视栏「相关」用
+    @Published var docPath: String?
     @Published var speech = WebPane.speechLang
     var onFinish: (() -> Void)?
+    /// 自己建的配置才挂划线监听（弹出的新窗口用别人的配置，不挂）
+    private let watchesMarks: Bool
     private var watches: [NSKeyValueObservation] = []
     private var saveTargets: [ObjectIdentifier: URL] = [:]
 
     init(configuration: WKWebViewConfiguration? = nil) {
         let config = configuration ?? WKWebViewConfiguration()
+        watchesMarks = configuration == nil
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
         if configuration == nil {
             config.userContentController.addUserScript(WebPane.chromeScript())
+            config.userContentController.addUserScript(WebPane.marksWatchScript())
         }
         webView = WKWebView(frame: .zero, configuration: config)
         webView.allowsBackForwardNavigationGestures = true
         webView.setValue(false, forKey: "drawsBackground")  // 页面没出来时是窗口底色，不闪白
         webView.isInspectable = true
         super.init()
+        if configuration == nil {
+            config.userContentController.add(MarksMessageProxy(self), name: "sparkMarks")
+        }
         webView.navigationDelegate = self
         webView.uiDelegate = self
         watches = [
@@ -91,12 +102,40 @@ final class WebPane: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         WKUserScript(source: chrome(speech: speechLang), injectionTime: .atDocumentStart, forMainFrameOnly: true)
     }
 
+    /// 阅读页里划线、批注一变（加了、改了、删了、撤销），通知 App 重读一遍检视栏的「批注」。停 300 毫秒合并成一次
+    private static func marksWatchScript() -> WKUserScript {
+        let source = """
+            (() => {
+              const doc = document.querySelector('article.doc');
+              if (!doc || !window.webkit?.messageHandlers?.sparkMarks) return;
+              let t = null;
+              new MutationObserver(() => {
+                clearTimeout(t);
+                t = setTimeout(() => window.webkit.messageHandlers.sparkMarks.postMessage('changed'), 300);
+              }).observe(doc, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['data-text'] });
+            })();
+            """
+        return WKUserScript(source: source, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+    }
+
+    /// 重读页面上的划线和批注
+    func refreshMarks() {
+        webView.evaluateJavaScript(InspectorLogic.collectScript) { [weak self] result, _ in
+            self?.marks = InspectorLogic.parseMarks(result as? String)
+        }
+    }
+
+    func scrollToMark(_ index: Int) {
+        webView.evaluateJavaScript(InspectorLogic.scrollToMarkScript(index))
+    }
+
     func setSpeech(_ lang: String) {
         speech = lang
         UserDefaults.standard.set(lang, forKey: "speechLang")
         let scripts = webView.configuration.userContentController
         scripts.removeAllUserScripts()
         scripts.addUserScript(WebPane.chromeScript())
+        if watchesMarks { scripts.addUserScript(WebPane.marksWatchScript()) }
         webView.evaluateJavaScript("document.documentElement.dataset.speech = '\(lang)'")
     }
 
@@ -121,6 +160,8 @@ final class WebPane: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
             let entries = (try? JSONDecoder().decode([TocEntry].self, from: data)) ?? []
             self?.toc = entries.filter { $0.text.contains(where: \.isLetter) }
         }
+        docPath = InspectorLogic.docPath(fromReaderURL: webView.url)
+        refreshMarks()
         onFinish?()
     }
 
@@ -290,5 +331,16 @@ final class PopupWindow: NSWindowController, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         PopupWindow.open.removeAll { $0 === self }
+    }
+}
+
+
+/// WKUserContentController 会强引用消息处理者：中间隔一层弱引用，WebPane 才能正常释放
+private final class MarksMessageProxy: NSObject, WKScriptMessageHandler {
+    weak var pane: WebPane?
+    init(_ pane: WebPane) { self.pane = pane }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        pane?.refreshMarks()
     }
 }

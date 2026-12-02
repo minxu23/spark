@@ -103,8 +103,14 @@ struct RootView: View {
             HSplitView {
                 ItemList(model: model)
                     .frame(minWidth: 260, idealWidth: 316, maxWidth: 440)
-                ReaderPane(model: model, pane: model.reader)
-                    .frame(minWidth: 420)
+                HStack(spacing: 0) {
+                    ReaderPane(model: model, pane: model.reader)
+                        .frame(minWidth: 420)
+                    if model.inspectorOpen {
+                        Divider()
+                        InspectorView(model: model, pane: model.reader)
+                    }
+                }
             }
             .opacity(model.readPlace.isDirectory ? 0 : 1)
             .allowsHitTesting(!model.readPlace.isDirectory)
@@ -455,7 +461,6 @@ private struct ReaderPane: View {
     @ObservedObject var model: AppModel
     @ObservedObject var pane: WebPane
     @State private var prefsOpen = false
-    @State private var tocOpen = false
     @State private var renaming = false
     @State private var newTitle = ""
     @State private var renameError: String?
@@ -576,39 +581,17 @@ private struct ReaderPane: View {
                                 Image(systemName: "arrow.up.forward.app")
                             }.help("在 Obsidian 打开")
                         }
-                        if pane.toc.count > 1 {
-                            Button { tocOpen.toggle() } label: { Image(systemName: "list.bullet") }
-                                .help("目录")
-                                .popover(isPresented: $tocOpen, arrowEdge: .bottom) {
-                                    TocList(pane: pane) { tocOpen = false }
-                                }
-                        }
                         Button { prefsOpen.toggle() } label: { Text("Aa").font(.system(size: 14, weight: .medium, design: .serif)) }
-                            .help("阅读设置")
+                            .help("阅读设置（和网页阅读页同一份）")
                             .popover(isPresented: $prefsOpen, arrowEdge: .bottom) { ReadPrefs(pane: pane) }
+                        Button { model.inspectorOpen.toggle() } label: {
+                            Image(systemName: "sidebar.right")
+                        }
+                        .help(model.inspectorOpen ? "收起检视栏（目录、批注、相关）" : "展开检视栏（目录、批注、相关）")
+                        .accessibilityLabel(model.inspectorOpen ? "收起检视栏" : "展开检视栏")
                     }
                 }
             }
-    }
-}
-
-private struct TocList: View {
-    @ObservedObject var pane: WebPane
-    let done: () -> Void
-
-    var body: some View {
-        List(pane.toc) { entry in
-            Button {
-                pane.scroll(to: entry.id)
-                done()
-            } label: {
-                Text(entry.text).lineLimit(2).padding(.leading, entry.sub ? 14 : 0)
-                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-        }
-        .listStyle(.plain)
-        .frame(width: 300, height: min(CGFloat(pane.toc.count) * 34 + 16, 460))
     }
 }
 
