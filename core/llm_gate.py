@@ -86,14 +86,21 @@ def ollama_address() -> str:
     return saved.strip() or DEFAULT_OLLAMA_HOST
 
 
-def gate_key(backend: str, api_base: str = "") -> Optional[str]:
-    """这个后端加地址要不要过闸门：要的话返回规范化后的地址，不要返回 None。"""
-    from core.llm import DEFAULT_OLLAMA_HOST
+def gate_key(backend: str, api_base: str = "", *, ollama_base: Optional[str] = None) -> Optional[str]:
+    """这个后端加地址要不要过闸门：要的话返回规范化后的地址，不要返回 None。
+
+    ollama_base：调用方自己给的 Ollama 地址。不传（None）时读设置（ollama_address()），跟以前一样；
+    传了就只拿它比，不读设置。传空串表示「没有 Ollama 地址」：只有后端本身是 ollama 时才过闸门。
+    地址是 OpenRouter 官方地址时直接返回 None，不读设置（Ollama 不会在那个地址上）。"""
+    from core.llm import DEFAULT_OLLAMA_HOST, OPENROUTER_API_BASE
     if backend == "ollama":
         return normalise(api_base or DEFAULT_OLLAMA_HOST)
     if backend in ("openai_compatible", "openrouter") and (api_base or "").strip():
         key = normalise(api_base)
-        if key == normalise(ollama_address()):
+        if key == normalise(OPENROUTER_API_BASE):
+            return None
+        known = ollama_address() if ollama_base is None else ollama_base
+        if (known or "").strip() and key == normalise(known):
             return key
     return None
 
@@ -279,10 +286,11 @@ def try_hold(address: str) -> Optional[_Held]:
     return _Held(key, token)
 
 
-def try_hold_for(backend: str, api_base: str = ""):
+def try_hold_for(backend: str, api_base: str = "", *, ollama_base: Optional[str] = None):
     """不等，试一次：不是 Ollama 地址返回空上下文（不建锁文件）；是 Ollama 地址则 try_hold，
-    占不到返回 None。拿到的对象必须用 with 释放（可移交给后台工作线程 with）。"""
-    key = gate_key(backend, api_base)
+    占不到返回 None。拿到的对象必须用 with 释放（可移交给后台工作线程 with）。
+    ollama_base 同 gate_key：不传时读设置。"""
+    key = gate_key(backend, api_base, ollama_base=ollama_base)
     if key is None:
         return contextlib.nullcontext()
     return try_hold(key)
@@ -299,9 +307,11 @@ def default_target(default_backend: str = "api") -> tuple[str, str]:
 
 
 @contextlib.contextmanager
-def hold_for(backend: str, api_base: str = "", stop_flag: StopFlag = None, on_wait: OnWait = None) -> Iterator[None]:
-    """任务入口用：后端加地址是 Ollama 地址才 hold，别的直接放行（不建锁文件）。"""
-    key = gate_key(backend, api_base)
+def hold_for(backend: str, api_base: str = "", stop_flag: StopFlag = None, on_wait: OnWait = None, *,
+             ollama_base: Optional[str] = None) -> Iterator[None]:
+    """任务入口用：后端加地址是 Ollama 地址才 hold，别的直接放行（不建锁文件）。
+    ollama_base 同 gate_key：不传时读设置。"""
+    key = gate_key(backend, api_base, ollama_base=ollama_base)
     if key is None:
         yield
         return
@@ -356,11 +366,13 @@ def carry(fn: Callable) -> Callable:
 # ---------------------------------------------------------------- 请求层
 
 @contextlib.contextmanager
-def request(backend: str, api_base: str = "", stop_flag: StopFlag = None) -> Iterator[None]:
+def request(backend: str, api_base: str = "", stop_flag: StopFlag = None, *,
+            ollama_base: Optional[str] = None) -> Iterator[None]:
     """core/llm.py 每次发请求时用。不是 Ollama 地址就直接放行。当前任务占着、或本进程已经有人
-    占着这个地址就放行；本进程没人占时去拿跨进程的文件锁（等的时候看 stop_flag）。"""
+    占着这个地址就放行；本进程没人占时去拿跨进程的文件锁（等的时候看 stop_flag）。
+    ollama_base 同 gate_key：不传时读设置。"""
     from core.llm import Stopped
-    key = gate_key(backend, api_base)
+    key = gate_key(backend, api_base, ollama_base=ollama_base)
     if key is None:
         yield
         return

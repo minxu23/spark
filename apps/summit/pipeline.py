@@ -124,7 +124,7 @@ _SUMMIT_TITLE_HINT_RE = re.compile(
 )
 
 
-def _sample_upload_date_spread_days(entries: list[dict]) -> Optional[int]:
+def _sample_upload_date_spread_days(entries: list[dict], cookies: Optional["CookieSource"] = None) -> Optional[int]:
     """轻量抽样：只取列表首尾各一个视频，各打一次请求拿上传日期，估算这批视频的
     时间跨度——持续更新的播客/访谈栏目跨度通常是几个月甚至几年，集中录制的大会/
     峰会通常就一两天。只在标题关键词判断不出结果、且也不是频道 videos 标签页时
@@ -144,7 +144,7 @@ def _sample_upload_date_spread_days(entries: list[dict]) -> Optional[int]:
             continue
         try:
             ydl_opts = {"skip_download": True, "quiet": True, "no_warnings": True, "ignoreerrors": True}
-            with _youtube_dl(ydl_opts) as ydl:
+            with _ydl(ydl_opts, cookies) as ydl:
                 video_info = ydl.extract_info(video_url, download=False) or {}
             upload_date = video_info.get("upload_date")
             if upload_date:
@@ -156,7 +156,8 @@ def _sample_upload_date_spread_days(entries: list[dict]) -> Optional[int]:
     return abs((max(dates) - min(dates)).days)
 
 
-def guess_content_type(info: dict, entries: Optional[list[dict]] = None) -> str:
+def guess_content_type(info: dict, entries: Optional[list[dict]] = None, *,
+                       cookies: Optional["CookieSource"] = None) -> str:
     """粗略猜测这批视频是"一场大会/峰会的演讲合集"（summit）还是"一个频道/播客栏目的多期内容"（series）。
     依次尝试三个信号，命中一个就不看后面的：
     1. 播放列表/频道标题里的关键词（"Podcast""Interview""峰会""Summit" 之类）——
@@ -169,6 +170,7 @@ def guess_content_type(info: dict, entries: Optional[list[dict]] = None) -> str:
        （比如就一两天）大概率是集中录制的大会/峰会。
     这只是一个默认猜测，前端会展示出来并允许用户手动改，不影响实际处理逻辑，
     只影响生成的总结用什么语气和结构撰写、以及产物文件名是编号还是播出日期前缀。
+    cookies：抽样时 YouTube 登录状态从哪来（见 CookieSource）；不传时按设置。
     """
     title = info.get("title") or ""
     has_series_hint = bool(_SERIES_TITLE_HINT_RE.search(title))
@@ -184,7 +186,8 @@ def guess_content_type(info: dict, entries: Optional[list[dict]] = None) -> str:
         return "series"
 
     if entries and len(entries) >= 2:
-        spread_days = _sample_upload_date_spread_days(entries)
+        spread_days = (_sample_upload_date_spread_days(entries) if cookies is None
+                       else _sample_upload_date_spread_days(entries, cookies))
         if spread_days is not None and spread_days >= 30:
             return "series"
 
@@ -347,16 +350,20 @@ def untitled_skip_note(count: int) -> str:
     return f"跳过了 {count} 个没有标题的条目（可能是私享、已删除或还没公开的视频）" if count > 0 else ""
 
 
-def fetch_playlist(url: str, light: bool = False, recent: int = 0) -> dict:
+def fetch_playlist(url: str, light: bool = False, recent: int = 0, *,
+                   cookies: Optional["CookieSource"] = None) -> dict:
     """发现入口：按链接形态分派到对应来源的解析路径。light=True 时 sitemap 源只列
     链接、不逐篇抓正文（添加订阅只需要知道"这是什么源、有多少条"）。
-    recent>0 时 YouTube 频道页只取最新的这么多期（见 _fetch_youtube_playlist）。"""
+    recent>0 时 YouTube 频道页只取最新的这么多期（见 _fetch_youtube_playlist）。
+    cookies：YouTube 登录状态从哪来（见 CookieSource）；不传时按设置（youtube_cookie_opts）。"""
     from . import recorded_content
     if recorded_content.can_discover(url):
         return recorded_content.discover(url)
     yt = parse_youtube_url(url)
     if yt is not None:
-        return _fetch_youtube_playlist(yt.url, recent=recent)
+        if cookies is None:
+            return _fetch_youtube_playlist(yt.url, recent=recent)
+        return _fetch_youtube_playlist(yt.url, recent=recent, cookies=cookies)
     if sources.is_apple_podcast_url(url):
         return sources.fetch_apple_podcast_playlist(url)
     if sources.is_wechat_article_url(url):
@@ -505,7 +512,7 @@ def _apply_rss_titles(raw_entries: list, feed_url: str) -> list:
 _CHANNEL_SUBTAB_EXCLUDE_RE =re.compile(r"/(shorts|streams|playlists|community|store|about)(/|$|\?)", re.IGNORECASE)
 
 
-def _fetch_youtube_playlist(url: str, recent: int = 0) -> dict:
+def _fetch_youtube_playlist(url: str, recent: int = 0, cookies: Optional["CookieSource"] = None) -> dict:
     """轻量拉取播放列表元数据（不解析每条视频的完整信息，速度快）。
     url 先规范化成 YouTube 自己的链接再交给 yt-dlp（见 parse_youtube_url）。
 
@@ -525,7 +532,7 @@ def _fetch_youtube_playlist(url: str, recent: int = 0) -> dict:
         ydl_opts["playlistend"] = recent
     else:
         recent = 0
-    with _youtube_dl(ydl_opts) as ydl:
+    with _ydl(ydl_opts, cookies) as ydl:
         info = ydl.extract_info(url, download=False)
         if info and info.get("entries") is not None:
             info["entries"] = list(info["entries"])
@@ -548,7 +555,7 @@ def _fetch_youtube_playlist(url: str, recent: int = 0) -> dict:
         if "list=" not in url and not _CHANNEL_SUBTAB_EXCLUDE_RE.search(url) and channel_id and channel_id.startswith("UC"):
             uploads_url = f"https://www.youtube.com/playlist?list=UU{channel_id[2:]}"
             try:
-                with _youtube_dl(ydl_opts) as ydl2:
+                with _ydl(ydl_opts, cookies) as ydl2:
                     uploads_info = ydl2.extract_info(uploads_url, download=False)
                     if uploads_info and uploads_info.get("entries") is not None:
                         uploads_info["entries"] = list(uploads_info["entries"])
@@ -607,7 +614,7 @@ def _fetch_youtube_playlist(url: str, recent: int = 0) -> dict:
         "summit_title": summit_title,
         "playlist_id": playlist_id,
         "entries": entries,
-        "content_type": guess_content_type(info, entries),
+        "content_type": guess_content_type(info, entries, **_given(cookies=cookies)),
         "capped": bool(recent) and len(raw_entries) >= recent,
         # 跳过了几个没有标题的条目：有才写，结果说明里用 untitled_skip_note 告诉用户
         **({"skipped_untitled": skipped_untitled} if skipped_untitled else {}),
@@ -1205,7 +1212,7 @@ def _pick_subtitle_track(info: dict, lang_prefs: list[str]) -> Optional[tuple[st
 
 
 def download_subtitle(video_id: str, out_dir: str, lang_prefs: list[str],
-                      status: Optional[dict] = None) -> Optional[dict]:
+                      status: Optional[dict] = None, *, cookies: Optional["CookieSource"] = None) -> Optional[dict]:
     """
     下载自动字幕（vtt），顺带把该视频的简介（description）和发布日期（upload_date，
     形如 "20260915"）一起取回——简介里常有嘉宾名单，供后面做发言人推测用；发布日期
@@ -1213,6 +1220,7 @@ def download_subtitle(video_id: str, out_dir: str, lang_prefs: list[str],
     返回 {"lang":, "path":, "description":, "upload_date":, "kind": "manual"/"auto"}，
     找不到字幕则返回 None；传了 status 的话，失败原因写进 status["reason"]：
     "rate_limited"（YouTube 限流）/ "no_subtitles"（列表里就没有能用的字幕）/ "failed"。
+    cookies：YouTube 登录状态从哪来（见 CookieSource）；不传时按设置（youtube_cookie_opts）。
     """
     if status is None:
         status = {}
@@ -1267,7 +1275,7 @@ def download_subtitle(video_id: str, out_dir: str, lang_prefs: list[str],
 
     def list_info() -> dict:
         try:
-            with _youtube_dl({"skip_download": True, "ignore_no_formats_error": True, **quiet}) as ydl:
+            with _ydl({"skip_download": True, "ignore_no_formats_error": True, **quiet}, cookies) as ydl:
                 return ydl.extract_info(url, download=False) or {}
         except Exception as e:  # noqa: BLE001
             if is_youtube_bot_check(str(e)):
@@ -1335,7 +1343,7 @@ def download_subtitle(video_id: str, out_dir: str, lang_prefs: list[str],
     for attempt in range(attempts):
         rate_limited = False
         try:
-            with _youtube_dl(ydl_opts) as ydl:
+            with _ydl(ydl_opts, cookies) as ydl:
                 info = ydl.extract_info(url, download=True) or {}
         except Exception as e:  # noqa: BLE001
             msg = str(e)
@@ -1453,8 +1461,26 @@ COOKIE_FALLBACK_SECONDS = 3600
 _yt_cookies_until = [0.0]
 
 
-def youtube_cookie_opts() -> dict:
-    """能用的登录状态对应的 yt-dlp 参数：导出的 cookies 文件优先，其次设置里选的浏览器；都没有返回 {}。"""
+@dataclass(frozen=True)
+class CookieSource:
+    """调用方自己给的 YouTube 登录状态来源。file：导出的 cookies.txt 路径；browser：借用哪个浏览器。
+    两项都空（NO_COOKIES）就是「不用登录状态」。传了它就只按它来，不读设置。"""
+    file: str = ""
+    browser: str = ""
+
+
+NO_COOKIES = CookieSource()
+
+
+def youtube_cookie_opts(source: Optional[CookieSource] = None) -> dict:
+    """能用的登录状态对应的 yt-dlp 参数：导出的 cookies 文件优先，其次设置里选的浏览器；都没有返回 {}。
+    source 不传（None）时读设置，跟以前一样；传了就只看它（NO_COOKIES 返回 {}），不读设置。"""
+    if source is not None:
+        if source.file:
+            return {"cookiefile": source.file}
+        if source.browser and not youtube_cookie_problem(source.browser):
+            return {"cookiesfrombrowser": (source.browser,)}
+        return {}
     cookie_file, _problem = core_settings.youtube_cookies_file()
     if cookie_file:
         return {"cookiefile": cookie_file}
@@ -1469,13 +1495,14 @@ def youtube_cookies_active() -> bool:
 
 
 @contextlib.contextmanager
-def _youtube_dl(opts: dict):
+def _youtube_dl(opts: dict, cookies: Optional[CookieSource] = None):
     """所有访问 YouTube 的地方都从这里建 YoutubeDL（用法同 `with yt_dlp.YoutubeDL(opts) as ydl`）：
     - 全局排队：同时最多 YOUTUBE_MAX_CONCURRENT 个，两次开始之间至少隔 YOUTUBE_MIN_INTERVAL 秒；
     - YouTube 要求"验证不是机器人"之后的一阵子里，借用导出的 cookies 文件或设置里选的浏览器的
-      登录状态（见 youtube_cookie_opts）；平时不带，带了字幕列表会变空。"""
+      登录状态（见 youtube_cookie_opts）；平时不带，带了字幕列表会变空。
+    cookies：调用方给的登录状态来源（见 CookieSource）；不传时按设置。"""
     if youtube_cookies_active():
-        opts = {**opts, **youtube_cookie_opts()}
+        opts = {**opts, **youtube_cookie_opts(cookies)}
     # 此锁覆盖完整的 extract_info / 字幕下载生命周期；所有会议、播客、语言探测、
     # 列表发现共用一个实例。模型处理不占锁。
     with _YT_GATE:
@@ -1490,7 +1517,7 @@ def _youtube_dl(opts: dict):
                 yield ydl
         except Exception as e:
             msg = str(e)
-            if is_youtube_bot_check(msg) and youtube_cookie_opts():
+            if is_youtube_bot_check(msg) and youtube_cookie_opts(cookies):
                 # 被要求"验证不是机器人"：接下来一阵子带上登录状态再访问
                 _yt_cookies_until[0] = time.monotonic() + COOKIE_FALLBACK_SECONDS
             if "429" in msg or "too many requests" in msg.lower() or is_youtube_bot_check(msg):
@@ -1505,6 +1532,13 @@ def _youtube_dl(opts: dict):
             _yt_rate_limit_streak[0] = 0
         finally:
             _yt_last_finish[0] = time.monotonic()
+
+
+def _ydl(opts: dict, cookies: Optional[CookieSource]):
+    """调 _youtube_dl。没给 cookies 时只传 opts，跟以前的调用一模一样（测试里换掉的 _youtube_dl 只收 opts）。"""
+    if cookies is None:
+        return _youtube_dl(opts)
+    return _youtube_dl(opts, cookies=cookies)
 
 
 def is_youtube_cookie_error(msg: str) -> bool:
@@ -1544,6 +1578,11 @@ def subtitle_error_message(reason: str, upload_date: str = "") -> str:
 
 
 
+def _given(**kwargs) -> dict:
+    """只留不是 None 的参数：没给新参数时，调用跟以前一模一样（测试里换掉的函数不一定收这些参数）。"""
+    return {k: v for k, v in kwargs.items() if v is not None}
+
+
 def _carry_asr_source(entry: dict, sub: dict) -> None:
     """把这份语音识别转写实际用的后端和模型挂到 entry，渲染「字幕来源」时用。"""
     if sub.get("kind") == "asr":
@@ -1566,10 +1605,13 @@ def _asr_source_from_note(entry: dict, content: str) -> None:
 
 def transcribe_without_captions(entry: dict, cache_dir: str, report: Optional[Callable[..., None]] = None,
                                 stop_flag: Optional[Callable[[], bool]] = None,
-                                why: str = "YouTube 上没有字幕") -> tuple[Optional[dict], str]:
+                                why: str = "YouTube 上没有字幕", *, asr_config=None,
+                                cookies: Optional[CookieSource] = None) -> tuple[Optional[dict], str]:
     """YouTube 上确实没有字幕（或字幕不完整）时，下载音频交给语音识别服务（见 local_asr、asr_backends）。
     设置里没选识别服务时不识别，返回 (None, 原因)，调用方把这一条留在「等转写」。
-    返回 (和 download_subtitle 一样的 dict 或 None, 失败原因)。用户停止时抛 Stopped。"""
+    返回 (和 download_subtitle 一样的 dict 或 None, 失败原因)。用户停止时抛 Stopped。
+    asr_config：调用方给的 asr_backends.ASRConfig，传了就不读设置和钥匙；cookies：下载音频时的登录状态来源。
+    两个都不传时跟以前一样按设置走。"""
     video_id = entry.get("id") or ""
     hit = local_asr.cached(video_id, cache_dir)
     if hit:
@@ -1577,16 +1619,21 @@ def transcribe_without_captions(entry: dict, cache_dir: str, report: Optional[Ca
     url = _safe_video_url(video_id)
     if not url:
         return None, "视频链接不合法"
-    problem = local_asr.unavailable_reason()
+    problem = local_asr.unavailable_reason() if asr_config is None else local_asr.unavailable_reason(asr_config)
     if problem:
         return None, problem
     if report:
-        method, tag = local_asr.active_source()
+        method, tag = local_asr.active_source() if asr_config is None else local_asr.active_source(asr_config)
         report(log=f"  {why}，改用{method}（{tag}，几分钟）："
                    f"{entry.get('title') or video_id}")
+    youtube_dl = _youtube_dl
+    if cookies is not None:
+        def youtube_dl(opts: dict):
+            return _ydl(opts, cookies)
     try:
-        got = local_asr.transcribe(video_id, url, cache_dir, youtube_dl=_youtube_dl,
-                                   title=entry.get("title") or "", stop_flag=stop_flag)
+        got = local_asr.transcribe(video_id, url, cache_dir, youtube_dl=youtube_dl,
+                                   title=entry.get("title") or "", stop_flag=stop_flag,
+                                   **_given(asr_config=asr_config))
     except Stopped:
         raise
     except RuntimeError as e:
@@ -4998,6 +5045,10 @@ class _Job:
     # 新的一条定文件名时调：(条目 id, 条目, 想用的编号, 编号→不带扩展名的文件名) → (编号, 文字记录的相对路径)。
     # process_job 里是 core/manifest.reserve_row：编号、文件名在磁盘上先占住，跟别的写入方不撞
     reserve_name: Optional[Callable[..., tuple]] = None
+    # 调用方给的语音识别配置（asr_backends.ASRConfig）和 YouTube 登录状态来源（CookieSource）。
+    # None 就按设置走，跟以前一样
+    asr_config: object = None
+    cookies: Optional[CookieSource] = None
 
 
 def _mark_waiting(job: "_Job", row: dict, entry_do_summary: bool, note: str = "") -> dict:
@@ -5313,13 +5364,15 @@ def _process_entry(job: "_Job", i: int, total: int, entry: dict, existing: Optio
             sub_status: dict = {}
             # 之前已经做过语音识别的直接用，不再去问 YouTube
             sub = (local_asr.cached(entry["id"], cache_dir)
-                   or download_subtitle(entry["id"], cache_dir, lang_prefs, status=sub_status))
+                   or download_subtitle(entry["id"], cache_dir, lang_prefs, status=sub_status,
+                                        **_given(cookies=job.cookies)))
             if not sub and sub_status.get("reason") == "no_subtitles":
                 if not job.allow_asr:
                     # 不当场识别：记成等转写，接着做下一条（短视频也一样；刚上传、字幕还没生成的是 captions_pending，不走这里）
                     report(log=f"  ⏳ 没有字幕，记成等转写：{title}")
                     return _mark_waiting(job, row, entry_do_summary)
-                sub, asr_problem = transcribe_without_captions(entry, cache_dir, report=report, stop_flag=stop_flag)
+                sub, asr_problem = transcribe_without_captions(entry, cache_dir, report=report, stop_flag=stop_flag,
+                                                               **_given(asr_config=job.asr_config, cookies=job.cookies))
                 if not sub:
                     sub_status["asr_problem"] = asr_problem
                     if asr_problem != local_asr.NO_SPEECH:
@@ -5350,7 +5403,8 @@ def _process_entry(job: "_Job", i: int, total: int, entry: dict, existing: Optio
                     report(log=f"  ⏳ 字幕不完整，记成等转写：{title}")
                     return _mark_waiting(job, row, entry_do_summary, f"字幕不完整：{gap}")
                 asr, asr_problem = transcribe_without_captions(entry, cache_dir, report=report, stop_flag=stop_flag,
-                                                             why="YouTube 字幕不完整")
+                                                             why="YouTube 字幕不完整",
+                                                             **_given(asr_config=job.asr_config, cookies=job.cookies))
                 if not asr and asr_problem and asr_problem != local_asr.NO_SPEECH:
                     report(log=f"  ⚠️ 语音识别没成功（{asr_problem}），还在等转写：{title}")
                     return _mark_waiting(job, row, entry_do_summary, f"字幕不完整：{gap}；上次识别没成功：{asr_problem}")
@@ -5851,12 +5905,16 @@ def process_job(
     topic_plan: Optional[list[dict]] = None,
     allow_asr: bool = False,
     out_dir: Optional[str] = None,
+    asr_config=None,
+    cookies: Optional[CookieSource] = None,
 ) -> dict:
     """index_title：总结文件一级标题用的名字，默认就是 summit_title。Podcast 订阅
     更新时 summit_title 是文件夹名（清洗过的），标题要沿用原来的节目名。
     allow_asr：没有字幕、字幕不完整时当场识别。只有转写批次（transcribe_batch.py）传真；
     默认不识别，这一行记成「等转写」（core/manifest.WAIT_KEY）。
-    out_dir：直接给定文件夹（转写批次按处理记录所在的文件夹跑），不再从标题和分组推。"""
+    out_dir：直接给定文件夹（转写批次按处理记录所在的文件夹跑），不再从标题和分组推。
+    asr_config：语音识别配置（asr_backends.ASRConfig），传了就不读设置和钥匙；cookies：YouTube 登录状态来源
+    （CookieSource，NO_COOKIES 表示不用）。不传时都按设置走。模型的后端、钥匙、地址本来就是参数。"""
     def report(**kw):
         if progress_cb:
             progress_cb(kw)
@@ -6058,6 +6116,7 @@ def process_job(
         length_instruction=length_instruction, stop_flag=stop_flag, report=report,
         used_names=used_names, finalize_row=finalize_row, rows=rows, summary_length=summary_length,
         host_name=host_name, allow_asr=allow_asr, reserve_name=reserve_name,
+        asr_config=asr_config, cookies=cookies,
     )
     was_stopped = False
     stopped_after = total

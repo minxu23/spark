@@ -6,6 +6,10 @@
 没选后端（backend 为空）时识别不可用，没有字幕的条目留在「等转写」。
 本模块纯标准库实现，不导入任何模型库。音频外发默认关闭：目标地址不是回环地址时，
 必须先在设置里开启 asr.allow_cloud_upload。
+
+配置从哪来：只有 current_config() 读全局设置和钥匙（core.settings、core.keys）。transcribe_asr_server、
+transcribe_openai_audio、label(cfg)、unavailable_reason 都只吃调用方给的 ASRConfig；调用方自己组一份
+（比如云端从自己的配置和环境变量组）交下去时，这里不读设置、钥匙文件和钥匙的环境变量。
 """
 
 from __future__ import annotations

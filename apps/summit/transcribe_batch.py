@@ -145,7 +145,7 @@ def _wait_if_paused(pause_flag, stop_flag, report) -> None:
 
 
 def _run_pipeline_folder(item: dict, *, llm: dict, max_chars: int, overall_model: str,
-                         stop_flag, report, pause_flag=None) -> dict:
+                         stop_flag, report, pause_flag=None, given: Optional[dict] = None) -> dict:
     """会议、节目文件夹：按设置分组跑 process_job。返回 {ok, waiting, failed, no_content, stopped}。"""
     folder = item["folder"]
     manifest = core_manifest.load(folder)
@@ -175,7 +175,7 @@ def _run_pipeline_folder(item: dict, *, llm: dict, max_chars: int, overall_model
             do_overall_summary=False if grouped else any(e["want_summary"] for e in entries), regenerate_summary=True,
             do_speaker_label=do_speakers, do_speech_script=do_speech, speech_lang_mode=lang_mode,
             summary_length=length, content_type=item["kind"], host_name=manifest.get("host_name") or "",
-            allow_asr=True, stop_flag=stop_flag, pause_flag=pause_flag, progress_cb=report)
+            allow_asr=True, stop_flag=stop_flag, pause_flag=pause_flag, progress_cb=report, **(given or {}))
         for row in result.get("rows") or []:
             if row.get("ok"):
                 counts["ok"] += 1
@@ -265,11 +265,15 @@ def run(items: list[dict], *, llm: dict, max_chars: int = pipeline.DEFAULT_MAX_T
         overall_model: str = "", stop_flag: Optional[Callable[[], bool]] = None,
         progress_cb: Optional[ProgressCB] = None,
         reserve: Optional[Callable[[str], ContextManager]] = None,
-        pause_flag: Optional[Callable[[], bool]] = None) -> dict:
+        pause_flag: Optional[Callable[[], bool]] = None,
+        asr_config=None, cookies=None) -> dict:
     """跑一批。items 是 scan 的结果。reserve(文件夹) 返回一个上下文：跑这个文件夹期间占着它，占不到抛 FolderBusy
     （这个文件夹这次跳过，等转写的行留着）。pause_flag() 为真时在条目之间、文件夹之间停下等，不打断正在做的那一条，
     等的时候让出 Ollama 闸门；停止能打断等待。返回 {ok, waiting, failed, no_content, skipped, stopped}；
-    语音识别没配好时整批不开始，另带 asr_unavailable（原因）。"""
+    语音识别没配好时整批不开始，另带 asr_unavailable（原因）。
+    asr_config（asr_backends.ASRConfig）、cookies（pipeline.CookieSource）：调用方给的识别配置和 YouTube 登录状态来源，
+    原样交给 process_job，传了就不读设置和钥匙；不传时按设置走。信息跟进文件夹（tracking.process_item）还接不了这两项，
+    传了它们又有信息跟进文件夹时整批不开始，抛 ValueError，免得那几条悄悄按设置走。"""
     def report(kw: dict) -> None:
         if progress_cb:
             progress_cb(kw)
@@ -277,8 +281,11 @@ def run(items: list[dict], *, llm: dict, max_chars: int = pipeline.DEFAULT_MAX_T
     total = sum(len(item["rows"]) for item in items)
     counts = {"ok": 0, "waiting": 0, "failed": 0, "no_content": 0, "skipped": 0, "stopped": False}
     reserve = reserve or (lambda folder: contextlib.nullcontext())
+    given = {k: v for k, v in (("asr_config", asr_config), ("cookies", cookies)) if v is not None}
+    if given and any(item["kind"] == "track" for item in items):
+        raise ValueError("信息跟进文件夹还不能用调用方给的识别配置或登录状态来源（tracking.process_item 不接这两项）")
     # 语音识别没配好（没选识别服务、缺地址或 key……）：整批不开始，等转写的行原样留着，原因写进日志和结果
-    problem = local_asr.unavailable_reason()
+    problem = local_asr.unavailable_reason() if asr_config is None else local_asr.unavailable_reason(asr_config)
     if problem:
         counts["waiting"] = total
         counts["asr_unavailable"] = problem
@@ -310,7 +317,8 @@ def run(items: list[dict], *, llm: dict, max_chars: int = pipeline.DEFAULT_MAX_T
                                                 pause_flag=pause_flag)
                     else:
                         got = _run_pipeline_folder(item, llm=llm, max_chars=max_chars, overall_model=overall_model,
-                                                   stop_flag=stop_flag, report=report, pause_flag=pause_flag)
+                                                   stop_flag=stop_flag, report=report, pause_flag=pause_flag,
+                                                   given=given)
             except FolderBusy:
                 counts["skipped"] += len(item["rows"])
                 report({"log": "  ⚠️ 这个文件夹正被别的任务使用，这次跳过，等转写的条目留着"})

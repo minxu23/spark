@@ -79,10 +79,10 @@ def ffmpeg_path() -> str:
         return ""
 
 
-def active_label() -> str:
-    """当前生效识别后端的展示标签（不含主机地址）。"""
+def active_label(cfg=None) -> str:
+    """当前生效识别后端的展示标签（不含主机地址）。cfg 是调用方给的 ASRConfig；不传时读设置。"""
     from . import asr_backends
-    return asr_backends.label()
+    return asr_backends.label(cfg)
 
 
 def source_phrase(backend: str = "", model: str = "") -> tuple[str, str]:
@@ -94,10 +94,11 @@ def source_phrase(backend: str = "", model: str = "") -> tuple[str, str]:
     return asr_backends.source_text(backend, model)
 
 
-def active_source() -> tuple[str, str]:
-    """当前设置对应的 (方式, 模型标签)，只给「开始识别」的日志用；转写稿的来源行不用它。"""
+def active_source(cfg=None) -> tuple[str, str]:
+    """当前设置对应的 (方式, 模型标签)，只给「开始识别」的日志用；转写稿的来源行不用它。
+    cfg 是调用方给的 ASRConfig；不传时读设置。"""
     from . import asr_backends
-    cfg = asr_backends.current_config()
+    cfg = cfg if cfg is not None else asr_backends.current_config()
     if not cfg.backend:
         return "语音识别", "未配置"
     return asr_backends.source_text(cfg.backend, "" if cfg.backend == "asr_server" else cfg.model)
@@ -114,7 +115,7 @@ def meta_source(meta: dict) -> dict:
 
 def unavailable_reason(cfg=None) -> str:
     """当前配置的语音识别能不能用；能返回空串，不能返回原因（给日志和报错用）。
-    没选识别服务时返回 asr_backends.NOT_CONFIGURED。"""
+    没选识别服务时返回 asr_backends.NOT_CONFIGURED。cfg 是调用方给的 ASRConfig；不传时读设置。"""
     from . import asr_backends
     cfg = cfg if cfg is not None else asr_backends.current_config()
     return asr_backends.unavailable_reason(cfg, ffmpeg=ffmpeg_path())
@@ -346,15 +347,16 @@ def _download_audio(url: str, tmp: str, youtube_dl, stop_flag) -> dict:
 
 
 def transcribe(video_id: str, url: str, cache_dir: str, *, youtube_dl, title: str = "",
-               stop_flag: Optional[Callable[[], bool]] = None) -> dict:
+               stop_flag: Optional[Callable[[], bool]] = None, asr_config=None) -> dict:
     """下载音频 → 转 16 kHz 单声道 WAV → 按设置调用语音识别后端 → 去掉念上下文的片段 → 存 {id}.asr.vtt。
     返回和 download_subtitle 一样的 dict（kind="asr"）；失败抛 RuntimeError（原因可直接展示）。
-    youtube_dl 是 pipeline._youtube_dl：走同一个排队/限流/登录状态逻辑。"""
+    youtube_dl 是 pipeline._youtube_dl：走同一个排队/限流/登录状态逻辑。
+    asr_config 是调用方给的 asr_backends.ASRConfig：传了就只用它，不读设置和钥匙；不传时读设置（current_config）。"""
     from . import asr_backends
     hit = cached(video_id, cache_dir)
     if hit:
         return hit
-    cfg = asr_backends.current_config()
+    cfg = asr_config if asr_config is not None else asr_backends.current_config()
     problem = unavailable_reason(cfg)
     if problem:
         raise RuntimeError(problem)
