@@ -10,10 +10,13 @@ output/
 .venv/
 subscriptions.json
 
-apps/summit2md/.state/
+apps/summit/.state/
 .build/
 
 # B9 迁移后改名保留的旧状态文件（tools/migrate_state.py）；也盖住 *.migrate-failed-*
 *.migrated
 *.migrated-*
 *.migrate-failed-*
+web/node_modules/
+web/dist/
+

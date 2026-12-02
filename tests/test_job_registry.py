@@ -303,13 +303,13 @@ def test_出报告_进度收尾停止走句柄_字段不变(empty_tables, monkey
     assert (job["stage"], job["current"], job["total"], job["message"]) == ("fetch", 1, 3, "抓第 1 条")
     assert len(job["log"]) == 1 and job["log"][0].endswith("抓第 1 条")
     c = _client()
-    assert c.post(f"/notes/api/stop/{job_id}").get_json() == {"ok": True}
+    assert c.post(f"/insight/api/stop/{job_id}").get_json() == {"ok": True}
     assert stop() is True and "paused" not in job
     notes_server._finish(job_id, source="notes_import", ok=False, stopped=True)
     assert job["done"] and job["stopped"] and "finished_at" in job and job["error"] == "" and job["result"] is None
     # 已结束的照旧能标停止（不改行为）；不存在的任务 404；记录不在表里时进度、收尾什么都不做
-    assert c.post(f"/notes/api/stop/{job_id}").status_code == 200
-    assert c.post("/notes/api/stop/没有").status_code == 404
+    assert c.post(f"/insight/api/stop/{job_id}").status_code == 200
+    assert c.post("/insight/api/stop/没有").status_code == 404
     notes_server._progress_fn("没有")("x", 0, 0, "x")
     notes_server._finish("没有", source="notes_import", ok=True)
     assert "没有" not in notes_server.JOBS

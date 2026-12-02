@@ -395,7 +395,7 @@ def _run_case(env, path, case_body, services):
 
 @pytest.mark.parametrize("case", list(SEARCH_CASES))
 def test_手机任务入口_检索_直接调和走HTTP_返回一样(env, case):
-    path = "/notes/api/search"
+    path = "/insight/api/search"
     direct = _run_case(env, path, SEARCH_CASES[case], DIRECT)
     http = _run_case(env, path, SEARCH_CASES[case], HTTP)
     assert direct == http
@@ -405,7 +405,7 @@ def test_手机任务入口_检索_直接调和走HTTP_返回一样(env, case):
 
 @pytest.mark.parametrize("case", list(RUN_CASES))
 def test_手机任务入口_出报告_直接调和走HTTP_返回一样(env, case):
-    path = "/notes/api/run"
+    path = "/insight/api/run"
     direct = _run_case(env, path, RUN_CASES[case], DIRECT)
     http = _run_case(env, path, RUN_CASES[case], HTTP)
     assert direct == http
@@ -642,7 +642,7 @@ def _wait_done(job_id, deadline=3.0):
     return None
 
 
-@pytest.mark.parametrize("path", ["/notes/api/search", "/notes/api/run"])
+@pytest.mark.parametrize("path", ["/insight/api/search", "/insight/api/run"])
 def test_闸门_直调起的任务不等调用方占着的闸门(gate, path):
     body = {"topic": "主题"} if path.endswith("search") else {"notes": ["节目/a.md"], "topic": "主题"}
 

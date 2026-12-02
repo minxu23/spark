@@ -54,7 +54,7 @@ def v1():
 
 @pytest.fixture
 def old():
-    """整个本机入口：旧路由在 /summit、/notes、/review 下。"""
+    """整个本机入口：旧路由在 /summit、/insight、/review 下。"""
     return Client(spark.application)
 
 
@@ -75,8 +75,8 @@ SUBMITS = {
     "summit": (meeting_run, "start", "/summit/api/run", "summit"),
     "podcast_update": (subscription_run, "update_podcast", "/summit/api/subscriptions/s1/update", "summit"),
     "track": (subscription_run, "track_run", "/summit/api/track/run", "track"),
-    "notes": (notes_run, "run", "/notes/api/run", "notes"),
-    "notes_search": (notes_run, "search", "/notes/api/search", "notes"),
+    "notes": (notes_run, "run", "/insight/api/run", "notes"),
+    "notes_search": (notes_run, "search", "/insight/api/search", "notes"),
     "review": (review_run, "run", "/review/api/run", "review"),
 }
 
@@ -296,7 +296,7 @@ OLD_CONTROL = {
     ("track", "pause"): "/summit/api/track/pause/{}",
     ("track", "resume"): "/summit/api/track/resume/{}",
     ("track", "cancel"): "/summit/api/track/stop/{}",
-    ("notes", "cancel"): "/notes/api/stop/{}",
+    ("notes", "cancel"): "/insight/api/stop/{}",
 }
 
 STATES = {

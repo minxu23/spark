@@ -98,7 +98,7 @@ def test_TLS服务_带令牌能访问health和info(tls_server, token):
     assert status == 200 and json.loads(body)["format_version"] == api_app.FORMAT_VERSION
 
 
-LEGACY_PATHS = ["/", "/summit/", "/summit/api/env", "/notes/", "/read/", "/review/", "/api/apps",
+LEGACY_PATHS = ["/", "/summit/", "/summit/api/env", "/insight/", "/read/", "/review/", "/api/apps",
                 "/api/settings", "/api/activity", "/static/index.html", "/settings", "/api/v2/health",
                 "/apiv1/health", "/api/v1health"]
 

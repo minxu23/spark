@@ -202,7 +202,7 @@ enum Tool: String, CaseIterable, Identifiable {
         case .podcast: return "summit/?mode=series"
         case .track: return "summit/?mode=track"
         case .summit: return "summit/?mode=summit"
-        case .notes: return "notes/"
+        case .notes: return "insight/"
         case .review: return "review/"
         case .readingNotes: return "read/notes"
         case .cleanup: return "cleanup"

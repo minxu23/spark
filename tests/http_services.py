@@ -49,16 +49,16 @@ class HttpServices:
         return via_http("GET", f"/summit/api/track/status/{_q(job_id)}", None)
 
     def notes_search(self, body):
-        return via_http("POST", "/notes/api/search", body)
+        return via_http("POST", "/insight/api/search", body)
 
     def notes_run(self, body):
-        return via_http("POST", "/notes/api/run", body)
+        return via_http("POST", "/insight/api/run", body)
 
     def notes_progress(self, job_id):
-        return via_http("GET", f"/notes/api/progress/{_q(job_id)}", None)
+        return via_http("GET", f"/insight/api/progress/{_q(job_id)}", None)
 
     def notes_result(self, job_id):
-        return via_http("GET", f"/notes/api/result/{_q(job_id)}", None)
+        return via_http("GET", f"/insight/api/result/{_q(job_id)}", None)
 
     def review_run(self, body):
         return via_http("POST", "/review/api/run", body)
