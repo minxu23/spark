@@ -36,7 +36,7 @@ class Plugin:
 
 def _attach_reader(mod: ModuleType) -> None:
     # 阅读页起草读后感时看一眼：本机 Ollama 有任务在跑就先不起草
-    from spark_server import hub
+    from server import hub
     mod.busy_jobs = hub._job_count
 
 

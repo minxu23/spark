@@ -1,10 +1,10 @@
 """spark-server：Spark 服务的启动入口（D5）。
 
     bin/spark-server [--port 8760] [--plugins summit,notes,read,review] [--no-device-entry] ...
-    python3 -m spark_server ...
+    python3 -m server ...
     python3 spark.py              （兼容壳：同一个入口，全用默认值）
 
-分三步：读配置（spark_server/config）→ 组装网页（build：落地页 + 插件 + /api/v1/）
+分三步：读配置（server/config）→ 组装网页（build：落地页 + 插件 + /api/v1/）
 → 起后台服务并开始监听（run）。spark.py 和 bin/spark-server 走的都是 build 和 run。
 """
 
@@ -18,8 +18,8 @@ from typing import Any, Optional
 
 from werkzeug.serving import run_simple
 
-from spark_server import config as server_config
-from spark_server import plugins as server_plugins
+from server import config as server_config
+from server import plugins as server_plugins
 
 log = logging.getLogger("spark.server")
 
@@ -41,7 +41,7 @@ def build(cfg: server_config.ServerConfig) -> Built:
     from werkzeug.middleware.dispatcher import DispatcherMiddleware
 
     from core.api_v1 import app as api_v1
-    from spark_server import hub
+    from server import hub
 
     loaded = server_plugins.load(cfg.plugins)
     server_plugins.attach_all(loaded)
@@ -92,7 +92,7 @@ def run(cfg: server_config.ServerConfig, built: Built) -> None:
     # 手机上添加的任务：设置里开了才会去 GitHub 看，没开就空转
     # 手机任务直接调服务函数（core/services/direct，决定 6）
     remote_tasks.start(services_direct.DIRECT)
-    # 插件的后台服务（数据线同步：只在 Mac 上，见 spark_server/plugins）
+    # 插件的后台服务（数据线同步：只在 Mac 上，见 server/plugins）
     server_plugins.start_all(built.loaded)
     # 定期清理：按设置每周或每月一次，只清确定没人用的图片（关了就空转）
     cleanup.start_auto()

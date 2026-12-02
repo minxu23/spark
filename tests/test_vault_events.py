@@ -957,7 +957,7 @@ def test_spark_main_启动时登记订阅方并开分发线程(monkeypatch):
     import signal
     import spark
     monkeypatch.setenv("SPARK_NO_BROWSER", "1")
-    from spark_server import server
+    from server import server
     for obj, name in [(server, "run_simple"), (spark.model_catalog, "start_background_refresh"),
                       (spark.remote_tasks, "start"), (spark.cable_sync, "configure"),
                       (spark.cable_sync, "start_auto"), (spark.cleanup, "start_auto"),

@@ -23,7 +23,7 @@
 | 层 | 载体 | 负责什么 | 不再负责什么 |
 |---|---|---|---|
 | **原生客户端** | iOS / iPadOS / macOS（共享 `SparkCore` + `SparkUI`） | 书架、阅读、划线批注、读后感、随手记、稍后再读、离线剪藏/收论文、离线搜索、任务控制台、订阅管理 | 不再在 Mac 上用 10 个 `WKWebView` 抓网页 DOM |
-| **独立服务端** | 无头 Python（`spark_server`） | 真源同步中枢（增量文件/大 PDF/编辑冲突/墓碑/阅读日志）、重算引擎（`yt-dlp`、ASR、大会/播客/信息批处理、报告/复盘/PPTX）、定时订阅巡检、全库 FTS5/标签/相关推荐、定时孤儿图清理 | **冻结并逐步退役旧 Web 前端**（不重构 `summit2md/static/app.js` 4,540 行、`notes2insight/static/app.js` 2,224 行、`reader/server.py` HTML 模板） |
+| **独立服务端** | 无头 Python（`server`） | 真源同步中枢（增量文件/大 PDF/编辑冲突/墓碑/阅读日志）、重算引擎（`yt-dlp`、ASR、大会/播客/信息批处理、报告/复盘/PPTX）、定时订阅巡检、全库 FTS5/标签/相关推荐、定时孤儿图清理 | **冻结并逐步退役旧 Web 前端**（不重构 `summit2md/static/app.js` 4,540 行、`notes2insight/static/app.js` 2,224 行、`reader/server.py` HTML 模板） |
 | **本地可选插件** | 仅 macOS `local` 模式加载 | 数据线同步（`cable_sync` / `taihe_sync`）、本地 Apple Silicon MLX ASR、兼容期老 Web 界面 | 不进入云端核心路径 |
 
 > 2026-12-01 更新：本机 MLX 识别已去掉（见 `docs/电脑端演进方案.md` 决定 12、T3）。项目里不跑识别模型，本机和云端都只调识别服务的 API；下文提到本机 MLX 识别的地方按此理解。
@@ -150,7 +150,7 @@
 | **本地插件（仅 `local`）** | `GET/POST /api/v1/local/cable/*` | 仅 macOS 本地模式挂载，封装现有数据线同步控制 |
 
 #### S1-4：独立启动入口与打包
-- 新增 `server/`（或 `spark_server.py`）作为正式生产入口：
+- 新增 `server/` 作为正式生产入口：
   - `spark-server --profile local --port 8760`（MacBook CLI 与 Mac App 均调用此命令，支持 `--token-file` / `--vault` / `--with-legacy-web`）
   - `spark-server --profile cloud --host 0.0.0.0 --port 8760`（搭配 `gunicorn -w 1 --threads 16` + `Dockerfile` + `docker-compose.yml`）
 - `spark.py` 保留为兼容壳，内部委托到同一套 `core/runtime.py`，过渡期间旧页面零感知。

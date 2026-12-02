@@ -1,4 +1,4 @@
-"""D5：独立启动入口 spark-server（spark_server/）。
+"""D5：独立启动入口 spark-server（server/）。
 
 - 挡住所有 macOS 专有模块的导入、平台当成 linux：服务照样组装起来，/api/v1/ 和现有网页的接口照常回答（子进程里跑，
   测试进程里已经导入过的模块不会再走导入钩子）；数据线同步插件跳过并记一行日志；
@@ -23,8 +23,8 @@ import pytest
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from spark_server import config as server_config  # noqa: E402
-from spark_server import plugins as server_plugins  # noqa: E402
+from server import config as server_config  # noqa: E402
+from server import plugins as server_plugins  # noqa: E402
 from core.services import covers as covers_service  # noqa: E402
 
 # macOS 专有的 Python 模块：pyobjc 的各个框架、钥匙串、已经去掉的 mlx（T3），
@@ -70,9 +70,9 @@ socket.socket.connect = _guarded
 
 import core.paths
 core.paths.REPO_DIR = os.environ["SPARK_TEST_REPO"]   # 旧位置的状态文件也指到临时目录
-from spark_server import plugins
+from server import plugins
 plugins.PLATFORM = "linux"
-from spark_server import config, server
+from server import config, server
 cfg = config.load([])
 built = server.build(cfg)
 
@@ -165,7 +165,7 @@ def spies(monkeypatch):
 
     import spark
     from core import jobs as core_jobs
-    from spark_server import server
+    from server import server
 
     calls = []
 
@@ -216,9 +216,9 @@ def _split(calls):
     return [c for c in calls if not isinstance(c, tuple)], runs[0]
 
 
-def test_spark_py和spark_server默认配置_挂的app_后台服务_端口都一样(spies):
+def test_spark_py和server默认配置_挂的app_后台服务_端口都一样(spies):
     import spark
-    from spark_server import server
+    from server import server
 
     spark.main()
     old_calls, old_run = _split(spies)
@@ -242,7 +242,7 @@ def test_spark_py和spark_server默认配置_挂的app_后台服务_端口都一
 
 
 def test_配置关掉设备入口_不起设备入口(spies, capsys):
-    from spark_server import server
+    from server import server
     assert server.main(["--no-device-entry", "--port", "8799"]) == 0
     calls, run = _split(spies)
     assert "device_entry.start" not in calls
@@ -251,7 +251,7 @@ def test_配置关掉设备入口_不起设备入口(spies, capsys):
 
 
 def test_插件配置只挂选中的_不选cable就不起数据线同步(spies):
-    from spark_server import server
+    from server import server
     assert server.main(["--plugins", "summit,read"]) == 0
     calls, run = _split(spies)
     assert "cable_sync.configure" not in calls and "cable_sync.start_auto" not in calls
@@ -259,7 +259,7 @@ def test_插件配置只挂选中的_不选cable就不起数据线同步(spies):
 
 
 def test_配置写错_main返回2_不起服务(spies, capsys):
-    from spark_server import server
+    from server import server
     assert server.main(["--host", "0.0.0.0"]) == 2
     assert server.main(["--plugins", "summit,nope"]) == 2
     assert spies == []
@@ -267,7 +267,7 @@ def test_配置写错_main返回2_不起服务(spies, capsys):
     assert "只能是本机地址" in err and "不认识的插件：nope" in err
 
 
-def test_bin_spark_server_能运行_help(tmp_path):
+def test_bin_启动脚本_能运行_help(tmp_path):
     p = subprocess.run([sys.executable, str(ROOT / "bin" / "spark-server"), "--help"], cwd=str(tmp_path),
                        env=_child_env(tmp_path), stdin=subprocess.DEVNULL, capture_output=True, text=True,
                        timeout=60)
@@ -362,17 +362,17 @@ def test_配置_server_json写坏了报文件路径(tmp_path):
 
 def test_可选插件导入失败_跳过并记一行日志(monkeypatch, caplog):
     reg = dict(server_plugins.REGISTRY)
-    reg["broken"] = server_plugins.Plugin("broken", "spark_server_no_such_module_d5")
+    reg["broken"] = server_plugins.Plugin("broken", "server_no_such_module_d5")
     monkeypatch.setattr(server_plugins, "REGISTRY", reg)
     with caplog.at_level(logging.WARNING, logger="spark.server"):
         loaded = server_plugins.load(("broken", "read"))
     assert [i.plugin.name for i in loaded] == ["read"]
-    assert "插件 broken 没加载：导入 spark_server_no_such_module_d5 失败（ModuleNotFoundError" in caplog.text
+    assert "插件 broken 没加载：导入 server_no_such_module_d5 失败（ModuleNotFoundError" in caplog.text
 
 
 def test_必需插件导入失败_往外抛(monkeypatch):
     reg = dict(server_plugins.REGISTRY)
-    reg["broken"] = server_plugins.Plugin("broken", "spark_server_no_such_module_d5", required=True)
+    reg["broken"] = server_plugins.Plugin("broken", "server_no_such_module_d5", required=True)
     monkeypatch.setattr(server_plugins, "REGISTRY", reg)
     with pytest.raises(ModuleNotFoundError):
         server_plugins.load(("broken",))

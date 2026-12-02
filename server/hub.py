@@ -1,6 +1,6 @@
 """落地页、设置、同步、清理这些不属于任何一个 app 的页面和接口（原来写在 spark.py 里，D5 搬过来）。
 
-这里只 import core/：各 app 是插件（spark_server/plugins），组装在 spark_server/server.build。
+这里只 import core/：各 app 是插件（server/plugins），组装在 server/server.build。
 """
 
 from __future__ import annotations
@@ -147,7 +147,7 @@ def _syncing() -> bool:
     return bool(github_sync.status().get("running") or cable.get("running") or cable.get("tasks_running"))
 
 
-# 阅读页的 busy_jobs 由 read 插件接上（spark_server/plugins._attach_reader）
+# 阅读页的 busy_jobs 由 read 插件接上（server/plugins._attach_reader）
 # 阅读页补摘要、翻译（clip_capture.start_fill）时看一眼复盘那边：本机 Ollama 时有复盘、讨论、追问在跑就先不补
 clip_capture.review_jobs = lambda: core_jobs.REGISTRY.count("review")
 # 数据清理：有任务在跑时不清理、不问本机模型；正在同步时不做定期清理

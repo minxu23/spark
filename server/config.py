@@ -48,7 +48,7 @@ class ServerConfig:
     host: str = DEFAULT_HOST
     port: int = DEFAULT_PORT
     device_entry: bool = True
-    plugins: Optional[tuple[str, ...]] = None   # None：默认那一份（spark_server/plugins.DEFAULT）
+    plugins: Optional[tuple[str, ...]] = None   # None：默认那一份（server/plugins.DEFAULT）
     spark_home: str = ""                        # 实际用的运行状态目录（已展开成绝对路径）
     open_browser: bool = True
     sources: dict = field(default_factory=dict, compare=False)   # 每一项来自哪里：cli / env / file / default

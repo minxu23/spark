@@ -3,11 +3,11 @@ Spark：一个进程、一个端口、一个入口。
 
     python3 spark.py          （或双击「启动 Spark.command」）
 
-D5 以后这是兼容壳：真正的启动入口是 bin/spark-server（spark_server/server.py）。
+D5 以后这是兼容壳：真正的启动入口是 bin/spark-server（server/server.py）。
 这里用同一份 build 和 run，配置全走默认来源（不读命令行参数；环境变量和 $SPARK_HOME/server.json 照读），
 所以 `python3 spark.py` 跟以前一样：127.0.0.1:8760、全部 app、同样的后台服务。
 
-落地页在 /（spark_server/hub.py），各 app 挂在 /summit/、/notes/、/read/、/review/ 下，/api/v1/ 是新接口。
+落地页在 /（server/hub.py），各 app 挂在 /summit/、/notes/、/read/、/review/ 下，/api/v1/ 是新接口。
 用 WSGI 层的 DispatcherMiddleware 按前缀分发，每个 app 收到的仍然是自己原来的 /api/env 这种路径。
 
 模块级的这些名字（application、hub、APPS、各 app 的 server 模块、各 core 模块）留给测试和老代码用。
@@ -35,9 +35,9 @@ from core import related_store  # noqa: E402,F401
 from core import remote_tasks  # noqa: E402,F401
 from core import search_index  # noqa: E402,F401
 from core import tags as core_tags  # noqa: E402,F401
-from spark_server import config as server_config  # noqa: E402
-from spark_server import server  # noqa: E402
-from spark_server.hub import APPS, _job_count, _other_jobs, _syncing, hub  # noqa: E402,F401
+from server import config as server_config  # noqa: E402
+from server import server  # noqa: E402
+from server.hub import APPS, _job_count, _other_jobs, _syncing, hub  # noqa: E402,F401
 
 CONFIG = server_config.load([])
 PORT = CONFIG.port

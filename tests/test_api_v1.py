@@ -970,7 +970,7 @@ def test_端口被占_真的调spark_main_主服务照常启动(home, fresh_stat
     import spark
     noop = lambda *a, **k: None   # noqa: E731
     monkeypatch.setenv("SPARK_NO_BROWSER", "1")
-    from spark_server import server
+    from server import server
     monkeypatch.setattr(server, "_start_vault_events", noop)
     monkeypatch.setattr(spark.model_catalog, "start_background_refresh", noop)
     monkeypatch.setattr(spark.remote_tasks, "start", noop)
@@ -1004,7 +1004,7 @@ def test_端口被占_真的调spark_main_主服务照常启动(home, fresh_stat
 
 
 def test_端口被占_主服务的调用点有兜底():
-    from spark_server import server   # D5：启动流程从 spark.py 搬到 spark_server/server.run
+    from server import server   # D5：启动流程从 spark.py 搬到 server/server.run
     src = open(server.__file__, encoding="utf-8").read()
     i = src.index("            device_entry.start()")
     assert src[i - 20:i].strip().endswith("try:")
