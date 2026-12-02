@@ -174,7 +174,7 @@ enum Tool: String, CaseIterable, Identifiable {
         case .podcast: return "播客订阅"
         case .track: return "信息订阅"
         case .transcribe: return "转写队列"
-        case .notes: return "专题洞察"
+        case .notes: return "洞察分析"
         case .review: return "定期复盘"
         case .readingNotes: return "批注随记"
         case .cleanup: return "数据清理"
@@ -332,11 +332,12 @@ final class AppModel: ObservableObject {
     @Published var loadingItems = false
     @Published var search = ""
     @Published var findVisible = false
-    @Published var addClipVisible = false
     /// 补摘要和翻译：正在做时显示进度，做完显示结果
     @Published var fillStatus: String?
     @Published var filling = false
+    @Published var quickCaptureVisible = false
     @Published var clipComposer = ClipComposer()
+    @Published var paperComposer = PaperComposer()
     /// 侧栏「稍后再读」后面的条数（/read/api/later 的 count）
     @Published var laterCount = 0
     /// 侧栏「转写队列」后面的条数（/api/v1/transcribe-queue 的 count）
@@ -361,19 +362,15 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func addClip() {
+    /// 统一 ⌘N 收录弹窗（合并原剪藏与论文弹窗）
+    func openQuickCapture() {
         if !clipComposer.savedPath.isEmpty { clipComposer = ClipComposer() }
-        addClipVisible = true
-    }
-
-    @Published var addPaperVisible = false
-    @Published var paperComposer = PaperComposer()
-
-    /// 论文页的「添加论文」：贴链接或选 PDF 文件（AddPaper.swift）
-    func addPaper() {
         if !paperComposer.savedPath.isEmpty || !paperComposer.error.isEmpty { paperComposer = PaperComposer() }
-        addPaperVisible = true
+        quickCaptureVisible = true
     }
+
+    func addClip() { openQuickCapture() }
+    func addPaper() { openQuickCapture() }
 
     /// 顶层双模式（阅读 | 工作台），各自记住独立位置，切换时不销毁另一边
     @Published var mode: AppMode {
@@ -515,6 +512,29 @@ final class AppModel: ObservableObject {
             }
         }
         return reader
+    }
+
+    /// 只读当前已加载的面板，绝不新建面板、不触发加载、不修改 @Published（供视图 body 与标题栏使用）
+    var currentPaneIfLoaded: WebPane {
+        if mode == .workbench {
+            if workbenchTool == .readingNotes, readingNotesTab == .jottings {
+                return existingJottingsPane() ?? reader
+            }
+            if !workbenchTool.isNative {
+                return existingPane(workbenchTool) ?? reader
+            }
+        }
+        return reader
+    }
+
+    var hasActiveWebPane: Bool {
+        guard state == .running else { return false }
+        if mode == .read { return !readPlace.isDirectory }
+        if workbenchTool.isNative { return false }
+        if workbenchTool == .readingNotes, readingNotesTab == .jottings {
+            return existingJottingsPane() != nil
+        }
+        return existingPane(workbenchTool) != nil
     }
 
     func start() {

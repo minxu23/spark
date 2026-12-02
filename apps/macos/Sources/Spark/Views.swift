@@ -4,6 +4,7 @@ import WebKit
 struct RootView: View {
     @ObservedObject var model: AppModel
     @AppStorage("ui.appearance") private var appearance = "system"
+    @Environment(\.colorScheme) private var systemScheme
 
     private var colorScheme: ColorScheme? {
         switch appearance {
@@ -13,6 +14,18 @@ struct RootView: View {
         }
     }
 
+    private var isDarkActive: Bool {
+        switch appearance {
+        case "dark": return true
+        case "light": return false
+        default: return systemScheme == .dark
+        }
+    }
+
+    private func toggleAppearance() {
+        appearance = isDarkActive ? "light" : "dark"
+    }
+
     var body: some View {
         NavigationSplitView {
             SidebarView(model: model)
@@ -20,6 +33,7 @@ struct RootView: View {
         } detail: {
             if case .failed(let message) = model.state {
                 FailureView(model: model, message: message)
+                    .navigationTitle("Spark")
             } else {
                 // 双模式在 ZStack 里同时保活：切走时不销毁、不重新载入正文与网页工具
                 ZStack {
@@ -36,13 +50,35 @@ struct RootView: View {
                 .navigationTitle(model.placeTitle)
             }
         }
+        .toolbar {
+            ToolbarItem(placement: .navigation) {
+                NavHistoryButtons(
+                    pane: model.currentPaneIfLoaded,
+                    enabled: model.hasActiveWebPane
+                )
+            }
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    model.openQuickCapture()
+                } label: {
+                    Label("收录", systemImage: "plus")
+                }
+                .help("收录网页、社交帖子或论文（⌘N）")
+                .disabled(model.state != .running)
+
+                Button {
+                    toggleAppearance()
+                } label: {
+                    Image(systemName: isDarkActive ? "sun.max" : "moon")
+                }
+                .help(isDarkActive ? "切换为浅色外观" : "切换为深色外观")
+                .accessibilityLabel(isDarkActive ? "切换为浅色外观" : "切换为深色外观")
+            }
+        }
         .frame(minWidth: 960, minHeight: 600)
         .preferredColorScheme(colorScheme)
-        .sheet(isPresented: $model.addClipVisible) {
-            AddClipView(composer: model.clipComposer, model: model)
-        }
-        .sheet(isPresented: $model.addPaperVisible) {
-            AddPaperView(composer: model.paperComposer, model: model)
+        .sheet(isPresented: $model.quickCaptureVisible) {
+            QuickCaptureSheet(clipComposer: model.clipComposer, paperComposer: model.paperComposer, model: model)
         }
         .alert(item: $model.clipNotice) { n in
             n.path.isEmpty
@@ -74,38 +110,40 @@ struct RootView: View {
         }
     }
 
-    /// 工作台主舞台：已打开的网页工具在 ZStack 中保活，切回时不重载、滚动位置不变
-    @ViewBuilder
+    /// 工作台主舞台：已打开的网页工具在单一 AppKit 容器中保活，切回时不重载、滚动位置不变
     private var workbenchStage: some View {
-        if model.state != .running {
-            ProgressView("正在启动 Spark…")
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            ZStack {
-                ForEach(model.openedTools.filter { !$0.isNative && $0 != .readingNotes }) { tool in
-                    if let pane = model.existingPane(tool) {
-                        let active = model.workbenchTool == tool
-                        WebHost(pane: pane)
-                            .opacity(active ? 1 : 0)
-                            .allowsHitTesting(active)
-                            .accessibilityHidden(!active)
-                    }
-                }
-
-                if model.openedTools.contains(.readingNotes) || model.jottingsOpened || model.workbenchTool == .readingNotes {
-                    let active = model.workbenchTool == .readingNotes
-                    ReadingNotesWorkbenchView(model: model)
-                        .opacity(active ? 1 : 0)
-                        .allowsHitTesting(active)
-                        .accessibilityHidden(!active)
-                }
-
-                if model.workbenchTool == .transcribe {
-                    TranscribePlaceholderView(count: model.transcribeQueueCount)
-                }
-            }
-            .onAppear { model.ensureWorkbenchLoaded() }
+        let webTools = model.openedTools.filter { !$0.isNative && $0 != .readingNotes }
+        let panes: [(Tool, WebPane)] = webTools.compactMap { tool in
+            model.existingPane(tool).map { (tool, $0) }
         }
+        let showWebDeck = !model.workbenchTool.isNative && model.workbenchTool != .readingNotes
+        return ZStack {
+            WebPaneDeck(panes: panes, activeKey: showWebDeck ? model.workbenchTool : nil)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .allowsHitTesting(showWebDeck)
+                .accessibilityHidden(!showWebDeck)
+
+            if model.openedTools.contains(.readingNotes) || model.jottingsOpened || model.workbenchTool == .readingNotes {
+                let active = model.workbenchTool == .readingNotes
+                ReadingNotesWorkbenchView(model: model)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .opacity(active ? 1 : 0)
+                    .allowsHitTesting(active)
+                    .accessibilityHidden(!active)
+            }
+
+            if model.workbenchTool == .transcribe {
+                TranscribePlaceholderView(count: model.transcribeQueueCount)
+            }
+
+            if model.state != .running {
+                ProgressView("正在启动 Spark…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(SparkTheme.bgWindow)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear { model.ensureWorkbenchLoaded() }
     }
 }
 
@@ -186,18 +224,14 @@ private struct ReadingNotesWorkbenchView: View {
             .padding(.vertical, 8)
             .background(SparkTheme.bgList)
             Divider()
-            ZStack {
-                if let notesPane = model.existingPane(.readingNotes) {
-                    WebHost(pane: notesPane)
-                        .opacity(model.readingNotesTab == .readingNotes ? 1 : 0)
-                        .allowsHitTesting(model.readingNotesTab == .readingNotes)
-                }
-                if let jotPane = model.existingJottingsPane() {
-                    WebHost(pane: jotPane)
-                        .opacity(model.readingNotesTab == .jottings ? 1 : 0)
-                        .allowsHitTesting(model.readingNotesTab == .jottings)
-                }
-            }
+            WebPaneDeck(
+                panes: [
+                    model.existingPane(.readingNotes).map { (ReadingNotesTab.readingNotes, $0) },
+                    model.existingJottingsPane().map { (ReadingNotesTab.jottings, $0) },
+                ].compactMap { $0 },
+                activeKey: model.readingNotesTab
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .onAppear { model.ensureWorkbenchLoaded() }
         .onChange(of: model.readingNotesTab) { model.ensureWorkbenchLoaded() }
@@ -474,14 +508,6 @@ private struct ReaderPane: View {
             .navigationTitle(model.placeTitle)
             .toolbar {
                 if model.mode == .read && !model.readPlace.isDirectory {
-                    ToolbarItem(placement: .navigation) {
-                        ControlGroup {
-                            Button { pane.webView.goBack() } label: { Image(systemName: "chevron.left") }
-                                .disabled(!pane.canGoBack).help("后退")
-                            Button { pane.webView.goForward() } label: { Image(systemName: "chevron.right") }
-                                .disabled(!pane.canGoForward).help("前进")
-                        }
-                    }
                     if let item = model.pickedItem, item.files.count > 1 {
                         ToolbarItem(placement: .principal) {
                             Picker("版本", selection: $model.fileIndex) {
@@ -491,14 +517,6 @@ private struct ReaderPane: View {
                         }
                     }
                     ToolbarItemGroup(placement: .primaryAction) {
-                        if model.readPlace == .clips {
-                            Button { model.addClip() } label: { Label("添加剪藏", systemImage: "plus") }
-                                .help("添加剪藏（⌘N）").disabled(model.state != .running)
-                        }
-                        if model.readPlace == .papers {
-                            Button { model.addPaper() } label: { Label("添加论文", systemImage: "plus") }
-                                .help("添加论文：贴链接或选 PDF 文件").disabled(model.state != .running)
-                        }
                         // 星标：正在看的这篇（一期节目记在小结上），收进左边的「星标」
                         if let item = model.pickedItem {
                             Button {
@@ -708,24 +726,89 @@ private struct ReadPrefs: View {
     }
 }
 
+private struct NavHistoryButtons: View {
+    @ObservedObject var pane: WebPane
+    let enabled: Bool
+
+    var body: some View {
+        ControlGroup {
+            Button { pane.webView.goBack() } label: { Image(systemName: "chevron.left") }
+                .disabled(!enabled || !pane.canGoBack)
+                .help("后退（⌘[）")
+            Button { pane.webView.goForward() } label: { Image(systemName: "chevron.right") }
+                .disabled(!enabled || !pane.canGoForward)
+                .help("前进（⌘]）")
+        }
+    }
+}
+
 private struct FailureView: View {
     let model: AppModel
     let message: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Spark 没有启动").font(.title2)
-            ScrollView {
-                Text(message).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.title2)
+                    .foregroundStyle(SparkTheme.statusWarn)
+                Text("本机服务没有启动")
+                    .font(.title2.weight(.semibold))
+                    .foregroundStyle(SparkTheme.inkPrimary)
             }
-            .frame(maxHeight: 260)
-            HStack {
-                Button("重新启动") { model.server.start() }.keyboardShortcut(.defaultAction)
+            Text("列表与正文需要连接本机 Spark 服务（127.0.0.1:\(String(SparkServer.port))）。可以尝试重新启动，或查看日志排查原因。")
+                .font(.callout)
+                .foregroundStyle(SparkTheme.inkSecondary)
+            if !message.isEmpty {
+                ScrollView {
+                    Text(message)
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(10)
+                .frame(maxHeight: 220)
+                .background(SparkTheme.bgList, in: RoundedRectangle(cornerRadius: 8))
+            }
+            HStack(spacing: 10) {
+                Button("重新启动") { model.server.start() }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
                 Button("查看日志") { NSWorkspace.shared.open(SparkServer.logURL) }
+                    .buttonStyle(.bordered)
             }
         }
-        .padding(40).frame(maxWidth: 640, maxHeight: .infinity)
+        .padding(40)
+        .frame(maxWidth: 640, maxHeight: .infinity)
+    }
+}
+
+private struct WebPaneDeck<Key: Hashable>: NSViewRepresentable {
+    let panes: [(Key, WebPane)]
+    let activeKey: Key?
+
+    func makeNSView(context: Context) -> NSView {
+        let container = NSView(frame: .zero)
+        container.autoresizesSubviews = true
+        sync(container)
+        return container
+    }
+
+    func updateNSView(_ container: NSView, context: Context) {
+        sync(container)
+    }
+
+    private func sync(_ container: NSView) {
+        for (key, pane) in panes {
+            let webView = pane.webView
+            if webView.superview !== container {
+                webView.removeFromSuperview()
+                webView.frame = container.bounds
+                webView.autoresizingMask = [.width, .height]
+                container.addSubview(webView)
+            }
+            webView.isHidden = (key != activeKey)
+        }
     }
 }
 

@@ -209,3 +209,120 @@ enum SidebarLogic {
         return Int(hash % UInt64(count))
     }
 }
+
+/// 底部状态胶囊的纯摘要推导（供 StatusDockView 与 Swift 单元测试共用）。
+struct StatusDockSummary: Equatable {
+    enum Tone: String, Equatable {
+        case ok, warn, error
+    }
+
+    let tone: Tone
+    let title: String
+    let subtitle: String
+    let isErrorSubtitle: Bool
+    let serverBadge: String
+    let phoneDetail: String
+    let githubDetail: String
+    let githubSyncing: Bool
+    let githubPausing: Bool
+
+    static func build(
+        state: SparkServer.State,
+        activity: SparkServer.Activity,
+        transcribeCount: Int,
+        port: Int
+    ) -> StatusDockSummary {
+        let syncs = activity.syncs ?? []
+        let githubLine = syncs.first { $0.hasPrefix("推到 GitHub") || $0 == "正在暂停" }
+        let githubPausing = githubLine == "正在暂停"
+        let githubSyncing = githubLine != nil
+        let githubDetail: String = {
+            if githubPausing { return "正在暂停 GitHub 同步" }
+            if let line = githubLine { return "正在" + line }
+            return "所有修改已同步"
+        }()
+
+        let phoneDetail: String
+        let phoneShort: String?
+        let phoneFailed: Bool
+        if let p = activity.phone {
+            let dev = p.device.isEmpty ? "iPhone" : p.device
+            if p.checking {
+                phoneDetail = "正在看 \(dev)…"
+                phoneShort = "正在看 \(dev)…"
+                phoneFailed = false
+            } else if !p.ok {
+                let err = p.error.trimmingCharacters(in: .whitespacesAndNewlines)
+                phoneDetail = err.isEmpty ? "\(dev) 读取失败" : "\(dev) 读取失败：\(err)"
+                phoneShort = "\(dev) 读取失败"
+                phoneFailed = true
+            } else {
+                let when = p.at > 0 ? Date(timeIntervalSince1970: p.at).formatted(date: .omitted, time: .shortened) : ""
+                let suffix = p.saved > 0 ? " · 带回 \(p.saved) 篇" : p.tasks > 0 ? " · 收到 \(p.tasks) 个任务" : ""
+                phoneDetail = when.isEmpty ? "\(dev) 已连接\(suffix)" : "\(when) 看过\(suffix)"
+                phoneShort = when.isEmpty ? dev : "\(dev) \(when)"
+                phoneFailed = false
+            }
+        } else {
+            phoneDetail = "未连接手机（点击查看设置）"
+            phoneShort = nil
+            phoneFailed = false
+        }
+
+        switch state {
+        case .failed:
+            return StatusDockSummary(
+                tone: .error,
+                title: "本机服务未启动",
+                subtitle: "点击查看原因或重新启动",
+                isErrorSubtitle: true,
+                serverBadge: "未启动",
+                phoneDetail: phoneDetail,
+                githubDetail: githubDetail,
+                githubSyncing: false,
+                githubPausing: false
+            )
+        case .starting:
+            return StatusDockSummary(
+                tone: .warn,
+                title: "正在启动本机服务…",
+                subtitle: "127.0.0.1:\(port)",
+                isErrorSubtitle: false,
+                serverBadge: "启动中",
+                phoneDetail: phoneDetail,
+                githubDetail: githubDetail,
+                githubSyncing: false,
+                githubPausing: false
+            )
+        case .running:
+            let subtitle: String
+            let isErr: Bool
+            if githubSyncing {
+                subtitle = githubDetail
+                isErr = false
+            } else if phoneFailed {
+                subtitle = phoneDetail
+                isErr = true
+            } else {
+                var parts: [String] = []
+                if let ps = phoneShort { parts.append(ps) }
+                if activity.jobs > 0 { parts.append("\(activity.jobs) 个任务在跑") }
+                if transcribeCount > 0 { parts.append("\(transcribeCount) 条等转写") }
+                subtitle = parts.isEmpty ? "空闲 · 127.0.0.1:\(port)" : parts.joined(separator: " · ")
+                isErr = false
+            }
+            let tone: Tone = phoneFailed ? .error : (githubSyncing || activity.jobs > 0 ? .warn : .ok)
+            return StatusDockSummary(
+                tone: tone,
+                title: "本机服务运行中",
+                subtitle: subtitle,
+                isErrorSubtitle: isErr,
+                serverBadge: "运行中",
+                phoneDetail: phoneDetail,
+                githubDetail: githubDetail,
+                githubSyncing: githubSyncing,
+                githubPausing: githubPausing
+            )
+        }
+    }
+}

@@ -22,7 +22,7 @@ struct SidebarView: View {
                 workbenchSidebar
             }
         }
-        .safeAreaInset(edge: .bottom) { footer }
+        .safeAreaInset(edge: .bottom) { StatusDockView(model: model) }
     }
 
     // MARK: - 阅读模式侧栏（流式入口 / 书架 / 固定 / 常看）
@@ -117,65 +117,6 @@ struct SidebarView: View {
             }
         }
         .listStyle(.sidebar)
-    }
-
-    // MARK: - 底部状态栏（保留现有功能，2b 升级为统一状态胶囊 Popover）
-
-    private var footer: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Divider()
-            if model.activity.jobs > 0 {
-                Label("\(model.activity.jobs) 个任务在跑", systemImage: "arrow.triangle.2.circlepath")
-                    .font(.footnote).foregroundStyle(.secondary)
-                    .padding(.horizontal, 12).padding(.top, 8)
-            }
-            ForEach(model.activity.syncs ?? [], id: \.self) { s in
-                let github = s.hasPrefix("推到 GitHub") || s == "正在暂停"
-                HStack(spacing: 6) {
-                    Button { model.openSettings(github ? "sync" : "cable") } label: {
-                        Label(s == "正在暂停" ? "正在暂停 GitHub 同步" : "正在" + s,
-                              systemImage: "arrow.triangle.2.circlepath").lineLimit(1)
-                    }
-                    .buttonStyle(.plain)
-                    .help("打开设置里的同步状态")
-                    Spacer(minLength: 0)
-                    if github {
-                        Button { model.stopSync() } label: { Image(systemName: "pause.circle") }
-                            .buttonStyle(.borderless).disabled(s == "正在暂停")
-                            .help("暂停 GitHub 同步；推上去的留着，下次接着推")
-                            .accessibilityLabel("暂停 GitHub 同步")
-                    }
-                }
-                .font(.footnote).foregroundStyle(.secondary)
-                .padding(.horizontal, 12).padding(.top, 8)
-            }
-            if let phone = model.activity.phone { phoneRow(phone) }
-            Spacer().frame(height: 8)
-        }
-        .background(.bar)
-    }
-
-    private func phoneRow(_ p: SparkServer.Phone) -> some View {
-        let when = Date(timeIntervalSince1970: p.at).formatted(date: .omitted, time: .shortened)
-        let text = p.checking ? "正在看\(p.device)…"
-            : !p.ok ? "\(p.device)：没看成"
-            : "\(p.device)：\(when) 看过" + (p.saved > 0 ? "，带回 \(p.saved) 篇" : p.tasks > 0 ? "，收到 \(p.tasks) 个任务" : "")
-        return HStack(spacing: 6) {
-            Button { model.openSettings("cable") } label: {
-                Label(text, systemImage: "iphone").lineLimit(1)
-            }
-            .buttonStyle(.plain)
-            .help(p.ok ? "数据线连着时每分钟看一眼手机上新加的剪藏、复盘和任务；点开看同步详情" : p.error)
-            Spacer(minLength: 0)
-            Button { model.checkPhone() } label: { Image(systemName: "arrow.clockwise") }
-                .buttonStyle(.borderless).disabled(p.checking).help("马上看手机上有没有新内容")
-                .accessibilityLabel("检查手机")
-        }
-        .font(.footnote).foregroundStyle(p.ok ? Color.secondary : Color.red)
-        .padding(.horizontal, 12).padding(.top, 8)
-        .alert("没看成", isPresented: Binding(get: { model.phoneCheckError != nil }, set: { if !$0 { model.phoneCheckError = nil } })) {
-            Button("好", role: .cancel) {}
-        } message: { Text(model.phoneCheckError ?? "") }
     }
 }
 

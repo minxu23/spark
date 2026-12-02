@@ -40,6 +40,12 @@ struct Req: Decodable {
     let limit: Int?
     let rel: String?
     let shelfJson: String?
+    let serverState: String?
+    let jobs: Int?
+    let syncs: [String]?
+    let phoneOk: Bool?
+    let phoneError: String?
+    let transcribeCount: Int?
 }
 
 func run(_ req: Req) -> Any {
@@ -70,6 +76,35 @@ func run(_ req: Req) -> Any {
         )
     case "decodeShelf":
         return SidebarLogic.decodeShelfOrder(req.shelfJson).map(\.rawValue)
+    case "statusDock":
+        let st: SparkServer.State
+        switch req.serverState ?? "running" {
+        case "failed": st = .failed("启动失败")
+        case "starting": st = .starting
+        default: st = .running
+        }
+        var act = SparkServer.Activity()
+        act.jobs = req.jobs ?? 0
+        act.syncs = req.syncs
+        if let ok = req.phoneOk {
+            var p = SparkServer.Phone()
+            p.device = "iPhone"
+            p.ok = ok
+            p.error = req.phoneError ?? ""
+            act.phone = p
+        }
+        let s = StatusDockSummary.build(state: st, activity: act, transcribeCount: req.transcribeCount ?? 0, port: 8771)
+        return [
+            "tone": s.tone.rawValue,
+            "title": s.title,
+            "subtitle": s.subtitle,
+            "isErrorSubtitle": s.isErrorSubtitle,
+            "serverBadge": s.serverBadge,
+            "phoneDetail": s.phoneDetail,
+            "githubDetail": s.githubDetail,
+            "githubSyncing": s.githubSyncing,
+            "githubPausing": s.githubPausing,
+        ]
     default:
         return ["error": "unknown op"]
     }
@@ -231,3 +266,22 @@ def test_书架顺序编解码_保留自定义并补齐缺失项(probe):
         "op": "decodeShelf",
         "shelfJson": json.dumps(["clips", "series", "invalid", "clips"]),
     }) == ["clips", "series", "track", "summit", "papers", "reports"]
+
+
+@needs_swiftc
+def test_状态胶囊_四种状态摘要推导(probe):
+    ok = probe({"op": "statusDock", "serverState": "running", "jobs": 0, "transcribeCount": 3})
+    assert ok["tone"] == "ok" and ok["title"] == "本机服务运行中"
+    assert "3 条等转写" in ok["subtitle"] and ok["serverBadge"] == "运行中" and not ok["githubSyncing"]
+
+    fail = probe({"op": "statusDock", "serverState": "failed"})
+    assert fail["tone"] == "error" and fail["title"] == "本机服务未启动"
+    assert fail["isErrorSubtitle"] is True and fail["serverBadge"] == "未启动"
+
+    gh = probe({"op": "statusDock", "serverState": "running", "syncs": ["推到 GitHub（第 2/7 批）"]})
+    assert gh["tone"] == "warn" and gh["githubSyncing"] is True and not gh["githubPausing"]
+    assert "第 2/7 批" in gh["subtitle"] and "第 2/7 批" in gh["githubDetail"]
+
+    phone_err = probe({"op": "statusDock", "serverState": "running", "phoneOk": False, "phoneError": "设备未解锁"})
+    assert phone_err["tone"] == "error" and phone_err["isErrorSubtitle"] is True
+    assert "设备未解锁" in phone_err["phoneDetail"] and "设备未解锁" in phone_err["subtitle"]

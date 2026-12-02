@@ -13,7 +13,7 @@ struct SparkApp: App {
         .defaultSize(width: 1320, height: 860)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("添加剪藏…") { model.addClip() }
+                Button("收录链接或论文…") { model.openQuickCapture() }
                     .keyboardShortcut("n").disabled(model.state != .running)
             }
             CommandGroup(replacing: .appSettings) {
