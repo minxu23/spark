@@ -3,32 +3,41 @@ import WebKit
 
 struct RootView: View {
     @ObservedObject var model: AppModel
+    @AppStorage("ui.appearance") private var appearance = "system"
+
+    private var colorScheme: ColorScheme? {
+        switch appearance {
+        case "light": return .light
+        case "dark": return .dark
+        default: return nil
+        }
+    }
 
     var body: some View {
         NavigationSplitView {
-            Sidebar(model: model)
-                .navigationSplitViewColumnWidth(min: 190, ideal: 220, max: 300)
+            SidebarView(model: model)
+                .navigationSplitViewColumnWidth(min: 200, ideal: 236, max: 280)
         } detail: {
             if case .failed(let message) = model.state {
                 FailureView(model: model, message: message)
-            } else if case .tool(let tool) = model.place {
-                if model.state == .running {
-                    WebHost(pane: model.pane(tool)).id(tool)
-                        .navigationTitle(tool.title)
-                } else {
-                    ProgressView("正在启动 Spark…")
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
             } else {
-                HSplitView {
-                    ItemList(model: model)
-                        .frame(minWidth: 260, idealWidth: 320, maxWidth: 460)
-                    ReaderPane(model: model, pane: model.reader)
-                        .frame(minWidth: 420)
+                // 双模式在 ZStack 里同时保活：切走时不销毁、不重新载入正文与网页工具
+                ZStack {
+                    readingStage
+                        .opacity(model.mode == .read ? 1 : 0)
+                        .allowsHitTesting(model.mode == .read)
+                        .accessibilityHidden(model.mode != .read)
+
+                    workbenchStage
+                        .opacity(model.mode == .workbench ? 1 : 0)
+                        .allowsHitTesting(model.mode == .workbench)
+                        .accessibilityHidden(model.mode != .workbench)
                 }
+                .navigationTitle(model.placeTitle)
             }
         }
         .frame(minWidth: 960, minHeight: 600)
+        .preferredColorScheme(colorScheme)
         .sheet(isPresented: $model.addClipVisible) {
             AddClipView(composer: model.clipComposer, model: model)
         }
@@ -46,181 +55,173 @@ struct RootView: View {
             model.refresh()
         }
     }
-}
 
-private struct Sidebar: View {
-    @ObservedObject var model: AppModel
-    @AppStorage("open.series") private var seriesOpen = true
-    @AppStorage("open.summit") private var summitOpen = false
-    @AppStorage("open.track") private var trackOpen = true
-    @AppStorage("sort.shows") private var sort = ShowSort.latest.rawValue
+    /// 阅读模式主舞台：三栏列表+正文保持存活，目录型书架项先展示来源入口（第 3 批升级为宽屏目录页）
+    private var readingStage: some View {
+        ZStack {
+            HSplitView {
+                ItemList(model: model)
+                    .frame(minWidth: 260, idealWidth: 316, maxWidth: 440)
+                ReaderPane(model: model, pane: model.reader)
+                    .frame(minWidth: 420)
+            }
+            .opacity(model.readPlace.isDirectory ? 0 : 1)
+            .allowsHitTesting(!model.readPlace.isDirectory)
 
-    var body: some View {
-        List(selection: Binding(get: { model.place }, set: { if let value = $0 { model.place = value } })) {
-            Section {
-                Label("最新", systemImage: "tray").tag(Place.latest)
-                Label("星标", systemImage: "star").tag(Place.starred)
-                Label("稍后再读", systemImage: "clock").badge(model.laterCount).tag(Place.later)
-                Label("报告", systemImage: "doc.richtext").tag(Place.reports)
-                Label("剪藏", systemImage: "bookmark").tag(Place.clips)
-                Label("论文", systemImage: "doc.text").tag(Place.papers)
-            } header: {
-                SectionTitle("阅读")
+            if case .directory(let kind) = model.readPlace {
+                SourceDirectoryListFallback(model: model, kind: kind)
             }
-            Section {
-                ForEach(Tool.allCases) { tool in
-                    Label(tool.title, systemImage: tool.symbol).tag(Place.tool(tool))
-                }
-            } header: {
-                SectionTitle("工具")
-            }
-            shows("节目", kinds: ["series", "other"], open: $seriesOpen, key: "series")
-            shows("会议", kinds: ["summit"], open: $summitOpen, key: "summit")
-            shows("信息源", kinds: ["track"], open: $trackOpen, key: "track")
         }
-        .listStyle(.sidebar)
-        .onChange(of: model.shows, initial: true) { revealSelection() }
-        .safeAreaInset(edge: .bottom) { footer }
     }
 
-    /// 底部一条：排序对节目、会议、信息源一起生效，所以放在这里而不是每组一个
-    private var footer: some View {
+    /// 工作台主舞台：已打开的网页工具在 ZStack 中保活，切回时不重载、滚动位置不变
+    @ViewBuilder
+    private var workbenchStage: some View {
+        if model.state != .running {
+            ProgressView("正在启动 Spark…")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ZStack {
+                ForEach(model.openedTools.filter { !$0.isNative && $0 != .readingNotes }) { tool in
+                    if let pane = model.existingPane(tool) {
+                        let active = model.workbenchTool == tool
+                        WebHost(pane: pane)
+                            .opacity(active ? 1 : 0)
+                            .allowsHitTesting(active)
+                            .accessibilityHidden(!active)
+                    }
+                }
+
+                if model.openedTools.contains(.readingNotes) || model.jottingsOpened || model.workbenchTool == .readingNotes {
+                    let active = model.workbenchTool == .readingNotes
+                    ReadingNotesWorkbenchView(model: model)
+                        .opacity(active ? 1 : 0)
+                        .allowsHitTesting(active)
+                        .accessibilityHidden(!active)
+                }
+
+                if model.workbenchTool == .transcribe {
+                    TranscribePlaceholderView(count: model.transcribeQueueCount)
+                }
+            }
+            .onAppear { model.ensureWorkbenchLoaded() }
+        }
+    }
+}
+
+/// 第 2a 批目录入口过渡视图：列出该类别下全部来源，支持点击进入阅读及固定/取消固定（第 3 批升级为完整宽屏目录页）
+private struct SourceDirectoryListFallback: View {
+    @ObservedObject var model: AppModel
+    let kind: SourceKind
+
+    var body: some View {
+        let rows = model.shows(for: kind)
         VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(kind.title)
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(SparkTheme.inkPrimary)
+                Text("\(rows.count)")
+                    .font(.system(size: 13))
+                    .foregroundStyle(SparkTheme.inkMuted)
+                    .monospacedDigit()
+                Spacer()
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 16)
             Divider()
-            if model.activity.jobs > 0 {
-                Label("\(model.activity.jobs) 个任务在跑", systemImage: "arrow.triangle.2.circlepath")
-                    .font(.footnote).foregroundStyle(.secondary)
-                    .padding(.horizontal, 12).padding(.top, 8)
-            }
-            // 在同步什么写出来，点一下到设置里对应的那一节
-            ForEach(model.activity.syncs ?? [], id: \.self) { s in
-                let github = s.hasPrefix("推到 GitHub") || s == "正在暂停"
-                HStack(spacing: 6) {
-                    Button { model.openSettings(github ? "sync" : "cable") } label: {
-                        Label(s == "正在暂停" ? "正在暂停 GitHub 同步" : "正在" + s,
-                              systemImage: "arrow.triangle.2.circlepath").lineLimit(1)
+            if rows.isEmpty {
+                Text("暂无\(kind.title)")
+                    .foregroundStyle(SparkTheme.inkMuted)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List(rows) { show in
+                    HStack(spacing: 10) {
+                        Text(SidebarLogic.sourceAbbr(show.name))
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 26, height: 26)
+                            .background(SparkTheme.badgeColor(for: show.rel), in: RoundedRectangle(cornerRadius: 6))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(show.name).font(.system(size: 14, weight: .medium))
+                            Text(show.count).font(.caption).foregroundStyle(SparkTheme.inkMuted)
+                        }
+                        Spacer()
+                        let fixed = model.isFixed(show.rel)
+                        Button(fixed ? "已固定" : "固定") {
+                            if fixed { model.unpinSource(show.rel) } else { model.pinSource(show.rel) }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                     }
-                    .buttonStyle(.plain)
-                    .help("打开设置里的同步状态")
-                    Spacer(minLength: 0)
-                    // 推 GitHub 慢时可以先停：推上去的批次留着，下次接着推剩下的
-                    if github {
-                        Button { model.stopSync() } label: { Image(systemName: "pause.circle") }
-                            .buttonStyle(.borderless).disabled(s == "正在暂停")
-                            .help("暂停 GitHub 同步；推上去的留着，下次接着推")
-                            .accessibilityLabel("暂停 GitHub 同步")
-                    }
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
+                    .onTapGesture { model.readPlace = .show(show.rel) }
                 }
-                .font(.footnote).foregroundStyle(.secondary)
-                .padding(.horizontal, 12).padding(.top, 8)
+                .listStyle(.inset)
             }
-            if let phone = model.activity.phone { phoneRow(phone) }
-            Menu {
-                Picker("排序方式", selection: $sort) {
-                    ForEach(ShowSort.allCases) { Text($0.title).tag($0.rawValue) }
-                }
-                .pickerStyle(.inline).labelsHidden()
-            } label: {
-                Text("排序：" + (ShowSort(rawValue: sort) ?? .latest).shortTitle)
-            }
-            .menuStyle(.borderlessButton)
-            .font(.footnote)
-            .fixedSize()
-            .padding(.horizontal, 12).padding(.vertical, 8)
         }
-        .background(.bar)
-    }
-
-    /// 手机那一行：上次什么时候看过手机、带回了什么；点右边的按钮马上再看一眼
-    private func phoneRow(_ p: SparkServer.Phone) -> some View {
-        let when = Date(timeIntervalSince1970: p.at).formatted(date: .omitted, time: .shortened)
-        let text = p.checking ? "正在看\(p.device)…"
-            : !p.ok ? "\(p.device)：没看成"
-            : "\(p.device)：\(when) 看过" + (p.saved > 0 ? "，带回 \(p.saved) 篇" : p.tasks > 0 ? "，收到 \(p.tasks) 个任务" : "")
-        return HStack(spacing: 6) {
-            Button { model.openSettings("cable") } label: {
-                Label(text, systemImage: "iphone").lineLimit(1)
-            }
-            .buttonStyle(.plain)
-            .help(p.ok ? "数据线连着时每分钟看一眼手机上新加的剪藏、复盘和任务；点开看同步详情" : p.error)
-            Spacer(minLength: 0)
-            Button { model.checkPhone() } label: { Image(systemName: "arrow.clockwise") }
-                .buttonStyle(.borderless).disabled(p.checking).help("马上看手机上有没有新内容")
-                .accessibilityLabel("检查手机")
-        }
-        .font(.footnote).foregroundStyle(p.ok ? Color.secondary : Color.red)
-        .padding(.horizontal, 12).padding(.top, 8)
-        .alert("没看成", isPresented: Binding(get: { model.phoneCheckError != nil }, set: { if !$0 { model.phoneCheckError = nil } })) {
-            Button("好", role: .cancel) {}
-        } message: { Text(model.phoneCheckError ?? "") }
-    }
-
-    /// 上次停在某个节目上时，把它所在的分组展开，不然看不出选中的是哪个
-    private func revealSelection() {
-        guard case .show(let rel) = model.place, let show = model.shows.first(where: { $0.rel == rel }) else { return }
-        switch show.kind {
-        case "summit": summitOpen = true
-        case "track": trackOpen = true
-        default: seriesOpen = true
-        }
-    }
-
-    private func shows(_ title: String, kinds: [String], open: Binding<Bool>, key: String) -> some View {
-        ShowSection(model: model, title: title, kinds: kinds, open: open, key: key)
+        .background(SparkTheme.bgWindow)
     }
 }
 
-private struct SectionTitle: View {
-    let text: String
-    init(_ text: String) { self.text = text }
-
-    var body: some View {
-        Text(text).font(.system(size: 12, weight: .semibold)).foregroundStyle(.primary.opacity(0.7)).padding(.top, 10)
-    }
-}
-
-private struct ShowSection: View {
+/// 工作台「读书笔记与随手记」合并视图：顶部分两页，各自保活对应 WebPane
+private struct ReadingNotesWorkbenchView: View {
     @ObservedObject var model: AppModel
-    let title: String
-    let kinds: [String]
-    @Binding var open: Bool
-    let key: String
-    @AppStorage private var sort: String
-    @AppStorage private var order: String
-
-    init(model: AppModel, title: String, kinds: [String], open: Binding<Bool>, key: String) {
-        self.model = model
-        self.title = title
-        self.kinds = kinds
-        _open = open
-        self.key = key
-        _sort = AppStorage(wrappedValue: ShowSort.latest.rawValue, "sort.shows")
-        _order = AppStorage(wrappedValue: "", "order." + key)
-    }
-
-    private var mode: ShowSort { ShowSort(rawValue: sort) ?? .latest }
-    private var rows: [ShowInfo] {
-        mode.apply(model.shows.filter { kinds.contains($0.kind) }, order: order.components(separatedBy: "\n"))
-    }
 
     var body: some View {
-        let rows = rows
-        if !rows.isEmpty {
-            Section(isExpanded: $open) {
-                ForEach(rows) { show in
-                    Text(show.name).lineLimit(1).padding(.leading, 8).help(show.count).tag(Place.show(show.rel))
+        VStack(spacing: 0) {
+            HStack {
+                Picker("分页", selection: $model.readingNotesTab) {
+                    ForEach(ReadingNotesTab.allCases) { tab in
+                        Text(tab.title).tag(tab)
+                    }
                 }
-                .onMove(perform: mode == .manual ? move : nil)
-            } header: {
-                SectionTitle(title)
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 220)
+                Spacer()
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .background(SparkTheme.bgList)
+            Divider()
+            ZStack {
+                if let notesPane = model.existingPane(.readingNotes) {
+                    WebHost(pane: notesPane)
+                        .opacity(model.readingNotesTab == .readingNotes ? 1 : 0)
+                        .allowsHitTesting(model.readingNotesTab == .readingNotes)
+                }
+                if let jotPane = model.existingJottingsPane() {
+                    WebHost(pane: jotPane)
+                        .opacity(model.readingNotesTab == .jottings ? 1 : 0)
+                        .allowsHitTesting(model.readingNotesTab == .jottings)
+                }
             }
         }
+        .onAppear { model.ensureWorkbenchLoaded() }
+        .onChange(of: model.readingNotesTab) { model.ensureWorkbenchLoaded() }
     }
+}
 
-    private func move(from source: IndexSet, to destination: Int) {
-        var list = rows.map(\.rel)
-        list.move(fromOffsets: source, toOffset: destination)
-        order = list.joined(separator: "\n")
+/// 第 2a 批转写队列占位视图（第 5 批实现完整原生队列）
+private struct TranscribePlaceholderView: View {
+    let count: Int
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "waveform")
+                .font(.system(size: 32))
+                .foregroundStyle(SparkTheme.inkMuted)
+            Text("转写队列")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(SparkTheme.inkPrimary)
+            Text(count > 0 ? "当前有 \(count) 条待转写，完整原生队列将在第 5 批接入。" : "完整原生转写队列将在第 5 批接入。")
+                .font(.system(size: 13))
+                .foregroundStyle(SparkTheme.inkSecondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(SparkTheme.bgWindow)
     }
 }
 
@@ -231,18 +232,18 @@ private struct ItemList: View {
     /// 信息订阅文件夹自己的排法，默认按发布时间（批量抓来的旧文章不排成今天）
     @AppStorage("feed.sort") private var feedSort = ClipSort.published.rawValue
     private var clipSort: String {
-        get { model.place.isFeedFolder ? feedSort : clipsSort }
-        nonmutating set { if model.place.isFeedFolder { feedSort = newValue } else { clipsSort = newValue } }
+        get { model.readPlace.isFeedFolder ? feedSort : clipsSort }
+        nonmutating set { if model.readPlace.isFeedFolder { feedSort = newValue } else { clipsSort = newValue } }
     }
     @State private var clipTag: String?
 
     /// 剪藏：按标签筛、按选的方式排；搜索结果和别的位置原样。信息订阅里有文章的也一样（同一种列表）
     private var clipMode: Bool {
         guard model.search.isEmpty else { return false }
-        return model.place.isClipList || feedArticles
+        return model.readPlace.isClipList || feedArticles
     }
     /// 信息订阅文件夹里有文章（也可能夹着单集）
-    private var feedArticles: Bool { model.place.isFeedFolder && model.items.contains { Place.isArticleID($0.id) } }
+    private var feedArticles: Bool { model.readPlace.isFeedFolder && model.items.contains { Place.isArticleID($0.id) } }
     private var shown: [Item] {
         guard clipMode else { return model.items }
         let sort = ClipSort(rawValue: clipSort) ?? .clipped
@@ -323,7 +324,7 @@ private struct ItemList: View {
                 .listStyle(.inset)
             }
         }
-        .onChange(of: model.place) { clipTag = nil }
+        .onChange(of: model.readPlace) { clipTag = nil }
         .alert("没改成", isPresented: Binding(get: { flagError != nil }, set: { if !$0 { flagError = nil } })) {
             Button("好", role: .cancel) {}
         } message: {
@@ -472,113 +473,115 @@ private struct ReaderPane: View {
             }
             .navigationTitle(model.placeTitle)
             .toolbar {
-                ToolbarItem(placement: .navigation) {
-                    ControlGroup {
-                        Button { pane.webView.goBack() } label: { Image(systemName: "chevron.left") }
-                            .disabled(!pane.canGoBack).help("后退")
-                        Button { pane.webView.goForward() } label: { Image(systemName: "chevron.right") }
-                            .disabled(!pane.canGoForward).help("前进")
-                    }
-                }
-                if let item = model.pickedItem, item.files.count > 1 {
-                    ToolbarItem(placement: .principal) {
-                        Picker("版本", selection: $model.fileIndex) {
-                            ForEach(item.files.indices, id: \.self) { Text(item.files[$0].label).tag($0) }
+                if model.mode == .read && !model.readPlace.isDirectory {
+                    ToolbarItem(placement: .navigation) {
+                        ControlGroup {
+                            Button { pane.webView.goBack() } label: { Image(systemName: "chevron.left") }
+                                .disabled(!pane.canGoBack).help("后退")
+                            Button { pane.webView.goForward() } label: { Image(systemName: "chevron.right") }
+                                .disabled(!pane.canGoForward).help("前进")
                         }
-                        .pickerStyle(.segmented).labelsHidden()
                     }
-                }
-                ToolbarItemGroup(placement: .primaryAction) {
-                    if model.place == .clips {
-                        Button { model.addClip() } label: { Label("添加剪藏", systemImage: "plus") }
-                            .help("添加剪藏（⌘N）").disabled(model.state != .running)
-                    }
-                    if model.place == .papers {
-                        Button { model.addPaper() } label: { Label("添加论文", systemImage: "plus") }
-                            .help("添加论文：贴链接或选 PDF 文件").disabled(model.state != .running)
-                    }
-                    // 星标：正在看的这篇（一期节目记在小结上），收进左边的「星标」
-                    if let item = model.pickedItem {
-                        Button {
-                            Task { errorTitle = "没改成"; renameError = await model.flag(item, "starred", item.starred != true) }
-                        } label: {
-                            Label(item.starred == true ? "取消星标" : "加星标", systemImage: item.starred == true ? "star.fill" : "star")
+                    if let item = model.pickedItem, item.files.count > 1 {
+                        ToolbarItem(placement: .principal) {
+                            Picker("版本", selection: $model.fileIndex) {
+                                ForEach(item.files.indices, id: \.self) { Text(item.files[$0].label).tag($0) }
+                            }
+                            .pickerStyle(.segmented).labelsHidden()
                         }
-                        .help(item.starred == true ? "取消星标" : "加星标，收进左边的「星标」")
-                        .disabled(model.state != .running)
-                        // 稍后再读：紧挨星标，收进左边的「稍后再读」；读完移出，文章留在原来的地方
-                        Button {
-                            Task { errorTitle = "没改成"; renameError = await model.flag(item, "later", item.later != true) }
-                        } label: {
-                            Label(item.later == true ? "移出稍后再读" : "稍后再读",
-                                  systemImage: item.later == true ? "clock.fill" : "clock")
-                        }
-                        .help(item.later == true ? "移出稍后再读" : "稍后再读，收进左边的「稍后再读」")
-                        .disabled(model.state != .running)
                     }
-                    // 信息跟进的文章：存进剪藏
-                    if let item = model.pickedItem, let origin = item.origin {
-                        let saving = model.clipSaving.contains(origin)
-                        Button { model.saveToClips(item) } label: {
-                            Label(item.saved == true ? "已在剪藏里" : "存进剪藏",
-                                  systemImage: item.saved == true ? "bookmark.fill" : saving ? "hourglass" : "bookmark")
+                    ToolbarItemGroup(placement: .primaryAction) {
+                        if model.readPlace == .clips {
+                            Button { model.addClip() } label: { Label("添加剪藏", systemImage: "plus") }
+                                .help("添加剪藏（⌘N）").disabled(model.state != .running)
                         }
-                        .help(item.saved == true ? "这篇已经在剪藏里了" : saving ? "正在抓全文和图片" : "存进剪藏：按原文链接抓全文和图片")
-                        .disabled(item.saved == true || saving || model.state != .running)
-                    }
-                    // 文章（剪藏、信息订阅里的）和复盘的「更多」：改名称、置顶、补摘要、删除，跟手机文章里的「更多」一样
-                    if model.canRetitle, let item = model.pickedItem {
-                        let isClip = Place.isArticleID(item.id)
-                        Menu {
-                            Button("改名称…") { newTitle = item.title; renaming = true }
-                            if isClip {
-                                // 旧写法的信息文章（没有文件头）：服务不收置顶、重写摘要，不给这两项
-                                if item.legacy != true {
-                                    Button(item.pinned == true ? "取消置顶" : "置顶") {
-                                        Task { errorTitle = "没改成"; renameError = await model.flag(item, "pinned", item.pinned != true) }
+                        if model.readPlace == .papers {
+                            Button { model.addPaper() } label: { Label("添加论文", systemImage: "plus") }
+                                .help("添加论文：贴链接或选 PDF 文件").disabled(model.state != .running)
+                        }
+                        // 星标：正在看的这篇（一期节目记在小结上），收进左边的「星标」
+                        if let item = model.pickedItem {
+                            Button {
+                                Task { errorTitle = "没改成"; renameError = await model.flag(item, "starred", item.starred != true) }
+                            } label: {
+                                Label(item.starred == true ? "取消星标" : "加星标", systemImage: item.starred == true ? "star.fill" : "star")
+                            }
+                            .help(item.starred == true ? "取消星标" : "加星标，收进左边的「星标」")
+                            .disabled(model.state != .running)
+                            // 稍后再读：紧挨星标，收进左边的「稍后再读」；读完移出，文章留在原来的地方
+                            Button {
+                                Task { errorTitle = "没改成"; renameError = await model.flag(item, "later", item.later != true) }
+                            } label: {
+                                Label(item.later == true ? "移出稍后再读" : "稍后再读",
+                                      systemImage: item.later == true ? "clock.fill" : "clock")
+                            }
+                            .help(item.later == true ? "移出稍后再读" : "稍后再读，收进左边的「稍后再读」")
+                            .disabled(model.state != .running)
+                        }
+                        // 信息跟进的文章：存进剪藏
+                        if let item = model.pickedItem, let origin = item.origin {
+                            let saving = model.clipSaving.contains(origin)
+                            Button { model.saveToClips(item) } label: {
+                                Label(item.saved == true ? "已在剪藏里" : "存进剪藏",
+                                      systemImage: item.saved == true ? "bookmark.fill" : saving ? "hourglass" : "bookmark")
+                            }
+                            .help(item.saved == true ? "这篇已经在剪藏里了" : saving ? "正在抓全文和图片" : "存进剪藏：按原文链接抓全文和图片")
+                            .disabled(item.saved == true || saving || model.state != .running)
+                        }
+                        // 文章（剪藏、信息订阅里的）和复盘的「更多」：改名称、置顶、补摘要、删除，跟手机文章里的「更多」一样
+                        if model.canRetitle, let item = model.pickedItem {
+                            let isClip = Place.isArticleID(item.id)
+                            Menu {
+                                Button("改名称…") { newTitle = item.title; renaming = true }
+                                if isClip {
+                                    // 旧写法的信息文章（没有文件头）：服务不收置顶、重写摘要，不给这两项
+                                    if item.legacy != true {
+                                        Button(item.pinned == true ? "取消置顶" : "置顶") {
+                                            Task { errorTitle = "没改成"; renameError = await model.flag(item, "pinned", item.pinned != true) }
+                                        }
+                                        Divider()
                                     }
-                                    Divider()
+                                    Button("补摘要和翻译") { model.fill([item.id]) }.disabled(item.needs != true || model.filling)
+                                    if item.legacy != true {
+                                        Button("重写摘要") { model.fill([item.id], mode: "resummarize") }.disabled(model.filling)
+                                    }
                                 }
-                                Button("补摘要和翻译") { model.fill([item.id]) }.disabled(item.needs != true || model.filling)
-                                if item.legacy != true {
-                                    Button("重写摘要") { model.fill([item.id], mode: "resummarize") }.disabled(model.filling)
+                                Divider()
+                                Button("删除\(Place.articleKind(item.id))…", role: .destructive) { deleting = item }
+                            } label: {
+                                Image(systemName: model.filling ? "hourglass" : "ellipsis.circle")
+                            }
+                            .help(model.filling ? (model.fillStatus ?? "正在补摘要") : "改名称、删除" + (isClip ? "、补摘要和翻译" : ""))
+                        }
+                        if pane.isBilingual {
+                            Picker("语言", selection: Binding(get: { pane.speech }, set: { pane.setSpeech($0) })) {
+                                Text("中文").tag("zh")
+                                Text("英文").tag("en")
+                                Text("对照").tag("both")
+                            }
+                            .pickerStyle(.segmented).labelsHidden().help("中文、英文或中英对照")
+                        }
+                        if pane.hasDeck {
+                            Button { pane.clickAction("a.btn[aria-label=\\\"看演示\\\"]") } label: {
+                                Image(systemName: "play.rectangle")
+                            }.help("看演示")
+                        }
+                        if pane.hasObsidian {
+                            Button { pane.clickAction("a.btn[href^=\\\"obsidian:\\\"]") } label: {
+                                Image(systemName: "arrow.up.forward.app")
+                            }.help("在 Obsidian 打开")
+                        }
+                        if pane.toc.count > 1 {
+                            Button { tocOpen.toggle() } label: { Image(systemName: "list.bullet") }
+                                .help("目录")
+                                .popover(isPresented: $tocOpen, arrowEdge: .bottom) {
+                                    TocList(pane: pane) { tocOpen = false }
                                 }
-                            }
-                            Divider()
-                            Button("删除\(Place.articleKind(item.id))…", role: .destructive) { deleting = item }
-                        } label: {
-                            Image(systemName: model.filling ? "hourglass" : "ellipsis.circle")
                         }
-                        .help(model.filling ? (model.fillStatus ?? "正在补摘要") : "改名称、删除" + (isClip ? "、补摘要和翻译" : ""))
+                        Button { prefsOpen.toggle() } label: { Text("Aa").font(.system(size: 14, weight: .medium, design: .serif)) }
+                            .help("阅读设置")
+                            .popover(isPresented: $prefsOpen, arrowEdge: .bottom) { ReadPrefs(pane: pane) }
                     }
-                    if pane.isBilingual {
-                        Picker("语言", selection: Binding(get: { pane.speech }, set: { pane.setSpeech($0) })) {
-                            Text("中文").tag("zh")
-                            Text("英文").tag("en")
-                            Text("对照").tag("both")
-                        }
-                        .pickerStyle(.segmented).labelsHidden().help("中文、英文或中英对照")
-                    }
-                    if pane.hasDeck {
-                        Button { pane.clickAction("a.btn[aria-label=\\\"看演示\\\"]") } label: {
-                            Image(systemName: "play.rectangle")
-                        }.help("看演示")
-                    }
-                    if pane.hasObsidian {
-                        Button { pane.clickAction("a.btn[href^=\\\"obsidian:\\\"]") } label: {
-                            Image(systemName: "arrow.up.forward.app")
-                        }.help("在 Obsidian 打开")
-                    }
-                    if pane.toc.count > 1 {
-                        Button { tocOpen.toggle() } label: { Image(systemName: "list.bullet") }
-                            .help("目录")
-                            .popover(isPresented: $tocOpen, arrowEdge: .bottom) {
-                                TocList(pane: pane) { tocOpen = false }
-                            }
-                    }
-                    Button { prefsOpen.toggle() } label: { Text("Aa").font(.system(size: 14, weight: .medium, design: .serif)) }
-                        .help("阅读设置")
-                        .popover(isPresented: $prefsOpen, arrowEdge: .bottom) { ReadPrefs(pane: pane) }
                 }
             }
     }

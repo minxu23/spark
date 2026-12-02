@@ -30,11 +30,13 @@ struct SparkApp: App {
             }
             CommandMenu("前往") {
                 Button("最新") { model.place = .latest }.keyboardShortcut("1")
-                Button("报告") { model.place = .reports }.keyboardShortcut("2")
-                Button("剪藏") { model.place = .clips }.keyboardShortcut("3")
+                Button("稍后再读") { model.place = .later }.keyboardShortcut("2")
+                Button("星标") { model.place = .starred }.keyboardShortcut("3")
+                Button("洞察分析") { model.place = .reports }
+                Button("剪藏") { model.place = .clips }
+                Button("论文") { model.place = .papers }
                 Divider()
                 ForEach(Array(Tool.allCases.dropLast().enumerated()), id: \.element) { index, tool in
-                    // ⌘4 到 ⌘9 按顺序给前六个；后加的（笔记、清理工具）不占快捷键，免得挤掉原来的
                     Button(tool.title) { model.place = .tool(tool) }
                         .keyboardShortcut(index + 4 <= 9 ? KeyboardShortcut(KeyEquivalent(Character(String(index + 4)))) : nil)
                 }

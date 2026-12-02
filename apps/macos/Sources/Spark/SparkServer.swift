@@ -30,10 +30,33 @@ final class SparkServer {
         var checking = false
     }
 
-    static let port = 8760
+    static let defaultPort = 8760
+
+    static func resolvePort(env: [String: String]) -> Int {
+        guard let raw = env["SPARK_PORT"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let value = Int(raw), (1...65535).contains(value) else {
+            return defaultPort
+        }
+        return value
+    }
+
+    static func resolveRepo(env: [String: String], bundleRepo: String?, home: String) -> String {
+        if let raw = env["SPARK_REPO"]?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+            return raw
+        }
+        if let bundle = bundleRepo?.trimmingCharacters(in: .whitespacesAndNewlines), !bundle.isEmpty {
+            return bundle
+        }
+        return home + "/Developer/spark"
+    }
+
+    static let port = resolvePort(env: ProcessInfo.processInfo.environment)
     static let baseURL = URL(string: "http://127.0.0.1:\(port)/")!
-    static let logURL = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Logs/Spark/server.log")
+    static let logURL: URL = {
+        let envHome = ProcessInfo.processInfo.environment["HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let homeURL = envHome.isEmpty ? FileManager.default.homeDirectoryForCurrentUser : URL(fileURLWithPath: envHome)
+        return homeURL.appendingPathComponent("Library/Logs/Spark/server.log")
+    }()
 
     private(set) var state = State.starting { didSet { if state != oldValue { onChange?() } } }
     private(set) var activity = Activity() { didSet { onChange?() } }
@@ -42,7 +65,7 @@ final class SparkServer {
 
     private var process: Process?
     private var timer: Timer?
-    private let repo: String
+    let repo: String
 
     static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
@@ -51,8 +74,11 @@ final class SparkServer {
     }()
 
     init() {
-        repo = Bundle.main.object(forInfoDictionaryKey: "SparkRepo") as? String
-            ?? NSHomeDirectory() + "/Developer/spark"
+        repo = SparkServer.resolveRepo(
+            env: ProcessInfo.processInfo.environment,
+            bundleRepo: Bundle.main.object(forInfoDictionaryKey: "SparkRepo") as? String,
+            home: NSHomeDirectory()
+        )
     }
 
     func start() {
@@ -108,7 +134,10 @@ final class SparkServer {
         // 从 Finder 打开的 App 只有系统默认的 PATH，经登录 shell 启动才找得到 python3、ffmpeg 这些
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/zsh")
-        p.arguments = ["-ilc", "exec python3 bin/spark-server"]
+        let cmd = SparkServer.port == SparkServer.defaultPort
+            ? "exec python3 bin/spark-server"
+            : "exec python3 bin/spark-server --port \(SparkServer.port)"
+        p.arguments = ["-ilc", cmd]
         p.currentDirectoryURL = URL(fileURLWithPath: repo)
         var env = ProcessInfo.processInfo.environment
         env["SPARK_NO_BROWSER"] = "1"

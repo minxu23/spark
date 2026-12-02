@@ -113,33 +113,84 @@ extension ClipSort {
     }
 }
 
-enum Tool: String, CaseIterable, Identifiable {
-    case summit, podcast, track, notes, review, readingNotes, jottings, cleanup, settings
+enum ToolGroup: String, CaseIterable, Identifiable {
+    case capture
+    case think
+    case system
+
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .summit: return "Summit 总结"
-        case .podcast: return "Podcast 跟进"
-        case .track: return "信息"
-        case .notes: return "Notes2Insight"
-        case .review: return "复盘"
+        case .capture: return "采集与处理"
+        case .think: return "思考与整理"
+        case .system: return "系统"
+        }
+    }
+
+    var tools: [Tool] {
+        Tool.allCases.filter { $0.group == self }
+    }
+}
+
+enum ReadingNotesTab: String, CaseIterable, Identifiable {
+    case readingNotes
+    case jottings
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
         case .readingNotes: return "读书笔记"
-        case .jottings: return "笔记"
-        case .cleanup: return "清理工具"
-        case .settings: return "设置"
+        case .jottings: return "随手记"
+        }
+    }
+
+    var path: String {
+        switch self {
+        case .readingNotes: return "read/notes"
+        case .jottings: return "read/jottings"
+        }
+    }
+}
+
+enum Tool: String, CaseIterable, Identifiable {
+    case summit, podcast, track, transcribe, notes, review, readingNotes, cleanup, settings
+    var id: String { rawValue }
+
+    var group: ToolGroup {
+        switch self {
+        case .summit, .podcast, .track, .transcribe: return .capture
+        case .notes, .review, .readingNotes: return .think
+        case .cleanup, .settings: return .system
+        }
+    }
+
+    var isNative: Bool { self == .transcribe }
+
+    var title: String {
+        switch self {
+        case .summit: return "会议整理"
+        case .podcast: return "播客订阅"
+        case .track: return "信息订阅"
+        case .transcribe: return "转写队列"
+        case .notes: return "专题洞察"
+        case .review: return "定期复盘"
+        case .readingNotes: return "批注随记"
+        case .cleanup: return "数据清理"
+        case .settings: return "系统设置"
         }
     }
 
     var symbol: String {
         switch self {
-        case .summit: return "calendar"
+        case .transcribe: return "waveform"
         case .podcast: return "mic"
         case .track: return "dot.radiowaves.up.forward"
+        case .summit: return "calendar"
         case .notes: return "doc.text.magnifyingglass"
         case .review: return "arrow.counterclockwise"
         case .readingNotes: return "highlighter"
-        case .jottings: return "note.text"
         case .cleanup: return "trash"
         case .settings: return "gearshape"
         }
@@ -147,13 +198,13 @@ enum Tool: String, CaseIterable, Identifiable {
 
     var path: String {
         switch self {
-        case .summit: return "summit/?mode=summit"
+        case .transcribe: return ""
         case .podcast: return "summit/?mode=series"
         case .track: return "summit/?mode=track"
+        case .summit: return "summit/?mode=summit"
         case .notes: return "notes/"
         case .review: return "review/"
         case .readingNotes: return "read/notes"
-        case .jottings: return "read/jottings"
         case .cleanup: return "cleanup"
         case .settings: return "settings"
         }
@@ -163,6 +214,7 @@ enum Tool: String, CaseIterable, Identifiable {
 /// 侧边栏选中的位置。存成字符串，下次打开回到这里
 enum Place: Hashable {
     case latest, starred, later, clips, papers, reports
+    case directory(SourceKind)
     case show(String)
     case tool(Tool)
 
@@ -174,6 +226,7 @@ enum Place: Hashable {
         case .clips: return "clips"
         case .papers: return "papers"
         case .reports: return "reports"
+        case .directory(let kind): return "dir:" + kind.rawValue
         case .show(let rel): return "show:" + rel
         case .tool(let tool): return "tool:" + tool.rawValue
         }
@@ -182,17 +235,42 @@ enum Place: Hashable {
     init(key: String) {
         if key.hasPrefix("show:") {
             self = .show(String(key.dropFirst(5)))
-        } else if key.hasPrefix("tool:"), let tool = Tool(rawValue: String(key.dropFirst(5))) {
-            self = .tool(tool)
+        } else if key.hasPrefix("dir:"), let kind = SourceKind(rawValue: String(key.dropFirst(4))) {
+            self = .directory(kind)
+        } else if key.hasPrefix("tool:") {
+            let raw = String(key.dropFirst(5))
+            if raw == "jottings" {
+                self = .tool(.readingNotes)
+            } else if let tool = Tool(rawValue: raw) {
+                self = .tool(tool)
+            } else {
+                self = .latest
+            }
         } else {
             self = key == "clips" ? .clips : key == "papers" ? .papers : key == "reports" ? .reports : key == "starred" ? .starred
                 : key == "later" ? .later : .latest
         }
     }
 
+    static func forShelf(_ item: ShelfItem) -> Place {
+        switch item {
+        case .series: return .directory(.series)
+        case .track: return .directory(.track)
+        case .summit: return .directory(.summit)
+        case .clips: return .clips
+        case .papers: return .papers
+        case .reports: return .reports
+        }
+    }
+
     var query: String {
         if case .show(let rel) = self { return rel }
         return key
+    }
+
+    var isDirectory: Bool {
+        if case .directory = self { return true }
+        return false
     }
 
     /// 剪藏式的列表（剪藏、论文）：按标签筛、按选的方式排，条目一个样子
@@ -231,6 +309,20 @@ final class AppModel: ObservableObject {
     let server = SparkServer()
     let reader = WebPane()
     private var toolPanes: [Tool: WebPane] = [:]
+    private var jottingsPane: WebPane?
+    /// 本次运行中打开过的网页工具（在 ZStack 里保活，切走时不销毁、不重新载入）
+    @Published var openedTools: [Tool] = []
+    @Published var jottingsOpened = false
+    @Published var readingNotesTab: ReadingNotesTab = .readingNotes {
+        didSet {
+            if readingNotesTab == .jottings {
+                _ = ensureJottingsPane()
+            }
+            if readingNotesTab != oldValue {
+                reloadActiveNotesPane()
+            }
+        }
+    }
 
     @Published var state = SparkServer.State.starting
     @Published var activity = SparkServer.Activity()
@@ -247,6 +339,27 @@ final class AppModel: ObservableObject {
     @Published var clipComposer = ClipComposer()
     /// 侧栏「稍后再读」后面的条数（/read/api/later 的 count）
     @Published var laterCount = 0
+    /// 侧栏「转写队列」后面的条数（/api/v1/transcribe-queue 的 count）
+    @Published var transcribeQueueCount = 0
+
+    /// 书架 6 项自定义顺序（持久化至 sidebar.shelfOrder）
+    @Published var shelfOrder: [ShelfItem] {
+        didSet {
+            UserDefaults.standard.set(SidebarLogic.encodeShelfOrder(shelfOrder), forKey: "sidebar.shelfOrder")
+        }
+    }
+    /// 固定来源的 rel 顺序（持久化至 sidebar.fixedOrder）
+    @Published var fixedOrder: [String] {
+        didSet {
+            UserDefaults.standard.set(SidebarLogic.encodeStringList(fixedOrder), forKey: "sidebar.fixedOrder")
+        }
+    }
+    /// 来源打开时刻记录（仅留近 30 天，驱动「常看（自动）」）
+    @Published var sourceStats: [String: [Double]] {
+        didSet {
+            UserDefaults.standard.set(SidebarLogic.encodeSourceStats(sourceStats), forKey: "sidebar.sourceStats")
+        }
+    }
 
     func addClip() {
         if !clipComposer.savedPath.isEmpty { clipComposer = ClipComposer() }
@@ -261,16 +374,56 @@ final class AppModel: ObservableObject {
         if !paperComposer.savedPath.isEmpty || !paperComposer.error.isEmpty { paperComposer = PaperComposer() }
         addPaperVisible = true
     }
-    @Published var place: Place {
+
+    /// 顶层双模式（阅读 | 工作台），各自记住独立位置，切换时不销毁另一边
+    @Published var mode: AppMode {
         didSet {
-            UserDefaults.standard.set(place.key, forKey: "place")
-            if place != oldValue { placeChanged() }
-            // 读书笔记每次点开都重新读一遍：刚划的线、写的批注要能看到
-            if place == .tool(.readingNotes), place != oldValue { pane(.readingNotes).webView.reload() }
-            // 笔记页（随手记 + 读后感）同样：手机上刚写的、刚改的要能看到
-            if place == .tool(.jottings), place != oldValue { pane(.jottings).webView.reload() }
+            UserDefaults.standard.set(mode.rawValue, forKey: "ui.mode")
+            if mode == .workbench {
+                ensureWorkbenchLoaded()
+            }
         }
     }
+
+    @Published var readPlace: Place {
+        didSet {
+            if case .tool = readPlace {
+                readPlace = oldValue
+                return
+            }
+            UserDefaults.standard.set(readPlace.key, forKey: "ui.readPlace")
+            if readPlace != oldValue {
+                if case .show(let rel) = readPlace { recordSourceOpen(rel) }
+                readPlaceChanged()
+            }
+        }
+    }
+
+    @Published var workbenchTool: Tool {
+        didSet {
+            UserDefaults.standard.set(workbenchTool.rawValue, forKey: "ui.workbenchTool")
+            if workbenchTool != oldValue {
+                ensureWorkbenchLoaded()
+                // 读书笔记与随手记每次主动切入时重新读一遍，保证刚划的线和手机同步的随手记立刻可见
+                if workbenchTool == .readingNotes { reloadActiveNotesPane() }
+            }
+        }
+    }
+
+    /// 兼容现有读取与跳转：阅读模式返回 readPlace，工作台模式返回 .tool(workbenchTool)
+    var place: Place {
+        get { mode == .read ? readPlace : .tool(workbenchTool) }
+        set {
+            if case .tool(let tool) = newValue {
+                mode = .workbench
+                workbenchTool = tool
+            } else {
+                mode = .read
+                readPlace = newValue
+            }
+        }
+    }
+
     @Published var picked: Item.ID? {
         didSet {
             UserDefaults.standard.set(picked, forKey: "picked")
@@ -288,8 +441,48 @@ final class AppModel: ObservableObject {
     private var needsFirstPage = true
 
     init() {
-        place = Place(key: UserDefaults.standard.string(forKey: "place") ?? "latest")
-        picked = UserDefaults.standard.string(forKey: "picked")
+        let defaults = UserDefaults.standard
+        let legacyPlaceKey = defaults.string(forKey: "place") ?? "latest"
+        let legacyPlace = Place(key: legacyPlaceKey)
+
+        // 恢复双模式与各自位置（首次升级时兼容旧 place 键）
+        if let savedMode = defaults.string(forKey: "ui.mode").flatMap(AppMode.init(rawValue:)) {
+            mode = savedMode
+        } else if case .tool = legacyPlace {
+            mode = .workbench
+        } else {
+            mode = .read
+        }
+
+        if let savedRead = defaults.string(forKey: "ui.readPlace") {
+            let parsed = Place(key: savedRead)
+            if case .tool = parsed { readPlace = .latest } else { readPlace = parsed }
+        } else if case .tool = legacyPlace {
+            readPlace = .latest
+        } else {
+            readPlace = legacyPlace
+        }
+
+        if let savedTool = defaults.string(forKey: "ui.workbenchTool") {
+            if savedTool == "jottings" {
+                workbenchTool = .readingNotes
+                readingNotesTab = .jottings
+            } else {
+                workbenchTool = Tool(rawValue: savedTool) ?? .transcribe
+            }
+        } else if case .tool(let t) = legacyPlace {
+            workbenchTool = t
+            if legacyPlaceKey == "tool:jottings" { readingNotesTab = .jottings }
+        } else {
+            workbenchTool = .transcribe
+        }
+
+        shelfOrder = SidebarLogic.decodeShelfOrder(defaults.string(forKey: "sidebar.shelfOrder"))
+        // 新版「固定」区从空开始，不读取旧版 order.series / order.track / order.summit
+        fixedOrder = SidebarLogic.decodeStringList(defaults.string(forKey: "sidebar.fixedOrder"))
+        sourceStats = SidebarLogic.decodeSourceStats(defaults.string(forKey: "sidebar.sourceStats"))
+        picked = defaults.string(forKey: "picked")
+
         if let library: Library = readCache("shows") { shows = library.shows }
         showCachedList()
         reader.openLink = { [weak self] path in ["/read/notes", "/read/jottings"].contains(path) && (self?.follow(path) ?? false) }
@@ -306,13 +499,21 @@ final class AppModel: ObservableObject {
         case .later: return "稍后再读"
         case .clips: return "剪藏"
         case .papers: return "论文"
-        case .reports: return "报告"
+        case .reports: return "洞察分析"
+        case .directory(let kind): return kind.title
         case .show(let rel): return (rel as NSString).lastPathComponent
         case .tool(let tool): return tool.title
         }
     }
     var currentPane: WebPane {
-        if case .tool(let tool) = place { return pane(tool) }
+        if mode == .workbench {
+            if workbenchTool == .readingNotes, readingNotesTab == .jottings {
+                return ensureJottingsPane()
+            }
+            if !workbenchTool.isNative {
+                return pane(workbenchTool)
+            }
+        }
         return reader
     }
 
@@ -323,11 +524,102 @@ final class AppModel: ObservableObject {
     func pane(_ tool: Tool) -> WebPane {
         if let pane = toolPanes[tool] { return pane }
         let pane = WebPane()
-        pane.load(URL(string: tool.path, relativeTo: SparkServer.baseURL)!)
-        // 读书笔记、笔记页里点到剪藏、别的工具页：换到对应的位置打开（见 follow）
-        if tool == .readingNotes || tool == .jottings { pane.openLink = { [weak self] in self?.follow($0) ?? false } }
+        if !tool.path.isEmpty, let url = URL(string: tool.path, relativeTo: SparkServer.baseURL) {
+            pane.load(url)
+        }
+        // 读书笔记、随手记里点到剪藏、别的工具页：换到对应的位置打开（见 follow）
+        if tool == .readingNotes { pane.openLink = { [weak self] in self?.follow($0) ?? false } }
         toolPanes[tool] = pane
+        if !openedTools.contains(tool) { openedTools.append(tool) }
         return pane
+    }
+
+    func ensureJottingsPane() -> WebPane {
+        if let existing = jottingsPane { return existing }
+        let pane = WebPane()
+        if let url = URL(string: ReadingNotesTab.jottings.path, relativeTo: SparkServer.baseURL) {
+            pane.load(url)
+        }
+        pane.openLink = { [weak self] in self?.follow($0) ?? false }
+        jottingsPane = pane
+        jottingsOpened = true
+        return pane
+    }
+
+    func existingPane(_ tool: Tool) -> WebPane? {
+        toolPanes[tool]
+    }
+
+    func existingJottingsPane() -> WebPane? {
+        jottingsPane
+    }
+
+    func ensureWorkbenchLoaded() {
+        guard state == .running, !workbenchTool.isNative else { return }
+        if workbenchTool == .readingNotes && readingNotesTab == .jottings {
+            _ = ensureJottingsPane()
+        } else {
+            _ = pane(workbenchTool)
+        }
+    }
+
+    private func reloadActiveNotesPane() {
+        guard state == .running else { return }
+        if readingNotesTab == .jottings {
+            ensureJottingsPane().webView.reload()
+        } else {
+            pane(.readingNotes).webView.reload()
+        }
+    }
+
+    // MARK: - 侧栏书架 / 固定 / 常看
+
+    func moveShelf(from source: IndexSet, to destination: Int) {
+        shelfOrder.move(fromOffsets: source, toOffset: destination)
+    }
+
+    func moveFixed(from source: IndexSet, to destination: Int) {
+        var visible = fixedShows.map(\.rel)
+        visible.move(fromOffsets: source, toOffset: destination)
+        let hidden = fixedOrder.filter { !visible.contains($0) }
+        fixedOrder = visible + hidden
+    }
+
+    func isFixed(_ rel: String) -> Bool {
+        fixedOrder.contains(rel)
+    }
+
+    func pinSource(_ rel: String) {
+        guard !rel.isEmpty, !fixedOrder.contains(rel) else { return }
+        fixedOrder.append(rel)
+    }
+
+    func unpinSource(_ rel: String) {
+        fixedOrder.removeAll { $0 == rel }
+    }
+
+    func recordSourceOpen(_ rel: String, now: Double = Date().timeIntervalSince1970) {
+        sourceStats = SidebarLogic.recordOpen(rel: rel, stats: sourceStats, now: now)
+    }
+
+    var fixedShows: [ShowInfo] {
+        let byRel = Dictionary(uniqueKeysWithValues: shows.map { ($0.rel, $0) })
+        return fixedOrder.compactMap { byRel[$0] }
+    }
+
+    var frequentShows: [ShowInfo] {
+        let byRel = Dictionary(uniqueKeysWithValues: shows.map { ($0.rel, $0) })
+        let rels = SidebarLogic.frequentSources(
+            stats: sourceStats,
+            fixedRels: Set(fixedOrder),
+            availableRels: Set(byRel.keys),
+            now: Date().timeIntervalSince1970
+        )
+        return rels.compactMap { byRel[$0] }
+    }
+
+    func shows(for kind: SourceKind) -> [ShowInfo] {
+        shows.filter { kind.matches(kind: $0.kind) }
     }
 
     /// 读书笔记页点标题 → 剪藏列表里打开那篇；剪藏读后感卡下面的「读书笔记」→ 换到读书笔记
@@ -339,11 +631,17 @@ final class AppModel: ObservableObject {
             return true
         }
         if path == "/read/notes" {
-            place = .tool(.readingNotes)
+            mode = .workbench
+            workbenchTool = .readingNotes
+            readingNotesTab = .readingNotes
+            reloadActiveNotesPane()
             return true
         }
         if path == "/read/jottings" {
-            place = .tool(.jottings)
+            mode = .workbench
+            workbenchTool = .readingNotes
+            readingNotesTab = .jottings
+            reloadActiveNotesPane()
             return true
         }
         return false
@@ -358,12 +656,22 @@ final class AppModel: ObservableObject {
             }
         }
         refreshLaterCount()
+        refreshTranscribeCount()
+        if mode == .workbench { ensureWorkbenchLoaded() }
         loadList()
     }
 
     func refreshLaterCount() {
         Task {
             if let later: LaterCount = await fetch("read/api/later") { laterCount = later.count }
+        }
+    }
+
+    func refreshTranscribeCount() {
+        Task {
+            if let queue: TranscribeQueueCount = await fetch("api/v1/transcribe-queue") {
+                transcribeQueueCount = queue.count
+            }
         }
     }
 
@@ -590,11 +898,11 @@ final class AppModel: ObservableObject {
     }
 
     private func loadList() {
-        guard state == .running, case let place = place else { return }
-        if case .tool = place { return }
+        guard state == .running else { return }
+        if readPlace.isDirectory { return }
         listTask?.cancel()
         loadingItems = items.isEmpty
-        let query = place.query.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+        let query = readPlace.query.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
         let cacheName = "items-" + query
         listTask = Task {
             let list: ItemList? = await fetch("read/api/items?place=" + query)
@@ -617,9 +925,9 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func placeChanged() {
+    private func readPlaceChanged() {
         search = ""
-        if case .tool = place { return }
+        if readPlace.isDirectory { return }
         items = []
         homeURL = ""
         picked = nil
@@ -671,8 +979,8 @@ final class AppModel: ObservableObject {
     // 上次的书架存一份：打开时不用等服务，服务起来再换成新的
 
     private func showCachedList() {
-        if case .tool = place { return }
-        let query = place.query.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+        if readPlace.isDirectory { return }
+        let query = readPlace.query.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
         if let list: ItemList = readCache("items-" + query) {
             items = list.items
             homeURL = list.home ?? ""
@@ -680,7 +988,12 @@ final class AppModel: ObservableObject {
     }
 
     private func cacheFile(_ name: String) -> URL {
-        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Spark")
+        let dir: URL
+        if let sparkHome = ProcessInfo.processInfo.environment["SPARK_HOME"], !sparkHome.isEmpty {
+            dir = URL(fileURLWithPath: sparkHome).appendingPathComponent("macos-cache")
+        } else {
+            dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Spark")
+        }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent(String(name.prefix(200)) + ".json")
     }
@@ -697,6 +1010,7 @@ final class AppModel: ObservableObject {
 
 private struct Library: Codable { let shows: [ShowInfo] }
 private struct LaterCount: Codable { let count: Int }
+private struct TranscribeQueueCount: Codable { let count: Int }
 private struct ItemList: Codable {
     let items: [Item]
     let home: String?

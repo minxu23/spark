@@ -22,7 +22,7 @@ def test_入口名字叫信息():
     assert '<a href="/summit/?mode=track">信息</a>' in _read("apps/review/static/index.html")
     assert '<a href="/summit/?mode=track">信息</a>' in _read("apps/notes2insight/static/index.html")
     assert 'case .track: "信息"' in _read("apps/mobile-ios/Spark/Theme.swift")
-    assert 'case .track: return "信息"' in _read("apps/macos/Sources/Spark/Model.swift")
+    assert 'case .track: return "信息订阅"' in _read("apps/macos/Sources/Spark/Model.swift")
 
 
 def test_导航和标题用新名字_不再露出旧名():
