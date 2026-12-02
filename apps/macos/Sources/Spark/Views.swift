@@ -298,7 +298,7 @@ private struct ItemList: View {
                             }
                             Button(item.starred == true ? "取消星标" : "加星标") { setFlag(item, "starred", item.starred != true) }
                             Button(item.later == true ? "移出稍后再读" : "稍后再读") { setFlag(item, "later", item.later != true) }
-                            // 信息跟进的文章右键：存进剪藏（同手机右滑）
+                            // 信息订阅的文章右键：存进剪藏（同手机右滑）
                             if let origin = item.origin {
                                 Button(item.saved == true ? "已在剪藏里" : model.clipSaving.contains(origin) ? "正在存进剪藏…" : "存进剪藏") {
                                     model.saveToClips(item)
@@ -516,7 +516,7 @@ private struct ReaderPane: View {
                             .help(item.later == true ? "移出稍后再读" : "稍后再读，收进左边的「稍后再读」")
                             .disabled(model.state != .running)
                         }
-                        // 信息跟进的文章：存进剪藏
+                        // 信息订阅的文章：存进剪藏
                         if let item = model.pickedItem, let origin = item.origin {
                             let saving = model.clipSaving.contains(origin)
                             Button { model.saveToClips(item) } label: {
