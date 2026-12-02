@@ -240,13 +240,16 @@ def register(app: Flask) -> None:
 
     @app.get("/transcribe-queue")
     def transcribe_queue():
-        """等转写的条数和总时长：{count, seconds, unknown, text, job_id}。text 是「N 条等转写，共 X 小时」。"""
-        status, info = services_call(transcribe_run.queue)
+        """等转写的条数和总时长：{count, seconds, unknown, text, job_id}。text 是「N 条等转写，共 X 小时」。
+        带 detail=1 时另给 items、truncated、asr（transcribe_run.queue_detail，Mac 的原生转写队列用）；不带时跟以前一样。"""
+        detail = request.args.get("detail") == "1"
+        status, info = services_call(transcribe_run.queue_detail if detail else transcribe_run.queue)
         if status >= 400 or not isinstance(info, dict):
             raise ApiError(500, "internal_error", "服务端出错")
         running = next((j["id"] for j in jobs.REGISTRY.list_jobs()
                         if j["kind"] == transcribe_run.JOB_KIND and not j["done"]), None)
-        return jsonify({k: info.get(k) for k in ("count", "seconds", "unknown", "text")} | {"job_id": running})
+        keys = ("count", "seconds", "unknown", "text") + (("items", "truncated", "asr") if detail else ())
+        return jsonify({k: info.get(k) for k in keys} | {"job_id": running})
 
     def _control(action: str) -> Callable[[str, str], Any]:
         def view(kind: str, job_id: str):

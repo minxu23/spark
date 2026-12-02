@@ -373,6 +373,19 @@ D3 怎么做的（详见下一节「同步接口」）：
 
 `job_id` 是正在跑的那一批，没有是 `null`。每次现扫处理记录，客户端别轮询它。
 
+带 `?detail=1`（Mac 的原生转写队列用）时另给三项，不带时跟上面一样。服务函数是 `core/services/transcribe_run.queue_detail`：
+
+```json
+{"count": 3, "seconds": 7200, "unknown": 0, "text": "3 条等转写，共 2.0 小时", "job_id": null,
+ "items": [{"rel": "播客/节目甲", "source": "节目甲", "kind": "series", "entry_id": "e2",
+            "title": "第二期", "seconds": 1800, "speech": true, "summary": true}],
+ "truncated": false,
+ "asr": {"ready": true, "label": "语音识别服务", "problem": ""}}
+```
+
+- `items`：每一条，按文件夹、条目 id 排，最多 500 条（多了 `truncated` 是 `true`，`count` 仍是全部条数）。`rel` 是文件夹相对 `Spark/` 的路径，不在 `Spark/` 下（设置里另填的输出目录）给空串，不露本机绝对路径；`source` 是文件夹名；`seconds` 是 0 表示时长不知道；`speech`、`summary` 是这条要不要整理稿、小结。
+- `asr`：`ready` 是现在能不能识别；`label` 是后端的名字（「语音识别服务」「云端语音识别（模型名）」，不含地址，没配置是空串）；`problem` 是用不了的原因（同提交 `transcribe` 时 400 `asr_unavailable` 的那句）。
+
 重启：组合任务的记录跟别的任务一样落盘。没跑完的读回来标成「中断」，不会自己再跑。手机上点「重试」用新的幂等键，是一个新任务。
 
 手机端怎么用（E3）：

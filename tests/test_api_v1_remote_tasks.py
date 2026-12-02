@@ -615,3 +615,66 @@ def test_transcribe_没有等转写的条目_名额满(tx, env, v1, monkeypatch)
     assert r.status_code == 429 and _err(r) == ("busy", env.slots.busy_message())
     env.slots.release()
     assert _submit(v1, "transcribe", {}, key="tx").status_code == 202
+
+
+def test_transcribe_queue_detail_每一条和识别状态_路径相对Spark_不带detail时不变(tx, env, v1, monkeypatch, tmp_path):
+    """Mac 原生转写队列（第 5 批）：detail=1 给 items、truncated、asr；不带时字段跟以前一样。"""
+    from core import vault as core_vault
+    from core.services import transcribe_run as tr
+    vault = tmp_path / "vault"
+    inside = vault / "Spark" / "播客" / "节目甲"
+    inside.mkdir(parents=True)
+    outside = tmp_path / "别处" / "节目乙"
+    outside.mkdir(parents=True)
+    monkeypatch.setattr(core_vault, "vault_root", lambda: str(vault))
+    rows_in = {
+        "e2": {"entry": {"title": "第二期", "duration": 1800}, "awaiting": {"do_speech_script": True, "do_summary": True}},
+        "e1": {"entry": {"duration": 0}, "awaiting": {"do_speech_script": False, "do_summary": False}},
+    }
+    monkeypatch.setattr(summit_server.transcribe_batch, "scan", lambda roots: [
+        {"folder": str(outside), "kind": "series", "rows": {"x": {"entry": {"title": "外面那期", "duration": 60}}}},
+        {"folder": str(inside), "kind": "series", "rows": rows_in},
+    ])
+    from core import manifest as core_manifest
+    for row in rows_in.values():
+        row[core_manifest.WAIT_KEY] = row.pop("awaiting")
+    monkeypatch.setattr(summit_server.transcribe_batch.local_asr, "unavailable_reason", lambda cfg=None: "")
+    monkeypatch.setattr(summit_server._TranscribeHost, "asr_label", lambda self: "语音识别服务")
+
+    plain = v1.get("/transcribe-queue", headers=HOST).get_json()
+    assert set(plain) == {"count", "seconds", "unknown", "text", "job_id"}
+
+    d = v1.get("/transcribe-queue?detail=1", headers=HOST).get_json()
+    assert d["count"] == 3 and d["truncated"] is False
+    assert d["asr"] == {"ready": True, "label": "语音识别服务", "problem": ""}
+    by_title = {i["title"]: i for i in d["items"]}
+    assert by_title["第二期"] == {"rel": "播客/节目甲", "source": "节目甲", "kind": "series", "entry_id": "e2",
+                                 "title": "第二期", "seconds": 1800, "speech": True, "summary": True}
+    assert by_title["e1"]["summary"] is False and by_title["e1"]["seconds"] == 0   # 没标题用条目 id
+    assert by_title["外面那期"]["rel"] == "" and by_title["外面那期"]["source"] == "节目乙"   # 不露绝对路径
+    assert str(tmp_path) not in json.dumps(d, ensure_ascii=False)
+
+    monkeypatch.setattr(tr, "DETAIL_LIMIT", 2)
+    monkeypatch.setattr(tr.queue_detail, "__defaults__", (2,))
+    d2 = v1.get("/transcribe-queue?detail=1", headers=HOST).get_json()
+    assert len(d2["items"]) == 2 and d2["truncated"] is True and d2["count"] == 3
+
+    from apps.summit2md import asr_backends
+    monkeypatch.setattr(summit_server.transcribe_batch.local_asr, "unavailable_reason",
+                        lambda cfg=None: asr_backends.NOT_CONFIGURED)
+    monkeypatch.setattr(summit_server._TranscribeHost, "asr_label", lambda self: "")
+    d3 = v1.get("/transcribe-queue?detail=1", headers=HOST).get_json()
+    assert d3["asr"]["ready"] is False and d3["asr"]["problem"] == asr_backends.NOT_CONFIGURED and d3["asr"]["label"] == ""
+
+
+@pytest.mark.parametrize("backend, model, want", [
+    ("asr_server", "x", "语音识别服务"),
+    ("openai_audio", "whisper-1", "云端语音识别（whisper-1）"),
+    ("openai_audio", "", "云端语音识别"),
+    ("", "", ""),
+])
+def test_转写队列_识别后端的名字不含地址(monkeypatch, backend, model, want):
+    from apps.summit2md import asr_backends
+    cfg = asr_backends.current_config()
+    monkeypatch.setattr(asr_backends, "current_config", lambda: cfg.__class__(**{**cfg.__dict__, "backend": backend, "model": model}))
+    assert summit_server._TranscribeHost().asr_label() == want

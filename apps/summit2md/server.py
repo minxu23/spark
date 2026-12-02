@@ -2200,6 +2200,15 @@ class _TranscribeHost:
     def asr_problem(self) -> str:
         return transcribe_batch.local_asr.unavailable_reason()
 
+    def asr_label(self) -> str:
+        from apps.summit2md import asr_backends
+        cfg = asr_backends.current_config()
+        if cfg.backend == "asr_server":
+            return "语音识别服务"
+        if cfg.backend == "openai_audio":
+            return f"云端语音识别（{cfg.model}）" if cfg.model else "云端语音识别"
+        return ""
+
     def describe(self, items: list) -> dict:
         return transcribe_batch.describe(items)
 
