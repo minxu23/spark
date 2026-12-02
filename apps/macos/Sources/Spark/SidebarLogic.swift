@@ -31,7 +31,7 @@ enum SourceKind: String, CaseIterable, Identifiable {
 
     var symbol: String {
         switch self {
-        case .series: return "dot.radiowaves.left.and.right"
+        case .series: return "mic"
         case .track: return "dot.radiowaves.up.forward"
         case .summit: return "calendar"
         }
@@ -71,7 +71,7 @@ enum ShelfItem: String, CaseIterable, Identifiable {
 
     var symbol: String {
         switch self {
-        case .series: return "dot.radiowaves.left.and.right"
+        case .series: return "mic"
         case .track: return "dot.radiowaves.up.forward"
         case .summit: return "calendar"
         case .clips: return "bookmark"
