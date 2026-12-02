@@ -169,7 +169,8 @@ def test_命令_worker和admin不要域名(tmp_path, capsys):
     assert main(["admin", "init", "--data-root", str(tmp_path)], env={}) == 1
 
 
-@pytest.mark.parametrize("argv", [["api"], ["worker"], ["admin", "init"], ["admin", "invite"], ["admin", "account"],
+# admin invite / account / session 第 4 批已实现，测试在 tests/test_cloud_admin_accounts.py。
+@pytest.mark.parametrize("argv", [["api"], ["worker"], ["admin", "init"],
                                   ["admin", "subscription"], ["admin", "job"]])
 def test_命令_配置齐了也只报没实现(tmp_path, capsys, argv):
     assert main(argv + ["--data-root", str(tmp_path), "--domain", "spark.example.com"], env={}) == 1

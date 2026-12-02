@@ -1,6 +1,8 @@
 """spark-cloud 的入口：api、worker、admin 三类子命令（云端第 1 步方案 2.2、2.3 节）。
 
-第 1 批只有骨架：配置照常读和核对（缺项返回 2），核对过了，子命令都报「没实现」并返回 1。
+配置照常读和核对（缺项返回 2）。
+第 4 批实现了 admin 下账号相关的命令（invite、account、session，见 cloud/admin/cli.py）；
+其余子命令还报「没实现」并返回 1。
 """
 
 from __future__ import annotations
@@ -10,6 +12,7 @@ import sys
 from typing import Optional, Sequence
 
 from cloud import config
+from cloud.admin import cli as admin_cli
 
 EXIT_OK = 0
 EXIT_NOT_IMPLEMENTED = 1
@@ -17,8 +20,9 @@ EXIT_USAGE = 2
 
 ADMIN_COMMANDS = {
     "init": "建数据目录和公共库骨架（默认只预览，--apply 才写）",
-    "invite": "邀请码：生成、列出、作废",
-    "account": "账号：列出、停用、重置密码",
+    "invite": admin_cli.COMMANDS["invite"],
+    "account": admin_cli.COMMANDS["account"],
+    "session": admin_cli.COMMANDS["session"],
     "subscription": "公共订阅：列出、增删",
     "job": "任务：列出、重跑、取消",
 }
@@ -47,17 +51,22 @@ def build_parser() -> argparse.ArgumentParser:
     asub = admin.add_subparsers(dest="admin_command", metavar="管理命令")
     asub.required = True
     for name, text in ADMIN_COMMANDS.items():
+        if name in admin_cli.COMMANDS:
+            continue
         _add_common(asub.add_parser(name, help=text), nested=True)
+    admin_cli.add_parsers(asub, lambda parser: _add_common(parser, nested=True))
     return p
 
 
 def main(argv: Optional[Sequence[str]] = None, env=None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        config.load(args, env, need_domain=(args.command == "api"))
+        cfg = config.load(args, env, need_domain=(args.command == "api"))
     except config.ConfigError as e:
         print(f"spark-cloud：配置有误：{e}", file=sys.stderr)
         return EXIT_USAGE
+    if args.command == "admin" and args.admin_command in admin_cli.COMMANDS:
+        return admin_cli.run(args, cfg.data_root)
     name = args.command if args.command != "admin" else f"admin {args.admin_command}"
     print(f"spark-cloud {name}：没实现（第 1 批只有骨架）", file=sys.stderr)
     return EXIT_NOT_IMPLEMENTED

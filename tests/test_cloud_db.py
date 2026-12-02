@@ -1,0 +1,247 @@
+"""cloud/db：迁移、权限、WAL、两个进程同时读写（docs/云端第1步方案.md 第 3 节、第 10 节第 4 批）。
+
+库都建在 tmp_path 里。不碰 ~/.spark，不联网。
+"""
+
+import os
+import pathlib
+import sqlite3
+import stat
+import subprocess
+import sys
+import textwrap
+
+import pytest
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from cloud import db  # noqa: E402
+from cloud.db import connection, migrate  # noqa: E402
+
+
+def _mode(path) -> int:
+    return stat.S_IMODE(os.stat(path).st_mode)
+
+
+def _tables(conn) -> set:
+    return {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+
+
+# ---------------------------------------------------------------- 迁移
+
+def test_迁移_空库建到最新(tmp_path):
+    conn = db.open_db(str(tmp_path))
+    try:
+        latest = migrate.latest_version()
+        assert latest >= 1
+        assert migrate.current_version(conn) == latest
+        assert {"schema_migrations", "accounts", "invites", "sessions", "login_attempts",
+                "audit_log"} <= _tables(conn)
+        rows = [r[0] for r in conn.execute("SELECT version FROM schema_migrations ORDER BY version")]
+        assert rows == list(range(1, latest + 1))
+    finally:
+        conn.close()
+
+
+def test_迁移_重复跑不出错也不重复记号(tmp_path):
+    for _ in range(3):
+        conn = db.open_db(str(tmp_path))
+        assert migrate.migrate(conn) == migrate.latest_version()
+        conn.close()
+    conn = db.open_db(str(tmp_path))
+    n = conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0]
+    conn.close()
+    assert n == migrate.latest_version()
+
+
+def test_迁移_库比代码新就报错(tmp_path):
+    conn = db.open_db(str(tmp_path))
+    conn.execute("INSERT INTO schema_migrations (version, applied_at) VALUES (999, 0)")
+    with pytest.raises(migrate.MigrationError, match="比代码认得的"):
+        migrate.migrate(conn)
+    conn.close()
+
+
+def test_迁移_中途出错整号回滚(tmp_path):
+    folder = tmp_path / "m"
+    folder.mkdir()
+    (folder / "0001_ok.sql").write_text("CREATE TABLE a (x INTEGER) STRICT;\n", encoding="utf-8")
+    (folder / "0002_bad.sql").write_text("CREATE TABLE b (x INTEGER) STRICT;\nTHIS IS NOT SQL;\n",
+                                         encoding="utf-8")
+    data = tmp_path / "data"
+    data.mkdir()
+    conn = connection.connect(connection.db_path(str(data)))
+    with pytest.raises(sqlite3.OperationalError):
+        migrate.migrate(conn, str(folder))
+    assert migrate.current_version(conn) == 1
+    assert "a" in _tables(conn) and "b" not in _tables(conn)
+    assert not conn.in_transaction
+    conn.close()
+
+
+def test_迁移_编号要连续(tmp_path):
+    (tmp_path / "0001_a.sql").write_text("SELECT 1;", encoding="utf-8")
+    (tmp_path / "0003_c.sql").write_text("SELECT 1;", encoding="utf-8")
+    with pytest.raises(migrate.MigrationError, match="连续"):
+        migrate.available(str(tmp_path))
+
+
+def test_迁移_文件名不合规就报错(tmp_path):
+    (tmp_path / "1_a.sql").write_text("SELECT 1;", encoding="utf-8")
+    with pytest.raises(migrate.MigrationError, match="不合规"):
+        migrate.available(str(tmp_path))
+
+
+def test_表是STRICT_类型不对写不进去(tmp_path):
+    conn = db.open_db(str(tmp_path))
+    with pytest.raises(sqlite3.Error):
+        conn.execute("INSERT INTO audit_log (at, actor, action) VALUES ('不是整数', 'x', 'y')")
+    conn.close()
+
+
+# ---------------------------------------------------------------- 设置和权限
+
+def test_库的设置_WAL_外键_等锁时间(tmp_path):
+    conn = db.open_db(str(tmp_path))
+    try:
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+        assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == connection.BUSY_TIMEOUT_MS
+        assert conn.execute("PRAGMA synchronous").fetchone()[0] == 1      # NORMAL
+    finally:
+        conn.close()
+
+
+def test_权限_库文件0600_目录0700_wal和shm也是0600(tmp_path):
+    old = os.umask(0o022)   # 常见的默认 umask：不收紧的话新文件是 0644
+    try:
+        conn = db.open_db(str(tmp_path))
+    finally:
+        os.umask(old)
+    try:
+        with db.transaction(conn):
+            conn.execute("INSERT INTO audit_log (at, actor, action) VALUES (1, 't', 'x')")
+        path = connection.db_path(str(tmp_path))
+        assert _mode(path) == 0o600
+        assert _mode(os.path.dirname(path)) == 0o700
+        for side in ("-wal", "-shm"):
+            assert os.path.exists(path + side), side
+            assert _mode(path + side) == 0o600, side
+    finally:
+        conn.close()
+
+
+def test_权限_已有的宽权限会被收紧(tmp_path):
+    conn = db.open_db(str(tmp_path))
+    conn.close()
+    path = connection.db_path(str(tmp_path))
+    os.chmod(path, 0o644)
+    os.chmod(os.path.dirname(path), 0o755)
+    conn = db.open_db(str(tmp_path))
+    conn.close()
+    assert _mode(path) == 0o600
+    assert _mode(os.path.dirname(path)) == 0o700
+
+
+def test_数据根目录不存在_不建_报错(tmp_path):
+    missing = tmp_path / "没有这个目录"
+    with pytest.raises(FileNotFoundError):
+        db.open_db(str(missing))
+    assert not missing.exists()
+
+
+def test_外键生效(tmp_path):
+    conn = db.open_db(str(tmp_path))
+    with pytest.raises(sqlite3.IntegrityError):
+        with db.transaction(conn):
+            conn.execute("INSERT INTO sessions (id, token_hash, account_id, auth_epoch, created_at, last_used_at,"
+                         " expires_at) VALUES ('s', 'h', '没有这个账号', 0, 1, 1, 2)")
+    conn.close()
+
+
+# ---------------------------------------------------------------- 两个进程同时读写
+
+_WORKER = textwrap.dedent("""
+    import os, sys, time
+    sys.path.insert(0, sys.argv[1])
+    data, name, go, rounds = sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5])
+    deadline = time.time() + 30
+    while not os.path.exists(go):
+        if time.time() > deadline:
+            sys.exit("等不到开始信号")
+        time.sleep(0.005)
+    from cloud import db
+    from cloud.accounts import passwords, ratelimit, sessions, store
+    passwords.CURRENT = passwords.Params(n=2 ** 10, r=8, p=1)
+    conn = db.open_db(data)          # 两个进程同时跑迁移
+    with db.transaction(conn):
+        aid = store.insert(conn, name + "@example.com", passwords.hash_password("x" * 12))
+    for i in range(rounds):
+        with db.transaction(conn):
+            conn.execute("INSERT INTO audit_log (at, actor, action) VALUES (?, ?, 'ping')", (i, name))
+        conn.execute("SELECT COUNT(*) FROM audit_log").fetchone()          # 读
+        issued = sessions.issue(conn, aid, "d", now=1000 + i)
+        assert sessions.validate(conn, issued.token, now=2000 + i) is not None   # 读 + 顺延（写）
+        try:
+            ratelimit.reserve(conn, ratelimit.key("login", name, "a@example.com"), now=10 ** 6 + i)
+        except ratelimit.RateLimited:
+            pass
+    conn.close()
+    print("ok", name)
+""")
+
+
+def test_两个进程同时读写_不报库被锁住(tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    script = tmp_path / "worker.py"
+    script.write_text(_WORKER, encoding="utf-8")
+    go = tmp_path / "go"
+    rounds = 150
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SPARK_")}
+    procs = [subprocess.Popen([sys.executable, "-I", str(script), str(ROOT), str(data), name, str(go), str(rounds)],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+             for name in ("p1", "p2")]
+    go.write_text("go", encoding="utf-8")
+    results = [p.communicate(timeout=120) for p in procs]
+    for p, (out, err) in zip(procs, results):
+        assert "locked" not in err.lower(), err
+        assert p.returncode == 0, err
+        assert out.startswith("ok"), out
+    conn = db.open_db(str(data))
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM audit_log WHERE action = 'ping'").fetchone()[0] == 2 * rounds
+        assert conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 2 * rounds
+        assert conn.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == migrate.latest_version()
+    finally:
+        conn.close()
+
+
+def test_连接不能跨线程共用_直接报错(tmp_path):
+    import threading
+    conn = db.open_db(str(tmp_path))
+    errors = []
+
+    def other():
+        try:
+            with db.transaction(conn):
+                pass
+        except sqlite3.ProgrammingError as e:
+            errors.append(e)
+    th = threading.Thread(target=other)
+    th.start()
+    th.join()
+    conn.close()
+    assert len(errors) == 1
+
+
+def test_事务里出错_连接不留在事务里(tmp_path):
+    conn = db.open_db(str(tmp_path))
+    with pytest.raises(RuntimeError):
+        with db.transaction(conn):
+            conn.execute("INSERT INTO audit_log (at, actor, action) VALUES (1, 't', 'x')")
+            raise RuntimeError
+    assert not conn.in_transaction
+    assert conn.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0] == 0
+    conn.close()
