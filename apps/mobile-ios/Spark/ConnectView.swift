@@ -67,7 +67,7 @@ struct ConnectView: View {
                 }
                 .disabled(checking || token.isEmpty)
                 .padding(.top, 24)
-                Text("之后随时可以在「系统设置」里改").font(.system(size: 12.5)).foregroundStyle(p.ink2)
+                Text("之后随时可以在「设置」里改").font(.system(size: 12.5)).foregroundStyle(p.ink2)
                     .frame(maxWidth: .infinity).padding(.top, 8)
 
                 if session.connection == nil {

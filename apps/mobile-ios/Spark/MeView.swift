@@ -146,7 +146,7 @@ struct MeView: View {
         }
         .readableColumn()
         .pageStyle()
-        .navigationTitle("系统设置")
+        .navigationTitle("设置")
         .onAppear {
             storage = vault.storageBytes; countNotes()
             // 电脑服务端：有新的连接信息先收下；30 秒内看过就不再连

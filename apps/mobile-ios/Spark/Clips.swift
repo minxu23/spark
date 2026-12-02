@@ -956,12 +956,12 @@ struct ClipShelf: View {
     private func summarize() async {
         let title = "综合小结：\(picked.count) 篇"
         if jobs.canRun {
-            pickNote = (jobs.busy ? "手机上正在生成别的，这份排在后面。" : "开始写了。") + "进度和写好的小结在「定期复盘」页。"
+            pickNote = (jobs.busy ? "手机上正在生成别的，这份排在后面。" : "开始写了。") + "进度和写好的小结在「复盘」页。"
             jobs.picked(paths: picked, title: title, vault: vault)
         } else {
             do {
                 let route = try await vault.submitTask(SparkTask.picked(picked, title: title))
-                pickNote = vault.routeNote(route) + "写好后在「定期复盘」页。"
+                pickNote = vault.routeNote(route) + "写好后在「复盘」页。"
             } catch {
                 pickNote = "没交出去：\(error.localizedDescription)"
                 return

@@ -182,9 +182,9 @@ struct MainTabs: View {
             NavigationStack { LibraryView() }
                 .tabItem { Label("书架", systemImage: "books.vertical") }.tag(MainTab.library)
             ReviewStack()
-                .tabItem { Label("定期复盘", systemImage: "clock.arrow.circlepath") }.tag(MainTab.review)
+                .tabItem { Label("复盘", systemImage: "clock.arrow.circlepath") }.tag(MainTab.review)
             NavigationStack { MeView() }
-                .tabItem { Label("系统设置", systemImage: "gearshape") }.tag(MainTab.settings)
+                .tabItem { Label("设置", systemImage: "gearshape") }.tag(MainTab.settings)
         }
         .toolbarBackground(p.paper2, for: .tabBar)
         .toolbarBackground(.visible, for: .tabBar)

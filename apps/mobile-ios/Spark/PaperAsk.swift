@@ -30,7 +30,7 @@ struct PaperAskView: View {
                         saveLabel: "存进本文", incremental: true)
                 } else {
                     VStack(spacing: 14) {
-                        Text("追问要调用模型：先在系统设置里填好模型的 Key。")
+                        Text("追问要调用模型：先在设置里填好模型的 Key。")
                             .font(.system(size: 14)).foregroundStyle(p.ink2).multilineTextAlignment(.center)
                         Button("去设置") { showSettings = true }.buttonStyle(.borderedProminent).tint(p.accent)
                     }
