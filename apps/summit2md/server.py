@@ -2185,10 +2185,11 @@ class _TranscribeHost:
     def log_max_lines(self) -> int:
         return TRACK_LOG_MAX_LINES
 
-    def run_batch(self, items, llm, settings, stop_flag, progress_cb, job_id):
+    def run_batch(self, items, llm, settings, stop_flag, progress_cb, job_id, pause_flag=None):
         return transcribe_batch.run(items, llm=llm, max_chars=settings["max_chars"],
                                     overall_model=settings["overall_model"], stop_flag=stop_flag,
-                                    progress_cb=progress_cb, reserve=_transcribe_reserve(job_id))
+                                    progress_cb=progress_cb, reserve=_transcribe_reserve(job_id),
+                                    pause_flag=pause_flag)
 
     def finished(self) -> None:
         vault_events.notify("summit_transcribe")

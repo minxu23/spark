@@ -79,12 +79,12 @@ def test_旧路由_开始_成功_记录_进度_收尾_再开回409_名额满回4
     env.started[0]()   # 手动跑后台函数
     items, kw = env.calls[0]
     assert items == [{"rows": [1, 2]}, {"rows": [3]}]
-    assert set(kw) == {"llm", "max_chars", "overall_model", "stop_flag", "progress_cb", "reserve"}
+    assert set(kw) == {"llm", "max_chars", "overall_model", "stop_flag", "progress_cb", "reserve", "pause_flag"}
     assert kw["llm"] == {"backend": "api"} and kw["stop_flag"]() is False
     st = c.get(f"/api/transcribe_queue/status/{job_id}")
     assert st.status_code == 200
     assert st.get_json() == {"log": ["一行"], "stage": "overview", "current": 1, "total": 3, "done": True,
-                             "error": None, "result": {"ok": 3}, "stop_requested": False}
+                             "error": None, "result": {"ok": 3}, "stop_requested": False, "paused": False}
     assert env.notified == ["summit_transcribe"]
 
     assert env.slots.try_acquire() and env.slots.try_acquire() is False   # 名额满（start 是假的，不还名额）
@@ -127,3 +127,102 @@ def test_旧路由_线程起不来_回500_记录删掉(env, monkeypatch):
     r = _client().post("/api/transcribe_queue/start")
     assert r.status_code == 500 and r.get_json() == {"error": "无法启动后台任务：线程起不来"}
     assert summit_server.TRANSCRIBE_JOBS == {} and env.slots.running == 0
+
+
+# ---------------------------------------------------------------- 暂停、续跑（Mac 原生转写队列要真正的暂停）
+
+def test_转写批次_暂停在条目之间_让出闸门_续跑接着做_停止能打断暂停(monkeypatch):
+    """transcribe_batch.run 的 pause_flag：暂停时在下一条开始前停下等，等的时候让出 Ollama 闸门；续跑后接着做；停止能打断等待。"""
+    import contextlib
+    import threading
+    import time as _time
+    from apps.summit2md import transcribe_batch as tb
+
+    monkeypatch.setattr(tb, "PAUSE_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(tb.local_asr, "unavailable_reason", lambda cfg=None: "")
+    monkeypatch.setattr(tb.llm_gate, "hold_for", lambda *a, **k: contextlib.nullcontext())
+    released = []
+
+    @contextlib.contextmanager
+    def fake_released(**kw):
+        released.append(1)
+        yield
+    monkeypatch.setattr(tb.llm_gate, "released", fake_released)
+
+    done_items = []
+    state = {"paused": False, "stop": False}
+
+    def fake_track(item, **kw):
+        # 每个文件夹算一条：做完第一条后用户点了暂停
+        done_items.append(item["folder"])
+        if len(done_items) == 1:
+            state["paused"] = True
+        return {"ok": 1, "waiting": 0, "failed": 0, "no_content": 0, "stopped": False}
+    monkeypatch.setattr(tb, "_run_track_folder", fake_track)
+
+    items = [{"folder": f"/x/信息/甲{i}", "kind": "track", "rows": {f"e{i}": {}}} for i in range(3)]
+    logs = []
+    out = {}
+    t = threading.Thread(target=lambda: out.update(tb.run(
+        items, llm={"backend": "ollama"}, stop_flag=lambda: state["stop"],
+        pause_flag=lambda: state["paused"], progress_cb=lambda kw: logs.append(kw))))
+    t.start()
+    for _ in range(200):
+        if any(kw.get("stage") == "paused" for kw in logs):
+            break
+        _time.sleep(0.01)
+    assert done_items == ["/x/信息/甲0"]            # 停在第二条前面
+    assert released == [1]                           # 等的时候让出了 Ollama 闸门
+    state["paused"] = False                          # 续跑
+    t.join(timeout=5)
+    assert done_items == ["/x/信息/甲0", "/x/信息/甲1", "/x/信息/甲2"] and out["ok"] == 3 and out["stopped"] is False
+    assert any(kw.get("log") == "▶️ 已继续" for kw in logs)
+
+    # 暂停中点停止：等待马上结束，后面的不做
+    done_items.clear(); logs.clear(); state.update(paused=False, stop=False)
+    def fake_track2(item, **kw):
+        done_items.append(item["folder"])
+        state["paused"] = True
+        return {"ok": 1, "waiting": 0, "failed": 0, "no_content": 0, "stopped": False}
+    monkeypatch.setattr(tb, "_run_track_folder", fake_track2)
+    out.clear()
+    t = threading.Thread(target=lambda: out.update(tb.run(
+        items, llm={"backend": "ollama"}, stop_flag=lambda: state["stop"],
+        pause_flag=lambda: state["paused"], progress_cb=lambda kw: logs.append(kw))))
+    t.start()
+    for _ in range(200):
+        if any(kw.get("stage") == "paused" for kw in logs):
+            break
+        _time.sleep(0.01)
+    state["stop"] = True
+    t.join(timeout=5)
+    assert not t.is_alive() and done_items == ["/x/信息/甲0"] and out["stopped"] is True
+
+
+def test_转写批次_暂停续跑停止的规则(monkeypatch):
+    from core import jobs
+    from core.errors import ServiceError
+    from core.services import job_control
+
+    rec = {"done": False, "stop_requested": False, "paused": False}
+    table = {"j1": rec}
+    lock = threading_lock()
+    monkeypatch.setattr(jobs, "REGISTRY", jobs.JobRegistry())
+    jobs.REGISTRY.register("transcribe", table=lambda: table, lock=lock)
+    assert job_control.pause("transcribe", "j1") == {"ok": True} and rec["paused"] is True
+    assert job_control.resume("transcribe", "j1") == {"ok": True} and rec["paused"] is False
+    job_control.pause("transcribe", "j1")
+    assert job_control.cancel("transcribe", "j1") == {"ok": True}
+    assert rec["stop_requested"] is True and rec["paused"] is False   # 停止放开暂停
+    import pytest as _pytest
+    with _pytest.raises(ServiceError):
+        job_control.pause("transcribe", "j1")                         # 正在停止的不能暂停
+    rec.update(done=True, stop_requested=False)
+    with _pytest.raises(ServiceError):
+        job_control.pause("transcribe", "j1")                         # 已结束的不能暂停
+    assert job_control.resume("transcribe", "j1") == {"ok": True}     # 续跑总回 ok
+
+
+def threading_lock():
+    import threading
+    return threading.Lock()

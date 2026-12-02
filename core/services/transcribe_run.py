@@ -31,7 +31,7 @@ from core.services import Hook
 
 # 任务注册表里转写批次的类型名（apps/summit2md 登记这张表）
 JOB_KIND = "transcribe"
-STATUS_KEYS = ("log", "stage", "current", "total", "done", "error", "result", "stop_requested")
+STATUS_KEYS = ("log", "stage", "current", "total", "done", "error", "result", "stop_requested", "paused")
 
 
 class TranscribeHost(Protocol):
@@ -59,8 +59,8 @@ class TranscribeHost(Protocol):
         """日志最多留几行。"""
 
     def run_batch(self, items: list, llm: dict, settings: dict, stop_flag: Callable[[], bool],
-                  progress_cb: Callable[[dict], None], job_id: str) -> Any:
-        """跑一批（transcribe_batch.run，带上占文件夹的 reserve）。"""
+                  progress_cb: Callable[[dict], None], job_id: str, pause_flag: Callable[[], bool] = None) -> Any:
+        """跑一批（transcribe_batch.run，带上占文件夹的 reserve）。pause_flag 为真时在条目之间停下等。"""
 
     def finished(self) -> None:
         """一批跑完（不管成没成）：通知笔记库变了。"""
@@ -100,7 +100,7 @@ def start(require_asr: bool = False) -> dict:
     total = sum(len(item["rows"]) for item in items)
     job_id = uuid.uuid4().hex[:12]
     job = {"log": [], "stage": "queued", "current": 0, "total": total, "done": False, "error": None,
-           "result": None, "stop_requested": False, "created_at": time.time()}
+           "result": None, "stop_requested": False, "paused": False, "created_at": time.time()}
     slots = host.slots()
 
     def admit(table: dict) -> None:
@@ -128,7 +128,8 @@ def start(require_asr: bool = False) -> dict:
 
     def run() -> None:
         try:
-            result = host.run_batch(items, llm, settings, handle.should_stop, progress, job_id)
+            result = host.run_batch(items, llm, settings, handle.should_stop, progress, job_id,
+                                    pause_flag=handle.is_paused)
             handle.edit(lambda rec: rec.update(result=result))
         except Exception as e:  # noqa: BLE001
             def failed(rec: dict) -> None:

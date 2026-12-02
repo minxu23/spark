@@ -6,7 +6,8 @@
 - track（信息跟进，/summit/api/track/stop|pause|resume）：已结束的也能停止；已结束、正在停止、
   过了最后一个暂停点（pause_closed）的不能暂停；续跑总回 ok。
 - notes（出报告、检索、生成演示，/notes/api/stop）：只能停止，只标 stop_requested，不写 paused。
-- transcribe（转写批次，/summit/api/transcribe_queue/stop）：只能停止，只标 stop_requested；已结束的也回 ok。
+- transcribe（转写批次，/summit/api/transcribe_queue/stop）：已结束的也能停止；已结束、正在停止的不能暂停；续跑总回 ok。
+  暂停在当前这一条做完后生效（transcribe_batch.run 的 pause_flag），等的时候让出 Ollama 闸门。
 - remote（手机交来的组合任务，E3）：规则同 track，没有 pause_closed；子任务由组合任务的线程跟着暂停、停止。
 别的类型（复盘、补标签……）没有这些操作：supports() 返回 False，调了抛 ServiceError（invalid）。
 
@@ -73,10 +74,21 @@ def _notes_cancel(job: dict) -> None:
     job["stop_requested"] = True
 
 
-# ---- transcribe：转写批次，只能停止（/summit/api/transcribe_queue/stop）。已结束的也能停，同改前
+# ---- transcribe：转写批次。已结束的也能停（同改前）；暂停、续跑规则同信息跟进，没有 pause_closed
 
 def _transcribe_cancel(job: dict) -> None:
     job["stop_requested"] = True
+    job["paused"] = False   # 停在暂停处等着的马上看到停止
+
+
+def _transcribe_pause(job: dict) -> None:
+    if job.get("done") or job.get("stop_requested"):
+        raise ServiceError("任务已结束或正在停止，无法暂停")
+    job["paused"] = True   # 在当前这一条做完后生效
+
+
+def _transcribe_resume(job: dict) -> None:
+    job["paused"] = False
 
 
 # ---- remote：手机交来的组合任务（core/services/remote_run）。规则同信息跟进；
@@ -111,6 +123,8 @@ _RULES: dict[tuple[str, str], tuple[Callable[[dict], None], bool]] = {
     ("track", RESUME): (_track_resume, True),
     ("notes", CANCEL): (_notes_cancel, False),
     ("transcribe", CANCEL): (_transcribe_cancel, True),
+    ("transcribe", PAUSE): (_transcribe_pause, True),
+    ("transcribe", RESUME): (_transcribe_resume, True),
     ("remote", CANCEL): (_remote_cancel, True),
     ("remote", PAUSE): (_remote_pause, True),
     ("remote", RESUME): (_remote_resume, True),

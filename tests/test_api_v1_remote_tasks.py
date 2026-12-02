@@ -486,7 +486,7 @@ def test_规则在job_control里():
     for action in job_control.ACTIONS:
         assert job_control.supports("remote", action)
     assert job_control.supports("transcribe", "cancel")
-    assert not job_control.supports("transcribe", "pause") and not job_control.supports("transcribe", "resume")
+    assert job_control.supports("transcribe", "pause") and job_control.supports("transcribe", "resume")
 
 
 # ---------------------------------------------------------------- 幂等
@@ -586,8 +586,9 @@ def test_transcribe_提交_详情_取消(tx, env, v1):
     assert r.status_code == 409 and _err(r) == ("conflict", "转写批次已经在跑了")
     assert v1.post(f"/tasks/transcribe/{got['id']}/cancel", headers=_w()).get_json() == {"ok": True}
     assert summit_server.TRANSCRIBE_JOBS[got["id"]]["stop_requested"] is True
+    # 正在停止的不能暂停（规则同信息跟进）
     r = v1.post(f"/tasks/transcribe/{got['id']}/pause", headers=_w())
-    assert r.status_code == 400 and _err(r)[0] == "unsupported_action"
+    assert r.status_code == 400 and _err(r)[0] == "invalid_state"
     tx[0]()
     d = v1.get(f"/tasks/transcribe/{got['id']}", headers=HOST).get_json()
     assert d["done"] is True and d["progress"]["result"] == {"ok": 2}

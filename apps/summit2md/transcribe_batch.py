@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import time
 from pathlib import Path
 from typing import Callable, ContextManager, Iterable, Optional
 
@@ -123,8 +124,27 @@ def _group_key(st: dict) -> tuple:
             st.get("summary_length") or "medium", tuple(st.get("lang_prefs") or ()), bool(st.get("do_speaker_label")))
 
 
+PAUSE_POLL_SECONDS = 0.5
+
+
+def _wait_if_paused(pause_flag, stop_flag, report) -> None:
+    """暂停了就在这里等到续跑或停止（条目之间、文件夹之间）。等的时候让出 Ollama 闸门，同信息跟进、会议任务。"""
+    def stopped() -> bool:
+        return bool(stop_flag and stop_flag())
+
+    if not (pause_flag and pause_flag()) or stopped():
+        return
+    report({"log": "⏸️ 已暂停，等待继续……", "stage": "paused"})
+    with llm_gate.released(stop_flag=stop_flag,
+                           on_wait=lambda: report({"log": f"⏳ {llm_gate.WAIT_MESSAGE}", "stage": "paused"})):
+        while pause_flag() and not stopped():
+            time.sleep(PAUSE_POLL_SECONDS)
+    if not stopped():
+        report({"log": "▶️ 已继续", "stage": "running"})
+
+
 def _run_pipeline_folder(item: dict, *, llm: dict, max_chars: int, overall_model: str,
-                         stop_flag, report) -> dict:
+                         stop_flag, report, pause_flag=None) -> dict:
     """会议、节目文件夹：按设置分组跑 process_job。返回 {ok, waiting, failed, no_content, stopped}。"""
     folder = item["folder"]
     manifest = core_manifest.load(folder)
@@ -140,6 +160,7 @@ def _run_pipeline_folder(item: dict, *, llm: dict, max_chars: int, overall_model
     grouped = bool(manifest.get("collection"))
     counts = {"ok": 0, "waiting": 0, "failed": 0, "no_content": 0, "stopped": False}
     for (do_speech, lang_mode, length, lang_prefs, do_speakers), entries in groups.items():
+        _wait_if_paused(pause_flag, stop_flag, report)
         if stop_flag and stop_flag():
             counts["stopped"] = True
             break
@@ -153,7 +174,7 @@ def _run_pipeline_folder(item: dict, *, llm: dict, max_chars: int, overall_model
             do_overall_summary=False if grouped else any(e["want_summary"] for e in entries), regenerate_summary=True,
             do_speaker_label=do_speakers, do_speech_script=do_speech, speech_lang_mode=lang_mode,
             summary_length=length, content_type=item["kind"], host_name=manifest.get("host_name") or "",
-            allow_asr=True, stop_flag=stop_flag, progress_cb=report)
+            allow_asr=True, stop_flag=stop_flag, pause_flag=pause_flag, progress_cb=report)
         for row in result.get("rows") or []:
             if row.get("ok"):
                 counts["ok"] += 1
@@ -210,10 +231,11 @@ def _track_sub(folder: str) -> dict:
     return {"folder": folder, "name": os.path.basename(folder), "kind": "track"}
 
 
-def _run_track_folder(item: dict, *, llm: dict, max_chars: int, stop_flag, report) -> dict:
+def _run_track_folder(item: dict, *, llm: dict, max_chars: int, stop_flag, report, pause_flag=None) -> dict:
     sub = _track_sub(item["folder"])
     counts = {"ok": 0, "waiting": 0, "failed": 0, "no_content": 0, "stopped": False}
     for eid, row in item["rows"].items():
+        _wait_if_paused(pause_flag, stop_flag, report)   # 条目之间：上一条已经存好
         if stop_flag and stop_flag():
             counts["stopped"] = True
             break
@@ -241,9 +263,11 @@ def _run_track_folder(item: dict, *, llm: dict, max_chars: int, stop_flag, repor
 def run(items: list[dict], *, llm: dict, max_chars: int = pipeline.DEFAULT_MAX_TRANSCRIPT_CHARS,
         overall_model: str = "", stop_flag: Optional[Callable[[], bool]] = None,
         progress_cb: Optional[ProgressCB] = None,
-        reserve: Optional[Callable[[str], ContextManager]] = None) -> dict:
+        reserve: Optional[Callable[[str], ContextManager]] = None,
+        pause_flag: Optional[Callable[[], bool]] = None) -> dict:
     """跑一批。items 是 scan 的结果。reserve(文件夹) 返回一个上下文：跑这个文件夹期间占着它，占不到抛 FolderBusy
-    （这个文件夹这次跳过，等转写的行留着）。返回 {ok, waiting, failed, no_content, skipped, stopped}；
+    （这个文件夹这次跳过，等转写的行留着）。pause_flag() 为真时在条目之间、文件夹之间停下等，不打断正在做的那一条，
+    等的时候让出 Ollama 闸门；停止能打断等待。返回 {ok, waiting, failed, no_content, skipped, stopped}；
     语音识别没配好时整批不开始，另带 asr_unavailable（原因）。"""
     def report(kw: dict) -> None:
         if progress_cb:
@@ -272,6 +296,7 @@ def run(items: list[dict], *, llm: dict, max_chars: int = pipeline.DEFAULT_MAX_T
         report({"log": f"转写批次：{total} 条，{len(items)} 个文件夹", "stage": "overview", "current": 0, "total": total})
         done = 0
         for item in items:
+            _wait_if_paused(pause_flag, stop_flag, report)
             if stop_flag and stop_flag():
                 counts["stopped"] = True
                 break
@@ -280,10 +305,11 @@ def run(items: list[dict], *, llm: dict, max_chars: int = pipeline.DEFAULT_MAX_T
             try:
                 with reserve(folder):
                     if item["kind"] == "track":
-                        got = _run_track_folder(item, llm=llm, max_chars=max_chars, stop_flag=stop_flag, report=report)
+                        got = _run_track_folder(item, llm=llm, max_chars=max_chars, stop_flag=stop_flag, report=report,
+                                                pause_flag=pause_flag)
                     else:
                         got = _run_pipeline_folder(item, llm=llm, max_chars=max_chars, overall_model=overall_model,
-                                                   stop_flag=stop_flag, report=report)
+                                                   stop_flag=stop_flag, report=report, pause_flag=pause_flag)
             except FolderBusy:
                 counts["skipped"] += len(item["rows"])
                 report({"log": "  ⚠️ 这个文件夹正被别的任务使用，这次跳过，等转写的条目留着"})
