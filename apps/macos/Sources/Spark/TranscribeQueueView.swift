@@ -43,9 +43,22 @@ final class TranscribeQueueModel: ObservableObject {
     }
 
     func stop(app: AppModel) async {
+        await control("cancel", failed: "没停成")
+    }
+
+    /// 暂停：当前这一条做完后停下；续跑：接着做（第 6a 批）
+    func pause(app: AppModel) async {
+        await control("pause", failed: "没暂停成")
+    }
+
+    func resume(app: AppModel) async {
+        await control("resume", failed: "没续跑成")
+    }
+
+    private func control(_ action: String, failed: String) async {
         guard let id = task?.id else { return }
-        let r = await send("POST", "api/v1/tasks/transcribe/\(id)/cancel", body: nil)
-        if r.status != 200 { error = r.message ?? "没停成" }
+        let r = await send("POST", "api/v1/tasks/transcribe/\(id)/\(action)", body: nil)
+        if r.status != 200 { error = r.message ?? failed } else { error = nil }
         await poll()
     }
 
@@ -162,10 +175,24 @@ struct TranscribeQueueView: View {
         case .start:
             Button("开始转写") { Task { await data.start(app: model) } }
                 .buttonStyle(.borderedProminent)
-        case .stop:
-            Button("停止这一批") { Task { await data.stop(app: model) } }
-                .buttonStyle(.bordered)
-                .help("当前这一条做完后停；没做的留在队列里")
+        case .running:
+            HStack(spacing: 8) {
+                Button("暂停") { Task { await data.pause(app: model) } }
+                    .buttonStyle(.borderedProminent)
+                    .help("当前这一条做完后停下，之后点「续跑」接着做")
+                Button("停止这一批") { Task { await data.stop(app: model) } }
+                    .buttonStyle(.bordered)
+                    .help("当前这一条做完后停；没做的留在队列里，下次再开始")
+            }
+        case .paused:
+            HStack(spacing: 8) {
+                Button("续跑") { Task { await data.resume(app: model) } }
+                    .buttonStyle(.borderedProminent)
+                    .help("接着做这一批")
+                Button("停止这一批") { Task { await data.stop(app: model) } }
+                    .buttonStyle(.bordered)
+                    .help("不再做这一批；没做的留在队列里，下次再开始")
+            }
         case .stopping:
             Button("正在停止…") {}
                 .buttonStyle(.bordered)

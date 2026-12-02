@@ -40,6 +40,8 @@ struct TranscribeTask: Decodable, Equatable {
         let done: Bool?
         let error: String?
         let stop_requested: Bool?
+        /// 第 6a 批起有：点了暂停（当前这一条做完后停下）
+        let paused: Bool?
     }
 
     let id: String
@@ -81,10 +83,11 @@ enum TranscribeLogic {
         }
     }
 
-    /// 主按钮：能不能开始、按钮上写什么
+    /// 按钮区：能不能开始；在跑时给「暂停」「停止」，暂停中给「续跑」「停止」
     enum Action: Equatable {
         case start
-        case stop
+        case running
+        case paused
         case stopping
         case disabled(String)
     }
@@ -92,7 +95,8 @@ enum TranscribeLogic {
     static func action(queue: TranscribeQueue?, task: TranscribeTask?, serverRunning: Bool) -> Action {
         guard serverRunning else { return .disabled("本机服务没有启动") }
         if let task, !task.done {
-            return task.progress?.stop_requested == true ? .stopping : .stop
+            if task.progress?.stop_requested == true { return .stopping }
+            return task.progress?.paused == true ? .paused : .running
         }
         guard let queue else { return .disabled("正在读取") }
         if let asr = queue.asr, !asr.ready { return .disabled("语音识别没有配置好") }
@@ -109,6 +113,10 @@ enum TranscribeLogic {
             return p?.stop_requested == true ? "这一批已停止" : "这一批转写完了"
         }
         if p?.stop_requested == true { return "正在停止：当前这一条做完后停" }
+        if p?.paused == true {
+            // 暂停在条目之间生效：走到暂停处时 stage 是 paused，之前那一条还在做
+            return p?.stage == "paused" ? "已暂停，点「续跑」接着做" : "正在暂停：当前这一条做完后停下"
+        }
         if let cur = p?.current, let total = p?.total, total > 0 {
             return "正在转写第 \(min(max(cur, 1), total)) / \(total) 条"
         }

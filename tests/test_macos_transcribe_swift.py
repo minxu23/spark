@@ -47,7 +47,8 @@ func run(_ r: Req) -> Any {
         let t: TranscribeTask? = decode(r.task)
         switch TranscribeLogic.action(queue: q, task: t, serverRunning: r.running ?? true) {
         case .start: return "start"
-        case .stop: return "stop"
+        case .running: return "running"
+        case .paused: return "paused"
         case .stopping: return "stopping"
         case .disabled(let why): return "disabled:" + why
         }
@@ -114,8 +115,9 @@ def Q(count=2, ready=True, job=None, items=True):
     return json.dumps(d, ensure_ascii=False)
 
 
-def T(done=False, cur=None, total=None, stop=None, error=None):
-    p = {"stage": "running", "current": cur, "total": total, "done": done, "error": error, "stop_requested": stop}
+def T(done=False, cur=None, total=None, stop=None, error=None, paused=None, stage="running"):
+    p = {"stage": stage, "current": cur, "total": total, "done": done, "error": error, "stop_requested": stop,
+         "paused": paused}
     return json.dumps({"id": "j1", "done": done, "progress": {k: v for k, v in p.items() if v is not None}})
 
 
@@ -145,7 +147,9 @@ def test_转写队列_主按钮(probe):
     assert probe({"op": "action", "queue": Q(count=0)}) == "disabled:没有等转写的条目"
     assert probe({"op": "action", "queue": Q(), "running": False}) == "disabled:本机服务没有启动"
     assert probe({"op": "action", "queue": None}) == "disabled:正在读取"
-    assert probe({"op": "action", "queue": Q(), "task": T()}) == "stop"
+    assert probe({"op": "action", "queue": Q(), "task": T()}) == "running"
+    assert probe({"op": "action", "queue": Q(), "task": T(paused=True)}) == "paused"
+    assert probe({"op": "action", "queue": Q(), "task": T(paused=True, stop=True)}) == "stopping"
     assert probe({"op": "action", "queue": Q(), "task": T(stop=True)}) == "stopping"
     assert probe({"op": "action", "queue": Q(), "task": T(done=True)}) == "start"
 
@@ -157,6 +161,8 @@ def test_转写队列_批次进度的说法和比例(probe):
     assert probe({"op": "line", "task": T(cur=3, total=10)}) == "正在转写第 3 / 10 条"
     assert probe({"op": "line", "task": T(cur=0, total=10)}) == "正在转写第 1 / 10 条"
     assert probe({"op": "line", "task": T(stop=True)}) == "正在停止：当前这一条做完后停"
+    assert probe({"op": "line", "task": T(paused=True, cur=2, total=5)}) == "正在暂停：当前这一条做完后停下"
+    assert probe({"op": "line", "task": T(paused=True, stage="paused")}) == "已暂停，点「续跑」接着做"
     assert probe({"op": "line", "task": T(done=True)}) == "这一批转写完了"
     assert probe({"op": "line", "task": T(done=True, stop=True)}) == "这一批已停止"
     assert probe({"op": "line", "task": T(done=True, error="识别服务连不上")}) == "这一批没成功：识别服务连不上"
