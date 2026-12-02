@@ -318,11 +318,13 @@ _list_cache: dict[tuple, tuple[float, dict, list]] = {}
 
 
 def _backfill_categories(sub: dict, entries: list[dict],
-                         folder_busy: Optional[Callable[[str], object]] = None) -> None:
+                         folder_busy: Optional[Callable[[str], object]] = None, *,
+                         manifest_locks_dir: Optional[str] = None) -> None:
     """以前处理过、记录里还没有 categories 的条目：列表里这一条带着分类（列表页链到的）就补进处理记录。
     只补列表里有的，不为补分类去抓文章页。folder_busy(文件夹) 为真（这个文件夹正有任务在跑）时不写：
     任务手里那份处理记录是开始时读的，存的时候会整份盖掉这里补的，等下次检查再补。
-    写的时候在短事务里重新读一遍再改（core/manifest.update），不会盖掉别人刚存的。"""
+    写的时候在短事务里重新读一遍再改（core/manifest.update），不会盖掉别人刚存的。
+    manifest_locks_dir：处理记录的锁目录（core/manifest.manifest_lock），不传跟以前一样。"""
     cats = {e["id"]: e["categories"] for e in entries if e.get("id") and e.get("categories")}
     if not cats:
         return
@@ -340,15 +342,24 @@ def _backfill_categories(sub: dict, entries: list[dict],
 
     try:
         # 短事务：拿锁重读、只补缺的分类；没有要补的不写，没有处理记录不新建
-        core_manifest.update(folder, fill, create=False)
+        if manifest_locks_dir is None:
+            core_manifest.update(folder, fill, create=False)
+        else:
+            core_manifest.update(folder, fill, create=False, locks_dir=manifest_locks_dir)
     except OSError:
         pass   # 写不进去：不影响这次检查，下次再补
 
 
-def check(sub: dict, fresh: bool = False, folder_busy: Optional[Callable[[str], object]] = None) -> dict:
+def check(sub: dict, fresh: bool = False, folder_busy: Optional[Callable[[str], object]] = None, *,
+          subscriptions: Optional[store.Location] = None, manifest_locks_dir: Optional[str] = None) -> dict:
     """探测一条订阅有没有新内容——只调免费的列表请求，不碰模型。失败不抛出去。
     源指向内网地址时照常检查，提醒放在 warnings 里（订阅管理展开那一栏显示）。
-    列表里带分类的条目顺手补进以前的处理记录（_backfill_categories；folder_busy 见那里）。"""
+    列表里带分类的条目顺手补进以前的处理记录（_backfill_categories；folder_busy 见那里）。
+    subscriptions：订阅列表在哪（core/subscriptions_store.Location），记「上次检查时间」写到那里；
+    manifest_locks_dir：补分类时处理记录的锁目录。两个都不传跟以前一样（个人版的调用方都不传）。
+    只传一个抛 ValueError：只传一个时另一半会落回全局位置。"""
+    if (subscriptions is None) != (manifest_locks_dir is None):
+        raise ValueError("subscriptions 和 manifest_locks_dir 要么都传，要么都不传")
     only_newer = sub.get("kind") == "podcast"
     key = (sub.get("id"), sub.get("url"), sub.get("source_type"), only_newer)
     try:
@@ -361,12 +372,18 @@ def check(sub: dict, fresh: bool = False, folder_busy: Optional[Callable[[str], 
             warn_messages = list(warns.messages)
             _list_cache[key] = (time.time(), got, warn_messages)
         entries = got.get("entries") or []
-        _backfill_categories(sub, entries, folder_busy)
+        if manifest_locks_dir is None:
+            _backfill_categories(sub, entries, folder_busy)
+        else:
+            _backfill_categories(sub, entries, folder_busy, manifest_locks_dir=manifest_locks_dir)
         new = find_new(sub, entries, only_newer=only_newer)
         waiting = waiting_entries(sub, entries)
         # 比已处理的更早、也没处理过的往期：不列出来，但告诉页面有多少
         older = len(find_new(sub, entries)) - len(new) if only_newer else 0
-        store.touch_checked(sub["id"])
+        if subscriptions is None:
+            store.touch_checked(sub["id"])
+        else:
+            store.touch_checked(sub["id"], location=subscriptions)
     except Exception as e:  # noqa: BLE001
         msg = str(e)
         if pipeline.is_youtube_bot_check(msg):

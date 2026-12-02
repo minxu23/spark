@@ -205,10 +205,15 @@ class _PathLock:
         self.rlock = threading.RLock()
         self.depth = 0
         self.fd: Optional[int] = None
+        # 拿着时用的锁目录（core/paths.same_dir_key 的写法）；嵌套的里层传了锁目录时跟它比
+        self.held_dir: Optional[str] = None
 
 
 _LOCKS: dict[str, _PathLock] = {}
 _LOCKS_GUARD = threading.Lock()
+# 文件夹（lock_key）-> (用过的锁目录, 是不是调用方显式传的)。同一个文件夹换了锁目录，而其中一次是显式传的：
+# 报 paths.LockDirConflict（两个目录就是两把锁）。只有默认锁目录变了（测试里换设置文件）照旧，跟以前一样。
+_LOCK_DIRS: dict[str, tuple[str, bool]] = {}
 
 
 def lock_dir() -> str:
@@ -222,27 +227,62 @@ def lock_key(folder: str) -> str:
     return unicodedata.normalize("NFC", os.path.realpath(folder)).casefold()
 
 
-def _lock_file(key: str) -> str:
-    folder = lock_dir()
+def _lock_file(key: str, locks_dir: Optional[str] = None) -> str:
+    folder = lock_dir() if locks_dir is None else locks_dir
     os.makedirs(folder, exist_ok=True)
     return os.path.join(folder, hashlib.sha1(key.encode("utf-8")).hexdigest() + ".lock")
 
 
+def _claim_lock_dir(key: str, folder: str, explicit: bool) -> str:
+    """记下这个文件夹用的锁目录；跟以前用过的不同、且有一次是显式传的，就报错。返回目录的比较键。"""
+    from core import paths
+    dkey = paths.same_dir_key(folder)
+    with _LOCKS_GUARD:
+        prev = _LOCK_DIRS.get(key)
+        if prev is not None and prev[0] != dkey and (explicit or prev[1]):
+            raise paths.LockDirConflict(
+                f"同一个文件夹的处理记录不能用两个锁目录：{folder}（之前用的是 {prev[0]}）")
+        _LOCK_DIRS[key] = (dkey, explicit or (prev is not None and prev[0] == dkey and prev[1]))
+    return dkey
+
+
+def _locked(folder: str, locks_dir: Optional[str]):
+    """拿处理记录的锁。不传锁目录时调用写法跟以前一样（manifest_lock(folder)，测试里有换成单参数替身的）。"""
+    if locks_dir is None:
+        return manifest_lock(folder)
+    return manifest_lock(folder, locks_dir=locks_dir)
+
+
 @contextlib.contextmanager
-def manifest_lock(folder: str) -> Iterator[None]:
-    """读改写一个文件夹的 .manifest.json 时拿着：同一线程可以嵌套。"""
+def manifest_lock(folder: str, *, locks_dir: Optional[str] = None) -> Iterator[None]:
+    """读改写一个文件夹的 .manifest.json 时拿着：同一线程可以嵌套。
+    locks_dir：锁文件放在哪个目录（云端传自己的数据目录）。不传就是 lock_dir()（设置文件旁边的 locks/），跟以前一样。
+    同一个文件夹在一个进程里只能用一个锁目录（_claim_lock_dir）。嵌套时里层沿用外层那把：
+    里层不传就直接沿用；传了而跟外层不同就报 paths.LockDirConflict。"""
     key = lock_key(folder)
+    explicit = None
+    if locks_dir is not None:
+        from core import paths
+        explicit = paths.explicit_lock_dir(locks_dir)
     with _LOCKS_GUARD:
         lock = _LOCKS.setdefault(key, _PathLock())
     with lock.rlock:
         if lock.depth == 0:
-            fd = os.open(_lock_file(key), os.O_CREAT | os.O_RDWR, 0o600)
+            target = lock_dir() if explicit is None else explicit
+            dkey = _claim_lock_dir(key, target, explicit is not None)
+            fd = os.open(_lock_file(key, target), os.O_CREAT | os.O_RDWR, 0o600)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX)
             except OSError:
                 os.close(fd)
                 raise
             lock.fd = fd
+            lock.held_dir = dkey
+        elif explicit is not None:
+            from core import paths
+            if paths.same_dir_key(explicit) != lock.held_dir:
+                raise paths.LockDirConflict(
+                    f"同一个文件夹的处理记录不能用两个锁目录：{folder}（外层拿着的是 {lock.held_dir}）")
         lock.depth += 1
         try:
             yield
@@ -254,6 +294,7 @@ def manifest_lock(folder: str) -> Iterator[None]:
                 finally:
                     os.close(lock.fd)
                     lock.fd = None
+                    lock.held_dir = None
 
 
 # ---------------------------------------------------------------- 读
@@ -363,13 +404,13 @@ def adopt_disk_deleted(folder: str, manifest: dict) -> None:
             entries[eid] = row
 
 
-def save(folder: str, manifest: dict, *, ledger: bool = False) -> None:
+def save(folder: str, manifest: dict, *, ledger: bool = False, locks_dir: Optional[str] = None) -> None:
     """存处理记录（流水线、整理会议目录都走这里）：拿着锁，先接上磁盘上手动填的会议时间和删除标记，再原子写。
     有意这样：内存里是 manual、磁盘上没有（或已不是 manual）的，丢掉内存里的，用磁盘上的——那是任务开始时读的旧副本，
     磁盘上的才是阅读页上最新改的。手动填的会议时间只由 core/summit_dates.set_manual 写，这里永远不会写进新的 manual。
     删除标记同理（adopt_disk_deleted）。ledger=True 只由 core/feed_ledger 传：它就是改删除标记的那一方，
-    手里是拿着锁刚读的，不再接磁盘上的。"""
-    with manifest_lock(folder):
+    手里是拿着锁刚读的，不再接磁盘上的。locks_dir 见 manifest_lock，不传跟以前一样。"""
+    with _locked(folder, locks_dir):
         adopt_disk_event_dates(folder, manifest)
         if not ledger:
             adopt_disk_deleted(folder, manifest)
@@ -391,7 +432,7 @@ def _copy_into(dst: dict, src: dict) -> None:
 
 
 def update(folder: str, fn: Callable[[dict], Any], *, into: Optional[dict] = None, ledger: bool = False,
-           create: bool = True) -> Any:
+           create: bool = True, locks_dir: Optional[str] = None) -> Any:
     """短事务：拿锁、从磁盘重读、调 fn(记录) 原地改、存回，放锁。返回 fn 的返回值。
     - fn 只改自己要写的键。同一个键两个写入方都改了，后写的算数。
     - fn 里不调模型、不联网、不做长的文件操作：锁只包这一小段。写一个小文件可以。
@@ -399,8 +440,9 @@ def update(folder: str, fn: Callable[[dict], Any], *, into: Optional[dict] = Non
     - create=False：文件不在时照样调 fn（拿到空记录），但不写，不新建文件。
     - 存走 save：磁盘上手填的会议时间、删除标记照旧以磁盘为准（ledger 同 save）。
     - into：调用方手里的那份记录。事务后把存下的结果原地拷进去（_copy_into），调用方的内存副本就是最新的。
-      没传 into 的调用方，要用新内容就自己再 load。"""
-    with manifest_lock(folder):
+      没传 into 的调用方，要用新内容就自己再 load。
+    - locks_dir：锁目录，见 manifest_lock。不传跟以前一样。"""
+    with _locked(folder, locks_dir):
         existed = os.path.exists(path(folder))
         manifest = load(folder)
         before = json.dumps(manifest, ensure_ascii=False)
@@ -408,7 +450,10 @@ def update(folder: str, fn: Callable[[dict], Any], *, into: Optional[dict] = Non
         if not existed and not create:
             return result
         if not existed or json.dumps(manifest, ensure_ascii=False) != before:
-            save(folder, manifest, ledger=ledger)
+            if locks_dir is None:
+                save(folder, manifest, ledger=ledger)
+            else:
+                save(folder, manifest, ledger=ledger, locks_dir=locks_dir)
     if into is not None:
         _copy_into(into, manifest)
     return result
@@ -453,7 +498,8 @@ def _stem(rel: str) -> str:
 
 def reserve_row(folder: str, entry_id: str, *, entry: Optional[dict] = None, rank: Optional[int] = None,
                 fixed_rank: bool = False, name: Optional[Callable[[int], str]] = None, subdir: str = "",
-                ext: str = ".md", taken: Iterable[str] = (), into: Optional[dict] = None) -> Reservation:
+                ext: str = ".md", taken: Iterable[str] = (), into: Optional[dict] = None,
+                locks_dir: Optional[str] = None) -> Reservation:
     """一个短事务里给 entry_id 占编号和文件名，并先把这一行写进磁盘。两个写入方同时加行，拿到的编号、文件名不相撞。
     编号：磁盘上这一行已有整数 rank 就用它；否则用 rank（fixed_rank 为真时照用；为假时别的行没占才用）；都不行取 next_rank。
     文件名：给了 name 才分。这一行已有 relative_path 就用它；否则 name(编号) 给出不带扩展名的文件名，
@@ -499,7 +545,9 @@ def reserve_row(folder: str, entry_id: str, *, entry: Optional[dict] = None, ran
             row["rank"] = got_rank
         return res
 
-    return update(folder, fn, into=into)
+    if locks_dir is None:
+        return update(folder, fn, into=into)
+    return update(folder, fn, into=into, locks_dir=locks_dir)
 
 
 def settle_reserved(manifest: dict) -> int:
@@ -519,7 +567,8 @@ def settle_reserved(manifest: dict) -> int:
     return n
 
 
-def release_row(folder: str, reservation: Reservation, *, into: Optional[dict] = None) -> None:
+def release_row(folder: str, reservation: Reservation, *, into: Optional[dict] = None,
+                locks_dir: Optional[str] = None) -> None:
     """放掉 reserve_row 占的行：占位行还在（没被写完）就删掉；已有的行把补上的 relative_path、rank 恢复原样
     （这期间这两项被别人或自己的事务改过就不动）。"""
     def fn(manifest: dict) -> None:
@@ -544,7 +593,10 @@ def release_row(folder: str, reservation: Reservation, *, into: Optional[dict] =
             else:
                 row["rank"] = reservation.previous_rank
 
-    update(folder, fn, into=into)
+    if locks_dir is None:
+        update(folder, fn, into=into)
+    else:
+        update(folder, fn, into=into, locks_dir=locks_dir)
 
 
 def keep_others(new: dict, disk: Optional[dict], base: Optional[dict], owned: Iterable[str],

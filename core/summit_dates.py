@@ -274,14 +274,15 @@ def read_manifest(out_dir: str) -> dict:
         raise ValueError(f"处理记录读不出来：{e}") from e
 
 
-def set_manual(out_dir: str, start: str, end: str = "") -> Optional[dict]:
+def set_manual(out_dir: str, start: str, end: str = "", *, locks_dir: Optional[str] = None) -> Optional[dict]:
     """在阅读页上改会议时间：start 空着就是清掉手动填的（回到自动）。拿着锁读改写，别的键一个不动。
-    返回改完以后显示用的会议时间（resolve）。日期不对抛 ValueError。"""
+    返回改完以后显示用的会议时间（resolve）。日期不对抛 ValueError。
+    locks_dir：处理记录的锁目录（见 core/manifest.manifest_lock）。不传跟以前一样。"""
     value = None
     if str(start or "").strip():
         a, b = check_manual(start, end)
         value = {"start": a, "end": b, "source": "manual"}
-    with manifest_lock(out_dir):
+    with (manifest_lock(out_dir) if locks_dir is None else manifest_lock(out_dir, locks_dir=locks_dir)):
         data = read_manifest(out_dir)
         if value is not None:
             data["event_dates"] = value

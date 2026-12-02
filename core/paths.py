@@ -89,11 +89,31 @@ def lock_dir() -> str:
     return os.path.join(spark_home(), "locks")
 
 
+class LockDirConflict(RuntimeError):
+    """同一份数据在同一个进程里先后用了两个不同的锁目录。两个目录就是两把锁，并发写会互相看不见，所以直接报错。
+    core/subscriptions_store（按订阅列表文件）、core/manifest（按处理记录的文件夹）在拿锁前查。"""
+
+
+def explicit_lock_dir(locks_dir: str) -> str:
+    """调用方传进来的锁目录：不能是空串（空串会落到当前目录），转成绝对路径。不读任何全局。"""
+    if not isinstance(locks_dir, str) or not locks_dir:
+        raise ValueError("锁目录不能为空")
+    return os.path.abspath(locks_dir)
+
+
+def same_dir_key(folder: str) -> str:
+    """判断两个目录是不是同一个：真实路径，NFC 规范化，大小写折叠（跟 core/manifest.lock_key 同一套）。"""
+    import unicodedata
+    return unicodedata.normalize("NFC", os.path.realpath(folder)).casefold()
+
+
 @contextlib.contextmanager
-def state_lock(name: str, *, blocking: bool = True) -> Iterator[bool]:
+def state_lock(name: str, *, blocking: bool = True, locks_dir: str | None = None) -> Iterator[bool]:
     """跨进程锁住一个状态文件。不可重入：同一进程里别嵌套拿同一把（调用方外面再套 threading 锁）。
-    blocking=False 时拿不到就 yield False，不等。"""
-    folder = lock_dir()
+    blocking=False 时拿不到就 yield False，不等。
+    locks_dir：锁文件放在哪个目录（云端传自己的数据目录）。不传就是 lock_dir()（$SPARK_HOME/locks），跟以前一样。
+    锁文件名只看 name：同一个状态文件，调用方要始终给同一个锁目录，否则就是两把锁。"""
+    folder = lock_dir() if locks_dir is None else explicit_lock_dir(locks_dir)
     os.makedirs(folder, exist_ok=True)
     fd = os.open(os.path.join(folder, f"state-{name}.lock"), os.O_CREAT | os.O_RDWR, 0o600)
     try:

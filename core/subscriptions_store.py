@@ -15,6 +15,15 @@
 迁移后（tools/migrate_state.py）是 $SPARK_HOME/subscriptions.json。每次读改写开头定一次位置，
 拿着 paths.state_lock("subscriptions")，迁移工具搬家时就不会有人往旧位置写。
 以前这个模块在 apps/summit/subscriptions_store.py，那里留了一个别名，老的 import 照样能用。
+
+位置也能由调用方显式给（云端第 1 步第 2 批）：读写函数都收一个可选的 location=Location(文件, 锁目录)。
+- 不传：跟以前逐字节一样（STORE_PATH、core/paths 的旧位置优先、$SPARK_HOME/locks/ 里的锁、取名对照表）。
+- 传了：只读写 location.path，跨进程锁在 location.lock_dir 里（锁文件名跟默认的一样，state-subscriptions.lock），
+  不看 STORE_PATH、不调 core/paths 的 resolve / spark_home / lock_dir，也不读写取名对照表（core/show_names 是
+  $SPARK_HOME 下整台一份；传了位置时取名只按订阅列表和磁盘上已有的文件夹算，改了名不记）。
+- 一份数据一把锁：同一个进程里同一个订阅列表文件（按真实路径认）先后用了两个锁目录，报 paths.LockDirConflict。
+  不传参的读改写也记下它用的文件和锁目录，所以显式传了默认文件、却给了别的锁目录也会报错。
+  跨进程查不了：不同进程要给同一个文件配同一个锁目录，由调用方（云端的配置）保证。
 """
 
 from __future__ import annotations
@@ -25,7 +34,8 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager
-from typing import Iterator
+from dataclasses import dataclass
+from typing import Iterator, Optional
 
 from core import atomic, layout, paths, show_names
 from core.filenames import sanitize_filename
@@ -117,18 +127,56 @@ class StoreCorrupt(RuntimeError):
     原文件整个覆盖掉，所有订阅一起丢。"""
 
 
-def store_path() -> str:
-    """这一次该读写的订阅列表文件（只用来显示、排查；读改写走 _store）。"""
+@dataclass(frozen=True)
+class Location:
+    """调用方显式给的订阅列表位置：文件和跨进程锁的目录，两个都要给，转成绝对路径。
+    同一个文件始终配同一个锁目录（见模块说明「一份数据一把锁」）。"""
+    path: str
+    lock_dir: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.path, str) or not self.path:
+            raise ValueError("订阅列表的文件不能为空")
+        object.__setattr__(self, "path", os.path.abspath(self.path))
+        object.__setattr__(self, "lock_dir", paths.explicit_lock_dir(self.lock_dir))
+
+
+def store_path(location: Optional[Location] = None) -> str:
+    """这一次该读写的订阅列表文件（只用来显示、排查；读改写走 _store）。传了 location 就是它的文件。"""
+    if location is not None:
+        return location.path
     return STORE_PATH or paths.resolve("subscriptions")
 
 
 # 当前这次读改写用的文件：_store 里定好，_load_locked / _save_locked 用同一个，中途不换位置
 _CURRENT: list[str] = []
 
+# 订阅列表文件（paths.same_dir_key 的写法）-> (锁目录的比较键, 是不是显式传的)。规则同 core/manifest._LOCK_DIRS。
+_LOCK_DIRS: dict[str, tuple[str, bool]] = {}
+
+
+def _claim_lock_dir(path: str, lock_dir: str, explicit: bool) -> None:
+    """记下这个订阅列表文件用的锁目录；跟以前用过的不同、且有一次是显式传的，报 paths.LockDirConflict。
+    调用方拿着 _LOCK。"""
+    key, dkey = paths.same_dir_key(path), paths.same_dir_key(lock_dir)
+    prev = _LOCK_DIRS.get(key)
+    if prev is not None and prev[0] != dkey and (explicit or prev[1]):
+        raise paths.LockDirConflict(f"同一个订阅列表文件不能用两个锁目录：{path}（之前用的是 {prev[0]}）")
+    _LOCK_DIRS[key] = (dkey, explicit or (prev is not None and prev[0] == dkey and prev[1]))
+
 
 @contextmanager
-def _store() -> Iterator[None]:
+def _store(location: Optional[Location] = None) -> Iterator[None]:
     with _LOCK:
+        if location is not None:
+            _claim_lock_dir(location.path, location.lock_dir, True)
+            with paths.state_lock("subscriptions", locks_dir=location.lock_dir):
+                _CURRENT.append(location.path)
+                try:
+                    yield
+                finally:
+                    _CURRENT.pop()
+            return
         if STORE_PATH:
             _CURRENT.append(STORE_PATH)
             try:
@@ -137,7 +185,9 @@ def _store() -> Iterator[None]:
                 _CURRENT.pop()
             return
         with paths.state_lock("subscriptions"):
-            _CURRENT.append(paths.resolve("subscriptions"))
+            current = paths.resolve("subscriptions")
+            _claim_lock_dir(current, paths.lock_dir(), False)
+            _CURRENT.append(current)
             try:
                 yield
             finally:
@@ -173,15 +223,15 @@ def _now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S")
 
 
-def list_all(kind: str | None = None) -> list[dict]:
-    """kind 为 None 时返回全部；否则只返回这一种订阅。"""
-    with _store():
+def list_all(kind: str | None = None, *, location: Optional[Location] = None) -> list[dict]:
+    """kind 为 None 时返回全部；否则只返回这一种订阅。location 见模块说明，不传跟以前一样（下面各函数同）。"""
+    with _store(location):
         items = _load_locked()
     return items if kind is None else [it for it in items if it.get("kind") == kind]
 
 
-def get(sub_id: str) -> dict | None:
-    with _store():
+def get(sub_id: str, *, location: Optional[Location] = None) -> dict | None:
+    with _store(location):
         for item in _load_locked():
             if item.get("id") == sub_id:
                 return item
@@ -189,10 +239,12 @@ def get(sub_id: str) -> dict | None:
 
 
 def add(*, url: str, name: str, category: str, output_dir: str, source_type: str,
-        auto_check: bool = True, kind: str = "track", skip_shorts: bool = False) -> dict:
+        auto_check: bool = True, kind: str = "track", skip_shorts: bool = False,
+        location: Optional[Location] = None) -> dict:
     """加一条订阅。Podcast 订阅的名字是库里已有的节目文件夹时沿用原名和原文件夹（_final_name）；
     别的按 core/layout.show_name 的规则定（去掉「 - Videos」，重名时播客加「 Podcast」，再重名接「 2」「 3」）：
-    在锁里拿订阅列表和磁盘上已有的名字算，name 和 folder 都用定下来的名字。"""
+    在锁里拿订阅列表和磁盘上已有的名字算，name 和 folder 都用定下来的名字。
+    传了 location 时不查也不记取名对照表（core/show_names 是 $SPARK_HOME 下整台一份）。"""
     kind = normalize_kind(kind)
     item = {
         "id": uuid.uuid4().hex,
@@ -211,34 +263,35 @@ def add(*, url: str, name: str, category: str, output_dir: str, source_type: str
         "skip_shorts": bool(skip_shorts),
         "last_checked_at": None,
     }
-    with _store():
+    with _store(location):
         items = _load_locked()
         # 同一个链接可以既在信息跟进里、又在 Podcast 跟进里，各订各的
         if any(it.get("url") == url and it.get("kind") == kind for it in items):
             raise DuplicateSubscription(url)
-        final = _final_name(output_dir, name, kind, items)
+        final = _final_name(output_dir, name, kind, items, names_table=location is None)
         item["name"] = final
         item["folder"] = default_folder(output_dir, final, kind)
         items.append(item)
         _save_locked(items)
-    if final != name:   # 改了名：记进取名对照表，同一个原名下次落回这里（core/show_names）
+    if final != name and location is None:   # 改了名：记进取名对照表，同一个原名下次落回这里（core/show_names）
         show_names.remember(_spark_root(output_dir), name, kind, item["folder"])
     return item
 
 
-def _items_or_empty() -> list[dict]:
+def _items_or_empty(location: Optional[Location] = None) -> list[dict]:
     """只读取名用：订阅列表读不出来（坏了、拿不到锁）时当没有（取名只是少避开几个名字，不写订阅列表）。"""
     try:
-        return list_all()
+        return list_all() if location is None else list_all(location=location)
     except (StoreCorrupt, OSError):
         return []
 
 
-def planned(output_dir: str, name: str, kind: str = "track") -> tuple[str, str]:
+def planned(output_dir: str, name: str, kind: str = "track", *,
+            location: Optional[Location] = None) -> tuple[str, str]:
     """add() 会定下的 (名字, 文件夹)：锁外先按同一套规则算一遍，给调用方在探测、加订阅之前先查文件夹
     （apps/summit 的 _podcast_folder_problem）。真正加的时候 add() 在锁里再算一次。"""
     kind = normalize_kind(kind)
-    final = _final_name(output_dir, name, kind, _items_or_empty())
+    final = _final_name(output_dir, name, kind, _items_or_empty(location), names_table=location is None)
     return final, default_folder(output_dir, final, kind)
 
 
@@ -252,38 +305,40 @@ def _existing_show(output_dir: str, raw: str) -> bool:
                 or (spark and layout.resolve_show(spark, clean)))
 
 
-def _final_name(output_dir: str, name: str, kind: str, items: list[dict]) -> str:
+def _final_name(output_dir: str, name: str, kind: str, items: list[dict], *, names_table: bool = True) -> str:
     """add() 和 planned() 共用的取名，依次：
     1. Podcast 订阅的名字是库里已有的节目文件夹（比如用「放到」的候选把以前临时链接处理过的「a16z - Videos」订阅回来）：
        沿用原名，default_folder 落回原文件夹，不改名、不新建；
     2. 取名对照表（core/show_names）记过这个原名、记的文件夹还在：沿用那个名字（取名幂等）；
-    3. 按 layout.show_name（§2.6）。"""
+    3. 按 layout.show_name（§2.6）。
+    names_table=False（显式传了订阅列表位置）时跳过第 2 步。"""
     if kind == "podcast" and _existing_show(output_dir, name):
         return name
-    return show_names.lookup(_spark_root(output_dir), name, kind) \
+    return (show_names.lookup(_spark_root(output_dir), name, kind) if names_table else None) \
         or layout.show_name(name, kind, layout.taken_names(_spark_root(output_dir), items))
 
 
-def new_show_name(output_dir: str, raw: str, kind: str = "series") -> str:
+def new_show_name(output_dir: str, raw: str, kind: str = "series", *,
+                  location: Optional[Location] = None) -> str:
     """临时链接、手机交来的一期节目要新建节目文件夹时的名字（§2.6），依次：
     1. 输出目录下已经有这个文件夹、或者别处已有同名节目（core/layout.resolve_show）：原样用（加进已有节目）；
     2. 取名对照表（core/show_names）记过这个原名、记的文件夹还在：沿用那个名字（同一个频道每次落进同一个文件夹）；
     3. 按 layout.show_name 定（去掉「 - Videos」，重名时播客加「 Podcast」……），改了名就记进对照表。
-    不建文件夹。"""
+    不建文件夹。传了 location：订阅列表读它，不查也不记取名对照表（跳过第 2 步，改了名不记）。"""
     if not isinstance(raw, str) or not raw.strip() or _existing_show(output_dir, raw):
         return raw
     spark = _spark_root(output_dir)
-    known = show_names.lookup(spark, raw, kind)
+    known = show_names.lookup(spark, raw, kind) if location is None else None
     if known:
         return known
-    final = layout.show_name(raw, kind, layout.taken_names(spark, _items_or_empty()))
-    if final != raw:
+    final = layout.show_name(raw, kind, layout.taken_names(spark, _items_or_empty(location)))
+    if final != raw and location is None:
         show_names.remember(spark, raw, kind, os.path.join(output_dir, sanitize_filename(final)))
     return final
 
 
-def update(sub_id: str, patch: dict) -> dict | None:
-    with _store():
+def update(sub_id: str, patch: dict, *, location: Optional[Location] = None) -> dict | None:
+    with _store(location):
         items = _load_locked()
         for item in items:
             if item.get("id") == sub_id:
@@ -299,8 +354,8 @@ def update(sub_id: str, patch: dict) -> dict | None:
     return None
 
 
-def delete(sub_id: str) -> bool:
-    with _store():
+def delete(sub_id: str, *, location: Optional[Location] = None) -> bool:
+    with _store(location):
         items = _load_locked()
         kept = [it for it in items if it.get("id") != sub_id]
         if len(kept) == len(items):
@@ -309,8 +364,8 @@ def delete(sub_id: str) -> bool:
         return True
 
 
-def touch_checked(sub_id: str) -> None:
-    with _store():
+def touch_checked(sub_id: str, *, location: Optional[Location] = None) -> None:
+    with _store(location):
         items = _load_locked()
         for item in items:
             if item.get("id") == sub_id:
@@ -319,9 +374,9 @@ def touch_checked(sub_id: str) -> None:
                 return
 
 
-def ignore(sub_id: str, entry_ids: list[str]) -> dict | None:
+def ignore(sub_id: str, entry_ids: list[str], *, location: Optional[Location] = None) -> dict | None:
     """把这些条目标成"不看了"：之后检查新内容时不再列出来。"""
-    with _store():
+    with _store(location):
         items = _load_locked()
         for item in items:
             if item.get("id") == sub_id:
@@ -336,10 +391,11 @@ def ignore(sub_id: str, entry_ids: list[str]) -> dict | None:
 MAX_PLAN_MESSAGES = 30
 
 
-def set_plan(sub_id: str, plan: dict, ignored_ids: list[str], messages: list | None = None) -> dict | None:
+def set_plan(sub_id: str, plan: dict, ignored_ids: list[str], messages: list | None = None, *,
+             location: Optional[Location] = None) -> dict | None:
     """保存 Podcast 订阅的输出计划（见 output_plan），同时换上按计划算好的忽略列表；
     messages 是讨论记录，下次打开计划时接着看。"""
-    with _store():
+    with _store(location):
         items = _load_locked()
         for item in items:
             if item.get("id") == sub_id:
@@ -355,10 +411,10 @@ def set_plan(sub_id: str, plan: dict, ignored_ids: list[str], messages: list | N
     return None
 
 
-def set_auto_check(sub_ids: list[str], value: bool) -> int:
+def set_auto_check(sub_ids: list[str], value: bool, *, location: Optional[Location] = None) -> int:
     """批量开关"自动检查"（比如整个类别一起改），返回改了几条。"""
     wanted = set(sub_ids)
-    with _store():
+    with _store(location):
         items = _load_locked()
         n = 0
         for item in items:
@@ -370,13 +426,13 @@ def set_auto_check(sub_ids: list[str], value: bool) -> int:
         return n
 
 
-def rename_category(old: str, new: str, kind: str = "track") -> int:
+def rename_category(old: str, new: str, kind: str = "track", *, location: Optional[Location] = None) -> int:
     """把这一种订阅里这个类别下所有订阅的 category 批量改成新值，返回改了几条。
     两种订阅的类别各管各的：信息跟进里改名不动 Podcast 跟进里同名的类别。"""
     old = (old or "").strip()
     new = (new or "").strip()
     kind = normalize_kind(kind)
-    with _store():
+    with _store(location):
         items = _load_locked()
         n = 0
         for item in items:
