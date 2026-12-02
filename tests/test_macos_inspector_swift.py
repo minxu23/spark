@@ -122,6 +122,10 @@ def test_检视栏_解析划线_空的丢掉_批注计数(probe):
     assert [m["quote"] for m in got["marks"]] == ["第一句", "第二句"]
     assert got["notes"] == 1
     assert probe({"op": "marks", "json": "坏的"}) == {"marks": [], "notes": 0}
+    # 有批注的多于没批注的：反过来数会数错
+    two = json.dumps([{"index": 0, "quote": "甲", "note": "想法一"}, {"index": 1, "quote": "乙", "note": "想法二"},
+                      {"index": 2, "quote": "丙", "note": "  "}], ensure_ascii=False)
+    assert probe({"op": "marks", "json": two})["notes"] == 2
     assert probe({"op": "marks", "json": None}) == {"marks": [], "notes": 0}
 
 

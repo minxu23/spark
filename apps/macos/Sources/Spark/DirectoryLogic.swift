@@ -169,3 +169,20 @@ enum DirectoryLogic {
         return source.unread > 0 ? "\(source.unread) 篇未读" : "已读完"
     }
 }
+
+/// 拼进网址查询串的值：只留 ASCII 字母、数字和 - . _ ~，其余（含 & + = # 空格和中文）都百分号编码。
+/// .urlQueryAllowed 和 URLComponents.queryItems 都不编码 & 或 +，服务端会把「C++」读成「C  」、把「a&b」截成「a」
+enum QueryText {
+    private static let allowed = CharacterSet(charactersIn:
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+
+    static func encode(_ value: String) -> String {
+        value.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+    }
+
+    /// path?k1=v1&k2=v2，值都按 encode 编码
+    static func path(_ path: String, _ items: [(String, String)]) -> String {
+        guard !items.isEmpty else { return path }
+        return path + "?" + items.map { $0.0 + "=" + encode($0.1) }.joined(separator: "&")
+    }
+}

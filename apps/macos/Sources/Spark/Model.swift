@@ -724,10 +724,7 @@ final class AppModel: ObservableObject {
 
     /// 本机服务上的来源封面（第 3a 批）。App 不直接连外网
     static func coverURL(_ rel: String) -> URL? {
-        var parts = URLComponents()
-        parts.path = "api/v1/sources/cover"
-        parts.queryItems = [URLQueryItem(name: "rel", value: rel)]
-        return parts.url(relativeTo: SparkServer.baseURL)
+        URL(string: QueryText.path("api/v1/sources/cover", [("rel", rel)]), relativeTo: SparkServer.baseURL)
     }
 
     func source(_ rel: String) -> SourceInfo? { sources.first { $0.rel == rel } }
@@ -780,7 +777,7 @@ final class AppModel: ObservableObject {
     func searchArticles(_ query: String) async -> [Item] {
         let q = query.trimmingCharacters(in: .whitespaces)
         guard !q.isEmpty else { return [] }
-        let path = "read/api/search?q=" + (q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")
+        let path = QueryText.path("read/api/search", [("q", q)])
         let found: ItemList? = await fetch(path)
         return found?.items ?? []
     }
@@ -809,7 +806,7 @@ final class AppModel: ObservableObject {
         searchTask = Task {
             try? await Task.sleep(for: .milliseconds(220))
             guard !Task.isCancelled else { return }
-            let path = "read/api/search?q=" + (q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")
+            let path = QueryText.path("read/api/search", [("q", q)])
             if let found: ItemList = await fetch(path), !Task.isCancelled {
                 items = found.items
                 homeURL = ""
@@ -1030,10 +1027,7 @@ final class AppModel: ObservableObject {
 
     /// 检视栏「相关」：/api/v1/related?path=Spark/…
     func related(_ path: String) async -> [RelatedEntry] {
-        var parts = URLComponents()
-        parts.path = "api/v1/related"
-        parts.queryItems = [URLQueryItem(name: "path", value: path)]
-        guard let url = parts.url(relativeTo: SparkServer.baseURL),
+        guard let url = URL(string: QueryText.path("api/v1/related", [("path", path)]), relativeTo: SparkServer.baseURL),
               let (data, _) = try? await SparkServer.session.data(from: url),
               let list = try? JSONDecoder().decode(RelatedList.self, from: data) else { return [] }
         return list.items

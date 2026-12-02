@@ -99,6 +99,8 @@ func run(_ r: Req) -> Any {
         }
     case "move":
         return PaletteLogic.move(r.index, by: r.step ?? 1, count: r.count ?? 0) ?? -1
+    case "query":
+        return QueryText.path("read/api/search", [("q", r.search ?? "")])
     case "score":
         return PaletteLogic.score(r.name ?? "", r.search ?? "") ?? -1
     default:
@@ -279,3 +281,11 @@ def test_快速跳转_匹配打分(probe):
     assert probe({"op": "score", "name": "NVIDIA GTC", "search": "gtc"}) == 2
     assert probe({"op": "score", "name": "abcgtc", "search": "gtc"}) == 3
     assert probe({"op": "score", "name": "abc", "search": "gtc"}) == -1
+
+
+@needs_swiftc
+def test_查询串_and和加号和中文都编码(probe):
+    assert probe({"op": "query", "search": "C++"}) == "read/api/search?q=C%2B%2B"
+    assert probe({"op": "query", "search": "a&b=c#d"}) == "read/api/search?q=a%26b%3Dc%23d"
+    assert probe({"op": "query", "search": "硅谷 101"}) == "read/api/search?q=%E7%A1%85%E8%B0%B7%20101"
+    assert probe({"op": "query", "search": "a-b_c.d~e"}) == "read/api/search?q=a-b_c.d~e"
