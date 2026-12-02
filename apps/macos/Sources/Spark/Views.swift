@@ -75,6 +75,11 @@ struct RootView: View {
                 .accessibilityLabel(isDarkActive ? "切换为浅色外观" : "切换为深色外观")
             }
         }
+        .overlay {
+            if model.paletteVisible {
+                CommandPaletteView(model: model)
+            }
+        }
         .frame(minWidth: 960, minHeight: 600)
         .preferredColorScheme(colorScheme)
         .sheet(isPresented: $model.quickCaptureVisible) {
@@ -92,7 +97,7 @@ struct RootView: View {
         }
     }
 
-    /// 阅读模式主舞台：三栏列表+正文保持存活，目录型书架项先展示来源入口（第 3 批升级为宽屏目录页）
+    /// 阅读模式主舞台：三栏列表+正文保持存活；播客、信息、会议是宽屏目录页（第 3 批）
     private var readingStage: some View {
         ZStack {
             HSplitView {
@@ -104,8 +109,13 @@ struct RootView: View {
             .opacity(model.readPlace.isDirectory ? 0 : 1)
             .allowsHitTesting(!model.readPlace.isDirectory)
 
-            if case .directory(let kind) = model.readPlace {
-                SourceDirectoryListFallback(model: model, kind: kind)
+            // 打开过的目录页都留着（切走时不销毁），返回时停在原来的滚动位置和筛选条件
+            ForEach(model.openedDirectories) { kind in
+                let active = model.readPlace == .directory(kind)
+                DirectoryView(model: model, kind: kind)
+                    .opacity(active ? 1 : 0)
+                    .allowsHitTesting(active)
+                    .accessibilityHidden(!active)
             }
         }
     }
@@ -144,62 +154,6 @@ struct RootView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear { model.ensureWorkbenchLoaded() }
-    }
-}
-
-/// 第 2a 批目录入口过渡视图：列出该类别下全部来源，支持点击进入阅读及固定/取消固定（第 3 批升级为完整宽屏目录页）
-private struct SourceDirectoryListFallback: View {
-    @ObservedObject var model: AppModel
-    let kind: SourceKind
-
-    var body: some View {
-        let rows = model.shows(for: kind)
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(kind.title)
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(SparkTheme.inkPrimary)
-                Text("\(rows.count)")
-                    .font(.system(size: 13))
-                    .foregroundStyle(SparkTheme.inkMuted)
-                    .monospacedDigit()
-                Spacer()
-            }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 16)
-            Divider()
-            if rows.isEmpty {
-                Text("暂无\(kind.title)")
-                    .foregroundStyle(SparkTheme.inkMuted)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                List(rows) { show in
-                    HStack(spacing: 10) {
-                        Text(SidebarLogic.sourceAbbr(show.name))
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 26, height: 26)
-                            .background(SparkTheme.badgeColor(for: show.rel), in: RoundedRectangle(cornerRadius: 6))
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(show.name).font(.system(size: 14, weight: .medium))
-                            Text(show.count).font(.caption).foregroundStyle(SparkTheme.inkMuted)
-                        }
-                        Spacer()
-                        let fixed = model.isFixed(show.rel)
-                        Button(fixed ? "已固定" : "固定") {
-                            if fixed { model.unpinSource(show.rel) } else { model.pinSource(show.rel) }
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
-                    .padding(.vertical, 4)
-                    .contentShape(Rectangle())
-                    .onTapGesture { model.readPlace = .show(show.rel) }
-                }
-                .listStyle(.inset)
-            }
-        }
-        .background(SparkTheme.bgWindow)
     }
 }
 
@@ -300,6 +254,10 @@ private struct ItemList: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if let back = model.directoryReturn, case .show(let rel) = model.readPlace {
+                DirectoryBreadcrumb(model: model, back: back, rel: rel)
+                Divider()
+            }
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField("搜索全部笔记", text: $model.search)
@@ -420,6 +378,35 @@ private struct ItemList: View {
             .font(.callout)
             .padding(.horizontal, 12).padding(.bottom, 8)
         }
+    }
+}
+
+/// 从目录页点进来源后，列表顶上的面包屑：「← 返回播客」和「固定 / 已固定」
+private struct DirectoryBreadcrumb: View {
+    @ObservedObject var model: AppModel
+    let back: SourceKind
+    let rel: String
+
+    var body: some View {
+        let fixed = model.isFixed(rel)
+        HStack(spacing: 8) {
+            Button { model.backToDirectory() } label: {
+                Label("返回\(back.title)", systemImage: "chevron.left")
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(SparkTheme.accent)
+            .help("回到\(back.title)目录（停在原来的位置）")
+            Spacer()
+            Button(fixed ? "已固定" : "固定") {
+                if fixed { model.unpinSource(rel) } else { model.pinSource(rel) }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help(fixed ? "取消固定" : "固定到侧栏")
+        }
+        .font(.system(size: 12.5))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
     }
 }
 

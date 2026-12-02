@@ -1,0 +1,298 @@
+import SwiftUI
+
+/// 来源封面：本机服务有缓存的显示封面，没有的显示同尺寸的首字母色块（设计文档 4.3）
+struct SourceCover: View {
+    let name: String
+    let rel: String
+    let hasCover: Bool
+    var corner: CGFloat = 10
+
+    var body: some View {
+        GeometryReader { geo in
+            let side = min(geo.size.width, geo.size.height)
+            ZStack {
+                SparkTheme.badgeColor(for: rel)
+                Text(SidebarLogic.sourceAbbr(name))
+                    .font(.system(size: max(9, side * 0.34), weight: .semibold))
+                    .foregroundStyle(.white)
+                    .minimumScaleFactor(0.5)
+                    .padding(side * 0.08)
+                if hasCover, let url = AppModel.coverURL(rel) {
+                    AsyncImage(url: url) { phase in
+                        if case .success(let image) = phase {
+                            image.resizable().scaledToFill()
+                        }
+                    }
+                }
+            }
+            .frame(width: side, height: side)
+            .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: corner, style: .continuous).stroke(SparkTheme.borderHairline, lineWidth: 0.5))
+        }
+        .aspectRatio(1, contentMode: .fit)
+        .accessibilityHidden(true)
+    }
+}
+
+/// 宽屏目录页：播客、信息、会议（设计文档 4.3，第 3 批）
+struct DirectoryView: View {
+    @ObservedObject var model: AppModel
+    let kind: SourceKind
+    @FocusState private var searchFocused: Bool
+
+    private var query: Binding<DirectoryQuery> {
+        Binding(get: { model.directoryQuery(kind) }, set: { model.setDirectoryQuery(kind, $0) })
+    }
+
+    private var all: [SourceInfo] { model.sources.filter { DirectoryLogic.matches($0, kind: kind.rawValue) } }
+    private var visible: [SourceInfo] { DirectoryLogic.visible(model.sources, kind: kind.rawValue, query: query.wrappedValue) }
+
+    private var purpose: String {
+        switch kind {
+        case .series: return "按节目看单集小结和整理稿"
+        case .track: return "订阅的网站、博客和新闻源"
+        case .summit: return "按会议看演讲整理，按年份分组"
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            filterBar
+            Divider()
+            content
+        }
+        .background(SparkTheme.bgWindow)
+    }
+
+    private var header: some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(kind.title)
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(SparkTheme.inkPrimary)
+                    Text("\(all.count) 个")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(SparkTheme.inkMuted)
+                        .monospacedDigit()
+                }
+                Text(purpose)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(SparkTheme.inkSecondary)
+            }
+            Spacer(minLength: 12)
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(SparkTheme.inkMuted)
+                TextField("搜索\(kind.title)名称", text: query.search)
+                    .textFieldStyle(.plain)
+                    .focused($searchFocused)
+                    .frame(width: 180)
+                if !query.wrappedValue.search.isEmpty {
+                    Button { query.wrappedValue.search = "" } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(SparkTheme.inkMuted)
+                        .accessibilityLabel("清除搜索")
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(SparkTheme.bgList, in: RoundedRectangle(cornerRadius: 7))
+            .overlay(RoundedRectangle(cornerRadius: 7).stroke(SparkTheme.borderStrong, lineWidth: 0.5))
+            .background(Button("") { searchFocused = true }.keyboardShortcut("f", modifiers: [.command, .shift]).hidden())
+
+            Menu {
+                Picker("排序", selection: query.sort) {
+                    ForEach(DirectorySort.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            } label: {
+                Label(query.wrappedValue.sort.title, systemImage: "arrow.up.arrow.down")
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("排序")
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 16)
+        .padding(.bottom, 10)
+    }
+
+    private var filterBar: some View {
+        HStack(spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    FilterPill(title: kind == .summit ? "全部年份" : "全部", count: nil,
+                               on: query.wrappedValue.filter == nil) { query.wrappedValue.filter = nil }
+                    ForEach(DirectoryLogic.filterOptions(model.sources, kind: kind.rawValue), id: \.0) { key, n in
+                        FilterPill(title: key, count: n, on: query.wrappedValue.filter == key) {
+                            query.wrappedValue.filter = query.wrappedValue.filter == key ? nil : key
+                        }
+                    }
+                }
+            }
+            Spacer(minLength: 8)
+            if kind != .summit {
+                FilterPill(title: "仅看有未读", count: nil, on: query.wrappedValue.unreadOnly) {
+                    query.wrappedValue.unreadOnly.toggle()
+                }
+            }
+        }
+        .padding(.horizontal, 24)
+        .padding(.bottom, 12)
+    }
+
+    @ViewBuilder private var content: some View {
+        let shown = visible
+        if model.sources.isEmpty {
+            VStack(spacing: 8) {
+                if model.state == .running { ProgressView() }
+                Text(model.state == .running ? "正在读取\(kind.title)…" : "本机服务还没有启动")
+                    .foregroundStyle(SparkTheme.inkMuted)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if shown.isEmpty {
+            VStack(spacing: 10) {
+                Text(all.isEmpty ? "还没有\(kind.title)" : "没有符合条件的\(kind.title)")
+                    .foregroundStyle(SparkTheme.inkSecondary)
+                if !all.isEmpty {
+                    Button("清除搜索和筛选") { query.wrappedValue = DirectoryQuery(sort: query.wrappedValue.sort) }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollView {
+                if kind == .summit {
+                    LazyVStack(alignment: .leading, spacing: 28) {
+                        ForEach(DirectoryLogic.yearGroups(shown), id: \.year) { group in
+                            VStack(alignment: .leading, spacing: 12) {
+                                Text(group.title)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(SparkTheme.inkSecondary)
+                                grid(group.sources)
+                            }
+                        }
+                    }
+                    .padding(24)
+                } else {
+                    grid(shown).padding(24)
+                }
+            }
+        }
+    }
+
+    private func grid(_ list: [SourceInfo]) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 132, maximum: 184), spacing: 20, alignment: .top)],
+                  alignment: .leading, spacing: 24) {
+            ForEach(list) { source in
+                SourceTile(model: model, source: source, kind: kind)
+            }
+        }
+    }
+}
+
+private struct FilterPill: View {
+    let title: String
+    let count: Int?
+    let on: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Text(title)
+                if let count {
+                    Text("\(count)").monospacedDigit().foregroundStyle(on ? SparkTheme.accent : SparkTheme.inkMuted)
+                }
+            }
+            .font(.system(size: 12.5, weight: on ? .medium : .regular))
+            .foregroundStyle(on ? SparkTheme.accent : SparkTheme.inkSecondary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(on ? SparkTheme.accentSoft : SparkTheme.bgHover, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+private struct SourceTile: View {
+    @ObservedObject var model: AppModel
+    let source: SourceInfo
+    let kind: SourceKind
+    @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let fixed = model.isFixed(source.rel)
+        VStack(alignment: .leading, spacing: 8) {
+            SourceCover(name: source.name, rel: source.rel, hasCover: source.hasCover)
+                .overlay(alignment: .topTrailing) {
+                    if source.unread > 0, kind != .summit {
+                        Text(source.unread > 99 ? "99+" : "\(source.unread)")
+                            .font(.system(size: 11, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6)
+                            .frame(minWidth: 20, minHeight: 20)
+                            .background(SparkTheme.accent, in: Capsule())
+                            .padding(6)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .overlay(alignment: .topLeading) {
+                    if hovering {
+                        Button {
+                            if fixed { model.unpinSource(source.rel) } else { model.pinSource(source.rel) }
+                        } label: {
+                            Image(systemName: fixed ? "pin.slash.fill" : "pin.fill")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(SparkTheme.inkPrimary)
+                                .frame(width: 26, height: 26)
+                                .background(.regularMaterial, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(6)
+                        .help(fixed ? "取消固定" : "固定到侧栏")
+                        .accessibilityLabel(fixed ? "取消固定" : "固定到侧栏")
+                    } else if fixed {
+                        Image(systemName: "pin.fill")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 18, height: 18)
+                            .background(Color.black.opacity(0.45), in: Circle())
+                            .padding(6)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .shadow(color: .black.opacity(hovering ? 0.16 : 0), radius: hovering ? 8 : 0, y: hovering ? 3 : 0)
+                .offset(y: hovering && !reduceMotion ? -2 : 0)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: hovering)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(source.name)
+                    .font(.system(size: 13, weight: source.unread > 0 ? .medium : .regular))
+                    .foregroundStyle(SparkTheme.inkPrimary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(DirectoryLogic.subtitle(source, kind: kind.rawValue))
+                    .font(.system(size: 12))
+                    .foregroundStyle(SparkTheme.inkMuted)
+                    .monospacedDigit()
+            }
+        }
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .onTapGesture { model.openFromDirectory(source.rel, kind: kind) }
+        .contextMenu {
+            Button(fixed ? "取消固定" : "固定到侧栏") {
+                if fixed { model.unpinSource(source.rel) } else { model.pinSource(source.rel) }
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(source.name)，\(DirectoryLogic.subtitle(source, kind: kind.rawValue))\(fixed ? "，已固定" : "")")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { model.openFromDirectory(source.rel, kind: kind) }
+    }
+}

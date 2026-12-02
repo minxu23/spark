@@ -29,6 +29,8 @@ struct SparkApp: App {
                 Button("实际大小") { model.stepZoom(0) }.keyboardShortcut("0")
             }
             CommandMenu("前往") {
+                Button("快速跳转…") { model.togglePalette() }.keyboardShortcut("k")
+                Divider()
                 Button("最新") { model.place = .latest }.keyboardShortcut("1")
                 Button("稍后再读") { model.place = .later }.keyboardShortcut("2")
                 Button("星标") { model.place = .starred }.keyboardShortcut("3")

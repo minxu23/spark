@@ -58,6 +58,7 @@ struct SidebarView: View {
                     ForEach(model.fixedShows) { show in
                         SidebarSourceRow(
                             show: show,
+                            hasCover: model.source(show.rel)?.hasCover == true,
                             actionSymbol: "xmark",
                             actionHelp: "取消固定",
                             onAction: { model.unpinSource(show.rel) }
@@ -75,6 +76,7 @@ struct SidebarView: View {
                     ForEach(model.frequentShows) { show in
                         SidebarSourceRow(
                             show: show,
+                            hasCover: model.source(show.rel)?.hasCover == true,
                             actionSymbol: "plus",
                             actionHelp: "固定到上方",
                             onAction: { model.pinSource(show.rel) }
@@ -143,6 +145,7 @@ private struct SidebarSectionHeader: View {
 
 private struct SidebarSourceRow: View {
     let show: ShowInfo
+    var hasCover = false
     let actionSymbol: String
     let actionHelp: String
     let onAction: () -> Void
@@ -150,11 +153,8 @@ private struct SidebarSourceRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Text(SidebarLogic.sourceAbbr(show.name))
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.white)
+            SourceCover(name: show.name, rel: show.rel, hasCover: hasCover, corner: 4)
                 .frame(width: 18, height: 18)
-                .background(SparkTheme.badgeColor(for: show.rel), in: RoundedRectangle(cornerRadius: 5))
             Text(show.name)
                 .lineLimit(1)
             Spacer(minLength: 4)

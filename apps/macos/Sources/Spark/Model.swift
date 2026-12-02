@@ -343,6 +343,19 @@ final class AppModel: ObservableObject {
     /// 侧栏「转写队列」后面的条数（/api/v1/transcribe-queue 的 count）
     @Published var transcribeQueueCount = 0
 
+    // MARK: 第 3 批：目录页与 ⌘K
+
+    /// /api/v1/sources：目录页、⌘K、侧栏封面用
+    @Published var sources: [SourceInfo] = []
+    /// 每个目录页自己的搜索、排序、筛选（本次运行内保持，返回时不丢）
+    @Published var directoryQueries: [SourceKind: DirectoryQuery] = [:]
+    /// 本次运行里打开过的目录页：切走时不销毁，滚动位置不变
+    @Published var openedDirectories: [SourceKind] = []
+    /// 从哪个目录页点进当前来源的：列表顶上显示「← 返回…」
+    @Published var directoryReturn: SourceKind?
+    private var pendingDirectoryReturn: SourceKind?
+    @Published var paletteVisible = false
+
     /// 书架 6 项自定义顺序（持久化至 sidebar.shelfOrder）
     @Published var shelfOrder: [ShelfItem] {
         didSet {
@@ -389,6 +402,16 @@ final class AppModel: ObservableObject {
                 return
             }
             UserDefaults.standard.set(readPlace.key, forKey: "ui.readPlace")
+            switch readPlace {
+            case .show:
+                directoryReturn = pendingDirectoryReturn
+            case .directory(let kind):
+                directoryReturn = nil
+                if !openedDirectories.contains(kind) { openedDirectories.append(kind) }
+            default:
+                directoryReturn = nil
+            }
+            pendingDirectoryReturn = nil
             if readPlace != oldValue {
                 if case .show(let rel) = readPlace { recordSourceOpen(rel) }
                 readPlaceChanged()
@@ -481,6 +504,8 @@ final class AppModel: ObservableObject {
         picked = defaults.string(forKey: "picked")
 
         if let library: Library = readCache("shows") { shows = library.shows }
+        if let list: SourceList = readCache("sources") { sources = list.sources }
+        if case .directory(let kind) = readPlace { openedDirectories = [kind] }
         showCachedList()
         reader.openLink = { [weak self] path in ["/read/notes", "/read/jottings"].contains(path) && (self?.follow(path) ?? false) }
         server.onChange = { [weak self] in
@@ -675,10 +700,83 @@ final class AppModel: ObservableObject {
                 writeCache("shows", library)
             }
         }
+        refreshSources()
         refreshLaterCount()
         refreshTranscribeCount()
         if mode == .workbench { ensureWorkbenchLoaded() }
         loadList()
+    }
+
+    func refreshSources() {
+        Task {
+            if let list: SourceList = await fetch("api/v1/sources") {
+                sources = list.sources
+                writeCache("sources", list)
+            }
+        }
+    }
+
+    /// 本机服务上的来源封面（第 3a 批）。App 不直接连外网
+    static func coverURL(_ rel: String) -> URL? {
+        var parts = URLComponents()
+        parts.path = "api/v1/sources/cover"
+        parts.queryItems = [URLQueryItem(name: "rel", value: rel)]
+        return parts.url(relativeTo: SparkServer.baseURL)
+    }
+
+    func source(_ rel: String) -> SourceInfo? { sources.first { $0.rel == rel } }
+
+    func directoryQuery(_ kind: SourceKind) -> DirectoryQuery { directoryQueries[kind] ?? DirectoryQuery() }
+
+    func setDirectoryQuery(_ kind: SourceKind, _ query: DirectoryQuery) { directoryQueries[kind] = query }
+
+    /// 目录页点卡片：进入这个来源，列表顶上能「← 返回」
+    func openFromDirectory(_ rel: String, kind: SourceKind) {
+        mode = .read
+        pendingDirectoryReturn = kind
+        readPlace = .show(rel)
+    }
+
+    func backToDirectory() {
+        guard let kind = directoryReturn else { return }
+        readPlace = .directory(kind)
+    }
+
+    // MARK: ⌘K
+
+    func togglePalette() {
+        paletteVisible.toggle()
+    }
+
+    /// ⌘K 里选中一项
+    func go(to target: PaletteTarget, searchQuery: String = "", hit: Item? = nil) {
+        paletteVisible = false
+        switch target {
+        case .source(let rel):
+            place = .show(rel)
+        case .place(let key):
+            place = Place(key: key)
+        case .tool(let raw):
+            if let tool = Tool(rawValue: raw) { place = .tool(tool) }
+        case .article:
+            guard let hit else { return }
+            // 文章：在列表里显示这次的搜索结果，选中这一篇（同列表上方的「搜索全部笔记」）
+            mode = .read
+            if readPlace.isDirectory { readPlace = .latest }
+            search = searchQuery
+            if !items.contains(where: { $0.id == hit.id }) { items.insert(hit, at: 0) }
+            homeURL = ""
+            picked = hit.id
+        }
+    }
+
+    /// ⌘K 里搜文章：用阅读页现有的全文搜索
+    func searchArticles(_ query: String) async -> [Item] {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { return [] }
+        let path = "read/api/search?q=" + (q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")
+        let found: ItemList? = await fetch(path)
+        return found?.items ?? []
     }
 
     func refreshLaterCount() {
