@@ -131,13 +131,30 @@ def _nonet_hit(host) -> None:
     raise OSError(f"测试里不许联网：{host}")
 
 
+_OLLAMA_PORT = 11434
+
+
+def _block_ollama(address) -> None:
+    """目标端口是 11434 一律抛错，不管地址是不是回环，录制模式也一样。
+    create_connection 最后也走 socket.connect，所以这里一处就够。"""
+    if isinstance(address, tuple) and len(address) >= 2:
+        try:
+            port = int(address[1])
+        except (TypeError, ValueError):
+            return
+        if port == _OLLAMA_PORT:
+            raise OSError("测试不能连本机 Ollama（11434），请用替身")
+
+
 def _nonet_connect(self, address, *a, **k):
+    _block_ollama(address)
     if isinstance(address, tuple) and address and not _is_local_host(address[0]):
         _nonet_hit(address[0])
     return _real_connect(self, address, *a, **k)
 
 
 def _nonet_connect_ex(self, address, *a, **k):
+    _block_ollama(address)
     if isinstance(address, tuple) and address and not _is_local_host(address[0]):
         _nonet_hit(address[0])
     return _real_connect_ex(self, address, *a, **k)
