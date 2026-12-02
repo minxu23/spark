@@ -26,7 +26,7 @@ struct DiscussView: View {
                     save: { turns in try await DiscussRunner.save(turns: turns, tag: tag, config: config, vault: vault, jobs: jobs) })
             } else {
                 VStack(spacing: 14) {
-                    Text("讨论要在手机上调用模型：先在设置里填好模型的 Key，并打开「能在手机上做的任务就在手机上做」。")
+                    Text("讨论要在手机上调用模型：先在系统设置里填好模型的 Key，并打开「能在手机上做的任务就在手机上做」。")
                         .font(.system(size: 14)).foregroundStyle(p.ink2).multilineTextAlignment(.center)
                     Button("去设置") { showSettings = true }.buttonStyle(.borderedProminent).tint(p.accent)
                 }

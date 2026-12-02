@@ -61,7 +61,7 @@ struct MeView: View {
                     divider
                     // 电脑上的清理工具：没人用的图片、重复图片（判断和执行在电脑上，手机看结果、交选择）
                     NavigationLink { CleanupView() } label: {
-                        row("sparkles.rectangle.stack", "清理工具", "")
+                        row("sparkles.rectangle.stack", "数据清理", "")
                     }
                     .buttonStyle(.plain)
                 }
@@ -146,7 +146,7 @@ struct MeView: View {
         }
         .readableColumn()
         .pageStyle()
-        .navigationTitle("设置")
+        .navigationTitle("系统设置")
         .onAppear {
             storage = vault.storageBytes; countNotes()
             // 电脑服务端：有新的连接信息先收下；30 秒内看过就不再连

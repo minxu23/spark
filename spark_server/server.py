@@ -75,7 +75,7 @@ def run(cfg: server_config.ServerConfig, built: Built) -> None:
     from core.services import direct as services_direct
 
     url = f"http://{cfg.host}:{cfg.port}"
-    print(f"Spark：{url}\n  /summit/  大会总结、播客、信息\n  /notes/   洞察分析\n  /read/    在网页里读 Spark 产物\n  按 Ctrl+C 停止")
+    print(f"Spark：{url}\n  /summit/  会议整理、播客订阅、信息订阅\n  /notes/   洞察分析\n  /read/    在网页里读 Spark 产物\n  按 Ctrl+C 停止")
 
     if cfg.open_browser:
         import webbrowser

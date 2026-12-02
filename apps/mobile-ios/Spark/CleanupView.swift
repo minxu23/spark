@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// 电脑上的清理工具（core/cleanup.py）写进笔记库的 .cleanup.json（Spark/报告/ 下，老位置 output/ 下）：上次结果、最近一次扫描、待确认几张。
+/// 电脑上的数据清理（core/cleanup.py）写进笔记库的 .cleanup.json（Spark/报告/ 下，老位置 output/ 下）：上次结果、最近一次扫描、待确认几张。
 /// 判断和执行都在电脑上；手机只发起扫描、看报告、交人的选择（任务 type=cleanup），电脑收到后每一张再查一遍。
 struct CleanupInfo: Decodable {
     struct Item: Decodable, Hashable { let path: String; let size: Int? }
@@ -62,14 +62,14 @@ struct CleanupView: View {
                 if let note { Text(note).font(.system(size: 13)).foregroundStyle(p.accent) }
                 if let problem { Text(problem).font(.system(size: 13)).foregroundStyle(p.ink2) }
                 if info?.paused == true {
-                    Text("电脑上的清理工具暂停了（记录坏过）：先在电脑上的清理工具页处理、确认，手机上交的清理才会做。")
+                    Text("电脑上的数据清理暂停了（记录坏过）：先在电脑上的数据清理页处理、确认，手机上交的清理才会做。")
                         .font(.system(size: 13)).foregroundStyle(p.accent)
                 }
             }
             .listRowBackground(Color.clear)
 
             Section("定期清理") {
-                row("多久一次", info?.schedule_label ?? "每周", hint: "在电脑上的清理工具页里改")
+                row("多久一次", info?.schedule_label ?? "每周", hint: "在电脑上的数据清理页里改")
                 if let r = info?.report {
                     NavigationLink { CleanupReportView(report: r) } label: {
                         VStack(alignment: .leading, spacing: 3) {
@@ -84,7 +84,7 @@ struct CleanupView: View {
             }
 
             Section {
-                Button("开始深度扫描") { submit(title: "清理工具：深度扫描", task: ["type": "cleanup", "action": "scan"]) }
+                Button("开始深度扫描") { submit(title: "数据清理：深度扫描", task: ["type": "cleanup", "action": "scan"]) }
             } footer: {
                 Text("只扫描、出报告，不动文件。电脑做完、同步回来后在下面选。")
             }
@@ -93,7 +93,7 @@ struct CleanupView: View {
         }
         .readableColumn()
         .pageStyle()
-        .navigationTitle("清理工具")
+        .navigationTitle("数据清理")
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
         .onChange(of: vault.syncing) { _, now in if !now { Task { await load() } } }
@@ -170,13 +170,13 @@ struct CleanupView: View {
             Section {
                 Text("\(held.count) 篇，共 \(held.reduce(0) { $0 + ($1.count ?? 0) }) 张图").font(.system(size: 13))
             } header: { Text("被废纸篓里的文章留着") } footer: {
-                Text("这些文章删了、还在废纸篓里，可能放回，它们用过的图不清。手机上已经没有某一篇了，可以在电脑的清理工具页释放它的图。")
+                Text("这些文章删了、还在废纸篓里，可能放回，它们用过的图不清。手机上已经没有某一篇了，可以在电脑的数据清理页释放它的图。")
             }
         }
         if let c = sc.conflicts, c.count > 0 {
             Section {
                 ForEach(Array((c.names ?? []).enumerated()), id: \.offset) { Text($0.element).font(.system(size: 12.5)) }
-            } header: { Text("冲突副本（\(c.count) 份）") } footer: { Text("只列出来，清理工具不动它们。") }
+            } header: { Text("冲突副本（\(c.count) 份）") } footer: { Text("只列出来，数据清理不动它们。") }
         }
         if let un = sc.unreadable, !un.isEmpty {
             Section("读不出来的文档") {
@@ -205,7 +205,7 @@ struct CleanupView: View {
             task["delegate"] = choices.filter { $0.value == "app" }.map(\.key).sorted()
             task["merge"] = merges.sorted()
         }
-        submit(title: delegateAll ? "清理工具：交给应用判断" : "清理工具：按选择清理", task: task)
+        submit(title: delegateAll ? "数据清理：交给应用判断" : "数据清理：按选择清理", task: task)
     }
 
     private func submit(title: String, task: [String: Any]) {

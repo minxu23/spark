@@ -208,7 +208,7 @@ struct EmptyHint: View {
         VStack(spacing: 10) {
             if syncing { ProgressView() }
             Text(syncing ? "第一次同步，正在下载处理记录和节目总结…"
-                 : cable ? "还没有内容。插上数据线，在电脑上 Spark 的设置页「数据线同步到手机」里点「同步到这台」，回到这里下拉一下。"
+                 : cable ? "还没有内容。插上数据线，在电脑上 Spark 的系统设置页「数据线同步到手机」里点「同步到这台」，回到这里下拉一下。"
                  : "还没有内容。下拉同步一次，或者看看电脑上的 Spark 有没有把笔记推上来。")
                 .font(.system(size: 14)).foregroundStyle(p.ink2).multilineTextAlignment(.center)
         }

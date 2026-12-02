@@ -102,7 +102,7 @@ class UnknownJobKind(LookupError):
 class _Kind:
     """登记过的一类任务。两种：
     - 有表（table + lock）：任务记录放在模块自己的表里，能 start、能拿句柄，计数数表里没结束的；
-    - 只计数（active）：还没有表的（清理工具靠一把运行锁），只算进「有几个任务在跑」，不能 start。
+    - 只计数（active）：还没有表的（数据清理靠一把运行锁），只算进「有几个任务在跑」，不能 start。
     table 是取表的函数，不是表本身：测试会把模块里的表整个换掉（monkeypatch），每次现取才数得对。"""
 
     def __init__(self, name: str, table: Optional[Callable[[], dict]], lock: Any,

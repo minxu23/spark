@@ -1,5 +1,5 @@
 """
-清理工具：笔记库 attachments/ 文件夹里没人用的图片、一模一样的重复图片；note-conflicts/ 里的冲突副本只列出来。
+数据清理：笔记库 attachments/ 文件夹里没人用的图片、一模一样的重复图片；note-conflicts/ 里的冲突副本只列出来。
 
 判断和执行都在电脑上，手机只发起、看报告、确认（任务 type=cleanup，见 run_task）。三种做法：
 - 定期清理（run_regular）：按设置每周或每月一次，只把「确定没人用」的移进废纸篓；拿不准的进待确认，不合并重复图片，
@@ -86,7 +86,7 @@ class CleanupError(Exception):
 
 
 def configure(busy_jobs: Callable[[], int] | None = None, syncing: Callable[[], bool] | None = None) -> None:
-    """spark.py 填上：数一下别的模块在跑的任务（不算清理工具自己）、现在是不是在同步。"""
+    """spark.py 填上：数一下别的模块在跑的任务（不算数据清理自己）、现在是不是在同步。"""
     if busy_jobs is not None:
         _HOOKS["busy_jobs"] = busy_jobs
     if syncing is not None:
@@ -94,11 +94,11 @@ def configure(busy_jobs: Callable[[], int] | None = None, syncing: Callable[[], 
 
 
 def active() -> int:
-    """清理工具这会儿在跑几件（0 或 1）：算进 /api/activity 的任务数。"""
+    """数据清理这会儿在跑几件（0 或 1）：算进 /api/activity 的任务数。"""
     return 1 if _RUN_LOCK.locked() else 0
 
 
-# 任务注册表（core/jobs.REGISTRY）：清理工具没有任务表，只登记计数；/api/activity 从注册表数。
+# 任务注册表（core/jobs.REGISTRY）：数据清理没有任务表，只登记计数；/api/activity 从注册表数。
 # 写成 lambda：每次现取模块里的 active，测试换掉它也数得对
 jobs.REGISTRY.register("cleanup", active=lambda: active())
 
@@ -123,7 +123,7 @@ def _load(name: str, default: dict) -> tuple[dict, str]:
     except FileNotFoundError:
         return dict(default), ""
     except OSError as e:
-        raise CleanupError(f"清理工具的记录 {name} 读不出来（{e.strerror or e}），这次什么都没做") from None
+        raise CleanupError(f"数据清理的记录 {name} 读不出来（{e.strerror or e}），这次什么都没做") from None
     try:
         data = json.loads(text)
         if not isinstance(data, dict):
@@ -138,7 +138,7 @@ def _load(name: str, default: dict) -> tuple[dict, str]:
         try:
             os.rename(path, bad)
         except OSError:
-            raise CleanupError(f"清理工具的记录 {name} 坏了，也挪不开（{path}），这次什么都没做") from None
+            raise CleanupError(f"数据清理的记录 {name} 坏了，也挪不开（{path}），这次什么都没做") from None
         return dict(default), f"{name} 坏了（{e}），挪到了 {os.path.basename(bad)}"
 
 
@@ -166,9 +166,9 @@ def set_config(schedule: str) -> dict:
 
 
 def _state() -> dict:
-    """清理工具的记录。坏了：坏文件改名留着，用空表重来，并记下哪几样丢了（保守起来）：
+    """数据清理的记录。坏了：坏文件改名留着，用空表重来，并记下哪几样丢了（保守起来）：
     - 手机任务的 key 名单丢了（keys_lost）：手机交来的清理一律不做，等你在电脑上重新扫描一次；
-    - 你选了留的图片名单丢了（kept_lost）：定期清理暂停，等你在电脑上的清理工具页确认。"""
+    - 你选了留的图片名单丢了（kept_lost）：定期清理暂停，等你在电脑上的数据清理页确认。"""
     s, bad = _load("state.json", {})
     if bad:
         s = {"seq": 0, "keys_lost": True, "kept_lost": True, "state_problem": bad}
@@ -602,7 +602,7 @@ def _scan(root: str, mode: str, source: str) -> tuple[dict, dict]:
 def scan(source: str = "电脑") -> dict:
     """深度清理第一步：只扫描、出报告，不动文件。"""
     if not _RUN_LOCK.acquire(blocking=False):
-        raise CleanupError("清理工具正在跑，等它跑完再扫描")
+        raise CleanupError("数据清理正在跑，等它跑完再扫描")
     try:
         result, _found = _scan(os.path.realpath(vault.vault_root()), "deep", source)
     finally:
@@ -801,8 +801,8 @@ def _model_eligible(item: dict) -> str:
 def _ask(item: dict, backend: str, ask) -> tuple[str, str]:
     """(结论, 说明)。结论只有 unused 才清。"""
     if backend == "ollama":
-        # 会议、播客任务开始前不看别人在不在用本机模型，没有共用的锁可占：清理工具干脆不调本机模型
-        return "unsure", "后端是本机 Ollama：本机一次只跑一件事，清理工具不调用它，留着"
+        # 会议、播客任务开始前不看别人在不在用本机模型，没有共用的锁可占：数据清理干脆不调本机模型
+        return "unsure", "后端是本机 Ollama：本机一次只跑一件事，数据清理不调用它，留着"
     try:
         out = ask(model_prompt(posixpath.basename(item["path"]), item["evidence"]))
     except Exception as e:  # noqa: BLE001  超时、出错都按拿不准留着
@@ -1012,9 +1012,9 @@ def apply(choices: dict, source: str = "电脑", progress: Callable[[str], None]
     paused = moves_paused(os.path.realpath(vault.vault_root()))
     if paused:
         raise CleanupError(f"清理暂停：{paused}。手机废纸篓里文章的图片可能没人护着了，"
-                           "在电脑的清理工具页确认之后才能清理（扫描照常）")
+                           "在电脑的数据清理页确认之后才能清理（扫描照常）")
     if not _RUN_LOCK.acquire(blocking=False):
-        raise CleanupError("清理工具正在跑，等它跑完")
+        raise CleanupError("数据清理正在跑，等它跑完")
     try:
         root = os.path.realpath(vault.vault_root())
         rep = _apply(root, choices, source, progress)
@@ -1037,7 +1037,7 @@ def run_regular(force: bool = False) -> dict | None:
         return None
     if _HOOKS["busy_jobs"]() or _HOOKS["syncing"]():
         return None
-    if _state().get("kept_lost"):   # 你选了留的名单丢过：等你在清理工具页确认之前不做
+    if _state().get("kept_lost"):   # 你选了留的名单丢过：等你在数据清理页确认之前不做
         return None
     paused = moves_paused(os.path.realpath(vault.vault_root()))
     if paused:   # 墓碑靠不住：废纸篓里文章的图可能没人护着了，等你确认
@@ -1067,7 +1067,7 @@ def run_regular(force: bool = False) -> dict | None:
 
 
 def moves_paused(root: str) -> str:
-    """修改记录（墓碑在里面）靠不住、你还没在清理工具页确认过：返回原因，这时一切会移走图片的操作都暂停，只能扫描。
+    """修改记录（墓碑在里面）靠不住、你还没在数据清理页确认过：返回原因，这时一切会移走图片的操作都暂停，只能扫描。
     确认记的是当时的那条原因：之后又坏了（原因不同）要再确认。"""
     problem = clips.edits_problem(root)
     if not problem:
@@ -1080,7 +1080,7 @@ def moves_paused(root: str) -> str:
 
 
 def confirm_edits() -> dict:
-    """清理工具页上确认「手机废纸篓里的文章可能失去图片保护，仍要继续」。"""
+    """数据清理页上确认「手机废纸篓里的文章可能失去图片保护，仍要继续」。"""
     problem = clips.edits_problem(os.path.realpath(vault.vault_root()))
     _update_state(lambda s: s.__setitem__("edits_ack", problem))
     _publish_quiet()
@@ -1099,7 +1099,7 @@ def release_held(doc: str) -> dict:
 
 
 def confirm_state() -> dict:
-    """清理工具页上点「确认」：记录坏过的事你知道了，定期清理接着做（选了留的那几张要重新选）。"""
+    """数据清理页上点「确认」：记录坏过的事你知道了，定期清理接着做（选了留的那几张要重新选）。"""
     _update_state(lambda s: (s.pop("kept_lost", None), s.pop("state_problem", None)))
     _publish_quiet()
     return status()
@@ -1160,7 +1160,7 @@ def start_job(kind: str, choices: dict | None = None) -> None:
     """设置页点的扫描、清理放到后台跑：kind = scan / apply / regular。"""
     with _JOB_LOCK:
         if _JOB["running"] or _RUN_LOCK.locked():
-            raise CleanupError("清理工具正在跑，等它跑完")
+            raise CleanupError("数据清理正在跑，等它跑完")
         if kind != "scan" and _HOOKS["busy_jobs"]():
             raise CleanupError("有任务在跑，等跑完再清理")
         _JOB.update(running=True, kind=kind, phase="开始", error="", result="")
@@ -1173,7 +1173,7 @@ def start_job(kind: str, choices: dict | None = None) -> None:
             elif kind == "regular":
                 rep = run_regular(force=True)
                 _set_job(result=summary(rep) if rep else (
-                    "清理工具的记录坏过，先在上面确认再做定期清理" if _state().get("kept_lost")
+                    "数据清理的记录坏过，先在上面确认再做定期清理" if _state().get("kept_lost")
                     else "这会儿有任务在跑或正在同步，没做"))
             else:
                 _set_job(result=summary(apply(choices or {}, "电脑", lambda p: _set_job(phase=p))))
@@ -1298,7 +1298,7 @@ def parse_task(raw: dict) -> dict:
 
 
 def run_task(task: dict) -> str:
-    """手机交来的清理任务。清理工具正在跑、有别的任务在跑（清理时）：退回等待（rt.Busy），过一会儿再来。
+    """手机交来的清理任务。数据清理正在跑、有别的任务在跑（清理时）：退回等待（rt.Busy），过一会儿再来。
     同一个 key 做过了就不再做（重复交、晚到的不会清两遍）。"""
     if task.get("action") == "scan":
         try:
@@ -1310,7 +1310,7 @@ def run_task(task: dict) -> str:
     key = task.get("key")
     st = _state()
     if st.get("keys_lost"):
-        raise rt.TaskError("电脑上清理工具的记录坏过，分不清这次是不是做过了：先在电脑上的清理工具页重新扫描一次，再从手机交")
+        raise rt.TaskError("电脑上数据清理的记录坏过，分不清这次是不是做过了：先在电脑上的数据清理页重新扫描一次，再从手机交")
     if key and key in st["keys"]:
         return "这次清理已经做过了"
     try:

@@ -44,12 +44,12 @@ SUBMIT_KINDS: dict[str, tuple[str, str]] = {
 }
 
 # E3：手机组合任务。提交的 kind → core/remote_tasks.parse_task 的 type。都落在注册表的 remote 类。
-# 清理叫 image_cleanup：cleanup 是注册表里清理工具自己的计数类型（只计数、不能从这里提交）
+# 清理叫 image_cleanup：cleanup 是注册表里数据清理自己的计数类型（只计数、不能从这里提交）
 REMOTE_KINDS: dict[str, str] = {
     "link": "link",                # 处理一个链接
     "check": "check",              # 检查订阅，新的直接处理
     "report": "report",            # 按主题自动选材料出报告
-    "image_cleanup": "cleanup",    # 清理工具：扫描、按人的选择清理
+    "image_cleanup": "cleanup",    # 数据清理：扫描、按人的选择清理
 }
 TRANSCRIBE_KIND = "transcribe"     # 开始一批转写（没有字幕的节目）
 

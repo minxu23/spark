@@ -439,7 +439,7 @@ final class LocalJobs {
     func saveGenerated(path: String, title: String, content: String, vault: Vault) async throws -> String {
         try vault.addGenerated(path: path, text: content)
         let route = try await vault.submitTask((title: "存进笔记库：\(title)", task: ["type": "save", "path": path, "content": content]))
-        return "存好了，在「复盘 → 复盘报告」里。\(vault.routeNote(route))"
+        return "存好了，在「定期复盘 → 复盘报告」里。\(vault.routeNote(route))"
     }
 
     /// 交给电脑存进笔记库（Vault.submitTask：GitHub 交不上就放发件箱）
@@ -564,7 +564,7 @@ struct LocalJobRows: View {
                     Text("在手机上生成，要几分钟。切到后台久了会被系统打断，回到 App 会接着跑，读过的材料不会重复花钱。")
                         .font(.system(size: 12)).foregroundStyle(p.ink2)
                 } else if job.state == .queued, !jobs.canRun {
-                    Text("要在「设置」里填好模型 Key、打开「在手机上生成」才会跑。").font(.system(size: 12)).foregroundStyle(p.ink2)
+                    Text("要在「系统设置」里填好模型 Key、打开「在手机上生成」才会跑。").font(.system(size: 12)).foregroundStyle(p.ink2)
                 }
             }
             .padding(.vertical, 4)

@@ -11,14 +11,14 @@
   // 存储与输出
   const STORAGE = [
     { key: "storage.vault_root", label: "笔记库位置（Obsidian vault）",
-      hint: "Spark 的产物默认写进这个库里的 Spark/ 文件夹，笔记洞察从这里选笔记。" },
-    { key: "storage.summit_output_dir", label: "大会总结的输出根目录",
+      hint: "Spark 的产物默认写进这个库里的 Spark/ 文件夹，洞察分析从这里选笔记。" },
+    { key: "storage.summit_output_dir", label: "会议整理的输出根目录",
       hint: "每场会议在下面建一个以会议名命名的文件夹。" + FOLDER_NOTE },
-    { key: "storage.podcast_output_dir", label: "播客：节目文件夹的上级目录",
+    { key: "storage.podcast_output_dir", label: "播客订阅：节目文件夹的上级目录",
       hint: "新订阅的节目在下面建一个以节目名命名的文件夹。" + FOLDER_NOTE },
     { key: "storage.track_output_dir", label: "信息：上级目录",
-      hint: "新订阅放在它下面的「信息跟进/订阅名/」里，简报在「Spark/报告/简报/」（旧库是「信息/简报/」）。" + FOLDER_NOTE },
-    { key: "storage.notes_output_dir", label: "笔记洞察：报告目录",
+      hint: "新订阅放在它下面的「信息/订阅名/」里，简报在「Spark/报告/简报/」（旧库是「信息/简报/」）。" + FOLDER_NOTE },
+    { key: "storage.notes_output_dir", label: "洞察分析：报告目录",
       hint: "报告和演示写到这里。阅读页只浏览笔记库里的 Spark/ 和 output/，放到库外的报告不会出现在阅读页里。" + FOLDER_NOTE },
   ];
 
@@ -28,16 +28,16 @@
   function aiFields(d) {
     return [
       { key: "ai.backend", label: "默认后端", type: "select",
-        options: [["", "按模块默认（Summit 系用 Anthropic API，笔记洞察用本机 claude CLI）"]]
+        options: [["", "按模块默认（Summit 系用 Anthropic API，洞察分析用本机 claude CLI）"]]
           .concat(d.backends.map((b) => [b.key, b.label])) },
-      { key: "ai.summary_length", label: "单条小结篇幅（Summit / Podcast / 信息）", type: "select",
+      { key: "ai.summary_length", label: "单条小结篇幅（会议整理 / 播客订阅 / 信息订阅）", type: "select",
         options: [["", "默认（标准）"]].concat(d.summary_lengths.map((v) => [v, LENGTH_TEXT[v] || v])) },
       { key: "ai.speech_lang_mode", label: "演讲稿语言", type: "select",
         options: [["", "默认（中英文对照）"]].concat(d.speech_lang_modes.map((v) => [v, SPEECH_TEXT[v] || v])) },
       { key: "ai.lang_prefs", label: "优先选的字幕语言",
         hint: "YouTube 字幕语言代码，例如 en、zh-Hans、ja。视频没有这种语言时仍按原来的规则挑。", placeholder: "en" },
       { key: "ai.max_transcript_chars", label: "单篇最多读取的字符数", type: "number",
-        hint: "超长文字记录只读前面这么多字符再交给模型，0 表示不限制。留空则按模块默认（Summit 系 120000，笔记洞察 10 万字）。" },
+        hint: "超长文字记录只读前面这么多字符再交给模型，0 表示不限制。留空则按模块默认（Summit 系 120000，洞察分析 10 万字）。" },
       { key: "ai.api_bases.ollama", label: "Ollama 地址", placeholder: "http://localhost:11434" },
       { key: "ai.api_bases.openai_compatible", label: "第三方 OpenAI 兼容 API 的 Base URL",
         placeholder: "https://api.example.com/v1", hint: "Key 仍然每次在任务里填写。" },

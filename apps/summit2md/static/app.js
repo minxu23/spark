@@ -39,19 +39,19 @@
   const CONTENT_TYPE_FOR_MODE = { summit: "summit", series: "series", track: "series" };
   const MODE_TEXT = {
     summit: {
-      title: "大会总结",
+      title: "会议整理",
       subtitle: "导入峰会视频或播放列表，整理原稿、议题小结与大会总结。",
-      mismatch: "这个链接看起来像播客/视频栏目。仍会按「会议 / 峰会」处理——总结会去分析议程结构和策展思路，文件名用编号。想按节目处理请回落地页选「播客」。",
+      mismatch: "这个链接看起来像播客/视频栏目。仍会按「会议 / 峰会」处理——总结会去分析议程结构和策展思路，文件名用编号。想按节目处理请回落地页选「播客订阅」。",
     },
     series: {
-      title: "播客",
+      title: "播客订阅",
       subtitle: "跟进播客订阅，整理单集和节目总结；支持历史查找与临时链接。",
-      mismatch: "这个链接看起来像会议/峰会。仍会按「播客 / 视频栏目」处理——总结只按内容本身归纳话题，文件名用播出日期。想按大会处理请回落地页选「大会总结」。",
+      mismatch: "这个链接看起来像会议/峰会。仍会按「播客 / 视频栏目」处理——总结只按内容本身归纳话题，文件名用播出日期。想按大会处理请回落地页选「会议整理」。",
     },
     track: {
-      title: "信息",
+      title: "信息订阅",
       subtitle: "跟进资讯订阅，生成逐条笔记和简报；支持历史查找与临时链接。",
-      mismatch: "这个链接看起来像会议/峰会。仍会按「信息」处理——总结只按内容本身归纳话题，文件名用发布日期。想按大会处理请回落地页选「大会总结」。",
+      mismatch: "这个链接看起来像会议/峰会。仍会按「信息订阅」处理——总结只按内容本身归纳话题，文件名用发布日期。想按大会处理请回落地页选「会议整理」。",
     },
   };
 
@@ -1256,7 +1256,7 @@
         p.report.length > REPORT_MAX_NOTES ? `一次最多 ${REPORT_MAX_NOTES} 篇，先少勾一些` : "",
       ].filter(Boolean).join("；");
       const started = rep.jobId
-        ? `<p class="hint" style="margin:0">报告已经开始写了，进度和结果在 <a href="${escHtml(rep.url)}" target="_blank" rel="noopener">笔记洞察</a> 里（已在新标签页打开）。</p>`
+        ? `<p class="hint" style="margin:0">报告已经开始写了，进度和结果在 <a href="${escHtml(rep.url)}" target="_blank" rel="noopener">洞察分析</a> 里（已在新标签页打开）。</p>`
         : "";
       report = `
         <div class="filter-report">
@@ -1397,7 +1397,7 @@
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ notes, focus: subsFilterForm.focus.trim(), ...currentBackendConfig() }),
       });
-      const d = await r.json().catch(() => ({ error: r.status === 404 ? "找不到笔记洞察（要从 Spark 首页启动）" : `服务出错（${r.status}）` }));
+      const d = await r.json().catch(() => ({ error: r.status === 404 ? "找不到洞察分析（要从 Spark 首页启动）" : `服务出错（${r.status}）` }));
       if (!r.ok) throw new Error(d.error || "启动失败");
       const url = new URL(`?job=${encodeURIComponent(d.job_id)}`, base).href;
       st.report = { jobId: d.job_id, url };
@@ -1582,7 +1582,7 @@
       </div>
       <p class="hint">${IS_PODCAST_SUBS
         ? "每期出逐期小结和文字记录，放进节目自己的文件夹（跟在「临时链接」里处理同一个节目是同一个文件夹，以前处理过的单集不会重做），然后刷新节目总结。每个节目一个任务，进度在页面最下面的「任务」里。模型用页面上方「用哪个模型」里的。"
-        : "「抓取」：每条存成一篇笔记（小结 + 原文），放在「信息跟进/订阅名/」。「抓取并生成简报」：同样逐条存笔记，再把这一批合成一份简报，放在「Spark/报告/简报/」（旧库是「信息/简报/」）。进度和结果就显示在这一页。模型用页面上方「用哪个模型」里的。"}</p>
+        : "「抓取」：每条存成一篇笔记（小结 + 原文），放在「信息/订阅名/」。「抓取并生成简报」：同样逐条存笔记，再把这一批合成一份简报，放在「Spark/报告/简报/」（旧库是「信息/简报/」）。进度和结果就显示在这一页。模型用页面上方「用哪个模型」里的。"}</p>
       <div class="err-box" id="inboxErr">${escHtml(inboxStartError)}</div>` : "";
 
     box.innerHTML = head + list + failedHtml + actions;
@@ -3917,8 +3917,8 @@
       const others = (d.jobs || []).filter((j) => pageType && typeOf(j) !== pageType && !j.done).length;
       if (others) {
         $("otherTasksNote").textContent = pageType === "series"
-          ? `另有 ${others} 个会议任务在跑，到「大会总结」页查看。`
-          : `另有 ${others} 个节目任务在跑，到「播客」或「信息」页查看。`;
+          ? `另有 ${others} 个会议任务在跑，到「会议整理」页查看。`
+          : `另有 ${others} 个节目任务在跑，到「播客订阅」或「信息订阅」页查看。`;
         $("otherTasksNote").hidden = false;
       }
       const kept = all.filter((j) => !j.done).concat(all.filter((j) => j.done).slice(0, RESTORE_FINISHED_MAX));

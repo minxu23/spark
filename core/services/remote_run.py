@@ -1,4 +1,4 @@
-"""手机交来的组合任务在服务端跑（阶段 E3）：处理链接、检查订阅、出报告、清理工具。
+"""手机交来的组合任务在服务端跑（阶段 E3）：处理链接、检查订阅、出报告、数据清理。
 
 手机直连服务端后，这几类任务不再经 GitHub Issue 或数据线发件箱，改由 /api/v1/tasks 提交，在这里跑。
 执行不另写一份：用 core/remote_tasks 的校验（parse_task）和执行（Runner），跟 GitHub、数据线两条路是同一套。
@@ -11,7 +11,7 @@
 - 组合任务自己不占 HEAVY_JOBS。它起的子任务（会议、信息跟进、检索、报告）照旧在各自的服务函数里占名额、
   占 Ollama 闸门。组合任务要是也占一个名额，名额只有 2、3 个时子任务就起不来了。
 - 提交时先看名额（只看不占，同 podcast_update）：会议和信息跟进看 summit2md 的名额，出报告看 notes2insight 的名额，
-  清理看清理工具在不在跑。满了回 429，手机留在队里稍后再交。
+  清理看数据清理在不在跑。满了回 429，手机留在队里稍后再交。
 - 提交后、子任务起来前名额被别人占了（子任务回 409、429，Runner 抛 Busy）：记成「电脑在忙」，
   等 BUSY_RETRY_SECONDS 后从头再跑一遍（同 GitHub、数据线两条路的做法）。等的时候能被停掉。
 - 没跑完的组合任务最多 MAX_ACTIVE 个，多了回 429。
@@ -86,7 +86,7 @@ def _heavy_busy(task: dict) -> Optional[str]:
         slots = notes_run.HOST.get().slots()
         return slots.busy_message() if slots.running >= slots.limit else None
     if task["type"] == "cleanup" and cleanup.active():
-        return "清理工具正在跑，等它跑完"
+        return "数据清理正在跑，等它跑完"
     return None
 
 
@@ -98,7 +98,7 @@ def _title(task: dict) -> str:
         return f"检查订阅：{'、'.join(task['subscriptions'])}"
     if t == "report":
         return f"洞察分析：{task['topic']}"
-    return "清理工具：深度扫描" if task.get("action") == "scan" else "清理工具：清理"
+    return "数据清理：深度扫描" if task.get("action") == "scan" else "数据清理：清理"
 
 
 def start(task_type: str, params: dict) -> dict:
@@ -153,7 +153,7 @@ def progress(job_id: str) -> dict:
 
 
 def blocking_count() -> int:
-    """没结束的组合任务里，除了清理以外的有几个（清理工具看「有没有别的任务在跑」时数这个）。
+    """没结束的组合任务里，除了清理以外的有几个（数据清理看「有没有别的任务在跑」时数这个）。
     别的组合任务夹在两个子任务之间时也算在跑：不然清理会插进空档，接着跟下一个子任务同时改笔记库。
     手机交的清理本身不算：它要等「没有别的任务」，数它自己就永远等不到。"""
     with _LOCK:

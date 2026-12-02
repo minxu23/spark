@@ -106,7 +106,7 @@ def is_extra(name: str) -> bool:
 
 def doc_paths(root: str):
     """笔记库里要查的文档：(相对路径, 完整路径)。扩展名在 TEXT_EXTS 里的；别的不是二进制类型、不超过 2 MB 的也算
-    （读不了就跳过，解不开按字节找）。跳过点开头的文件夹和文件（清理工具自己写的 output/.cleanup.json、.edits.json 都是点开头的）。"""
+    （读不了就跳过，解不开按字节找）。跳过点开头的文件夹和文件（数据清理自己写的 output/.cleanup.json、.edits.json 都是点开头的）。"""
     for d, dirs, files in os.walk(root):
         dirs[:] = [x for x in dirs if not x.startswith(".")]
         for f in files:
@@ -173,7 +173,7 @@ def search_text(rel: str, text: str) -> str:
 def vault_docs(root: str, stats: Optional[dict] = None):
     """笔记库里要查的文档（见 doc_paths）。一篇给一个 (相对路径, 文字, 原始字节, 读不了的原因)：
     读不了的文字和字节是 None；带 BOM 的按 UTF-16 解，不然按 UTF-8 解，解不开的文字是 None（按字节找）。
-    stats 给了就在读之前记下每篇的 file_stamp（清理工具动手前看哪些文档后来又变过）。"""
+    stats 给了就在读之前记下每篇的 file_stamp（数据清理动手前看哪些文档后来又变过）。"""
     for rel, full in doc_paths(root):
         extra = is_extra(rel)
         try:
@@ -196,7 +196,7 @@ def _image_referenced(root: str, names: set[str]) -> tuple[set[str], list[str]]:
     剪藏的图按原地址（公众号、小红书是图片的 image_key）的 sha1 前 16 位起名，同一来源的同一张图几篇共用一个文件，所以要查。
     不是 UTF-8 的文件按字节找（文件名的 UTF-8 字节，NFC、NFD 两种写法，ASCII 不分大小写），找到也算在用。
     彻底读不了的（没权限、读出错）：在 Spark/、output/ 下的抛 _Unreadable（这一轮不删），别处的跳过、返回它们的名字。
-    清理工具（core/cleanup.py）用的是同一套：vault_docs、NameMatcher。"""
+    数据清理（core/cleanup.py）用的是同一套：vault_docs、NameMatcher。"""
     import unicodedata
     found: set[str] = set()
     skipped: list[str] = []

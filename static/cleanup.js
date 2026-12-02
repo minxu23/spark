@@ -154,7 +154,7 @@
     }) : [el("li", { class: "hint", text: "没有。" })]));
 
     const c = sc.conflicts || { count: 0, names: [] };
-    $("conflictInfo").textContent = c.count ? ("note-conflicts/ 里有 " + c.count + " 份冲突副本（" + c.folder + "）。只列出来，清理工具不动它们。")
+    $("conflictInfo").textContent = c.count ? ("note-conflicts/ 里有 " + c.count + " 份冲突副本（" + c.folder + "）。只列出来，数据清理不动它们。")
       : "没有冲突副本。";
     $("conflictList").replaceChildren(...(c.names || []).map((n) => el("li", { text: n })));
     const un = sc.unreadable || [];

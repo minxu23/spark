@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <link rel="icon" href="/static/icon.png" />
-<title>设置 · Spark</title>
+<title>系统设置 · Spark</title>
 <!-- 阅读页的配色 token 和字体栈（预览框用），要排在页面自己的样式前面 -->
 <link rel="stylesheet" href="/static/common/read-prefs.css" />
 <style>
@@ -202,7 +202,7 @@
 <div class="wrap">
   <header>
     <a class="back" href="/">← 回到 Spark</a>
-    <h1>设置</h1>
+    <h1>系统设置</h1>
     <div class="sub">这里是所有模块共用的默认值。每次任务上临时改的值只管那一次，不会写回这里。留空表示用内置默认。</div>
     <div class="sub" id="fileInfo"></div>
   </header>
@@ -227,7 +227,7 @@
       </div>
       <div class="field">
         <div class="label-row"><span style="font-weight:600;font-size:14px">各后端总结用的模型</span></div>
-        <div class="hint">大会总结、节目总结、信息简报、笔记洞察的成文用这里的；上面那组是逐条用的（单集小结、整理稿、笔记洞察的摘取）。留空则和逐条用的一致。</div>
+        <div class="hint">大会总结、节目总结、信息简报、洞察分析的成文用这里的；上面那组是逐条用的（单集小结、整理稿、洞察分析的摘取）。留空则和逐条用的一致。</div>
         <div class="grid2" id="overallModelFields"></div>
       </div>
       <div class="field">
@@ -285,10 +285,10 @@
       <p class="hint" id="cableStatus" role="status" aria-live="polite"></p>
     </section>
     <section aria-labelledby="h-cleanup" id="cleanup">
-      <h2 id="h-cleanup">清理工具</h2>
+      <h2 id="h-cleanup">数据清理</h2>
       <p class="desc">清理笔记库 attachments/ 里没有文档在用的图片、一模一样的重复图片，只移进废纸篓。
         定期清理只清确定没人用的；深度清理先出报告，拿不准的由你确认，也可以交给应用判断。
-        <a href="/cleanup">打开清理工具</a></p>
+        <a href="/cleanup">打开数据清理</a></p>
     </section>
     <section aria-labelledby="h-reading" id="reading">
       <div class="section-head">

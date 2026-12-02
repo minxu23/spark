@@ -413,7 +413,7 @@ def test_列表合并_来源_子任务不单列_别处起的只列没结束的_�
     t9 = by["s:track/t9"]
     assert not t9["mine"] and t9["state"] == "paused" and (t9["pause"], t9["resume"], t9["cancel"]) == (False, True, True)
     n1 = by["s:notes/n1"]
-    assert (n1["pause"], n1["resume"], n1["cancel"]) == (False, False, True) and n1["title"] == "笔记洞察"
+    assert (n1["pause"], n1["resume"], n1["cancel"]) == (False, False, True) and n1["title"] == "洞察分析"
     assert by["f:" + Q3]["text"] == "没交上：topic 不对" and by["f:" + Q3]["state"] == "failed"
     r2 = by["s:remote/r2"]
     assert r2["state"] == "failed" and not (r2["pause"] or r2["resume"] or r2["cancel"])

@@ -156,7 +156,7 @@ struct ReviewView: View {
         .readableColumn()
         .listStyle(.plain)
         .pageStyle()
-        .navigationTitle("复盘")
+        .navigationTitle("定期复盘")
         .refreshable {
             await vault.sync()
             await loadPending()
@@ -479,8 +479,8 @@ private struct DeleteReviewDialog: ViewModifier {
                 }
             }
         } message: { _ in
-            Text(vault.api == nil ? "移进手机的废纸篓，30 天内可以在「设置 → 废纸篓」里放回原处；下次接数据线同步时，电脑上那份移进电脑的废纸篓。"
-                                  : "移进手机的废纸篓，30 天内可以在「设置 → 废纸篓」里放回原处；电脑上的 Spark 收到后，把笔记库里那份移进电脑的废纸篓。")
+            Text(vault.api == nil ? "移进手机的废纸篓，30 天内可以在「系统设置 → 废纸篓」里放回原处；下次接数据线同步时，电脑上那份移进电脑的废纸篓。"
+                                  : "移进手机的废纸篓，30 天内可以在「系统设置 → 废纸篓」里放回原处；电脑上的 Spark 收到后，把笔记库里那份移进电脑的废纸篓。")
         }
     }
 }

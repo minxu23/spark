@@ -477,7 +477,7 @@ def parse_task(raw: dict) -> dict:
         return _parse_purge_images(raw)
     if kind == "images":
         return _parse_images(raw)
-    if kind == "cleanup":   # 清理工具（core/cleanup.py）：手机发起扫描、交来人的选择
+    if kind == "cleanup":   # 数据清理（core/cleanup.py）：手机发起扫描、交来人的选择
         from core import cleanup
         return cleanup.parse_task(raw)
 
@@ -662,7 +662,7 @@ def _purge_images(task: dict) -> str:
     paused = cleanup.moves_paused(root)
     if paused:
         raise TaskError(f"电脑上的修改记录有问题（{paused}），这次图片一张都没动。"
-                        "在电脑的清理工具页确认之后点重试")
+                        "在电脑的数据清理页确认之后点重试")
     # 手机彻底删除了：这篇墓碑里记着的图片不再算在用（墓碑本身留着，挡晚到的旧任务）
     for r in {rel, clips.renamed(root, rel)}:
         clips.release_images(root, r)
@@ -871,7 +871,7 @@ def trash_dir() -> str:
 
 def delete_file(task: dict) -> str:
     """手机上删掉的复盘或剪藏：移进废纸篓（不直接删，想要回来还能从废纸篓拖出来）。已经没有了也算完成。
-    剪藏删了要重写索引；文章用过的图片留在 attachments/ 里不动，记进墓碑（清理工具不动它们，见 clips.held_images）。
+    剪藏删了要重写索引；文章用过的图片留在 attachments/ 里不动，记进墓碑（数据清理不动它们，见 clips.held_images）。
     task["source"] == "mac"：Mac 应用、网页删的（apps/reader 的 /api/delete 传进来）；手机交来的任务经过 parse_task，
     不会带这个字段，一律按手机算。"""
     with clips.DOC_LOCK:
@@ -1084,7 +1084,7 @@ def _write_noted(task: dict, root: str) -> str:
 
 
 def _carry_merged(root: str, rel: str, text: str) -> str:
-    """清理工具合并过重复图片：手机交来的（可能是合并前那一版）里指向合并掉的那张的引用换成留下的那张。"""
+    """数据清理合并过重复图片：手机交来的（可能是合并前那一版）里指向合并掉的那张的引用换成留下的那张。"""
     from core import cleanup
     return cleanup.carry_merged_images(root, rel, text)
 
@@ -1140,9 +1140,9 @@ def images_later():
 
 def save_file(task: dict) -> str:
     """把手机生成好的文件写进笔记库。已经有同名文件：内容一样就不动，不一样另存成 _2、_3……
-    写的时候拿着 clips.DOC_LOCK：清理工具移走图片前的最后一查跟它排开。
-    图片（剪藏、信息文章带的 images）放开锁以后再下：最坏几十张 × 两个地址 × 20 秒，拿着锁会把别的存、清理工具、
-    数据线同步都卡住。文档已经写好、引用了这些图，清理工具看到的是「引用了、文件还没有」，不会移走什么；
+    写的时候拿着 clips.DOC_LOCK：数据清理移走图片前的最后一查跟它排开。
+    图片（剪藏、信息文章带的 images）放开锁以后再下：最坏几十张 × 两个地址 × 20 秒，拿着锁会把别的存、数据清理、
+    数据线同步都卡住。文档已经写好、引用了这些图，数据清理看到的是「引用了、文件还没有」，不会移走什么；
     下好的图有文档引用着，算在用。"""
     task.pop("_images_after_save", None)
     ok = False
@@ -1450,7 +1450,7 @@ class Runner:
         notify_written("remote_images", kinds)
         return text
 
-    # -- 手机上的清理工具：扫描、按人的选择清理（电脑自己再查一遍，见 core/cleanup.py）
+    # -- 手机上的数据清理：扫描、按人的选择清理（电脑自己再查一遍，见 core/cleanup.py）
     def _cleanup(self, task: dict) -> str:
         from core import cleanup
         return cleanup.run_task(task)

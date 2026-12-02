@@ -378,16 +378,16 @@
     </svg><span id="titleText">Spark</span></h1>
     <span class="spacer"></span>
     <!-- 全局设置页（输出目录、默认后端/模型）由 spark.py 提供，单独跑这个 app 时没有 -->
-    <a href="/settings" class="head-link">设置</a>
+    <a href="/settings" class="head-link">系统设置</a>
   </div>
   <!-- 三个入口是同一个页面换 ?mode=，切过去是整页跳转；正在填的链接、勾选、查找结果
        在跳走前存进这个标签页的 sessionStorage，回来时放回去（见 app.js 的「草稿」）。 -->
   <nav class="ws-nav" id="wsNav" aria-label="切换工具">
-    <a href="?mode=summit" data-ws="summit">大会总结</a>
-    <a href="?mode=series" data-ws="series">播客</a>
-    <a href="?mode=track" data-ws="track">信息</a>
+    <a href="?mode=summit" data-ws="summit">会议整理</a>
+    <a href="?mode=series" data-ws="series">播客订阅</a>
+    <a href="?mode=track" data-ws="track">信息订阅</a>
     <a href="/notes/">洞察分析</a>
-    <a href="/review/">复盘</a>
+    <a href="/review/">定期复盘</a>
     <a href="/read/">书架</a>
   </nav>
   <div class="subtitle">导入峰会视频或播放列表，整理原稿、议题小结与大会总结。</div>
@@ -403,7 +403,7 @@
       <span class="spacer"></span>
       <button type="button" class="secondary mini" id="backendToggle" aria-expanded="false" aria-controls="backendBody">修改</button>
     </div>
-    <p class="hint model-note">这个页面上发起的处理都用这里的设置；只管这一页，默认值在 <a href="/settings">设置</a> 里改。<span id="backendWarn" class="model-warn"></span></p>
+    <p class="hint model-note">这个页面上发起的处理都用这里的设置；只管这一页，默认值在 <a href="/settings">系统设置</a> 里改。<span id="backendWarn" class="model-warn"></span></p>
     <div id="backendBody" hidden>
       <div class="hint" id="envHint" style="margin:0 0 var(--space-5)"></div>
       <div class="field">

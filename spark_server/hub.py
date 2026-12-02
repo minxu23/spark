@@ -28,7 +28,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 APPS = [
     {
         "key": "summit",
-        "name": "大会总结",
+        "name": "会议整理",
         "path": "/summit/?mode=summit",
         "tagline": "会议 / 峰会 → 逐议题小结 + 大会总结",
         "detail": "给一个 YouTube 峰会播放列表，拉字幕、整理演讲稿、逐个议题出小结，"
@@ -46,7 +46,7 @@ APPS = [
     },
     {
         "key": "podcast",
-        "name": "播客",
+        "name": "播客订阅",
         "path": "/summit/?mode=series",
         "tagline": "订阅播客节目，一档节目一个文件夹",
         "detail": "订阅 Substack 播客或 YouTube 节目频道，有新单集就列出来；选中的整理成转写稿和逐期小结，"
@@ -59,7 +59,7 @@ APPS = [
         # 橙红。等订阅列表、分类、打开自动检查这些「信息跟进」独有的功能做完，
         # 再回头看要不要把「Podcast 跟进」收掉。
         "key": "track",
-        "name": "信息",
+        "name": "信息订阅",
         "path": "/summit/?mode=track",
         "tagline": "订阅各种资讯源，逐条出笔记",
         "detail": "订阅 RSS/Atom、博客、播客、YouTube 频道，或者贴微信公众号文章，新内容逐条整理成笔记和小结，"
@@ -68,7 +68,7 @@ APPS = [
     },
     {
         "key": "review",
-        "name": "复盘",
+        "name": "定期复盘",
         "path": "/review/",
         "tagline": "回头看读过的、一个主题的演变、当初的判断",
         "detail": "按电脑和手机上的阅读记录做阅读复盘；按主题理出来龙去脉；把较早节目里嘉宾的判断和预测，"
@@ -129,8 +129,8 @@ def api_sync():
 
 
 def _other_jobs() -> int:
-    """各模块在跑的任务，不算清理工具（清理工具问本机模型前看它，自己不能挡自己）。
-    全部从任务注册表（core/jobs.REGISTRY）数：剪藏任务位、补标签、清理工具、出报告、复盘，
+    """各模块在跑的任务，不算数据清理（数据清理问本机模型前看它，自己不能挡自己）。
+    全部从任务注册表（core/jobs.REGISTRY）数：剪藏任务位、补标签、数据清理、出报告、复盘，
     以及 summit2md 的会议/节目（summit）、轻量任务（summit_simple）、信息跟进（track）、转写批次（transcribe）。
     手机交来的组合任务（remote，E3）：清理类的不算（它自己就要等「没有别的任务」，数它就永远等不到）；
     别的照数，夹在两个子任务之间的空档也算（core/services/remote_run.blocking_count）。"""
@@ -150,7 +150,7 @@ def _syncing() -> bool:
 # 阅读页的 busy_jobs 由 read 插件接上（spark_server/plugins._attach_reader）
 # 阅读页补摘要、翻译（clip_capture.start_fill）时看一眼复盘那边：本机 Ollama 时有复盘、讨论、追问在跑就先不补
 clip_capture.review_jobs = lambda: core_jobs.REGISTRY.count("review")
-# 清理工具：有任务在跑时不清理、不问本机模型；正在同步时不做定期清理
+# 数据清理：有任务在跑时不清理、不问本机模型；正在同步时不做定期清理
 cleanup.configure(busy_jobs=_other_jobs, syncing=_syncing)
 
 
@@ -220,7 +220,7 @@ def cleanup_page():
 
 @hub.route("/api/cleanup")
 def api_cleanup():
-    """清理工具：设置、上次结果、最近一次扫描、在跑的后台任务。"""
+    """数据清理：设置、上次结果、最近一次扫描、在跑的后台任务。"""
     try:
         return jsonify(cleanup.status())
     except cleanup.CleanupError as e:
@@ -239,7 +239,7 @@ def api_cleanup_config():
 
 @hub.route("/api/cleanup/confirm", methods=["POST"])
 def api_cleanup_confirm():
-    """清理工具的记录坏过：你在页面上确认之后，定期清理接着做。"""
+    """数据清理的记录坏过：你在页面上确认之后，定期清理接着做。"""
     return jsonify(cleanup.confirm_state())
 
 

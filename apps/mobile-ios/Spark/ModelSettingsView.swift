@@ -23,7 +23,7 @@ struct ModelSettingsView: View {
                         ForEach(LLM.Provider.allCases) { Text($0.label).tag($0) }
                     }
                 } footer: {
-                    Text("跟电脑上 Spark 设置页的模型后端一样。Key 只存在这台设备的钥匙串里，不会同步到电脑或 GitHub。")
+                    Text("跟电脑上 Spark 系统设置页的模型后端一样。Key 只存在这台设备的钥匙串里，不会同步到电脑或 GitHub。")
                 }
 
                 Section {

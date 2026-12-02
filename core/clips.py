@@ -133,7 +133,7 @@ EDITS_KEEP = 16
 LOCK_DIR = ".spark-locks"   # 点开头的文件夹不同步（core/cable_sync、github_sync）
 
 _JOURNAL_LOCK = threading.RLock()
-# 写笔记库里的文档（手机交来的存、删）和清理工具移走图片，用这一把锁排开：清理工具在锁里对每张图最后查一遍再移走，
+# 写笔记库里的文档（手机交来的存、删）和数据清理移走图片，用这一把锁排开：数据清理在锁里对每张图最后查一遍再移走，
 # 这时候不会有一篇正在写、刚引用了它的文档（core/cleanup.py）。先拿这把，再拿 journal_lock，顺序不反过来
 DOC_LOCK = threading.RLock()
 log = logging.getLogger(__name__)
@@ -229,7 +229,7 @@ def _journal_of(raw) -> dict:
                        if isinstance(k, str) and isinstance(v, str)},
            "rewritten": {k: v for k, v in (rewritten if isinstance(rewritten, dict) else {}).items()
                          if isinstance(k, str) and isinstance(v, dict)}}
-    # 清理工具合并重复图片的记录（core/cleanup.py）：{丢掉的那张: 留下的那张}。手机交来合并前那一版时照它把引用换过去
+    # 数据清理合并重复图片的记录（core/cleanup.py）：{丢掉的那张: 留下的那张}。手机交来合并前那一版时照它把引用换过去
     images = raw.get("images") if "renames" in raw or "rewritten" in raw else None
     if isinstance(images, dict):
         images = {k: v for k, v in images.items() if isinstance(k, str) and isinstance(v, str)}
@@ -240,7 +240,7 @@ def _journal_of(raw) -> dict:
 
 def load_journal(root: str, folder: str = CLIPS_DIR) -> dict:
     """迁移记录（读）。没有、读不出来都当空的；坏了的挪到一边并记日志。返回 {"renames": {...}, "rewritten": {...}}。
-    folder：哪个剪藏式文件夹的那份（默认剪藏：清理工具合并图片、改写引用记的也在这份里，管整个笔记库）。"""
+    folder：哪个剪藏式文件夹的那份（默认剪藏：数据清理合并图片、改写引用记的也在这份里，管整个笔记库）。"""
     return _journal_of(_read_json(journal_path(root, folder), writer=False))
 
 
@@ -266,7 +266,7 @@ def load_edits(root: str, folder: str = CLIPS_DIR) -> dict:
 
 def edits_problem(root: str) -> str:
     """修改记录（墓碑也在里面）现在靠不靠得住：读不出来、不是 JSON 对象、或者旁边有挪开的坏文件（.edits.json.bad-…）
-    就返回说明（带位置），不然空串。只读，不挪文件。清理工具据此暂停移走图片：墓碑丢了，废纸篓里文章的图就没人护着了。
+    就返回说明（带位置），不然空串。只读，不挪文件。数据清理据此暂停移走图片：墓碑丢了，废纸篓里文章的图就没人护着了。
     两个剪藏式文件夹的都查，返回第一个有问题的。"""
     for folder in CLIP_DIRS:
         problem = _edits_problem(edits_path(root, folder))
@@ -367,7 +367,7 @@ def record_deleted(root: str, rel: str, shas: set[str], keys: set[str] = frozens
     """手机上删掉、电脑移进了废纸篓（或者删的时候电脑上还没建出来）的一篇：记下删掉的那几版内容的 SHA-256 和
     手机删之前交过的那几个存的任务标识（keys），合称墓碑。之后晚到的那几个存不再把它建回来（core/remote_tasks.save_file）。
     跟修改记录记在同一份 .edits.json 里。
-    images：这篇提到的图片（相对笔记库的路径）。文章在废纸篓里、还可能放回，清理工具不动这几张，见 held_images。
+    images：这篇提到的图片（相对笔记库的路径）。文章在废纸篓里、还可能放回，数据清理不动这几张，见 held_images。
     source：phone（手机废纸篓，彻底删除时手机交 purge_images 来释放）或 mac（Mac 应用、网页删的，没有手机废纸篓）。"""
     good = sorted(h for h in shas if isinstance(h, str) and re.fullmatch(r"[0-9a-f]{64}", h))
     ks = sorted(k for k in keys if isinstance(k, str) and _KEY_RE.fullmatch(k))
@@ -694,10 +694,10 @@ def ensure_images(root: str, rel: str) -> dict:
     if not missing:
         return out
     with _path_lock(_ENSURE_LOCKS, full):
-        # 拿到锁以后重读一遍正文，只下现在还引用着的：等锁的时候清理工具可能合并了重复图片（core/cleanup._merge
+        # 拿到锁以后重读一遍正文，只下现在还引用着的：等锁的时候数据清理可能合并了重复图片（core/cleanup._merge
         # 先在 DOC_LOCK 里把引用换成留下的那张，再移走合并掉的那张），这时候不能把合并掉的那张当缺图又下回来。
         # 重读之后、下完之前再合并的：合并只碰已经在磁盘上的图，这里下的都是缺的，碰不到一起；
-        # 真有一张下回来没人引用，清理工具下次扫描当没人用的图处理（再查引用、移进废纸篓），不需要另加锁
+        # 真有一张下回来没人引用，数据清理下次扫描当没人用的图处理（再查引用、移进废纸篓），不需要另加锁
         try:
             with open(full, encoding="utf-8", errors="replace") as f:
                 still = set(_RE_ATTACHMENT_REF.findall(f.read()))

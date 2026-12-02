@@ -1012,7 +1012,7 @@ struct FollowUpSheet: View {
                 Section {
                     TextField("想接着问什么", text: $question, axis: .vertical).lineLimit(2...5)
                 } footer: {
-                    Text(jobs.config == nil ? "要先在「设置」里填模型 Key。" : "根据这份小结和当初选的文章回答，答案接在小结末尾。")
+                    Text(jobs.config == nil ? "要先在「系统设置」里填模型 Key。" : "根据这份小结和当初选的文章回答，答案接在小结末尾。")
                 }
                 if let error { Text(error).foregroundStyle(p.danger) }
                 if asking {

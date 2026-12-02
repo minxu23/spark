@@ -21,7 +21,7 @@ struct TaskItem: Identifiable {
         switch task["type"] as? String {
         case "link": "处理链接"
         case "check": "检查订阅"
-        case "report": "笔记洞察报告"
+        case "report": "洞察分析报告"
         case "review": "复盘"
         case "save": "存进笔记库"
         case "images": "下载文章图片"
@@ -547,7 +547,7 @@ struct NewTaskView: View {
                 .pickerStyle(.segmented)
             } header: { Text("小结篇幅") } footer: {
                 Text(jobs.canRun && linkIsArticle ? "这是文章：在手机上做不用选这些；交给电脑时按这里选的文件夹和篇幅处理。"
-                     : linkOnPhone ? "在手机上取字幕、写小结，模型用「设置」里填的。没有字幕的手机上处理不了，到时候会提示。整理稿要电脑来做。" + (paired ? "选「交给电脑」，由电脑做整套流程。" : "")
+                     : linkOnPhone ? "在手机上取字幕、写小结，模型用「系统设置」里填的。没有字幕的手机上处理不了，到时候会提示。整理稿要电脑来做。" + (paired ? "选「交给电脑」，由电脑做整套流程。" : "")
                      : jobs.canRun && !url.isEmpty ? "这个平台没有字幕，手机上处理不了，只能交给电脑。" : "模型和整理稿语言用电脑上设置页里的默认值。")
             }
         }

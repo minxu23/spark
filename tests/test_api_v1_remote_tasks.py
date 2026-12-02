@@ -368,7 +368,7 @@ def test_报告名额满回429(env, v1, monkeypatch):
 def test_清理工具在跑回429(env, v1, monkeypatch):
     monkeypatch.setattr(cleanup, "active", lambda: 1)
     r = _submit(v1, "image_cleanup", {"action": "scan"})
-    assert r.status_code == 429 and _err(r) == ("busy", "清理工具正在跑，等它跑完")
+    assert r.status_code == 429 and _err(r) == ("busy", "数据清理正在跑，等它跑完")
 
 
 def test_没跑完的组合任务最多MAX_ACTIVE个(env, v1, monkeypatch):
