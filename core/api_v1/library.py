@@ -15,11 +15,12 @@ from __future__ import annotations
 
 import os
 
-from flask import jsonify, request
+from flask import jsonify, request, send_file
 
 from core import related_store, tags, vault
 from core.api_v1 import sandbox
 from core.api_v1.errors import ApiError
+from core.services import covers as covers_service
 from core.services import sources as sources_service
 
 SPARK = vault.SPARK_DIRNAME + "/"
@@ -45,9 +46,23 @@ def register(app) -> None:
 
     @app.get("/sources")
     def sources():
-        """{"sources": [...]}：上书架的来源目录（播客、信息源、会议等），含未读数、订阅分类与会议年份。
+        """{"sources": [...]}：上书架的来源目录（播客、信息源、会议等），含未读数、订阅分类、会议年份与封面状态。
         rel 相对 Spark/，不含本机绝对路径。"""
         return jsonify({"sources": sources_service.list_sources(vault.vault_root())})
+
+    @app.get("/sources/cover")
+    def source_cover():
+        """返回缓存好的来源封面原图，带 Cache-Control；没有封面回 404。rel 相对 Spark/，走现有路径检查。"""
+        rel = request.args.get("rel", "")
+        sandbox.check_relative(rel)
+        sandbox.vault_path(SPARK + rel)
+        hit = covers_service.get_cover(rel)
+        if hit is None:
+            raise ApiError(404, "cover_not_found", "该来源没有缓存封面")
+        file_path, content_type = hit
+        resp = send_file(file_path, mimetype=content_type)
+        resp.headers["Cache-Control"] = "private, max-age=86400"
+        return resp
 
     @app.get("/tags")
     def tags_index():

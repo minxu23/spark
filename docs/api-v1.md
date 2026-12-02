@@ -406,7 +406,19 @@ D3 怎么做的（详见下一节「同步接口」）：
 - `latest`：浮点数，目录内 `.md` 文件的最新修改时间（没有 `.md` 时为 `0.0`）；
 - `unread`：整数，未读条数，复用 `core.readlog.read_paths` 与 `core.readlog.is_read`，与阅读页 `read/api/items?place=<rel>` 里 `read == false` 的条数一致；
 - `category`、`source_type`：来自订阅列表，未匹配或为空时是空串；
-- `year`：仅 `kind == "summit"` 时返回整数年份（名称里有独立 4 位 `19xx`/`20xx` 年份时取最新年份，否则取 `latest` 对应年份，空目录为 `null`）；非会议一律为 `null`。
+- `year`：仅 `kind == "summit"` 时返回整数年份（名称里有独立 4 位 `19xx`/`20xx` 年份时取最新年份，否则取 `latest` 对应年份，空目录为 `null`）；非会议一律为 `null`；
+- `cover`：布尔值，本机 `SPARK_HOME/cache/covers/` 里是否已有缓存好的封面图（未取到或会议为 `false`）。
+
+`GET /api/v1/sources/cover?rel=<相对 Spark/ 的路径>`
+
+返回该来源缓存好的封面原图（`Content-Type` 为原图类型），响应带 `Cache-Control: private, max-age=86400`。服务函数在 `core/services/covers.py`。
+
+- `rel` 走路径沙箱（`sandbox.check_relative` + `sandbox.vault_path("Spark/" + rel)`）：不合规、含 `.` / `..`、绝对路径或指向库外的符号链接回 400 `bad_path`。
+- 没有缓存封面（未拉取、拉取失败或会议）回 404 `cover_not_found`。
+- 封面由服务端在后台补拉到 `SPARK_HOME/cache/covers/`，不写笔记库，不阻塞启动。服务运行期间定期跑：每轮最多 20 个，补满 20 个就 10 分钟后再跑一轮，补齐后 6 小时看一次；播客先补；30 天刷新，失败 7 天内不重试。
+- 外发规则：`UA: Spark/1.0`；单张超时 10 秒、上限 2 MB；只收 `image/*`；只跟 `http`/`https` 跳转；不连回环、私有、链路本地地址（跳转后的也查）。
+- 图片要求：认得出宽高（PNG、JPEG、GIF、WebP、AVIF），短边至少 120px，长宽比不超过 1.3；`.ico`、SVG 不收。不合格就试下一个候选，都不行就没有封面。
+- YouTube 的播放列表和单个视频先找到所属频道，取频道头像，不用视频截图。信息类 RSS 先取频道图，再看网站首页。
 
 `GET /api/v1/tags`
 

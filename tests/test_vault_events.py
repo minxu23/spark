@@ -964,6 +964,8 @@ def test_spark_main_启动时登记订阅方并开分发线程(monkeypatch):
                       (spark.search_index, "start_background_refresh"),
                       (spark.related_store, "refresh_async"), (atexit, "register"), (signal, "signal")]:
         monkeypatch.setattr(obj, name, lambda *a, **k: None)
+    from core.services import covers as covers_service
+    monkeypatch.setattr(covers_service, "start_background_refresh", lambda *a, **k: None)
     assert vault_events.running() is None
     spark.main()
     assert vault_events.running() == "thread"

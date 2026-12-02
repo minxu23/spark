@@ -979,6 +979,8 @@ def test_端口被占_真的调spark_main_主服务照常启动(home, fresh_stat
     monkeypatch.setattr(spark.cleanup, "start_auto", noop)
     monkeypatch.setattr(spark.search_index, "start_background_refresh", noop)
     monkeypatch.setattr(spark.related_store, "refresh_async", noop)
+    from core.services import covers as covers_service
+    monkeypatch.setattr(covers_service, "start_background_refresh", noop)
     monkeypatch.setattr(atexit, "register", noop)
     monkeypatch.setattr(signal_mod, "signal", noop)
     ran = []

@@ -186,7 +186,7 @@ def create_app(entry: str, *, idempotency_store: IdempotencyStore | None = None)
             else:
                 store.abandon(key, fp)
         resp.headers[FORMAT_VERSION_HEADER] = str(FORMAT_VERSION)
-        resp.headers["Cache-Control"] = "no-store"
+        resp.headers.setdefault("Cache-Control", "no-store")
         resp.headers["Content-Security-Policy"] = web_guard.build_csp()
         resp.headers["X-Content-Type-Options"] = "nosniff"
         resp.headers["Referrer-Policy"] = "no-referrer"

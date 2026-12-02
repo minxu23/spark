@@ -15,6 +15,7 @@ from typing import Optional
 from core import catalog as core_catalog
 from core import readlog as core_readlog
 from core import vault as core_vault
+from core.services import covers as covers_service
 
 # 会议名称里的独立 4 位年份（1900–2099），前后不紧挨数字，避免误匹配 8 位日期或编号
 _YEAR_RE = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
@@ -93,6 +94,7 @@ def list_sources(vault_root: Optional[str] = None) -> list[dict]:
 
     read = core_readlog.read_paths()
     subs = _subscriptions_by_folder(root)
+    covered = covers_service.cover_rels()
     out: list[dict] = []
 
     for rel, place in core_catalog.folders(spark_root):
@@ -115,6 +117,7 @@ def list_sources(vault_root: Optional[str] = None) -> list[dict]:
             "category": sub.get("category") or "",
             "source_type": sub.get("source_type") or "",
             "year": summit_year(name, latest) if folder.kind == "summit" else None,
+            "cover": _nfc(rel) in covered,
         })
 
     return sorted(out, key=lambda s: s["latest"], reverse=True)

@@ -25,6 +25,7 @@ sys.path.insert(0, str(ROOT))
 
 from spark_server import config as server_config  # noqa: E402
 from spark_server import plugins as server_plugins  # noqa: E402
+from core.services import covers as covers_service  # noqa: E402
 
 # macOS 专有的 Python 模块：pyobjc 的各个框架、钥匙串、已经去掉的 mlx（T3），
 # 以及 requirements.txt 里只在 darwin/arm64 上装的 imageio_ffmpeg。
@@ -187,6 +188,7 @@ def spies(monkeypatch):
         (spark.cleanup, "start_auto", "cleanup.start_auto"),
         (spark.search_index, "start_background_refresh", "search_index.start_background_refresh"),
         (spark.related_store, "refresh_async", "related_store.refresh_async"),
+        (covers_service, "start_background_refresh", "covers.start_background_refresh"),
         (spark.device_entry, "start", "device_entry.start"),
         (atexit, "register", "atexit.register"),
         (signal, "signal", "signal.signal"),
@@ -201,7 +203,9 @@ def spies(monkeypatch):
 EXPECTED_CALLS = [
     "jobs.enable_persistence", "atexit.register", "vault_events", "model_catalog.start_background_refresh",
     "remote_tasks.start", "cable_sync.configure", "cable_sync.start_auto", "cleanup.start_auto",
-    "search_index.start_background_refresh", "related_store.refresh_async", "device_entry.start",
+    "search_index.start_background_refresh", "related_store.refresh_async",
+    "covers.start_background_refresh",  # 第 3a 批：来源封面后台补拉
+    "device_entry.start",
     "atexit.register", "signal.signal",
 ]
 

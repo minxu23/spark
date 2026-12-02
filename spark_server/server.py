@@ -103,6 +103,12 @@ def run(cfg: server_config.ServerConfig, built: Built) -> None:
         print(f"全文索引没启动：{e}", file=sys.stderr)
     # 相关推荐（Spark/.related.json）：后台看一眼笔记库，有变化就重算；出错只记一行，不影响服务
     related_store.refresh_async()
+    # 来源封面（SPARK_HOME/cache/covers/）：后台补一轮缺的封面，不阻塞启动
+    try:
+        from core.services import covers as covers_service
+        covers_service.start_background_refresh()
+    except Exception as e:   # noqa: BLE001
+        print(f"来源封面后台刷新没启动：{e}", file=sys.stderr)
     # 设备入口（决定 8）：配置允许、并且设置里 device_entry.enabled 开了才起；局域网另一个端口，只有 /api/v1/，走 TLS
     # 起不来（端口被占等）只记一行日志，主服务照常起
     if cfg.device_entry:
