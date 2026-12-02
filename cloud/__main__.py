@@ -65,6 +65,9 @@ def main(argv: Optional[Sequence[str]] = None, env=None) -> int:
     except config.ConfigError as e:
         print(f"spark-cloud：配置有误：{e}", file=sys.stderr)
         return EXIT_USAGE
+    if args.command == "api":                            # 第 5 批：接口进程（cloud/api/server.py）
+        from cloud.api import server as api_server
+        return api_server.run(cfg)
     if args.command == "admin" and args.admin_command in admin_cli.COMMANDS:
         return admin_cli.run(args, cfg.data_root)
     name = args.command if args.command != "admin" else f"admin {args.admin_command}"

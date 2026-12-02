@@ -170,7 +170,8 @@ def test_命令_worker和admin不要域名(tmp_path, capsys):
 
 
 # admin invite / account / session 第 4 批已实现，测试在 tests/test_cloud_admin_accounts.py。
-@pytest.mark.parametrize("argv", [["api"], ["worker"], ["admin", "init"],
+# api 第 5 批已实现，测试在 tests/test_cloud_api.py。
+@pytest.mark.parametrize("argv", [["worker"], ["admin", "init"],
                                   ["admin", "subscription"], ["admin", "job"]])
 def test_命令_配置齐了也只报没实现(tmp_path, capsys, argv):
     assert main(argv + ["--data-root", str(tmp_path), "--domain", "spark.example.com"], env={}) == 1
@@ -178,9 +179,13 @@ def test_命令_配置齐了也只报没实现(tmp_path, capsys, argv):
     assert sorted(p.name for p in tmp_path.iterdir()) == []   # 什么都没写
 
 
-def test_命令_cloud_json里有域名就够(tmp_path):
+def test_命令_cloud_json里有域名就够(tmp_path, monkeypatch):
+    from cloud.api import server   # 第 5 批：api 已实现，换掉真正起服务的那一步
+    got = []
+    monkeypatch.setattr(server, "run", lambda cfg: got.append(cfg.domain) or 0)
     _file(tmp_path, domain="spark.example.com")
-    assert main(["api", "--data-root", str(tmp_path)], env={}) == 1
+    assert main(["api", "--data-root", str(tmp_path)], env={}) == 0
+    assert got == ["spark.example.com"]
 
 
 def test_命令_不带子命令是用法错误(capsys):

@@ -1,0 +1,143 @@
+"""Spark Server 接口进程的 Flask 应用（云端第 1 步方案 5.1–5.3 节；约定见 docs/cloud-api.md）。
+
+create_app(data_root, domain) 做出应用。每个请求按这个顺序检查：
+1. Host 必须是对外域名，不对回 400（不看路径）；
+2. 网址参数里带 token、access_token，回 400（令牌只能放在 Authorization 头里）；
+3. 路径不在 5.2 节的清单里回 404，方法不对回 405；
+4. 除了 /health、/auth/register、/auth/login，一律要有效的 Bearer 令牌，没有回 401。
+   默认拒绝：以后新加的接口不在 PUBLIC_ENDPOINTS 里就自动要登录。
+
+所有错误都是 {"error": {"code", "message"}}（core/api_v1/errors）。消息里不带路径、令牌、异常原文。
+响应头：nosniff、no-referrer、Cache-Control: no-store、CSP（core/web_guard.build_csp，接口只回数据，全关）。
+日志：每个请求一行「方法 路径 状态 来源」。路径不带网址参数；不记请求体、请求头。出错只记异常的类名。
+数据库：每个请求开自己的连接（cloud/db/connection 的规矩：连接不跨线程），请求结束关掉。
+"""
+
+from __future__ import annotations
+
+import logging
+import sqlite3
+
+from flask import Flask, current_app, g, jsonify, request
+from werkzeug.exceptions import HTTPException
+
+from core import web_guard
+from core.api_v1.errors import ApiError, error_response, for_http_status, from_api_error
+from cloud.accounts import sessions
+from cloud.api import guard
+from cloud.db.connection import connect, db_path
+
+PREFIX = "/api/v1"
+SERVER_NAME = "Spark Server"
+SERVER_VERSION = "0.1.0"
+FORMAT_VERSION = 1
+MAX_BODY_BYTES = 64 * 1024
+
+# 不登录也能用的接口（endpoint 名）。别的全要令牌。
+PUBLIC_ENDPOINTS = frozenset({"health", "auth.register", "auth.login"})
+
+CSP = web_guard.build_csp({
+    "default-src": "'none'", "script-src": None, "style-src": None, "img-src": None, "connect-src": None,
+    "form-action": "'none'", "sandbox": "",
+})
+
+log = logging.getLogger("cloud.api")
+
+
+def _printable(text: str) -> str:
+    """日志里的控制字符换成 \\xNN，免得路径里的换行伪造出一行假日志。"""
+    return "".join(c if c.isprintable() else f"\\x{ord(c):02x}" for c in text)
+
+
+def db() -> sqlite3.Connection:
+    """这个请求的数据库连接（第一次用时打开，请求结束时关掉）。"""
+    conn = g.get("conn")
+    if conn is None:
+        conn = g.conn = connect(db_path(current_app.config["SPARK_DATA_ROOT"]))
+    return conn
+
+
+def create_app(data_root: str, domain: str, *, source_limiter: guard.SourceLimiter | None = None,
+               auth_gate: guard.AuthGate | None = None) -> Flask:
+    """data_root：数据根目录（库已经建好、迁移已经跑过）。domain：对外域名。"""
+    if not data_root or not domain:
+        raise ValueError("要给数据根目录和对外域名")
+    app = Flask(__name__, static_folder=None)
+    app.config.update(
+        MAX_CONTENT_LENGTH=MAX_BODY_BYTES,
+        SPARK_DATA_ROOT=data_root,
+        SPARK_DOMAIN=domain.lower(),
+        PROPAGATE_EXCEPTIONS=False,
+        TRAP_HTTP_EXCEPTIONS=False,
+    )
+    app.url_map.merge_slashes = False          # 「//api/v1/info」不跳转（308），按不认识的路径回 404
+    app.json.ensure_ascii = False
+    app.json.sort_keys = False
+    app.extensions["spark_source_limiter"] = source_limiter or guard.SourceLimiter()
+    app.extensions["spark_auth_gate"] = auth_gate or guard.AuthGate()
+    app.extensions["spark_sha_cache"] = {}
+
+    @app.before_request
+    def _check():
+        g.source = guard.client_ip(request.remote_addr, request.headers.get("X-Forwarded-For"))
+        if not guard.host_ok(request.headers.get("Host"), app.config["SPARK_DOMAIN"]):
+            return error_response(400, "bad_host", "请求的域名不对")
+        if guard.token_in_query(request.args):
+            return error_response(400, "token_in_url", "令牌只能放在 Authorization 头里，不能放在网址里")
+        if request.routing_exception is not None:
+            return None                                    # 交给 404 / 405
+        if request.endpoint in PUBLIC_ENDPOINTS:
+            return None
+        token = guard.bearer_token(request.headers.get("Authorization"))
+        session = sessions.validate(db(), token) if token else None
+        if session is None:
+            return error_response(401, "unauthorized", "需要有效的令牌", {"WWW-Authenticate": "Bearer"})
+        g.session = session
+        return None
+
+    @app.after_request
+    def _headers(resp):
+        resp.headers["Content-Security-Policy"] = CSP
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        resp.headers["Referrer-Policy"] = "no-referrer"
+        resp.headers["Cache-Control"] = "no-store"
+        log.info("%s %s %s %s", _printable(request.method), _printable(request.path), resp.status_code,
+                 g.get("source", "unknown"))
+        return resp
+
+    @app.teardown_request
+    def _close(_exc):
+        conn = g.pop("conn", None)
+        if conn is not None:
+            conn.close()
+
+    @app.errorhandler(ApiError)
+    def _api_error(e: ApiError):
+        return from_api_error(e)
+
+    @app.errorhandler(Exception)
+    def _any_error(e: Exception):
+        if isinstance(e, HTTPException):
+            code, message = for_http_status(e.code or 500)
+            if e.code == 404:
+                message = "没有这个接口"
+            return error_response(e.code or 500, code, message)
+        if isinstance(e, sqlite3.OperationalError):
+            log.warning("数据库忙：%s", type(e).__name__)
+            return error_response(503, "busy", "服务忙，请稍后再试", {"Retry-After": "5"})
+        log.error("请求出错：%s", type(e).__name__)     # 只记类名：异常原文可能带路径
+        return error_response(500, "internal_error", "服务端出错")
+
+    def health():
+        return jsonify({"ok": True})
+
+    def info():
+        return jsonify({"server": SERVER_NAME, "version": SERVER_VERSION, "format_version": FORMAT_VERSION})
+
+    app.add_url_rule(f"{PREFIX}/health", "health", health, methods=["GET"], provide_automatic_options=False)
+    app.add_url_rule(f"{PREFIX}/info", "info", info, methods=["GET"], provide_automatic_options=False)
+
+    from cloud.api import auth, public
+    app.register_blueprint(auth.bp, url_prefix=f"{PREFIX}/auth")
+    app.register_blueprint(public.bp, url_prefix=f"{PREFIX}/public")
+    return app
