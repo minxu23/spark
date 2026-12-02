@@ -149,7 +149,7 @@ struct RootView: View {
             }
 
             if model.workbenchTool == .transcribe {
-                TranscribePlaceholderView(count: model.transcribeQueueCount)
+                TranscribeQueueView(model: model)
             }
 
             if model.state != .running {
@@ -195,27 +195,6 @@ private struct ReadingNotesWorkbenchView: View {
         }
         .onAppear { model.ensureWorkbenchLoaded() }
         .onChange(of: model.readingNotesTab) { model.ensureWorkbenchLoaded() }
-    }
-}
-
-/// 第 2a 批转写队列占位视图（第 5 批实现完整原生队列）
-private struct TranscribePlaceholderView: View {
-    let count: Int
-
-    var body: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "waveform")
-                .font(.system(size: 32))
-                .foregroundStyle(SparkTheme.inkMuted)
-            Text("转写队列")
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(SparkTheme.inkPrimary)
-            Text(count > 0 ? "当前有 \(count) 条待转写，完整原生队列将在第 5 批接入。" : "完整原生转写队列将在第 5 批接入。")
-                .font(.system(size: 13))
-                .foregroundStyle(SparkTheme.inkSecondary)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(SparkTheme.bgWindow)
     }
 }
 
