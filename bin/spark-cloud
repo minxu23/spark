@@ -1,0 +1,13 @@
+#!/usr/bin/env python3
+"""spark-cloud：启动 Spark Server（云端）。参数见 spark-cloud --help（cloud/__main__.py）。"""
+
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from cloud.__main__ import main  # noqa: E402
+
+sys.exit(main())

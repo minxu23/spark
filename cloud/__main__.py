@@ -1,0 +1,67 @@
+"""spark-cloud 的入口：api、worker、admin 三类子命令（云端第 1 步方案 2.2、2.3 节）。
+
+第 1 批只有骨架：配置照常读和核对（缺项返回 2），核对过了，子命令都报「没实现」并返回 1。
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from typing import Optional, Sequence
+
+from cloud import config
+
+EXIT_OK = 0
+EXIT_NOT_IMPLEMENTED = 1
+EXIT_USAGE = 2
+
+ADMIN_COMMANDS = {
+    "init": "建数据目录和公共库骨架（默认只预览，--apply 才写）",
+    "invite": "邀请码：生成、列出、作废",
+    "account": "账号：列出、停用、重置密码",
+    "subscription": "公共订阅：列出、增删",
+    "job": "任务：列出、重跑、取消",
+}
+
+
+def _add_common(p: argparse.ArgumentParser, nested: bool = False) -> None:
+    """nested：加在 admin 的下一级命令上。没写的项不覆盖 admin 那一级已读到的值。"""
+    d = {"default": argparse.SUPPRESS} if nested else {}
+    p.add_argument("--data-root", help=f"数据根目录，必填（或环境变量 {config.ENV_DATA_ROOT}）", **d)
+    p.add_argument("--domain", help=f"对外域名（或环境变量 {config.ENV_DOMAIN}，或 cloud.json 的 domain）", **d)
+    p.add_argument("--port", help=f"接口端口（默认 {config.DEFAULT_PORT}）", **d)
+    p.add_argument("--model", help="模型名", **d)
+    p.add_argument("--check-interval", dest="check_interval",
+                   help=f"检查间隔，秒（默认 {config.DEFAULT_CHECK_INTERVAL}）", **d)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="spark-cloud",
+                                description="Spark Server（云端）。优先级：命令行 > 环境变量 > cloud.json > 默认值")
+    sub = p.add_subparsers(dest="command", metavar="命令")
+    sub.required = True
+    _add_common(sub.add_parser("api", help="接口进程：账号、会话、公共内容的只读接口（只听 127.0.0.1）"))
+    _add_common(sub.add_parser("worker", help="处理进程：定时检查和处理公共订阅（不监听端口）"))
+    admin = sub.add_parser("admin", help="管理命令（经 SSH 在主机上用）")
+    _add_common(admin)
+    asub = admin.add_subparsers(dest="admin_command", metavar="管理命令")
+    asub.required = True
+    for name, text in ADMIN_COMMANDS.items():
+        _add_common(asub.add_parser(name, help=text), nested=True)
+    return p
+
+
+def main(argv: Optional[Sequence[str]] = None, env=None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        config.load(args, env, need_domain=(args.command == "api"))
+    except config.ConfigError as e:
+        print(f"spark-cloud：配置有误：{e}", file=sys.stderr)
+        return EXIT_USAGE
+    name = args.command if args.command != "admin" else f"admin {args.admin_command}"
+    print(f"spark-cloud {name}：没实现（第 1 批只有骨架）", file=sys.stderr)
+    return EXIT_NOT_IMPLEMENTED
+
+
+if __name__ == "__main__":
+    sys.exit(main())
