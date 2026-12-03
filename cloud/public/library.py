@@ -8,8 +8,10 @@
 
 所有路径都从数据根目录推出来，不读 SPARK_HOME、设置、个人版的笔记库。
 
+skeleton() 和 marker_text() 定义骨架有哪些目录、什么权限、标记写什么；ensure() 和 admin init 都按它建。
 ensure() 只建缺的目录和缺的布局标记，已有的一律不动、不覆盖。worker 和 sub add 在用公共库前调它。
-第 7 批的 admin init（预览、--apply、目标已有内容就停下）在它上面做，这一批不实现 init。
+admin init（第 7 批，cloud/admin/init.py）在空的数据根目录里按 skeleton() 逐个独占地建，建完再调
+ensure() 核对：ensure() 返回空列表，说明两边对骨架的认识一致。
 """
 
 from __future__ import annotations
@@ -27,6 +29,8 @@ LOCKS_DIR = "locks"
 TMP_DIR = "tmp"
 SUBSCRIPTIONS_FILE = "subscriptions.json"
 PRIVATE_MODE = 0o700
+VAULT_MODE = 0o755        # 公共库的文件夹；外人进不来靠数据根目录的 0700
+MARKER_MODE = 0o644
 # 公共库按新布局建：有 会议/ 或 播客/，core/layout.is_layered 就认作分层布局
 VAULT_TOP_DIRS = (layout.SERIES_DIR, layout.TRACK_DIRNAME, layout.SUMMIT_DIR, layout.REPORTS_DIRNAME)
 
@@ -88,22 +92,29 @@ def _mkdir(path: str, mode: int = 0o755) -> bool:
         return False
 
 
+def skeleton(lib: PublicLibrary) -> list[tuple[str, int]]:
+    """公共库骨架的目录和权限 [(绝对路径, 权限)]，上级排在下级前面。布局标记另见 marker_text()。"""
+    dirs = [(lib.root, PRIVATE_MODE), (lib.state_dir, PRIVATE_MODE), (lib.locks_dir, PRIVATE_MODE),
+            (lib.tmp_dir, PRIVATE_MODE), (lib.vault_root, VAULT_MODE), (lib.spark_dir, VAULT_MODE)]
+    return dirs + [(os.path.join(lib.spark_dir, name), VAULT_MODE) for name in VAULT_TOP_DIRS]
+
+
+def marker_text() -> str:
+    """报告新布局标记 Spark/报告/.layout 的内容（同 tools/relayout_output.py）。"""
+    return json.dumps(output_layout.marker_content(), ensure_ascii=False)
+
+
 def ensure(lib: PublicLibrary) -> list[str]:
     """建公共库的目录和布局标记，返回新建了哪些（相对数据根目录）。数据根目录要已经存在。
     已有的目录、文件、标记一律不动。"""
     if not os.path.isdir(lib.data_root):
         raise FileNotFoundError(f"数据根目录不存在：{lib.data_root}")
     made = []
-    for path, mode in ((lib.root, PRIVATE_MODE), (lib.state_dir, PRIVATE_MODE), (lib.locks_dir, PRIVATE_MODE),
-                       (lib.tmp_dir, PRIVATE_MODE), (lib.vault_root, 0o755), (lib.spark_dir, 0o755)):
+    for path, mode in skeleton(lib):
         if _mkdir(path, mode):
-            made.append(path)
-    for name in VAULT_TOP_DIRS:
-        path = os.path.join(lib.spark_dir, name)
-        if _mkdir(path):
             made.append(path)
     marker = output_layout.marker_path(lib.vault_root)
     if not os.path.lexists(marker):
-        atomic.write_text(marker, json.dumps(output_layout.marker_content(), ensure_ascii=False))   # 同 tools/relayout_output.py
+        atomic.write_text(marker, marker_text())
         made.append(marker)
     return [os.path.relpath(p, lib.data_root) for p in made]

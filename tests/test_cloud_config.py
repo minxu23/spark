@@ -1,4 +1,4 @@
-"""cloud/config.py 和 cloud/__main__.py：配置优先级、缺项返回 2、子命令都还没实现。
+"""cloud/config.py 和 cloud/__main__.py：配置优先级、缺项返回 2（子命令都已实现，各自的测试在别的文件）。
 
 优先级：命令行 > 环境变量 > <数据根目录>/cloud.json > 默认值（docs/云端第1步方案.md 第 2、6 节）。
 数据根目录全用 tmp_path。不碰 ~/.spark，不联网。
@@ -168,17 +168,11 @@ def test_命令_worker和admin不要域名(tmp_path, capsys):
     # worker 第 6 批已实现：缺模型名、钥匙时返回 2，但不是因为缺域名（测试在 tests/test_cloud_worker_admin.py）
     main(["worker", "--data-root", str(tmp_path)], env={})
     assert "缺对外域名" not in capsys.readouterr().err
-    assert main(["admin", "init", "--data-root", str(tmp_path)], env={}) == 1
 
 
 # admin invite / account / session 第 4 批已实现，测试在 tests/test_cloud_admin_accounts.py。
 # api 第 5 批已实现，测试在 tests/test_cloud_api.py。
-@pytest.mark.parametrize("argv", [["admin", "init"],
-                                  ])
-def test_命令_配置齐了也只报没实现(tmp_path, capsys, argv):
-    assert main(argv + ["--data-root", str(tmp_path), "--domain", "spark.example.com"], env={}) == 1
-    assert "没实现" in capsys.readouterr().err
-    assert sorted(p.name for p in tmp_path.iterdir()) == []   # 什么都没写
+# admin init 第 7 批已实现（init 自己要域名，写进 cloud.json），测试在 tests/test_cloud_init.py。
 
 
 def test_命令_cloud_json里有域名就够(tmp_path, monkeypatch):

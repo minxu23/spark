@@ -1,4 +1,7 @@
-"""管理命令（云端第 1 步方案 8.3 节）：邀请码、账号、会话（第 4 批），公共订阅、任务（第 6 批）。
+"""管理命令（云端第 1 步方案 8.3 节）：邀请码、账号、会话（第 4 批），公共订阅、任务（第 6 批），init（第 7 批）。
+
+- init：建数据根目录、数据库、公共库骨架、cloud.json。默认只预览，--apply 才写；目标已有内容就停下。
+  做法见 cloud/admin/init.py。
 
 - 命令只在主机上本机运行，直接读写 <数据根目录>/db/spark.sqlite3。数据根目录要已经存在。
 - 邀请码只在 invite create 那一刻打印到标准输出一次。不写日志，不进审计表，库里只有哈希。
@@ -27,6 +30,7 @@ EXIT_OK = 0
 EXIT_FAIL = 1
 
 COMMANDS = {
+    "init": "建数据目录、数据库、公共库骨架和 cloud.json（默认只预览，--apply 才写）",
     "invite": "邀请码：create 生成（只显示一次）、list 列出、revoke 作废",
     "account": "账号：add 新建、list 列出、disable 停用、enable 恢复、reset-password 重设密码",
     "session": "会话：revoke 作废一个账号的全部会话",
@@ -49,7 +53,16 @@ def _when(ts) -> str:
 
 
 def add_parsers(asub, add_common: Callable) -> None:
-    """在 admin 下面挂 invite、account、session 三组命令。add_common(parser) 加通用选项。"""
+    """在 admin 下面挂 init、invite、account、session、subscription、job。add_common(parser) 加通用选项。"""
+    from cloud import config
+    p = asub.add_parser("init", help=COMMANDS["init"],
+                        description="建数据根目录。默认只预览（列出要建的目录、文件和权限，什么都不写）；"
+                                    "加 --apply 才建。数据根目录里已有内容就停下，不覆盖、不删除。"
+                                    "--domain 必填；模型名、检查间隔、转写地址等写进 cloud.json，钥匙不写。")
+    add_common(p)
+    config.add_worker_options(p)
+    p.add_argument("--apply", action="store_true", help="真的建（不加只预览）")
+
     p = asub.add_parser("invite", help=COMMANDS["invite"])
     add_common(p)
     s = p.add_subparsers(dest="action", metavar="动作")
@@ -91,7 +104,6 @@ def add_parsers(asub, add_common: Callable) -> None:
     add_common(x)
     x.add_argument("email")
 
-    from cloud import config
     p = asub.add_parser("subscription", aliases=["sub"], help=COMMANDS["subscription"])
     add_common(p)
     s = p.add_subparsers(dest="action", metavar="动作")
@@ -137,7 +149,14 @@ def run(args, data_root: str, out=None, err=None, stdin=None, *, cfg=None, env=N
     """cfg、env：subscription check 要用（模型名、检查间隔、worker 的钥匙环境变量）。"""
     out = out or sys.stdout
     err = err or sys.stderr
-    group, action = group_of(args), args.action
+    group = group_of(args)
+    if group == "init":
+        from cloud.admin import init
+        if cfg is None:
+            print("spark-cloud admin init：缺配置", file=err)
+            return 2
+        return init.run(args, cfg, out, err, env)
+    action = args.action
     if group == "subscription":
         return _subscription(args, action, data_root, out, err, cfg, env)
     try:

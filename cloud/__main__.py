@@ -3,7 +3,7 @@
 配置照常读和核对（缺项返回 2）。
 第 4 批实现了 admin 下账号相关的命令（invite、account、session，见 cloud/admin/cli.py）；
 第 5 批实现了 api（cloud/api/）；第 6 批实现了 worker（cloud/worker/main.py）和 admin 下的 subscription、job。
-还没实现的只剩 admin init（第 7 批），它报「没实现」并返回 1。
+第 7 批实现了 admin init（cloud/admin/init.py）。admin 下的命令都实现了。
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ EXIT_NOT_IMPLEMENTED = 1
 EXIT_USAGE = 2
 
 ADMIN_COMMANDS = {
-    "init": "建数据目录和公共库骨架（默认只预览，--apply 才写）",
+    "init": admin_cli.COMMANDS["init"],
     "invite": admin_cli.COMMANDS["invite"],
     "account": admin_cli.COMMANDS["account"],
     "session": admin_cli.COMMANDS["session"],
