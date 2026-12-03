@@ -11,6 +11,8 @@
   list、remove（只从列表拿掉，公共库里的笔记留着）、check（立刻检查一次有没有新内容，只列出来，
   不处理、不调模型、不要钥匙；处理交给 worker。worker 正拿着处理锁时不排队，直接说忙）。
   钥匙只在 worker 进程里（第 8b 批）：管理员在主机 shell 里没有钥匙，所以 check 不做处理。
+- sub add、sub remove 改完列表后跑一次 catalog.reconcile()（云端第 2 步第 5 批），公共目录表马上跟上。
+  对账没做成只提示，不算命令失败（worker 每轮开头还会对账）。
 - job list：最近的任务记录和条数。
 - account set-role（云端第 2 步第 1 批）：改角色，auth_epoch 加一，这个账号的全部会话（接口令牌、
   管理后台会话）作废。管理员只能用这条命令或 account add --role admin 设，管理后台里没有这个功能。
@@ -316,6 +318,7 @@ def _subscription(args, action, data_root, out, err, cfg, env) -> int:
             item = subs.add(lib, url=url, name=name, kind=kind, source_type=source_type, category=args.category)
             print(f"已加：{item['id']}  {item['name']}（{item['kind']}，{item['source_type']}）"
                   f"→ {os.path.relpath(item['folder'], lib.vault_root)}", file=out)
+            _reconcile(data_root, err)
             return EXIT_OK
         if action == "remove":
             item = subs.find(lib, args.sub_id)
@@ -323,6 +326,7 @@ def _subscription(args, action, data_root, out, err, cfg, env) -> int:
                 print(f"{where}：没有这个订阅：{args.sub_id}", file=err)
                 return EXIT_FAIL
             print(f"已拿掉：{item['id']}  {item.get('name')}（公共库里的笔记留着）", file=out)
+            _reconcile(data_root, err)
             return EXIT_OK
         if action == "check":
             return _check(args, lib, out, err)
@@ -337,6 +341,24 @@ def _subscription(args, action, data_root, out, err, cfg, env) -> int:
         return EXIT_FAIL
     print(f"{where}：不认识的命令", file=err)
     return EXIT_FAIL
+
+
+def _reconcile(data_root, err) -> None:
+    """改完订阅列表后让 public_catalog 跟上。没做成只提示（worker 每轮开头还会对账）。"""
+    import sqlite3
+
+    from cloud.public import catalog
+    try:
+        conn = db.open_db(data_root)
+    except (OSError, sqlite3.Error) as e:
+        print(f"提示：公共目录没跟订阅列表对上账（{type(e).__name__}），worker 下一轮会再对", file=err)
+        return
+    try:
+        catalog.reconcile(conn, data_root)
+    except (catalog.CatalogSourceError, sqlite3.Error) as e:
+        print(f"提示：公共目录没跟订阅列表对上账（{e}），worker 下一轮会再对", file=err)
+    finally:
+        conn.close()
 
 
 CHECK_MAX_LISTED = 20

@@ -94,6 +94,16 @@ def add(lib: PublicLibrary, *, url: str, name: str, kind: str, source_type: str,
                      location=location(lib), max_name_bytes=FOLDER_MAX_BYTES)
 
 
+def set_auto_check(lib: PublicLibrary, sub_id: str, value: bool) -> Optional[dict]:
+    """开关一个订阅的自动检查。没有这个订阅返回 None；有就返回改后的那一条（本来就是这个值也算）。"""
+    if not isinstance(value, bool):
+        raise SubscriptionError("自动检查的开关要是真或假")
+    if get(lib, sub_id) is None:
+        return None
+    store.set_auto_check([sub_id], value, location=location(lib))
+    return get(lib, sub_id)
+
+
 def remove(lib: PublicLibrary, sub_id: str) -> bool:
     """只从列表里拿掉。公共库里已经出的笔记和处理记录留着。"""
     return store.delete(sub_id, location=location(lib))
