@@ -245,7 +245,8 @@ def test_组出来的配置和报错里没有钥匙(tmp_path):
     cfg = config.load(type("A", (), {"data_root": str(tmp_path), "model": "m"})(), {})
     args = type("A", (), {"asr_api_base": "https://asr.example.com/v1", "asr_model": "w"})()
     st = worker_main.settings(cfg, args, {}, keys=keys)
-    assert st.policy.model.api_key == FAKE_OR and st.policy.asr.api_key == FAKE_ASR
+    # 转写配置一律忽略（2026-12-03 改）：转写钥匙不进处理配置
+    assert st.policy.model.api_key == FAKE_OR and st.policy.asr == policy.ASR_OFF
     assert _leaks(repr(st) + repr(st.policy)) == []
     bad = env_keys.WorkerKeys(openrouter=FAKE_OR + "\nX", asr="")
     with pytest.raises(policy.PolicyError) as e:

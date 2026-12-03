@@ -438,9 +438,12 @@ def test_模型后端或地址不合规_处理前就拒_一个请求都没发(da
     "https://127.1/v1", "https://0x7f.1/v1", "https://0177.0.0.1/v1", "https://169.254.43518/v1",
     "https://2130706433/v1",
 ])
-def test_转写地址不合规_组配置时就拒(base):
+def test_转写地址不合规_核对函数拒_组配置时一律忽略(base):
+    # Spark Cloud 暂不支持转写（2026-12-03 改）：build 不再核对转写地址，一律交出 ASR_OFF；
+    # 核对函数留给以后打开转写时用，照样拒
     with pytest.raises(policy.PolicyError):
-        policy.build(model="m", asr_api_base=base, asr_model="w", env=ENV)
+        policy.check_asr_url(base)
+    assert policy.build(model="m", asr_api_base=base, asr_model="w", env=ENV).asr == policy.ASR_OFF
 
 
 def test_转写后端不合规_交出去之前再核一遍就拒(data_root, net):
@@ -460,9 +463,9 @@ def test_缺钥匙_组配置时就拒_报错里没有本机钥匙目录(monkeypa
     with pytest.raises(policy.PolicyError) as e:
         policy.build(model="m", env={})
     assert policy.ENV_OPENROUTER_KEY in str(e.value) and ".spark" not in str(e.value)
-    with pytest.raises(policy.PolicyError) as e:
-        policy.build(model="m", asr_api_base=ASR_BASE, asr_model="w", env={policy.ENV_OPENROUTER_KEY: MODEL_KEY})
-    assert policy.ENV_ASR_KEY in str(e.value) and ".spark" not in str(e.value)
+    # 转写钥匙缺了也不拒：转写一律关着（2026-12-03 改）
+    assert policy.build(model="m", asr_api_base=ASR_BASE, asr_model="w",
+                        env={policy.ENV_OPENROUTER_KEY: MODEL_KEY}).asr == policy.ASR_OFF
     with pytest.raises(policy.PolicyError):
         policy.build(model="m", env={policy.ENV_OPENROUTER_KEY: "abc\ndef"})
     with pytest.raises(policy.PolicyError):
@@ -653,15 +656,17 @@ def test_YouTube被拦_记成等补取_任务算成功_不带cookie(data_root, n
     assert seam.check(library.locate(str(data_root)), sub)["new_count"] == 2
 
 
-def test_YouTube没字幕_用云端转写_配置只用给的(data_root, net, youtube, monkeypatch):
+def test_YouTube没字幕_配了转写也不转写_留在等转写_不下载音频(data_root, net, youtube, monkeypatch):
+    # 原来这里核对「配了转写就用云端转写」。2026-12-03 起 Spark Cloud 暂不支持转写：配了也忽略
     sub = add_sub(data_root, YT_URL, "演示频道", "track", source_type="youtube")
     g = install_guards(monkeypatch)
     rows = make_worker(data_root, asr=True).run_once()
     assert g.hits == [] and g.spawned == []
-    assert rows[0]["processed"] == 2, rows
-    assert {k for k in net.asr_keys} == {f"Bearer {ASR_KEY}"}
-    assert all(u.startswith(ASR_BASE) for kind, u in net.requests if kind == "asr")
-    assert len(note_files(sub["folder"])) == 2
+    assert (rows[0]["processed"], rows[0]["waiting"], rows[0]["failed"]) == (0, 2, 0), rows
+    assert not [r for r in net.requests if r[0] == "asr"] and net.asr_keys == []
+    assert not [c for c in youtube.ydl_calls if c[1]]   # 没有一次 download=True（下载音频）
+    assert all(core_manifest.awaiting_transcription(r) for r in core_manifest.load(sub["folder"])["entries"].values())
+    assert note_files(sub["folder"]) == []
 
 
 def test_YouTube没字幕_转写没开_留在等转写_不读设置(data_root, net, youtube, monkeypatch):

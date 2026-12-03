@@ -7,6 +7,10 @@
 - 标 **【管理员本人】** 的步骤只能你自己做：涉及钥匙、密码、邀请码、邮箱验证。不要交给别人，也不要贴进聊天。
 - 项目负责人要做的事（开计费、买域名、给你授权）单独列在最后一节「项目负责人要做的事」。
 - 仓库里没有任何钥匙、令牌、真实域名、项目 id、邮箱。下面一律用 `<…>` 占位。
+- **Spark Cloud 暂不处理需要转写的节目**（2026-12-03 项目负责人定）。转写（以及以后的 TTS）要不要做成公共服务、怎么部署，项目负责人先跟你商量；在那之前 Spark Cloud 只处理有文字或有字幕的内容。具体是：
+  - 没字幕（或字幕不完整）的 YouTube 条目：不下载音频，不调转写接口，记成「等转写」。以后的轮次不再选它，不占每次的名额；`job list` 的「等转写」一栏照常计数。以后打开转写，可以接着做。
+  - 只有音频的 RSS 播客：Spark 不认音频附件，只用节目简介或每期网页上的文字；什么文字都取不到的那期记成失败。`subscription add` 加这类订阅时会提醒一句，照样加上。
+  - 配了转写（`--asr-api-base`、`--asr-model`、对应的环境变量，或者转写钥匙）也不用：worker 和 `admin init` 打印一句「Spark Cloud 暂不支持转写，转写配置被忽略」，照常启动；`init` 不把它们写进 `cloud.json`。
 
 ## 0. 这个目录里有什么
 
@@ -97,7 +101,7 @@
 ### 1.5 钥匙
 
 - OpenRouter 的钥匙：只给服务器用的那一把，带小额度。
-- 转写 API 的钥匙。
+- 转写 API 的钥匙。眼下 Spark Cloud 不转写，这把钥匙不会被用到；但 `fetch-secrets` 仍要求它有值，先放一个占位值（只能用下面这些字符）。
 
 钥匙从项目负责人那里当面拿，或者由他本人在第 3.3 步自己放。钥匙只能有字母、数字和 `. _ ~ + / = -`。
 
@@ -178,7 +182,7 @@ sudo stat -c '%U:%G %a' /etc/spark/keys.env     # 要是 root:root 600
 两种做法都要注意：
 
 - 不要把钥匙贴进聊天、文件（除了上面的钥匙文件）、仓库。
-- 两把都要有值，worker 才起得来。暂时不转写也要给转写钥匙放一个值。
+- 两把都要有值，worker 才起得来。Spark Cloud 暂不转写，转写钥匙放一个占位值就行；worker 起来时会打印「Spark Cloud 暂不支持转写，转写配置被忽略」，这是正常的。
 
 ### 3.4 上传第一个发布
 
@@ -239,14 +243,14 @@ cloud/deploy/scripts/gcp/release.sh --apply HEAD
 
 ### 3.7 建数据根目录
 
-在主机上，照第 3.6 步打印的命令跑（先预览，再加 `--apply`）。模型名、转写地址写进 `/mnt/spark/cloud.json`，钥匙不写：
+在主机上，照第 3.6 步打印的命令跑（先预览，再加 `--apply`）。模型名写进 `/mnt/spark/cloud.json`，钥匙不写：
 
 ```bash
 cd / && sudo -u spark /opt/spark/app/venv/bin/python /opt/spark/app/bin/spark-cloud admin --data-root /mnt/spark \
-  init --domain <你的域名> --model '<模型名>' --asr-api-base '<转写地址>' --asr-model '<转写模型名>' --max-items 5
+  init --domain <你的域名> --model '<模型名>' --max-items 5
 ```
 
-暂时不转写就去掉 `--asr-api-base`、`--asr-model`。检查间隔默认 3600 秒，要改加 `--check-interval`。
+Spark Cloud 暂不转写，不用给 `--asr-api-base`、`--asr-model`；给了也不出错，只提示一句「转写配置被忽略」，不写进 `cloud.json`。检查间隔默认 3600 秒，要改加 `--check-interval`。
 
 以后在主机上跑管理命令，可以先定义一个简写：
 
@@ -473,7 +477,7 @@ gcloud --project=<项目id> compute disks delete spark-restore-test --zone=europ
 - **对公网只开 443。** 22 只对 IAP 开，其余入站一律拒。80 不开：证书走 TLS-ALPN 验证。
 - **接口进程**只听 `127.0.0.1:8780`，`IPAddressDeny=any`，只能跟本机说话。它有自己的 PID 命名空间，读不到 worker 的环境变量。
 - **处理进程（worker）连不了元数据服务器和内网。** 它要抓订阅链接，链接可能被人指到云主机的内网地址，比如元数据服务器 169.254.169.254（能拿到服务账号的令牌）。worker 单元用 `IPAddressDeny` 挡住这些网段：链路本地 169.254.0.0/16、内网 10.0.0.0/8、172.16.0.0/12、192.168.0.0/16、100.64.0.0/10、本机 127.0.0.0/8 和 0.0.0.0/8、IPv6 的 ::1、fc00::/7、fe80::/10。公网照常放行。按 IP 判断：域名解析成什么都一样挡，ffmpeg、yt-dlp 这些子进程也挡。
-- **worker 只放行两个本机地址**：127.0.0.53（systemd-resolved）和 127.0.0.2（以后的本机转写服务，听 `127.0.0.2:<转写端口>`）。`IPAddressAllow` 只认地址不认端口，放行 127.0.0.1 就等于放行接口进程和管理后台，所以转写服务单独用 127.0.0.2。
+- **worker 只放行两个本机地址**：127.0.0.53（systemd-resolved）和 127.0.0.2（预留给以后的本机转写服务，暂未启用；启用后听 `127.0.0.2:<转写端口>`）。`IPAddressAllow` 只认地址不认端口，放行 127.0.0.1 就等于放行接口进程和管理后台，所以转写服务单独用 127.0.0.2。
 - **DNS**：GCE 默认的 DNS 就是 169.254.169.254，已经被挡。所以 worker 看到的 `/etc/resolv.conf` 换成 systemd-resolved 的那份（`nameserver 127.0.0.53`）；systemd-resolved 不受限制，替它去问上游。
 - **取钥匙拆成单独的单元 `spark-secrets.service`。** `IPAddressDeny` 对整个单元生效，原来的 `ExecStartPre=+` 也会被挡住，而 gcloud 要连元数据服务器拿身份。所以取钥匙放进一个没有地址限制的 oneshot 单元，worker 用 `Requires=` 加 `After=` 依赖它：每次起 worker（含自动重启）都先取一遍，取不到 worker 就不起。用钥匙文件时它不联网。
 - **钥匙**只在 Secret Manager（或 `/etc/spark/keys.env`）、`/run/spark/secrets.env`（root 0600，worker 起来就删）和 worker 进程的内存里。worker 读完就从自己的环境变量里删掉。

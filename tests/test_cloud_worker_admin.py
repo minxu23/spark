@@ -76,9 +76,6 @@ def test_worker_缺模型名或钥匙_返回2_什么请求都没发(tmp_path, ca
     assert main(["worker", "--data-root", str(root), "--once", "--model", "m"], env={}) == 2
     err = capsys.readouterr().err
     assert policy.ENV_OPENROUTER_KEY in err and ".spark" not in err
-    assert main(["worker", "--data-root", str(root), "--once", "--model", "m",
-                 "--asr-api-base", "https://127.0.0.1/v1", "--asr-model", "w"], env=dict(ENV)) == 2
-    assert "转写地址" in capsys.readouterr().err
     assert net.requests == []
     assert not (root / "db").exists()   # 配置不对时什么都没写
 

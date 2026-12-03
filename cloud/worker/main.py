@@ -38,10 +38,14 @@ def prepare(env: Optional[Mapping[str, str]] = None, log: Optional[Callable[[str
 
 
 def settings(cfg: config.CloudConfig, args=None, env: Optional[Mapping[str, str]] = None, *,
-             keys: env_keys.WorkerKeys) -> scheduler.Settings:
+             keys: env_keys.WorkerKeys, log: Optional[Callable[[str], None]] = None) -> scheduler.Settings:
     """组处理用的配置。钥匙用 prepare() 读进内存的那份，不再看环境变量。
-    配置写错抛 config.ConfigError，后端、地址、钥匙不合规抛 policy.PolicyError。"""
+    配置写错抛 config.ConfigError，后端、地址、钥匙不合规抛 policy.PolicyError。
+    给了转写项时提示一句（Spark Cloud 暂不支持转写，policy.build 忽略它们），只写项名，不写值。"""
     wcfg = config.load_worker(cfg, args, env)
+    ignored = _policy.asr_ignored_items(asr_api_base=wcfg.asr_api_base, asr_model=wcfg.asr_model, env=keys.env())
+    if ignored:
+        (log or _log)(f"{_policy.ASR_IGNORED_NOTICE}（{'、'.join(ignored)}）")
     pol = _policy.build(model=cfg.model, overall_model=wcfg.overall_model, asr_api_base=wcfg.asr_api_base,
                         asr_model=wcfg.asr_model, env=keys.env())
     return scheduler.Settings(data_root=cfg.data_root, policy=pol, max_items=wcfg.max_items,

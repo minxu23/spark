@@ -11,8 +11,12 @@
 几条固定的做法：
 - YouTube 不用任何登录 cookie：一律传 pipeline.NO_COOKIES。被拦的条目算「等补取」，不算失败、不重试。
 - 模型只走 OpenRouter 官方地址（policy.verify 交出去之前再核一遍）；core/llm_gate.gate_key 遇到它直接返回 None，
-  不读设置。转写配置一律显式传一份 ASRConfig：没开转写时传一份空的（backend 为空），处理代码就不会去读设置。
-  开了转写时没字幕的当场识别（allow_asr），没开时留在「等转写」。
+  不读设置。转写配置一律显式传一份空的 ASRConfig（backend 为空），处理代码就不会去读设置。
+- Spark Cloud 暂不支持转写（用户 2026-12-03 定）：allow_asr 一律传 False，不看 policy。没字幕（或字幕不完整）的
+  YouTube 条目不下载音频、不调转写接口，由处理代码记成「等转写」（core/manifest.WAIT_KEY，跟个人版一样），
+  以后打开转写可以接着做。tracking.find_new 不再列出等转写的条目，所以它们不占每次的名额。
+  播客订阅一期都没成功、只有等转写的时候，find_new 判断不了哪些是「新单集」，会一轮接一轮往回翻整个频道；
+  这里把等转写的当成已处理的来划线（_podcast_new），只跟比它们新的单集。
 - 处理记录的锁都在公共库的锁目录里：信息订阅由 tracking 一路往下传 manifest_locks_dir；播客订阅在整个
   process_job 期间先拿着这个文件夹的锁（core/manifest.manifest_lock 的 locks_dir），process_job 里面不带锁目录的
   读改写都嵌套在它里面，沿用这把锁，不会去找默认锁目录（设置文件旁边的 locks/）。
@@ -28,6 +32,7 @@ from typing import Callable, Optional
 
 from apps.summit import asr_backends, pipeline, tracking
 from core import manifest as core_manifest
+from core import sources
 from core import subscriptions_store as store
 
 from cloud.processing import policy as _policy
@@ -44,15 +49,18 @@ _BLOCKED_ROW_ERRORS = tuple(pipeline.subtitle_error_message(r) for r in tracking
 
 ProgressCB = Callable[[str], None]
 
+ALLOW_ASR = False   # Spark Cloud 暂不支持转写：处理代码遇到没字幕的一律记成等转写
+# admin subscription add 加播客订阅、看得出只有音频没有文字时给的提醒（audio_only_hint）
+AUDIO_ONLY_NOTICE = ("提醒：这个订阅的节目需要转写，Spark Cloud 暂不处理。订阅源里每期只有很短的简介，"
+                     "处理时会去每期的网页上找文字：找到就按文字出笔记，找不到的那期记成失败")
+
 
 # ---------------------------------------------------------------- 配置
 
-def asr_config(settings: _policy.ASRSettings) -> asr_backends.ASRConfig:
-    """policy 的转写配置换成 apps 里的 ASRConfig。没开转写时也给一份（backend 为空）：处理代码拿到它就不读设置。"""
-    if not settings.enabled:
-        return asr_backends.ASRConfig(backend="", api_base="", model="", api_key="", allow_cloud_upload=False)
-    return asr_backends.ASRConfig(backend=settings.backend, api_base=settings.api_base, model=settings.model,
-                                  api_key=settings.api_key, allow_cloud_upload=True)
+def asr_config(settings: _policy.ASRSettings = _policy.ASR_OFF) -> asr_backends.ASRConfig:
+    """交给处理代码的 ASRConfig：一律是空的（backend 为空，不许上传）。处理代码拿到它就不读设置，
+    万一走到识别那一步也只会说「没有可用的识别服务」。Spark Cloud 暂不支持转写，不看传进来的配置。"""
+    return asr_backends.ASRConfig(backend="", api_base="", model="", api_key="", allow_cloud_upload=False)
 
 
 def _secrets(policy: Optional[_policy.Policy]) -> list[str]:
@@ -80,7 +88,17 @@ def discover(url: str) -> dict:
             source_type = "youtube" if pipeline.parse_youtube_url(url) else "unknown"
         except pipeline.NotYouTubeLink:
             source_type = "unknown"
-    return {"name": got.get("summit_title") or "", "source_type": source_type, "count": len(entries)}
+    return {"name": got.get("summit_title") or "", "source_type": source_type, "count": len(entries),
+            "audio_only": audio_only_hint(entries)}
+
+
+def audio_only_hint(entries: list[dict]) -> bool:
+    """看得出这个源每期只有音频、没有文字时为真：条目都是 RSS（含 Apple Podcast 换到的 RSS），
+    而且每一条在订阅源里的文字都不够当正文（core/sources 判正文的同一条线）。
+    判断不出来（没有条目、不是 RSS、有一条带正文、YouTube 这类要逐条问才知道有没有字幕的）一律为假。"""
+    if not entries or any(e.get("source_type") != "rss" for e in entries):
+        return False
+    return all(sources._substantial_paragraphs(e.get("rss_content_html") or "") is None for e in entries)
 
 
 def check(lib: PublicLibrary, sub: dict) -> dict:
@@ -95,6 +113,34 @@ def _ok_ids(folder: str) -> set[str]:
     except (core_manifest.ManifestCorrupt, OSError):
         return set()
     return {k for k, r in rows.items() if isinstance(r, dict) and r.get("ok")}
+
+
+def _podcast_new(sub: dict, entries: list[dict]) -> list[dict]:
+    """播客订阅的新单集：tracking.find_new(only_newer=True)，再补一道划线。
+    源里一期都没成功、但有等转写的时候，find_new 的 newer_than_processed 判断不了（只认成功的），
+    会把从没碰过的往期全列出来，于是每一轮都往回翻 max_items 期、又记成等转写。这里把等转写的当成
+    「处理过」再划一次线，只留比它们新的；以前失败过的、上次半路停了的照样留（跟 find_new 一样）。
+    有成功的一期时不动 find_new 的结果。"""
+    new = tracking.find_new(sub, entries, only_newer=True)
+    try:
+        m = core_manifest.load(sub["folder"])
+    except (core_manifest.ManifestCorrupt, OSError):
+        return new
+    rows = {k: r for k, r in (m.get("entries") or {}).items() if isinstance(r, dict)}
+    # 源里换了 id 的老记录按新 id 也认一遍（同 find_new 的 match_moved_entries），免得漏看已经成功的那期
+    for new_id, old_id in pipeline.match_moved_entries(dict(rows), entries).items():
+        rows.setdefault(new_id, rows[old_id])
+    ids = {e.get("id") for e in entries}
+    if any(r.get("ok") for k, r in rows.items() if k in ids):
+        return new
+    view = {k: (dict(r, ok=True) if core_manifest.awaiting_transcription(r) else r) for k, r in rows.items()}
+    if not any(r.get("ok") for k, r in view.items() if k in ids):
+        return new
+    newer = tracking.newer_than_processed(entries, view, newest_first=tracking.list_is_newest_first(sub.get("url", "")))
+    if newer is None:
+        return new
+    keep = set(rows) | set(m.get(pipeline.QUEUED_KEY) or [])
+    return [e for e in new if e.get("id") in newer or e.get("id") in keep]
 
 
 def _newest(entries: list[dict], limit: int) -> list[dict]:
@@ -123,10 +169,10 @@ def process(lib: PublicLibrary, sub: dict, policy: _policy.Policy, *, max_items:
         if progress and kw.get("log"):
             progress(_scrub(kw["log"], secrets))
 
-    cfg = asr_config(policy.asr)
+    cfg = asr_config()
     if sub.get("kind") == "podcast":
         entries = tracking.podcast_entries(sub, cookies=COOKIES).get("entries") or []
-        new = tracking.find_new(sub, entries, only_newer=True)
+        new = _podcast_new(sub, entries)
     else:
         entries = tracking.list_entries(sub, cookies=COOKIES).get("entries") or []
         new = tracking.find_new(sub, entries)
@@ -152,7 +198,7 @@ def process(lib: PublicLibrary, sub: dict, policy: _policy.Policy, *, max_items:
         result = tracking.run_batch(
             [(sub, ids)], output_dir=lib.spark_dir, llm=policy.model.llm(), summary_length=SUMMARY_LENGTH,
             max_chars=MAX_CHARS, make_brief=False, stop_flag=stop_flag, progress_cb=report,
-            allow_asr=policy.asr.enabled, asr_config=cfg, cookies=COOKIES, manifest_locks_dir=lib.locks_dir,
+            allow_asr=ALLOW_ASR, asr_config=cfg, cookies=COOKIES, manifest_locks_dir=lib.locks_dir,
             max_name_bytes=NAME_MAX_BYTES)
         out["failed"] = sum(int(f.get("count") or 1) for f in result.get("failed") or [])
         out["waiting"] = len(result.get("waiting") or [])
@@ -192,5 +238,5 @@ def _process_podcast(lib: PublicLibrary, sub: dict, entries: list[dict], chosen:
             index_title=sub.get("name") or None, host_name=sub.get("host_name") or host,
             topic_plan=None,   # 公共订阅没有输出计划
             stop_flag=stop_flag, progress_cb=report,
-            allow_asr=policy.asr.enabled, asr_config=cfg, cookies=COOKIES, max_name_bytes=NAME_MAX_BYTES,
+            allow_asr=ALLOW_ASR, asr_config=cfg, cookies=COOKIES, max_name_bytes=NAME_MAX_BYTES,
         )

@@ -1,8 +1,14 @@
-"""模型和转写配置的组装与核对（云端第 1 步方案第 7 节）。只许 OpenRouter 官方地址和云端转写 API。
+"""模型和转写配置的组装与核对（云端第 1 步方案第 7 节）。只许 OpenRouter 官方地址；转写一律关着。
+
+- Spark Cloud 暂不支持转写（用户 2026-12-03 定：转写以后要不要做成公共服务、怎么部署，先跟管理员商量，
+  在那之前不写转写服务的代码）。build 不管给没给转写项（asr_api_base、asr_model、SPARK_CLOUD_ASR_API_KEY），
+  交出去的一律是 ASR_OFF，也不核对、不报错；verify 遇到开着的转写直接拒。给了转写项时，调用方用
+  asr_ignored_items 查出是哪几项，提示一句 ASR_IGNORED_NOTICE（worker、admin init 都这样做）。
+  没字幕的条目留在等转写，跟个人版的记法一样，以后打开转写可以接着做。
 
 - 模型：后端写死 openrouter，地址写死 https://openrouter.ai/api/v1。不是这两个就拒（PolicyError）。
   core/llm_gate.gate_key 遇到官方地址直接返回 None，不读设置里的 Ollama 地址，所以不用往下传 ollama_base。
-- 转写：后端写死 openai_audio；地址要是 https、写的是域名（不收 IP 写法），不能是 localhost、*.local、
+- 转写（以后打开时用，现在 build 不调）：后端写死 openai_audio；地址要是 https、写的是域名（不收 IP 写法），不能是 localhost、*.local、
   *.internal 这类本机或内网名字；不能带账号密码、查询串。没配地址就是「不转写」：没字幕的条目留在等转写。
 - 钥匙只从调用方给的环境变量字典读（worker 进程自己的环境变量，方案 7.2 节），过一遍 core/keys.clean
   （带换行、空白、控制字符的当没配）。缺钥匙就拒：不把缺钥匙的配置交给处理代码（那里的提示会带出本机的钥匙目录）。
@@ -29,6 +35,9 @@ ASR_BACKEND = "openai_audio"
 
 ENV_OPENROUTER_KEY = "SPARK_CLOUD_OPENROUTER_API_KEY"
 ENV_ASR_KEY = "SPARK_CLOUD_ASR_API_KEY"
+
+ASR_IGNORED_NOTICE = "Spark Cloud 暂不支持转写，转写配置被忽略"
+ASR_KEY_LABEL = "转写钥匙"   # asr_ignored_items 里环境变量 SPARK_CLOUD_ASR_API_KEY 那一项的叫法
 
 _LOCAL_SUFFIXES = (".localhost", ".local", ".internal", ".lan", ".home", ".corp", ".intranet", ".test",
                    ".invalid", ".example", ".home.arpa")
@@ -140,23 +149,34 @@ def check_asr(backend: str, api_base: str) -> None:
     check_asr_url(api_base)
 
 
+def asr_ignored_items(*, asr_api_base: str = "", asr_model: str = "",
+                      env: Optional[Mapping[str, str]] = None) -> list[str]:
+    """给了哪些转写项（只看有没有值，不看值本身）：asr_api_base、asr_model、环境变量 SPARK_CLOUD_ASR_API_KEY。
+    返回给人看的项名（没有就是空列表），给调用方提示「转写配置被忽略」用。钥匙那一项写成「转写钥匙」，
+    不写变量名，更不写值。"""
+    env = os.environ if env is None else env
+    items = []
+    if (asr_api_base or "").strip():
+        items.append("asr_api_base")
+    if (asr_model or "").strip():
+        items.append("asr_model")
+    if str(env.get(ENV_ASR_KEY) or "").strip():
+        items.append(ASR_KEY_LABEL)
+    return items
+
+
 def build(*, model: str, overall_model: str = "", asr_api_base: str = "", asr_model: str = "",
           env: Optional[Mapping[str, str]] = None) -> Policy:
-    """按 cloud.json 的几项和 worker 的环境变量组一份配置。不合规抛 PolicyError，不发请求。"""
+    """按 cloud.json 的几项和 worker 的环境变量组一份配置。不合规抛 PolicyError，不发请求。
+    转写项（asr_api_base、asr_model、环境变量里的转写钥匙）一律忽略：Spark Cloud 暂不支持转写，
+    交出去的转写配置总是 ASR_OFF。要提示的话调用方用 asr_ignored_items 查。"""
     env = os.environ if env is None else env
     model_cfg = ModelConfig(backend=MODEL_BACKEND, api_base=OPENROUTER_API_BASE,
                             model=_model_name(model, "模型名（--model、SPARK_CLOUD_MODEL 或 cloud.json 的 model）"),
                             overall_model=(_model_name(overall_model, "总结用的模型名") if (overall_model or "").strip()
                                            else ""),
                             api_key=_key(env, ENV_OPENROUTER_KEY, "OpenRouter "))
-    if not (asr_api_base or "").strip():
-        if (asr_model or "").strip():
-            raise PolicyError("给了转写模型名，却没给转写地址（asr_api_base）")
-        return Policy(model=model_cfg, asr=ASR_OFF)
-    asr = ASRSettings(backend=ASR_BACKEND, api_base=check_asr_url(asr_api_base),
-                      model=_model_name(asr_model, "转写模型名（asr_model）"),
-                      api_key=_key(env, ENV_ASR_KEY, "转写 API "))
-    return Policy(model=model_cfg, asr=asr)
+    return Policy(model=model_cfg, asr=ASR_OFF)
 
 
 def verify(policy: Policy) -> None:
@@ -168,9 +188,6 @@ def verify(policy: Policy) -> None:
         raise PolicyError("OpenRouter 的钥匙缺了或写法不对")
     a = policy.asr
     if a.enabled:
-        check_asr(a.backend, a.api_base)
-        _model_name(a.model, "转写模型名")
-        if not a.api_key or core_keys.clean(a.api_key) != a.api_key:
-            raise PolicyError("转写 API 的钥匙缺了或写法不对")
-    elif a.api_base or a.model or a.api_key:
+        raise PolicyError("Spark Cloud 暂不支持转写：转写配置必须是关着的")
+    if a.api_base or a.model or a.api_key:
         raise PolicyError("转写没开，却带着地址、模型名或钥匙")

@@ -305,6 +305,7 @@ def _subscription(args, action, data_root, out, err, cfg, env) -> int:
             kind = subs.normalize_kind(args.kind)
             url = subs.check_url(args.url)
             name, source_type = (args.name or "").strip(), (args.source_type or "").strip()
+            notice = ""   # 播客订阅看得出只有音频时的提醒（Spark Cloud 暂不支持转写）；只提醒，不拒绝
             if not (name and source_type):
                 from cloud.processing import seam
                 try:
@@ -314,10 +315,13 @@ def _subscription(args, action, data_root, out, err, cfg, env) -> int:
                     return EXIT_FAIL
                 name = name or got["name"] or "Untitled"
                 source_type = source_type or got["source_type"]
+                notice = seam.AUDIO_ONLY_NOTICE if kind == "podcast" and got.get("audio_only") else ""
             library.ensure(lib)
             item = subs.add(lib, url=url, name=name, kind=kind, source_type=source_type, category=args.category)
             print(f"已加：{item['id']}  {item['name']}（{item['kind']}，{item['source_type']}）"
                   f"→ {os.path.relpath(item['folder'], lib.vault_root)}", file=out)
+            if notice:
+                print(notice, file=out)
             _reconcile(data_root, err)
             return EXIT_OK
         if action == "remove":

@@ -191,18 +191,18 @@ def test_apply_cloud_json_能被配置读回来(tmp_path):
     with open(root / "cloud.json", encoding="utf-8") as f:
         data = json.load(f)
     assert set(data) <= set(config.FILE_KEYS)
+    # 转写项不写进 cloud.json：Spark Cloud 暂不支持转写（2026-12-03 改）
     assert data == {"domain": DOMAIN, "port": 8781, "model": "test/model-a", "overall_model": "test/model-b",
-                    "check_interval": 1800, "asr_api_base": "https://asr.example.com/v1/",
-                    "asr_model": "whisper-1", "max_items": 3}
+                    "check_interval": 1800, "max_items": 3}
     cfg = config.load(SimpleNamespace(data_root=str(root)), {}, need_domain=True)
     assert (cfg.domain, cfg.port, cfg.model, cfg.check_interval) == (DOMAIN, 8781, "test/model-a", 1800)
     assert {v for k, v in cfg.sources.items() if k != "data_root"} == {"file"}
     w = config.load_worker(cfg, None, {})
-    assert (w.overall_model, w.asr_model, w.max_items) == ("test/model-b", "whisper-1", 3)
+    assert (w.overall_model, w.asr_api_base, w.asr_model, w.max_items) == ("test/model-b", "", "", 3)
     # worker 用这份配置能组出合规的处理配置（钥匙另从环境变量来）
     p = policy.build(model=cfg.model, overall_model=w.overall_model, asr_api_base=w.asr_api_base,
                      asr_model=w.asr_model, env={policy.ENV_OPENROUTER_KEY: "k1", policy.ENV_ASR_KEY: "k2"})
-    assert p.asr.api_base == "https://asr.example.com/v1"
+    assert p.asr == policy.ASR_OFF
 
 
 def test_apply_默认值也写进cloud_json_空的不写(tmp_path):
@@ -442,10 +442,6 @@ def test_中途失败_列出已建的_不回滚不删除(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("argv, msg", [
     ([], "缺对外域名"),
-    (["--domain", DOMAIN, "--asr-api-base", "http://asr.example.com/v1", "--asr-model", "w"], "https"),
-    (["--domain", DOMAIN, "--asr-api-base", "https://127.0.0.1/v1", "--asr-model", "w"], "IP"),
-    (["--domain", DOMAIN, "--asr-model", "w"], "没给转写地址"),
-    (["--domain", DOMAIN, "--asr-api-base", "https://asr.example.com/v1"], "没给转写模型名"),
     (["--domain", DOMAIN, "--model", "bad model"], "模型名写法不对"),
     (["--domain", DOMAIN, "--max-items", "0"], "最多处理的条数"),
     (["--domain", "http://spark.example.com"], "要写域名"),

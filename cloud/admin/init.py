@@ -28,7 +28,12 @@ library.ensure() 核对，它必须什么都不用补。
   O_NOFOLLOW。检查之后有人抢先放了同名的东西或换成符号链接，建的那一步失败并停下，不会写到数据根目录外面，
   也不会盖掉别人的东西。中途失败不回滚（回滚就要删东西）：输出里列出已经建了哪些，由人决定怎么处理。
 
-钥匙不写进 cloud.json：这里不读钥匙的环境变量，cloud.json 只写 cloud/config.FILE_KEYS 里的项。
+钥匙不写进 cloud.json：cloud.json 只写 cloud/config.FILE_KEYS 里的项。钥匙的环境变量只看转写钥匙在不在
+（不读值），用来提示下面这句。
+
+Spark Cloud 暂不支持转写（用户 2026-12-03 定）：给了 --asr-api-base、--asr-model（或对应的环境变量），
+或者环境里有 SPARK_CLOUD_ASR_API_KEY，只提示一句「Spark Cloud 暂不支持转写，转写配置被忽略」，
+不核对、不报错，也不写进 cloud.json。
 """
 
 from __future__ import annotations
@@ -105,7 +110,7 @@ def config_content(cfg: config.CloudConfig, worker: config.WorkerConfig) -> dict
     """cloud.json 的内容：只有 config.FILE_KEYS 里的项，空的不写。"""
     data = {"domain": cfg.domain, "port": cfg.port, "model": cfg.model,
             "overall_model": worker.overall_model, "check_interval": cfg.check_interval,
-            "asr_api_base": worker.asr_api_base, "asr_model": worker.asr_model, "max_items": worker.max_items}
+            "max_items": worker.max_items}   # 转写项不写：Spark Cloud 暂不支持转写
     data = {k: v for k, v in data.items() if v not in ("", None)}
     assert set(data) <= set(config.FILE_KEYS)
     return data
@@ -115,19 +120,18 @@ def _check_values(cfg: config.CloudConfig, worker: config.WorkerConfig) -> None:
     """写进 cloud.json 之前先核对，免得 worker、api 起来才发现写错了。"""
     if not cfg.domain:
         raise config.ConfigError("缺对外域名：用 --domain 或环境变量 SPARK_CLOUD_DOMAIN 指定（写进 cloud.json）")
-    for what, value in (("模型名", cfg.model), ("总结用的模型名", worker.overall_model), ("转写模型名", worker.asr_model)):
+    for what, value in (("模型名", cfg.model), ("总结用的模型名", worker.overall_model)):
         if value and (len(value) > 200 or any(ch.isspace() or not ch.isprintable() for ch in value)):
             raise config.ConfigError(f"{what}写法不对：{value[:60]!r}")
-    if worker.asr_model and not worker.asr_api_base:
-        raise config.ConfigError("给了转写模型名，却没给转写地址（--asr-api-base）")
-    if worker.asr_api_base:
-        from cloud.processing import policy
-        if not worker.asr_model:
-            raise config.ConfigError("给了转写地址，却没给转写模型名（--asr-model）")
-        try:
-            policy.check_asr_url(worker.asr_api_base)
-        except policy.PolicyError as e:
-            raise config.ConfigError(str(e)) from None
+    # 转写项不核对：Spark Cloud 暂不支持转写，run() 只提示一句「转写配置被忽略」
+
+
+def asr_notice(worker: config.WorkerConfig, env=None) -> str:
+    """给了转写项时的提示（只写项名，不写值）；没给返回空串。"""
+    from cloud.processing import policy
+    ignored = policy.asr_ignored_items(asr_api_base=worker.asr_api_base, asr_model=worker.asr_model,
+                                       env=os.environ if env is None else env)
+    return f"{policy.ASR_IGNORED_NOTICE}（{'、'.join(ignored)}）" if ignored else ""
 
 
 # ---------------------------------------------------------------- 检查（只读）
@@ -303,6 +307,9 @@ def run(args, cfg: config.CloudConfig, out, err, env=None) -> int:
     except config.ConfigError as e:
         print(f"{where}：配置有误：{e}", file=err)
         return EXIT_USAGE
+    notice = asr_notice(worker, env)
+    if notice:
+        print(f"{where}：{notice}", file=out)
     content = config_content(cfg, worker)
     text = json.dumps(content, ensure_ascii=False, indent=2) + "\n"
     items = plan(data_root)

@@ -302,9 +302,9 @@ cmd_switch() {
 
 	if [ "$APPLY" = 1 ] && [ ! -f "$DATA/cloud.json" ]; then
 		step "数据根目录还没建：服务先不起"
-		say "在主机上先预览，再加 --apply（模型名、转写地址换成真的；暂时不转写就去掉两个 --asr 选项）："
+		say "在主机上先预览，再加 --apply（模型名换成真的；Spark Cloud 暂不处理需要转写的节目，不用给转写选项）："
 		say "  cd / && sudo -u spark $APP/venv/bin/python $APP/bin/spark-cloud admin --data-root $DATA init \\"
-		say "    --domain $domain --model '<模型名>' --asr-api-base '<转写地址>' --asr-model '<转写模型名>' --max-items 5"
+		say "    --domain $domain --model '<模型名>' --max-items 5"
 		say "做完再跑一次：sudo $BASE/bin/spark-release switch $target --apply（开发机上再跑一次 release.sh 也一样）"
 		finish
 		return 0
