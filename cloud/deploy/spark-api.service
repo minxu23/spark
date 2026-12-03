@@ -1,0 +1,65 @@
+# Spark Server 的接口进程（云端第 1 步方案 5.1、9.2 节第 18 步）。
+# 放到 /etc/systemd/system/spark-api.service。只听 127.0.0.1:8780，外面由 Caddy 反代。
+# 这个进程不需要钥匙：没有 EnvironmentFile，不读取钥匙的那个文件。
+# 不设个人版的三个目录变量：云端不读个人版的目录和设置。
+
+[Unit]
+Description=Spark Server API (127.0.0.1:8780)
+Documentation=file:/opt/spark/app/cloud/deploy/README.md
+After=network.target
+# 数据盘没挂上就不起，免得在系统盘的空目录里新建一个库
+RequiresMountsFor=/mnt/spark
+AssertPathIsMountPoint=/mnt/spark
+StartLimitIntervalSec=10min
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=spark
+Group=spark
+WorkingDirectory=/opt/spark/app
+Environment=SPARK_CLOUD_DATA=/mnt/spark
+Environment=TZ=Europe/London
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/spark/app/venv/bin/python /opt/spark/app/bin/spark-cloud api
+Restart=on-failure
+RestartSec=5
+# 2 是配置写错（cloud/__main__.py 的 EXIT_USAGE），重启也好不了
+RestartPreventExitStatus=2
+TimeoutStopSec=30
+UMask=0077
+
+# 加固（方案 9.2 节第 18 步）
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/mnt/spark
+PrivateTmp=yes
+ProtectHome=yes
+# 加固（另加的）
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+# 自己一个 PID 命名空间：看不到 worker 进程，读不到它 /proc/<pid>/environ 里的钥匙
+# （两个进程都是 spark 用户，ProtectProc=invisible 挡不住同一用户）。要 systemd 257 以上。
+PrivatePIDs=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# 接口进程只跟本机的 Caddy 说话，不往外连
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

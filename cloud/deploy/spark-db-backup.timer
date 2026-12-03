@@ -1,0 +1,16 @@
+# 每天 02:15（伦敦时间）导出数据库，排在数据盘快照（每天 03:00 UTC）之前。
+# 伦敦冬天是 UTC+0、夏天是 UTC+1，所以导出比快照早 45 分钟到 1 小时 45 分钟。
+# 放到 /etc/systemd/system/spark-db-backup.timer，再 systemctl enable --now spark-db-backup.timer。
+
+[Unit]
+Description=Spark Server daily database export (timer)
+
+[Timer]
+OnCalendar=*-*-* 02:15:00 Europe/London
+# 关机错过了，开机后补跑一次
+Persistent=true
+AccuracySec=1min
+Unit=spark-db-backup.service
+
+[Install]
+WantedBy=timers.target

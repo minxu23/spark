@@ -1,0 +1,76 @@
+# Spark Server 的 Caddy 配置（云端第 1 步方案 5.1、5.3 节，9.2 节第 19 步）。
+# 放到 /etc/caddy/Caddyfile。
+#
+# 对外域名不写在这个文件里：从环境变量 SPARK_DOMAIN 读，由 caddy 单元的附加配置给
+# （/etc/systemd/system/caddy.service.d/spark.conf，见 README.md）。没给就解析失败，Caddy 不起。
+#
+# 做的事：
+# - 只把 /api/v1/* 转到 127.0.0.1:8780，其余路径一律 404。
+# - 请求体上限 64 KiB（跟 cloud/api/app.py 的 MAX_BODY_BYTES 一样，测试核对）。
+# - HSTS。不回 Server 头。
+# - 访问日志不记请求头、响应头，网址里的查询串换成「?…」。
+# - 证书走 Let's Encrypt。防火墙只开 443，所以关掉 HTTP 验证，只走 TLS-ALPN 验证。
+# - 管理接口（默认 localhost:2019）关掉：本机别的进程不能改 Caddy 的配置。
+#   代价：改了配置要 systemctl restart caddy，reload 用不了。
+
+{
+	admin off
+	# 防火墙不开 80：不监听 80 做跳转
+	auto_https disable_redirects
+	servers {
+		# 防火墙只开 TCP 443：不开 HTTP/3（UDP），也不回 Alt-Svc 头
+		protocols h1 h2
+		timeouts {
+			read_header 10s
+			read_body 15s
+			write 60s
+			idle 2m
+		}
+	}
+}
+
+{$SPARK_DOMAIN} {
+	tls {
+		issuer acme {
+			disable_http_challenge
+		}
+	}
+
+	request_body {
+		max_size 64KiB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+
+	handle /api/v1/* {
+		reverse_proxy 127.0.0.1:8780 {
+			# 只给后端真实的来源地址，不转客户端自己带的 X-Forwarded-For
+			header_up X-Forwarded-For {remote_host}
+			# Host 只留域名，不带端口（接口进程只认域名本身）
+			header_up Host {host}
+		}
+	}
+
+	handle {
+		respond 404
+	}
+
+	log {
+		output file /var/log/caddy/spark-access.log {
+			roll_size 50MiB
+			roll_keep 10
+		}
+		format filter {
+			wrap json
+			fields {
+				request>headers delete
+				request>tls delete
+				resp_headers delete
+				request>uri regexp "\?.*$" "?…"
+			}
+		}
+	}
+}

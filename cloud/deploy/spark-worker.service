@@ -1,0 +1,75 @@
+# Spark Server 的处理进程（云端第 1 步方案 2.3、7.2、9.2 节第 18 步）。
+# 放到 /etc/systemd/system/spark-worker.service。不监听端口。
+# 钥匙：启动前用 root 跑 /opt/spark/bin/fetch-secrets（行首的 + 表示这一步用 root、不受下面的加固限制）。
+# 它从 Secret Manager 取两条密钥，写 /run/spark/secrets.env（0600，root）。
+# systemd 在 ExecStart 之前读这个文件，把钥匙放进本进程的环境变量。进程起来以后、停掉以后都删掉这个文件。
+# 不设个人版的三个目录变量：云端不读个人版的目录和设置。
+
+[Unit]
+Description=Spark Server worker (public subscriptions)
+Documentation=file:/opt/spark/app/cloud/deploy/README.md
+After=network-online.target
+Wants=network-online.target
+# 数据盘没挂上就不起，免得在系统盘的空目录里新建一个库
+RequiresMountsFor=/mnt/spark
+AssertPathIsMountPoint=/mnt/spark
+StartLimitIntervalSec=10min
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=spark
+Group=spark
+WorkingDirectory=/opt/spark/app
+Environment=SPARK_CLOUD_DATA=/mnt/spark
+Environment=TZ=Europe/London
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+# 音频、切片这类大的临时文件放数据盘的 tmp/，不占系统盘
+Environment=TMPDIR=/mnt/spark/tmp
+Environment=XDG_CACHE_HOME=/mnt/spark/tmp/.cache
+ExecStartPre=+/opt/spark/bin/fetch-secrets
+# 行首的 - 表示文件不在也不报错：ExecStartPre 跑之前文件还没有。
+# fetch-secrets 失败时整个单元停在这一步，到不了 ExecStart。
+EnvironmentFile=-/run/spark/secrets.env
+ExecStart=/opt/spark/app/venv/bin/python /opt/spark/app/bin/spark-cloud worker
+# 进程起来以后钥匙文件就用不到了，马上删掉（systemd 在起进程之前已经读完）。重启会重跑 ExecStartPre。
+ExecStartPost=+/bin/rm -f /run/spark/secrets.env
+ExecStopPost=+/bin/rm -f /run/spark/secrets.env
+Restart=on-failure
+RestartSec=5
+# 2 是配置或钥匙不合规（cloud/worker/main.py 的 EXIT_USAGE），重启也好不了
+RestartPreventExitStatus=2
+# 收到 SIGTERM 后，当前这一条做完或被打断才退出。只给主进程发 SIGTERM，
+# 让 ffmpeg 这类子进程把手上的活做完。10 分钟还没退就全部强杀。
+KillMode=mixed
+TimeoutStopSec=10min
+UMask=0077
+
+# 加固（方案 9.2 节第 18 步）
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/mnt/spark
+PrivateTmp=yes
+ProtectHome=yes
+# 加固（另加的）
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

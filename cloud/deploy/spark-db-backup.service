@@ -1,0 +1,45 @@
+# 每天导出一份数据库（云端第 1 步方案第 6 节、9.2 节第 24 步）。由 spark-db-backup.timer 触发。
+# 放到 /etc/systemd/system/spark-db-backup.service。
+# 用 SQLite 的在线备份（sqlite3 的 .backup），不直接拷库文件：接口和处理进程开着时也能得到一致的副本。
+# 副本写到 /mnt/spark/db/backup/，0600，保留 14 天。每天的数据盘快照会把它一起带走。
+
+[Unit]
+Description=Spark Server daily database export
+Documentation=file:/opt/spark/app/cloud/deploy/README.md
+RequiresMountsFor=/mnt/spark
+AssertPathIsMountPoint=/mnt/spark
+
+[Service]
+Type=oneshot
+User=spark
+Group=spark
+WorkingDirectory=/mnt/spark/db
+Environment=TZ=Europe/London
+Environment=SPARK_BACKUP_KEEP_DAYS=14
+ExecStart=/opt/spark/bin/backup-db /mnt/spark
+UMask=0077
+
+# 加固：只需要读写 db/ 这一个目录，不需要网络
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/mnt/spark/db
+PrivateTmp=yes
+ProtectHome=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+RestrictAddressFamilies=AF_UNIX

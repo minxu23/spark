@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# 导出一份数据库（云端第 1 步方案第 6 节，9.2 节第 24 步）。
+#
+# 装到 /opt/spark/bin/backup-db（root:root 0755）。由 spark-db-backup.service 用 spark 用户跑：
+#   backup-db /mnt/spark
+# 用 SQLite 的在线备份（sqlite3 的 .backup）：接口和处理进程开着时也能拿到一致的副本。
+# 不直接拷库文件（开着的 WAL 库直接拷，会拷到一半的状态）。
+#
+# 步骤：在线备份到临时文件 → 副本改成普通日志模式 → integrity_check 要回 ok → 改名成
+# db/backup/spark-<年月日-时分秒>.sqlite3（0600）→ 删掉超过 SPARK_BACKUP_KEEP_DAYS 天（默认 14）的旧副本。
+# 失败时删掉临时文件，返回非 0（systemd 里看得到）。
+
+set -euo pipefail
+umask 077
+
+root="${1:-/mnt/spark}"
+db="$root/db/spark.sqlite3"
+dir="$root/db/backup"
+keep_days="${SPARK_BACKUP_KEEP_DAYS:-14}"
+
+fail() {
+	printf 'backup-db：%s\n' "$1" >&2
+	exit 1
+}
+
+case "$keep_days" in
+'' | *[!0-9]*) fail "SPARK_BACKUP_KEEP_DAYS 要是正整数，收到 $keep_days" ;;
+esac
+[ "$keep_days" -ge 1 ] || fail "SPARK_BACKUP_KEEP_DAYS 要大于 0"
+command -v sqlite3 >/dev/null 2>&1 || fail "找不到 sqlite3（apt install sqlite3）"
+[ -f "$db" ] || fail "没有数据库文件 $db"
+[ -d "$dir" ] && [ ! -L "$dir" ] || fail "没有备份目录 ${dir}（spark-cloud admin init 会建）"
+
+stamp="$(date +%Y%m%d-%H%M%S)"
+out="$dir/spark-$stamp.sqlite3"
+tmp="$dir/.spark-$stamp.sqlite3.part"
+[ ! -e "$out" ] || fail "已有同名副本 $out"
+
+cleanup() { rm -f -- "$tmp" "$tmp-journal" "$tmp-wal" "$tmp-shm"; }
+trap cleanup EXIT
+
+# 在线备份。.timeout 让它在接口、处理进程写库时等锁，不直接报「库被锁住」。
+sqlite3 -bail -batch -cmd ".timeout 10000" "$db" ".backup '$tmp'"
+# 副本改成普通日志模式：单个文件就是完整的库，只读也能打开
+sqlite3 -bail -batch "$tmp" "PRAGMA journal_mode=DELETE;" >/dev/null
+check="$(sqlite3 -bail -batch -readonly "$tmp" "PRAGMA integrity_check;")"
+[ "$check" = "ok" ] || fail "副本没通过 integrity_check"
+chmod 0600 "$tmp"
+mv -- "$tmp" "$out"
+sync
+
+find "$dir" -maxdepth 1 -type f -name 'spark-*.sqlite3' -mtime +"$keep_days" -delete
+find "$dir" -maxdepth 1 -type f -name '.spark-*.sqlite3.part' -mmin +60 -delete
+
+size="$(wc -c <"$out" | tr -d ' ')"
+printf 'backup-db：已导出 %s（%s 字节）\n' "$(basename "$out")" "$size" >&2
