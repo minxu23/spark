@@ -1072,6 +1072,7 @@ def _write_noted(task: dict, root: str) -> str:
         # 手机那一版还是旧的时间写法：文档头的两行时间、文件头的时间字段用电脑上现在的（core/doctime.carry_time_header）
         written = doctime.carry_time_header(current.decode("utf-8", "replace"), task["content"])
         written = _carry_merged(root, rel, written)
+        written = _carry_tags(task, root, rel, written, current)
         _write_doc(full, written)
         # 记下收下的这次：手机下一次改带它本地那份的指纹也认；晚到的祖先认得出已经在里面
         _record_edit(task, root, rel, written, _bases(task) + [_sha(current)])
@@ -1088,6 +1089,18 @@ def _carry_merged(root: str, rel: str, text: str) -> str:
     """数据清理合并过重复图片：手机交来的（可能是合并前那一版）里指向合并掉的那张的引用换成留下的那张。"""
     from core import cleanup
     return cleanup.carry_merged_images(root, rel, text)
+
+
+def _carry_tags(task: dict, root: str, rel: str, text: str, current: bytes) -> str:
+    """电脑上「和智能体一起整理」改过这篇的标签（core/tag_organize 的标签改写账）：手机交来的是改之前那版，照写会把标签改动冲掉，
+    这里把那几次增减接到手机那份的 tags 行上（手机自己改的标签留着）。出任何问题都按原样写，不让存失败。"""
+    try:
+        from core import tag_organize
+        phone = _sha(task["content"].encode("utf-8"))
+        return tag_organize.carry_tag_rewrites(root, rel, text, _bases(task) + [phone], current, phone)
+    except Exception as e:  # noqa: BLE001  只是接回标签
+        print(f"警告：标签整理没接回（{e}）", file=sys.stderr)
+        return text
 
 
 def _record_edit(task: dict, root: str, rel: str, written: str, bases: list[str]) -> None:
@@ -1259,6 +1272,7 @@ def _save_clip(task: dict, root: str) -> str:
         raise TaskError("路径不在笔记库里")
     content = _with_later(task, task["content"], full)
     before: list[str] = []
+    current = None
     if os.path.isfile(full):
         with open(full, "rb") as f:
             current = f.read()
@@ -1286,6 +1300,8 @@ def _save_clip(task: dict, root: str) -> str:
         raise TaskError(f"电脑上已经没有这篇了（删了或移进了废纸篓），手机上这次修改没存：`{rel}`", kind="gone")
     os.makedirs(os.path.dirname(full), exist_ok=True)
     content = _carry_merged(root, rel, content)
+    if current is not None:
+        content = _carry_tags(task, root, rel, content, current)
     _write_doc(full, content)
     _record_edit(task, root, rel, content, _bases(task) + before)
     _applied(task, full)

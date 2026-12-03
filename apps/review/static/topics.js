@@ -1,4 +1,4 @@
-// 复盘页的「主题」：标签词云、全部标签、一个标签下的文章、合并标签。数据来自阅读页的 /read/api/tags*（core/tags.py）。
+// 复盘页的「主题」：标签词云、全部标签、一个标签下的文章、合并标签、和智能体一起整理。数据来自阅读页的 /read/api/tags*（core/tags.py、core/tag_organize.py）。
 (function () {
   "use strict";
   const $ = (id) => document.getElementById(id);
@@ -180,6 +180,162 @@
     } catch (e) { say(e.message, true); }
   });
 
+  // ---------------------------------------------------------------- 和智能体一起整理（core/tag_organize.py）
+  // 对话存在服务端（设置目录）；指令卡片每次都由服务端按存下的指令重新筛好再给，这里只显示、勾选、点按钮
+  let chatId = "";
+  let chatList = [];
+  const ACTION_TEXT = { add_tag: "加标签", remove_tag: "去标签", merge: "合并标签", query: "筛出来看看" };
+  const STATUS_TEXT = { applied: "已执行", undone: "已撤销", dismissed: "不要了" };
+  const orgSay = (text, err) => { $("orgMsg").textContent = text; $("orgMsg").className = err ? "hint err" : "hint"; };
+  const when = (t) => t ? new Date(t * 1000).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+
+  function itemMeta(it) { return [it.source, it.date, TYPE_TEXT[it.type] || it.type].filter(Boolean).join("　"); }
+
+  function itemList(items, checkable) {
+    return el("ul", { className: "picks" }, ...items.map((it) => {
+      const title = el("span", { textContent: it.title || it.path });
+      const meta = el("small", { textContent: itemMeta(it) + (it.reason ? `　${it.reason}` : "") });
+      if (!checkable) return el("li", {}, el("label", {}, title, meta));
+      const box = el("input", { type: "checkbox", checked: true });
+      box.dataset.path = it.path;
+      return el("li", {}, el("label", {}, box, title, meta));
+    }));
+  }
+
+  async function orgPost(path, body) {
+    orgSay("");
+    try { return await call("/organize/" + path, body); } catch (e) { orgSay(e.message, true); return null; }
+  }
+
+  function planCard(p) {
+    const card = el("div", { className: "org-card" });
+    const pv = p.preview;
+    if (!pv) {
+      card.append(el("p", { className: "hint err", textContent: p.error || "这条没有采用" }));
+      if (p.raw) card.append(el("small", { className: "hint", textContent: p.raw }));
+      return card;
+    }
+    const head = pv.action === "merge" ? `${ACTION_TEXT.merge}：并到「${pv.dst}」` : pv.action === "query" ? ACTION_TEXT.query : `${ACTION_TEXT[pv.action]}「${pv.tag}」`;
+    card.append(el("h3", { textContent: head }));
+    if (pv.action === "merge") {
+      const srcs = pv.srcs.map((s) => `「${s.tag}」${s.count} 篇` + (s.via ? `（现在算在「${s.via}」下）` : "")).join("、");
+      card.append(el("p", { className: "hint", textContent: `${srcs} → 「${pv.dst}」${pv.dst_count} 篇，合并后共 ${pv.total} 篇。合并只记在对照表里，不改原文。` }));
+    } else {
+      card.append(el("p", { className: "hint", textContent: `条件：${pv.conditions}。命中 ${pv.matched} 篇` +
+        (pv.action === "query" ? (pv.items.length < pv.matched ? `，列出前 ${pv.items.length} 篇。` : "。") :
+          `，要改 ${pv.items.length} 篇，已经是这样 ${pv.unchanged} 篇，跳过 ${pv.skipped.length} 篇。`) }));
+    }
+    if (pv.new_tag) card.append(el("p", { className: "hint", textContent: `「${pv.action === "merge" ? pv.dst : pv.tag}」是新标签。` }));
+    const pending = p.status === "pending" || p.status === "undone";
+    if (pv.suggest && pv.suggest.length && p.status === "pending") {
+      card.append(el("p", { className: "hint" }, "已有相近的标签：", ...pv.suggest.flatMap((s, i) => {
+        const b = el("button", { type: "button", className: "link-btn", textContent: `改用「${s.tag}」` });
+        b.addEventListener("click", async () => { const d = await orgPost("use_tag", { chat_id: chatId, plan_id: p.id, tag: s.tag }); if (d) drawChat(d.chat); });
+        return [i ? "；" : "", `${s.tag}（${s.count} 篇）`, b];
+      })));
+    }
+    const listed = pv.action === "query" ? itemList(pv.items, false) : pv.action === "merge" ? null : itemList(pv.items, pending);
+    if (listed && pv.items.length) card.append(listed);
+    if (pv.skipped && pv.skipped.length) {
+      card.append(el("details", {}, el("summary", { className: "hint", textContent: `跳过的 ${pv.skipped.length} 篇` }), itemList(pv.skipped, false)));
+    }
+    const row = el("div", { className: "row-btns" });
+    const note = el("span", { className: "hint", role: "status" });
+    if (STATUS_TEXT[p.status]) note.textContent = STATUS_TEXT[p.status] + (p.status === "applied" && p.changed != null ? `，改了 ${p.changed} 处` : "") + (p.op_missing ? "（操作记录里已经没有这次了，不能撤销）" : "");
+    if (pv.action !== "query" && pending && (pv.action === "merge" || pv.items.length)) {
+      const run = el("button", { type: "button", className: "plain", textContent: "执行" });
+      run.addEventListener("click", async () => {
+        const paths = listed ? [...listed.querySelectorAll("input[type=checkbox]")].filter((b) => b.checked).map((b) => b.dataset.path) : [];
+        if (pv.action !== "merge" && !paths.length) { note.textContent = "一篇都没勾"; return; }
+        run.disabled = true;
+        const d = await orgPost("apply", { chat_id: chatId, plan_id: p.id, paths });
+        if (!d) { run.disabled = false; return; }
+        drawChat(d.chat);
+        const r = d.result;
+        orgSay(r.changed.length ? `改好了 ${r.changed.length} 处` + (r.skipped.length ? `，跳过 ${r.skipped.length} 篇` : "") + "。" + (r.warning ? r.warning : "")
+          : "没有要改的：" + (r.skipped.map((s) => s.reason).filter(Boolean)[0] || "已经是这样了"), !r.changed.length || !!r.warning);
+        await refresh(); if (current) openTag(current, true);
+      });
+      row.append(run);
+    }
+    if (p.status === "pending" && pv.action !== "query") {
+      const no = el("button", { type: "button", className: "plain", textContent: "不要这条" });
+      no.addEventListener("click", async () => { const d = await orgPost("dismiss", { chat_id: chatId, plan_id: p.id }); if (d) drawChat(d.chat); });
+      row.append(no);
+    }
+    if (p.status === "applied" && !p.op_missing) {
+      const undo = el("button", { type: "button", className: "plain", textContent: "撤销" });
+      undo.addEventListener("click", async () => {
+        undo.disabled = true;
+        const d = await orgPost("undo", { chat_id: chatId, plan_id: p.id });
+        if (!d) { undo.disabled = false; return; }
+        drawChat(d.chat);
+        orgSay(`撤销了 ${d.result.restored.length} 处` + (d.result.skipped.length ? `，${d.result.skipped.length} 处后来又改过、没动` : "") + "。");
+        await refresh(); if (current) openTag(current, true);
+      });
+      row.append(undo);
+    }
+    row.append(note);
+    card.append(row);
+    return card;
+  }
+
+  function drawChat(chat) {
+    chatId = chat ? chat.id : "";
+    $("orgLog").replaceChildren(...(chat ? chat.messages : []).map((m) => {
+      const turn = el("div", { className: "chat-turn" });
+      if (m.role === "user") turn.append(el("p", { className: "chat-q", textContent: m.text }));
+      else {
+        turn.append(el("p", { className: "chat-a", textContent: m.text }));
+        (m.plans || []).forEach((p) => turn.append(planCard(p)));
+      }
+      return turn;
+    }));
+    $("orgClear").hidden = !chatId;
+    $("orgChats").value = chatId;
+  }
+
+  async function loadChats(openId) {
+    try {
+      chatList = (await call("/organize/chats")).chats;
+    } catch (e) { orgSay(e.message, true); return; }
+    $("orgChats").replaceChildren(el("option", { value: "", textContent: "以前的对话" }),
+      ...chatList.map((c) => el("option", { value: c.id, textContent: `${when(c.updated_at)}　${c.title || "（空）"}` })));
+    $("orgChats").hidden = chatList.length === 0;
+    $("orgClearAll").hidden = chatList.length === 0;
+    const id = openId === undefined ? (chatList[0] && chatList[0].id) : openId;
+    if (!id) { drawChat(null); return; }
+    try { drawChat(await call(`/organize/chats/${id}`)); } catch (e) { orgSay(e.message, true); drawChat(null); }
+  }
+
+  $("orgChats").addEventListener("change", () => { if ($("orgChats").value) loadChats($("orgChats").value); });
+  $("orgNew").addEventListener("click", () => { drawChat(null); orgSay(""); $("orgInput").focus(); });
+  $("orgClear").addEventListener("click", async () => {
+    if (!chatId || !window.confirm("清除这段对话？清除后找不回来；已经执行的改动不受影响。")) return;
+    if (await orgPost("clear", { chat_id: chatId })) loadChats();
+  });
+  $("orgClearAll").addEventListener("click", async () => {
+    if (!window.confirm("清除全部对话？清除后找不回来；已经执行的改动不受影响。")) return;
+    if (await orgPost("clear", { all: true })) loadChats();
+  });
+  $("orgForm").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const text = $("orgInput").value.trim();
+    if (!text) return;
+    $("orgSend").disabled = $("orgInput").disabled = true;
+    orgSay("智能体在想……");
+    const body = chatId ? { text, chat_id: chatId } : { text };
+    const d = await orgPost("chat", body);
+    $("orgSend").disabled = $("orgInput").disabled = false;
+    if (!d) return;
+    $("orgInput").value = "";
+    orgSay("");
+    await loadChats(d.id);
+  });
+  $("orgInput").addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) { ev.preventDefault(); $("orgForm").requestSubmit(); }
+  });
+
   // ---------------------------------------------------------------- 入口
   let loaded = false;
   window.SparkTopics = {
@@ -187,6 +343,7 @@
       if (loaded) { drawCloud(); return; }
       loaded = true;
       try { await refresh(); } catch (e) { loaded = false; $("cloudNote").textContent = `标签拿不到：${e.message}`; $("cloudNote").className = "hint err"; }
+      loadChats();
     },
   };
 })();

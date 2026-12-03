@@ -11,7 +11,7 @@
 
 存储（SCHEMA_VERSION 变了就整库重建）：
 - docs：一个文件一行。路径（相对笔记库根目录）、文件名、种类、标题、日期、修改时间（纳秒）、
-  大小、一句话摘要、标签、文件头原文、稍后再读（文件头 later: 的值，即加入的时刻；不在稍后再读里是空串，
+  大小、inode、一句话摘要、标签、文件头原文、稍后再读（文件头 later: 的值，即加入的时刻；不在稍后再读里是空串，
   认法同 core/annotations.later_value。单独一列是为了按它筛，不用每次去解析文件头原文）。
 - chunks：正文切成的段落块。rowid = 文件 id << 16 | 块序号，所以从块直接得到文件，不用联表。
   带所在小节的标题路径、块在文件里的字符位置、块文字。
@@ -48,7 +48,7 @@ import threading
 import time
 from typing import Iterable, Optional
 
-SCHEMA_VERSION = 2                   # 2：docs 加 later 列（稍后再读）
+SCHEMA_VERSION = 3                   # 2：docs 加 later 列（稍后再读）；3：docs 加 ino 列（inode，见 _stat_key）
 ENV_PATH = "SPARK_SEARCH_INDEX"      # 索引文件放哪：环境变量 > ~/.spark/search-index.sqlite
 DEFAULT_NAME = "search-index.sqlite"
 SUBDIRS = ("Spark", "output")        # core.vault.SPARK_DIRNAME / REPORTS_DIRNAME
@@ -386,13 +386,19 @@ def _take_pending(prefixes: tuple[str, ...]) -> list[str]:
 
 # ---------------------------------------------------------------- 索引
 
+def _stat_key(st: os.stat_result) -> tuple:
+    """认一个文件有没有变：（修改时间、大小、inode）。带上 inode：原子写（换成新文件）总是新的 inode，
+    保留修改时间、大小碰巧一样的改写（core/tag_organize 改标签、tools/migrate_times）也认得出（同 core/cable_sync.sha_cached）。"""
+    return (st.st_mtime_ns, st.st_size, st.st_ino)
+
+
 _SCHEMA = f"""
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE docs(
     id INTEGER PRIMARY KEY,
     path TEXT NOT NULL UNIQUE,
     name TEXT, kind TEXT, title TEXT, date TEXT,
-    mtime_ns INTEGER, size INTEGER,
+    mtime_ns INTEGER, size INTEGER, ino INTEGER NOT NULL DEFAULT 0,
     summary TEXT, tags TEXT, meta TEXT, n_chunks INTEGER, later TEXT NOT NULL DEFAULT '');
 CREATE TABLE chunks(id INTEGER PRIMARY KEY, heading TEXT, pos INTEGER, text TEXT);
 CREATE VIRTUAL TABLE chunks_fts USING fts5(text, content='', contentless_delete=1, tokenize='trigram',
@@ -628,15 +634,15 @@ class SearchIndex:
                 self._drop_doc(conn, doc_id)
             return
         d = parse_doc(rel, text)
-        row = (rel, d["name"], d["kind"], d["title"], d["date"], st.st_mtime_ns, st.st_size,
+        row = (rel, d["name"], d["kind"], d["title"], d["date"], st.st_mtime_ns, st.st_size, st.st_ino,
                d["summary"], d["tags"], d["meta"], len(d["chunks"]), d["later"])
         if doc_id is None:
             doc_id = conn.execute(
-                "INSERT INTO docs(path, name, kind, title, date, mtime_ns, size, summary, tags, meta, n_chunks, later)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", row).lastrowid
+                "INSERT INTO docs(path, name, kind, title, date, mtime_ns, size, ino, summary, tags, meta, n_chunks, later)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", row).lastrowid
         else:
             self._drop_doc(conn, doc_id, keep_row=True)
-            conn.execute("UPDATE docs SET path=?, name=?, kind=?, title=?, date=?, mtime_ns=?, size=?, summary=?,"
+            conn.execute("UPDATE docs SET path=?, name=?, kind=?, title=?, date=?, mtime_ns=?, size=?, ino=?, summary=?,"
                          " tags=?, meta=?, n_chunks=?, later=? WHERE id=?", (*row, doc_id))
         base = doc_id << CHUNK_BITS
         rows = [(base | i, c["heading"], c["pos"], c["text"]) for i, c in enumerate(d["chunks"])]
@@ -676,7 +682,7 @@ class SearchIndex:
     def _refresh_locked(self) -> dict:
         conn = self._open_writer()
         state = conn.execute("SELECT value FROM meta WHERE key='state'").fetchone()[0]
-        known = {p: (i, m, s) for i, p, m, s in conn.execute("SELECT id, path, mtime_ns, size FROM docs")}
+        known = {p: (i, (m, s, n)) for i, p, m, s, n in conn.execute("SELECT id, path, mtime_ns, size, ino FROM docs")}
         seen = set()
         todo: list[tuple[str, str, os.stat_result, Optional[int]]] = []
         for rel, full, st in walk_markdown(self.vault, self.subdirs):
@@ -684,7 +690,7 @@ class SearchIndex:
             k = known.get(rel)
             if k is None:
                 todo.append((rel, full, st, None))
-            elif (k[1], k[2]) != (st.st_mtime_ns, st.st_size):
+            elif k[1] != _stat_key(st):
                 todo.append((rel, full, st, k[0]))
         gone = [k[0] for p, k in known.items() if p not in seen]
         for doc_id in gone:
@@ -725,7 +731,7 @@ class SearchIndex:
             if parts[0] not in self.subdirs or any(p.startswith(".") for p in parts) or not rel.endswith(".md") \
                     or is_source_copy(rel):
                 continue
-            row = conn.execute("SELECT id, mtime_ns, size FROM docs WHERE path=?", (rel,)).fetchone()
+            row = conn.execute("SELECT id, mtime_ns, size, ino FROM docs WHERE path=?", (rel,)).fetchone()
             try:
                 st = os.stat(full)
             except OSError:
@@ -735,7 +741,7 @@ class SearchIndex:
                     self._drop_doc(conn, row[0])
                     n += 1
                 continue
-            if row and (row[1], row[2]) == (st.st_mtime_ns, st.st_size):
+            if row and tuple(row[1:4]) == _stat_key(st):
                 continue
             self._put_doc(conn, rel, full, st, row[0] if row else None)
             n += 1

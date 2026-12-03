@@ -763,7 +763,7 @@ def _later_on(v) -> bool:
     return bool(v) and v.lower() != "false"
 
 
-_FEED_LOAD_CACHE: dict[str, tuple[tuple, Optional[dict]]] = {}   # 信息文章的列表项缓存：文件路径 → ((修改时间, 大小, 处理记录修改时间), 项；不列的是 None)
+_FEED_LOAD_CACHE: dict[str, tuple[tuple, Optional[dict]]] = {}   # 信息文章的列表项缓存：文件路径 → ((修改时间, 大小, inode, 处理记录修改时间), 项；不列的是 None)
 _FEED_LOAD_CACHE_LOCK = threading.Lock()
 _RE_H1 = re.compile(r"^# (.+?)\s*$", re.M)
 _RE_SOURCE_LINE = re.compile(r"^- 来源：(.+?)\s*$", re.M)
@@ -841,7 +841,7 @@ def _clip_item(name: str, fm: dict) -> dict:
 def load_clips(root: str = "", rel_dir: str = CLIPS_DIR) -> list[dict]:
     """一个文章文件夹（rel_dir：剪藏、论文或信息订阅文件夹）里的各篇，读文件头。
     信息订阅里没有文件头的旧文件用处理记录补标题、一句话、日期；删掉的、<订阅>.md 总览页、点开头的不列。
-    信息订阅一个文件夹上千篇：按（文件修改时间、大小、处理记录修改时间）缓存每篇的列表项。"""
+    信息订阅一个文件夹上千篇：按（文件修改时间、大小、inode、处理记录修改时间）缓存每篇的列表项。"""
     root = root or vault.vault_root()
     folder = os.path.join(root, *rel_dir.split("/"))
     feed = _is_feed_folder(rel_dir)
@@ -860,7 +860,7 @@ def load_clips(root: str = "", rel_dir: str = CLIPS_DIR) -> list[dict]:
         full = os.path.join(folder, name)
         try:
             st = os.stat(full)
-            key = (st.st_mtime_ns, st.st_size, m_mtime)
+            key = (st.st_mtime_ns, st.st_size, st.st_ino, m_mtime)   # 带 inode：保留修改时间的原子改写也认得出
             if feed:
                 with _FEED_LOAD_CACHE_LOCK:
                     hit = _FEED_LOAD_CACHE.get(full)

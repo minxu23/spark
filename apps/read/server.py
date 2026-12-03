@@ -825,12 +825,12 @@ def _nfc(s: str) -> str:
 
 
 def _head_cached(path: str) -> str:
-    """catalog.scan 要的文件开头一段，按（修改时间、大小）缓存：散文档、没日期的文章每次重认都要读。"""
+    """catalog.scan 要的文件开头一段，按（修改时间、大小、inode）缓存：散文档、没日期的文章每次重认都要读。"""
     try:
         st = os.stat(path)
     except OSError:
         return ""
-    key = (st.st_mtime_ns, st.st_size)
+    key = (st.st_mtime_ns, st.st_size, st.st_ino)   # 带 inode：保留修改时间的原子改写也认得出
     with _HEAD_CACHE_LOCK:
         hit = _HEAD_CACHE.get(path)
     if hit and hit[0] == key:
@@ -3761,6 +3761,103 @@ def api_tag_fill():
 def api_tag_fill_status(job_id):
     result = core_tags.status(job_id)
     return (jsonify(result), 200) if result else (jsonify(error="找不到补标签任务"), 404)
+
+
+# ---------------------------------------------------------------- 和智能体一起整理标签（core/tag_organize.py）
+
+def _organize(fn, *args):
+    """调 core/tag_organize 的一步：OrganizeError、StoreError 当 400 带原因返回。"""
+    from core import tag_chats, tag_organize
+    try:
+        return jsonify(fn(*args))
+    except (tag_organize.OrganizeError, tag_chats.StoreError, core_tags.TagsError) as e:
+        return jsonify(error=str(e)), 400
+    except OSError as e:   # 读写文件出错：带原因返回，页面上显示
+        return jsonify(error=f"读写文件出错：{e.strerror or e}"), 500
+
+
+def _organize_body(*keys):
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or any(not isinstance(data.get(k), str) for k in keys):
+        return None
+    return data
+
+
+@app.route("/api/tags/organize/chats")
+def api_tag_organize_chats():
+    """对话列表（最近的在前）。离上次清理满 7 天时先去掉最后一条消息早于 7 天前的对话。"""
+    from core import tag_chats
+    return _organize(lambda: {"chats": tag_chats.list_chats()})
+
+
+@app.route("/api/tags/organize/chats/<chat_id>")
+def api_tag_organize_chat_view(chat_id):
+    """一段对话；指令卡片由服务端按存下的指令现在重新筛。"""
+    from core import tag_chats, tag_organize
+    return _organize(lambda: (tag_chats.check_chat_id(chat_id), tag_organize.view_chat(chat_id))[1])
+
+
+@app.route("/api/tags/organize/chat", methods=["POST"])
+def api_tag_organize_chat():
+    """{text, chat_id?}：说一句（没有 chat_id 就新开一段），返回整段对话。"""
+    from core import tag_organize
+    data = _organize_body("text")
+    if data is None or not isinstance(data.get("chat_id") or "", str):
+        return jsonify(error="要给 text"), 400
+    return _organize(tag_organize.chat, data["text"], data.get("chat_id") or None)
+
+
+@app.route("/api/tags/organize/apply", methods=["POST"])
+def api_tag_organize_apply():
+    """{chat_id, plan_id, paths}：执行一条指令。服务端按存下的指令重新筛，只认 paths 里仍然命中的。"""
+    from core import tag_organize
+    data = _organize_body("chat_id", "plan_id")
+    if data is None or not isinstance(data.get("paths", []), list):
+        return jsonify(error="要给 chat_id、plan_id、paths"), 400
+    return _organize(tag_organize.apply_plan, data["chat_id"], data["plan_id"], data.get("paths", []))
+
+
+@app.route("/api/tags/organize/undo", methods=["POST"])
+def api_tag_organize_undo():
+    """{chat_id, plan_id}：撤销这条指令执行过的那次。"""
+    from core import tag_organize
+    data = _organize_body("chat_id", "plan_id")
+    if data is None:
+        return jsonify(error="要给 chat_id、plan_id"), 400
+    return _organize(tag_organize.undo_plan, data["chat_id"], data["plan_id"])
+
+
+@app.route("/api/tags/organize/dismiss", methods=["POST"])
+def api_tag_organize_dismiss():
+    from core import tag_organize
+    data = _organize_body("chat_id", "plan_id")
+    if data is None:
+        return jsonify(error="要给 chat_id、plan_id"), 400
+    return _organize(tag_organize.dismiss_plan, data["chat_id"], data["plan_id"])
+
+
+@app.route("/api/tags/organize/use_tag", methods=["POST"])
+def api_tag_organize_use_tag():
+    """{chat_id, plan_id, tag}：「改用 X」。"""
+    from core import tag_organize
+    data = _organize_body("chat_id", "plan_id", "tag")
+    if data is None:
+        return jsonify(error="要给 chat_id、plan_id、tag"), 400
+    return _organize(tag_organize.use_tag, data["chat_id"], data["plan_id"], data["tag"])
+
+
+@app.route("/api/tags/organize/clear", methods=["POST"])
+def api_tag_organize_clear():
+    """{chat_id} 清除一段，{all: true} 清除全部。改写对话文件，不删文件。"""
+    from core import tag_chats
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify(error="要给 chat_id 或 all"), 400
+    if data.get("all") is True:
+        return _organize(lambda: {"cleared": tag_chats.clear_all()})
+    if not isinstance(data.get("chat_id"), str):
+        return jsonify(error="要给 chat_id 或 all"), 400
+    return _organize(lambda: {"cleared": int(tag_chats.clear_chat(data["chat_id"]))})
 
 
 if __name__ == "__main__":

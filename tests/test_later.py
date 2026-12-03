@@ -615,7 +615,7 @@ def test_search_index_later_column(tmp_path):
         p = v / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(text, encoding="utf-8")
-    assert si.SCHEMA_VERSION == 2
+    assert si.SCHEMA_VERSION >= 2   # 2 起有 later 列（3 又加了 ino 列）
     idx = si.SearchIndex(str(tmp_path / "idx.sqlite"), str(v))
     idx.refresh()
     try:

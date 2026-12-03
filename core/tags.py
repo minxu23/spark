@@ -377,17 +377,17 @@ def _group_item(root: str, g: dict, index: dict) -> dict:
             "tags": got, "_tagged": tagged, "_topics": topics, "_cats": [t for t in got if t not in own]}
 
 
-_FRONT_TAGS_CACHE: dict[str, tuple[tuple, Optional[list]]] = {}   # 文件路径 → ((修改时间, 大小), 文件头的标签；没有 tags 行是 None)
+_FRONT_TAGS_CACHE: dict[str, tuple[tuple, Optional[list]]] = {}   # 文件路径 → ((修改时间, 大小, inode), 文件头的标签；没有 tags 行是 None)
 _FRONT_TAGS_CACHE_LOCK = threading.Lock()
 
 
 def _front_tags(root: str, rel: str) -> Optional[list[str]]:
     """信息文章文件头里的 tags（剪藏写法，core/tracking 新写的）；没有文件头或文件头里没有 tags 行返回 None。
-    一个订阅上千篇，按（修改时间、大小）缓存。"""
+    一个订阅上千篇，按（修改时间、大小、inode）缓存。"""
     full = os.path.join(root, *rel.split("/"))
     try:
         st = os.stat(full)
-        key = (st.st_mtime_ns, st.st_size)
+        key = (st.st_mtime_ns, st.st_size, st.st_ino)   # 带 inode：保留修改时间的原子改写也认得出
         with _FRONT_TAGS_CACHE_LOCK:
             hit = _FRONT_TAGS_CACHE.get(full)
         if hit and hit[0] == key:

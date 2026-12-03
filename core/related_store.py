@@ -132,7 +132,7 @@ def refresh(root: str = "") -> bool:
 # ---------------------------------------------------------------- 后台重算
 
 def stamp(root: str) -> tuple:
-    """便宜的戳：Spark/ 下（不进点开头的文件夹）每个 .md 和 .manifest.json 的（路径、修改时间、大小），
+    """便宜的戳：Spark/ 下（不进点开头的文件夹）每个 .md 和 .manifest.json 的（路径、修改时间、大小、inode），
     加上 .tags.json 的修改时间。只 stat，不读文件。"""
     from core import tags
     spark = vault.spark_dir(root)
@@ -147,7 +147,7 @@ def stamp(root: str) -> tuple:
                 st = os.stat(full)
             except OSError:
                 continue
-            rows.append((os.path.relpath(full, spark), st.st_mtime_ns, st.st_size))
+            rows.append((os.path.relpath(full, spark), st.st_mtime_ns, st.st_size, st.st_ino))
     try:
         tags_mtime = os.stat(tags.path(root)).st_mtime_ns
     except OSError:

@@ -129,6 +129,16 @@
   .chat-input { width: 100%; padding: var(--space-3) var(--space-4); border: 1px solid var(--border); border-radius: 8px;
                 background: var(--panel); color: var(--text); font-size: var(--text-md); font-family: inherit; resize: vertical; }
   .chat-input:disabled { opacity: .55; }
+  .org-card { margin-top: var(--space-4); padding: var(--space-4); border: 1px solid var(--border); border-radius: 8px; }
+  .org-card h3 { margin: 0 0 var(--space-2); font-size: var(--text-md); }
+  .org-card .picks { max-height: 260px; }
+  .org-card .row-btns { display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: baseline; margin-top: var(--space-4); }
+  @media (max-width: 760px) {   /* 窄屏：标题占满一行，来源、日期、类型另起一行 */
+    .org-card .picks label { flex-wrap: wrap; row-gap: 2px; }
+    .org-card .picks label span { flex: 1 1 0; overflow-wrap: anywhere; }
+    .org-card .picks label small { flex: 0 0 100%; white-space: normal; overflow-wrap: anywhere; }
+    .org-card .picks label input ~ small { padding-left: calc(16px + var(--space-4)); box-sizing: border-box; }
+  }
   [hidden] { display: none !important; }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 </style>
@@ -281,6 +291,21 @@
         </div>
       </section>
     </div>
+    <section class="panel" aria-labelledby="h-organize">
+      <div class="items-head">
+        <h2 id="h-organize">和智能体一起整理</h2>
+        <button type="button" class="link-btn" id="orgNew">新对话</button>
+        <select id="orgChats" aria-label="以前的对话" hidden></select>
+        <button type="button" class="link-btn" id="orgClear" hidden>清除这段</button>
+        <button type="button" class="link-btn" id="orgClearAll" hidden>清除全部对话</button>
+      </div>
+      <p class="hint">说说想怎么整理标签。每条指令先列出会改哪些文章，点「执行」才改，改完能撤销。超过 7 天没动的对话每周自动清除。</p>
+      <div class="chat-log" id="orgLog"></div>
+      <form id="orgForm">
+        <textarea class="chat-input" id="orgInput" rows="2" placeholder="例如：给所有从 Twitter 来的文章打上 𝕏 的标签" aria-label="跟智能体说的话"></textarea>
+        <div class="actions" style="margin-top: var(--space-4)"><button type="submit" class="plain" id="orgSend">发送</button><span class="hint" id="orgMsg" role="status" aria-live="polite"></span></div>
+      </form>
+    </section>
     <section class="panel" aria-labelledby="h-alias">
       <h2 id="h-alias">合并关系</h2>
       <ul class="list" id="aliasList"></ul>
