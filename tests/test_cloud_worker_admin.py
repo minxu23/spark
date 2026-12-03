@@ -163,7 +163,8 @@ def test_admin_订阅_参数不对(tmp_path, capsys, argv, msg):
     assert msg in capsys.readouterr().err
 
 
-def test_admin_订阅_立刻检查并处理_任务列表(tmp_path, capsys, net, monkeypatch):
+def test_admin_订阅_立刻检查_只列新内容_不处理_不要钥匙(tmp_path, capsys, net, monkeypatch):
+    """第 8b 批：钥匙只在 worker 进程里。sub check 只检查，不处理，没有模型名和钥匙也能跑。"""
     root = _root(tmp_path)
     net.feeds[FEED_URL] = _rss("测试资讯", _items("资讯条目", "news.example.com", 2))
     base = ["admin", "--data-root", str(root)]
@@ -171,21 +172,31 @@ def test_admin_订阅_立刻检查并处理_任务列表(tmp_path, capsys, net, 
                 env={}) == 0
     sub = public_subs.list_all(library.locate(str(root)))[0]
     capsys.readouterr()
-    assert main(base + ["sub", "check", sub["id"]], env={}) == 2   # 没有模型名和钥匙
-    assert main(base + ["sub", "check", sub["id"], "--model", "m"], env={}) == 2
     g = install_guards(monkeypatch)
-    assert main(base + ["sub", "check", sub["id"], "--model", "m"], env=dict(ENV)) == 0
-    assert g.hits == []
+    assert main(base + ["sub", "check", sub["id"]], env={}) == 0
+    assert g.hits == [] and g.spawned == []
     out = capsys.readouterr().out
-    assert "成功 2" in out
-    assert len(note_files(sub["folder"])) == 2
+    assert "新内容 2 条" in out and "资讯条目" in out and "systemctl restart spark-worker" in out
+    assert not [r for r in net.requests if r[0] != "get"]   # 只抓了列表，没调模型和转写
+    assert note_files(sub["folder"]) == []   # 没处理
     assert main(base + ["job", "list"], env={}) == 0
-    out = capsys.readouterr().out
-    assert "测试资讯" in out and "成 2" in out
+    assert "没有任务记录" in capsys.readouterr().out
+    # 处理用的选项不再收
+    with pytest.raises(SystemExit):
+        main(base + ["sub", "check", sub["id"], "--max-items", "2"], env={})
+    capsys.readouterr()
     # worker 正拿着处理锁：不排队，直接说忙
     with scheduler.processing_lock(library.locate(str(root))):
-        assert main(base + ["sub", "check", sub["id"], "--model", "m"], env=dict(ENV)) == 1
+        assert main(base + ["sub", "check", sub["id"]], env={}) == 1
     assert "已有处理在跑" in capsys.readouterr().err
+    # 处理交给 worker：worker 跑一轮就处理掉，sub check 再看就没有新内容了
+    monkeypatch.setattr(signal, "signal", lambda *a: None)
+    assert main(["worker", "--data-root", str(root), "--once", "--model", "m"], env=dict(ENV)) == 0
+    assert len(note_files(sub["folder"])) == 2
+    capsys.readouterr()
+    assert main(base + ["sub", "check", sub["id"]], env={}) == 0
+    out = capsys.readouterr().out
+    assert "新内容 0 条" in out and "systemctl" not in out
 
 
 def test_admin_任务列表_空的(tmp_path, capsys):

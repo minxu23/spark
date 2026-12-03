@@ -64,6 +64,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[Sequence[str]] = None, env=None) -> int:
     args = build_parser().parse_args(argv)
+    keys = None
+    if env is not None:
+        env = dict(env)   # 复制一份：prepare() 要从里面删掉钥匙，调用方给的可能是只读的
+    if args.command == "worker":
+        # 第 8b 批：读配置、起任何子进程之前，先把钥匙读进内存并从环境变量里删掉，Linux 上关掉进程转储
+        from cloud.worker import main as worker_main   # 用到时才导入：接口进程不带处理相关的模块
+        keys = worker_main.prepare(env)
     try:
         cfg = config.load(args, env, need_domain=(args.command == "api"))
     except config.ConfigError as e:
@@ -73,8 +80,7 @@ def main(argv: Optional[Sequence[str]] = None, env=None) -> int:
         from cloud.api import server as api_server
         return api_server.run(cfg)
     if args.command == "worker":                         # 第 6 批：处理进程（cloud/worker/main.py）
-        from cloud.worker import main as worker_main   # 用到时才导入：接口进程不带处理相关的模块
-        return worker_main.run(args, cfg, env)
+        return worker_main.run(args, cfg, env, keys=keys)
     if args.command == "admin" and admin_cli.group_of(args) in admin_cli.COMMANDS:
         return admin_cli.run(args, cfg.data_root, cfg=cfg, env=env)
     name = args.command if args.command != "admin" else f"admin {args.admin_command}"

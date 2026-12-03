@@ -1,7 +1,9 @@
 """spark-cloud worker 的入口（云端第 1 步方案 2.3、7、8 节）。
 
 - 配置：cloud/config.load 的模型名、检查间隔，load_worker 的总结模型、转写地址和模型、每次最多处理的条数。
-- 钥匙：只从 worker 自己的环境变量读（policy.build），不经过 core/keys 的钥匙文件。
+- 钥匙：只从 worker 自己的环境变量读，不经过 core/keys 的钥匙文件。启动时 prepare() 一次性读进
+  env_keys.WorkerKeys，随即从 os.environ 删掉，子进程继承不到；Linux 上还关掉进程转储（env_keys）。
+  cloud/__main__.py 在读配置之前就调 prepare()，此前不起任何子进程。
 - 后端、地址、钥匙不合规：启动就拒，返回 2，一个请求都不发。
 - --once：只跑一轮就退出（排查用）。不带时一轮接一轮，中间等检查间隔。
 - SIGTERM、SIGINT：置停止标志，当前这一条做完或被打断后退出，返回 0。
@@ -14,25 +16,34 @@ import signal
 import sys
 import threading
 import time
-from typing import Mapping, Optional
+from typing import Callable, Mapping, Optional
 
 from cloud import config
 from cloud.processing import policy as _policy
-from cloud.worker import scheduler
+from cloud.worker import env_keys, scheduler
 
 EXIT_OK = 0
 EXIT_FAIL = 1
 EXIT_USAGE = 2
 
 
-add_options = config.add_worker_options   # worker 和 admin subscription check 共用的几项
+add_options = config.add_worker_options
 
 
-def settings(cfg: config.CloudConfig, args=None, env: Optional[Mapping[str, str]] = None) -> scheduler.Settings:
-    """组处理用的配置。配置写错抛 config.ConfigError，后端、地址、钥匙不合规抛 policy.PolicyError。"""
+def prepare(env: Optional[Mapping[str, str]] = None, log: Optional[Callable[[str], None]] = None
+            ) -> env_keys.WorkerKeys:
+    """worker 一启动就调：Linux 上关掉进程转储，读出钥匙并从环境变量里删掉。"""
+    env_keys.disable_dumping(log or _log)
+    return env_keys.take(env)
+
+
+def settings(cfg: config.CloudConfig, args=None, env: Optional[Mapping[str, str]] = None, *,
+             keys: env_keys.WorkerKeys) -> scheduler.Settings:
+    """组处理用的配置。钥匙用 prepare() 读进内存的那份，不再看环境变量。
+    配置写错抛 config.ConfigError，后端、地址、钥匙不合规抛 policy.PolicyError。"""
     wcfg = config.load_worker(cfg, args, env)
     pol = _policy.build(model=cfg.model, overall_model=wcfg.overall_model, asr_api_base=wcfg.asr_api_base,
-                        asr_model=wcfg.asr_model, env=env)
+                        asr_model=wcfg.asr_model, env=keys.env())
     return scheduler.Settings(data_root=cfg.data_root, policy=pol, max_items=wcfg.max_items,
                               check_interval=cfg.check_interval)
 
@@ -42,9 +53,13 @@ def _log(msg: str) -> None:
 
 
 def run(args, cfg: config.CloudConfig, env: Optional[Mapping[str, str]] = None, *,
+        keys: Optional[env_keys.WorkerKeys] = None,
         stop: Optional[threading.Event] = None, install_signals: bool = True) -> int:
+    """keys：prepare() 读出的钥匙。不给时在这里调 prepare()（直接调 run 的情形）。"""
+    if keys is None:
+        keys = prepare(env)
     try:
-        st = settings(cfg, args, env)
+        st = settings(cfg, args, env, keys=keys)
     except (config.ConfigError, _policy.PolicyError) as e:
         print(f"spark-cloud worker：配置有误：{e}", file=sys.stderr)
         return EXIT_USAGE

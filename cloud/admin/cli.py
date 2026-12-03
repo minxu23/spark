@@ -8,8 +8,9 @@
 - 密码不从命令行参数读（会留在 shell 历史和进程列表里）：默认在终端里输两次（不回显）；
   --password-stdin 时从标准输入读第一行（给脚本用）。密码不打印。
 - subscription（简写 sub）：add 加（先探一下链接取名字和来源类型，--name 和 --source-type 都给了就不探）、
-  list、remove（只从列表拿掉，公共库里的笔记留着）、check（立刻检查并处理一次，跟 worker 同一套，
-  要模型名和 worker 的钥匙环境变量；worker 正在跑时不排队，直接说忙）。
+  list、remove（只从列表拿掉，公共库里的笔记留着）、check（立刻检查一次有没有新内容，只列出来，
+  不处理、不调模型、不要钥匙；处理交给 worker。worker 正拿着处理锁时不排队，直接说忙）。
+  钥匙只在 worker 进程里（第 8b 批）：管理员在主机 shell 里没有钥匙，所以 check 不做处理。
 - job list：最近的任务记录和条数。
 """
 
@@ -34,7 +35,7 @@ COMMANDS = {
     "invite": "邀请码：create 生成（只显示一次）、list 列出、revoke 作废",
     "account": "账号：add 新建、list 列出、disable 停用、enable 恢复、reset-password 重设密码",
     "session": "会话：revoke 作废一个账号的全部会话",
-    "subscription": "公共订阅（简写 sub）：add 加、list 列出、remove 拿掉、check 立刻检查并处理一次",
+    "subscription": "公共订阅（简写 sub）：add 加、list 列出、remove 拿掉、check 立刻检查有没有新内容（不处理）",
     "job": "任务：list 列出最近的任务和条数",
 }
 ALIASES = {"sub": "subscription"}
@@ -120,9 +121,8 @@ def add_parsers(asub, add_common: Callable) -> None:
     x = s.add_parser("remove", help="从列表里拿掉一个订阅（公共库里的笔记留着）")
     add_common(x)
     x.add_argument("sub_id", help="订阅 id（或至少 6 位的前缀）")
-    x = s.add_parser("check", help="立刻检查并处理一个订阅（跟 worker 同一套）")
+    x = s.add_parser("check", help="立刻检查一个订阅有没有新内容（只列出来，不处理，不要钥匙）")
     add_common(x)
-    config.add_worker_options(x)
     x.add_argument("sub_id", help="订阅 id（或至少 6 位的前缀）")
 
     p = asub.add_parser("job", help=COMMANDS["job"])
@@ -288,7 +288,7 @@ def _subscription(args, action, data_root, out, err, cfg, env) -> int:
             print(f"已拿掉：{item['id']}  {item.get('name')}（公共库里的笔记留着）", file=out)
             return EXIT_OK
         if action == "check":
-            return _check(args, lib, cfg, env, out, err)
+            return _check(args, lib, out, err)
     except subs.SubscriptionError as e:
         print(f"{where}：{e}", file=err)
         return EXIT_FAIL
@@ -302,33 +302,40 @@ def _subscription(args, action, data_root, out, err, cfg, env) -> int:
     return EXIT_FAIL
 
 
-def _check(args, lib, cfg, env, out, err) -> int:
-    from cloud import config
-    from cloud.processing import policy
+CHECK_MAX_LISTED = 20
+
+
+def _check(args, lib, out, err) -> int:
+    """只检查有没有新内容（tracking.check，只调免费的列表请求），不处理、不调模型、不读钥匙。
+    拿处理锁：跟 worker 不同时动订阅列表和处理记录。"""
+    from cloud.processing import seam
+    from cloud.public import library
     from cloud.public import subscriptions as subs
-    from cloud.worker import main as worker_main
     from cloud.worker import scheduler
     where = "spark-cloud admin subscription check"
     item = subs.find(lib, args.sub_id)
     if not item:
         print(f"{where}：没有这个订阅：{args.sub_id}", file=err)
         return EXIT_FAIL
-    if cfg is None:
-        print(f"{where}：缺配置", file=err)
-        return EXIT_FAIL
+    library.ensure(lib)
     try:
-        st = worker_main.settings(cfg, args, env)
-    except (config.ConfigError, policy.PolicyError) as e:
-        print(f"{where}：配置有误：{e}", file=err)
-        return 2
-    worker = scheduler.Worker(st, log=lambda m: print(m, file=err))
-    try:
-        rows = worker.run_once(trigger="admin", only=item["id"])
+        with scheduler.processing_lock(lib):
+            got = seam.check(lib, item)
     except scheduler.Busy as e:
         print(f"{where}：{e}", file=err)
         return EXIT_FAIL
-    for r in rows:
-        print(f"任务 {r['id'][:12]}：{r['status']}；新内容 {r['found']} 条，这次处理 {r['selected']} 条：成功 {r['processed']}，"
-              f"失败 {r['failed']}，等转写 {r['waiting']}，等补取 {r['pending_fetch']}"
-              + (f"；{r['error']}" if r['error'] else ""), file=out)
-    return EXIT_OK if rows and rows[0]["status"] == "ok" else EXIT_FAIL
+    name = item.get("name") or ""
+    if got.get("error"):
+        print(f"{where}：「{name}」检查失败：{got['error']}", file=err)
+        return EXIT_FAIL
+    entries = got.get("new_entries") or []
+    print(f"「{name}」新内容 {got.get('new_count') or 0} 条，等转写 {got.get('waiting_count') or 0} 条，"
+          f"列表里共 {got.get('total') or 0} 条" + ("（只看了最新的一段）" if got.get("capped") else ""), file=out)
+    for e in entries[:CHECK_MAX_LISTED]:
+        print(f"  {e.get('publish_date') or '-'}  {e.get('title') or e.get('id')}", file=out)
+    if len(entries) > CHECK_MAX_LISTED:
+        print(f"  ……另有 {len(entries) - CHECK_MAX_LISTED} 条没列出", file=out)
+    if entries:
+        print("这条命令不处理（钥匙只在 worker 进程里）。worker 下一轮会处理；要马上处理，"
+              "在主机上跑 sudo systemctl restart spark-worker（worker 启动后先跑一轮）", file=out)
+    return EXIT_OK

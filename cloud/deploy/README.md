@@ -396,7 +396,7 @@ gcloud services enable compute.googleapis.com secretmanager.googleapis.com \
     sudo journalctl -u spark-worker -f
     ```
 
-    `admin subscription check` 要钥匙，管理员的 shell 里没有。所以「立刻检查」用重启 worker 代替。
+    `spark_admin subscription check` 只检查、列出新内容，不处理，也不要钥匙，可以用来排查一个订阅能不能抓。处理只由 worker 做：要马上处理，跑 `sudo systemctl restart spark-worker`。重启时 worker 先停在两个条目之间（SIGTERM），起来以后先跑一轮。
 
 ## 9. 备份和监控
 
@@ -587,6 +587,8 @@ sudo systemctl start spark-worker
 - worker 的 `ExecStartPre=+` 能以 root 跑 gcloud、写 `/run/spark`（`+` 不受 `ProtectSystem=strict` 限制）。
 - `fetch-secrets` 没传 `--project`：gcloud 在 GCE 上从元数据服务器推出项目。第 17 步手动跑一次就能核对。
 - `systemctl --version` 是 257 以上：接口单元的 `PrivatePIDs=yes` 要它。低于 257 时 systemd 只警告、不生效，接口进程就能读到 worker 环境变量里的钥匙；那时要改成接口进程用单独的用户。
+- worker 读完两把钥匙就从自己的环境变量里删掉，ffmpeg、yt-dlp 这类子进程继承不到。代码在 Linux 上还会调 `prctl(PR_SET_DUMPABLE, 0)`：同一用户的别的进程读不了 worker 的 `/proc/<pid>/environ`，也不能 ptrace 它（py-spy、gdb attach 要用 root），进程崩了不写 core 文件。这是第二道保险，不能替代 `PrivatePIDs`。
+- worker 日志里如果出现「没能关掉进程转储」，说明 `prctl` 失败了。worker 照常运行，但少了这道保险，要查原因。
 - worker 起来以后 `/run/spark/secrets.env` 已经被删掉（`ExecStartPost`），`systemctl show spark-worker -p Environment` 里没有钥匙（钥匙来自环境文件，不在这一项里）。
 - 两个服务在加固下能起来：Python 3.15、ffmpeg、yt-dlp 不被 `SystemCallFilter=@system-service` 挡住。
 - 访问日志 `/var/log/caddy/spark-access.log` 里没有请求头，网址里没有查询串。
