@@ -16,7 +16,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Optional
 
-from cloud.accounts import invites, passwords, ratelimit, sessions, store
+from cloud.accounts import follows, invites, passwords, ratelimit, sessions, store
 from cloud.accounts.common import ADMIN_ACTOR, EmailError, audit, normalize_email, now as _now
 from cloud.accounts.invites import InviteInvalid
 from cloud.accounts.passwords import PasswordPolicyError
@@ -36,7 +36,8 @@ class LoginFailed(Exception):
 
 def register(conn: sqlite3.Connection, code: str, email: str, password: str, device_name: str = "",
              source: str = "", now: Optional[int] = None) -> tuple[dict, sessions.Issued]:
-    """用邀请码建账号并登录。返回 (账号, 新令牌)。"""
+    """用邀请码建账号并登录。返回 (账号, 新令牌)。
+    同一个事务里套上当时全部默认关注（cloud/accounts/follows.apply_defaults）；没有默认订阅时照常注册。"""
     addr = normalize_email(email)
     passwords.check_policy(password)
     t = _now(now)
@@ -50,6 +51,7 @@ def register(conn: sqlite3.Connection, code: str, email: str, password: str, dev
             aid = store.insert(conn, addr, new_hash, "user", actor="register", now=t)
             iid = invites.redeem(conn, code, addr, aid, now=t)
             audit(conn, aid, "account.register", aid, f"invite={iid}", at=t)
+            follows.apply_defaults(conn, aid, now=t, in_transaction=True)    # 默认关注（第 2 步方案 2.5 节）
             issued = sessions.issue(conn, aid, device_name, now=t, in_transaction=True)
             ratelimit.release(conn, attempt, in_transaction=True)
     except store.AccountExists:

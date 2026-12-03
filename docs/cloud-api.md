@@ -1,6 +1,7 @@
 # Spark Server 对外接口（云端第 1 步）
 
 方案见 `docs/云端第1步方案.md` 5.1–5.4 节。代码在 `cloud/api/`，测试在 `tests/test_cloud_api.py`。
+第 2 步加的公共目录、关注、我的最新见 `docs/云端第2步方案.md` 3.1–3.3 节和下面「公共目录、关注、我的最新」一节，测试在 `tests/test_cloud_api_catalog.py`。
 
 ## 进程和入口
 
@@ -36,9 +37,14 @@
 | `GET /auth/session` | 是 | | `{"account": {"id", "email", "role"}, "device_name", "expires_at"}` |
 | `POST /auth/password` | 是 | `old_password`、`new_password` | `{"token", "expires_at", "sessions_revoked"}` |
 | `GET /info` | 是 | | `{"server": "Spark Server", "version", "format_version": 1}` |
-| `GET /public/subscriptions` | 是 | | `{"subscriptions": [...], "count"}` |
+| `GET /public/subscriptions` | 是 | | `{"subscriptions": [...], "count"}`。用 `/catalog` 代替，第 3 步删 |
 | `GET /public/tree` | 是 | | `{"files": [{"path", "sha", "size"}], "count"}` |
 | `GET /public/file?path=…` | 是 | `path`：相对公共库的路径，只能给一个 | 文件内容 |
+| `GET /catalog` | 是 | | `{"subscriptions": [...], "count"}`，见下 |
+| `GET /follows` | 是 | | `{"follows": ["<订阅 id>", …], "count"}` |
+| `PUT /follows/<订阅 id>` | 是 | | `{"sub_id", "following": true}` |
+| `DELETE /follows/<订阅 id>` | 是 | | `{"sub_id", "following": false}` |
+| `GET /latest?before=&limit=` | 是 | `limit`：1–200，默认 50；`before`：上一页的 `next_before` | `{"items": [...], "next_before"}`，见下 |
 
 - `expires_at` 是 Unix 秒。令牌有效 90 天，用一次往后顺延。
 - **改密码**：这个账号的全部会话作废，包括发请求的这个。返回里的新令牌给当前设备接着用，设备名沿用当前会话的。
@@ -47,6 +53,40 @@
   - `sha` 是 git 的 blob sha：`sha1("blob <大小>\0" + 内容)`，跟个人版的同步清单一样。
   - 清单不进点开头的文件夹，不列点开头的文件和 `.log`、`.tmp`、`.partial`，不跟随文件夹的符号链接，不列指向库外的文件。清单里有的都能下载。
   - 订阅列表只回 `id`、`kind`、`name`、`category`、`url`、`source_type`、`auto_check`、`skip_shorts`、`created_at`、`last_checked_at`。`output_dir`、`folder` 是主机上的路径，不回。
+
+## 公共目录、关注、我的最新（第 2 步）
+
+代码在 `cloud/api/catalog.py`。账号一律取自令牌：任何接口都没有「账号」参数，网址参数、请求体、请求头里带了也不看。
+
+**在目录里**：`public_catalog` 表里是 `active`，而且 `subscriptions.json` 里也有。两边由 `cloud/public/catalog.reconcile()` 对齐（`worker` 每轮、主机上的 `sub add`、`sub remove`）。对齐之前，JSON 里新加的不显示、不能关注；JSON 里已经没有的当作已拿掉。
+
+`GET /catalog`：
+
+- 列出在目录里的全部订阅，加上我正关注着、已经拿掉的。按表里加入的先后排，同时加入的按 id 排。
+- 每条：`subscriptions.json` 里白名单的字段（同 `/public/subscriptions`），加 `description`、`is_default`、`following`（本人）、`removed`。已拿掉的只有 `id`、`kind`、`name` 加这四项。
+- 不回 `folder`、`output_dir`，不回关注人数。
+
+关注：
+
+- `PUT /follows/<订阅 id>`：订阅要在目录里，否则 404 `not_found`（不存在和已拿掉一样）。重复调结果一样。取消过的再关注，记成本人关注。
+- `DELETE /follows/<订阅 id>`：没关注过、已拿掉的都回成功。重复调结果一样。
+- 两个写接口不接幂等记录：操作本身幂等。
+- 注册成功时，同一个事务里自动关注当时全部默认订阅（管理员标的 `is_default`）。以后新标的默认订阅不补给已有用户。
+
+`GET /latest`（我的最新）：
+
+- 范围：本人正关注着的订阅，含已拿掉的（旧内容还看得到）。第 2 步只有公共内容，每条 `scope` 是 `"public"`。
+- 每条：`{"sub_id", "sub_name", "kind", "title", "date", "path", "scope"}`。
+  - `kind`：这一条的种类，`episode`（单集）或 `article`（信息文章）。订阅的种类看 `/catalog`。
+  - `date`：`YYYY-MM-DD`，取处理记录里的日期（没有就看文件名开头的日期），原样返回；都没有是空串。
+  - `path`：这一条的主文件（小结、整理稿、文字记录、文章、英文整理稿里第一个在的），相对公共库根目录，能直接交给 `GET /public/file`。按 `/public/file` 的规则下载不了的条目不列。
+- 条目从订阅文件夹的处理记录推导（`core/catalog.scan`，书架用的同一份），只取处理成功、文件在的行，不含散文档。处理记录读不出来的订阅跳过，别的照常返回。
+- 已拿掉的订阅按表里的名字和种类推文件夹（`core/subscriptions_store.default_folder`）。管理员改过 `folder` 的推不准，这时它的旧内容不出现。
+- 订阅文件夹解开符号链接以后要在公共库的 `Spark/` 下面，否则跳过。
+- 顺序：按 `(date, path)` 从大到小；没日期的排最后，同一天按 `path` 从大到小。`path` 全局唯一，所以翻页不重不漏。
+- 分页：`next_before` 是不透明的字符串，原样放进下一次的 `before`；没有下一页时是 `null`。翻页期间出的新内容不会插进后面的页，回到第一页才看得到。`limit` 超过 200 按 200。`limit`、`before` 写法不对或给了两个：400。
+- 缓存：推导结果按订阅文件夹缓存在进程里，处理记录（大小、修改时刻、inode）或文件夹、`notes/`、`speech/`、`transcripts/` 的修改时刻变了就重算。这是公共数据，跟账号无关。
+- 不做已读（第 5 步）。
 
 ## `/public/file` 的路径检查
 
@@ -71,17 +111,18 @@
 | 400 | `bad_request` | 请求体不是 JSON 对象，或缺字段、字段不是文字 |
 | 400 | `bad_email`、`weak_password` | 注册、改密码时输入不合要求（密码至少 10 个字符） |
 | 400 | `invite_invalid` | 邀请码没有、过期、用过、作废、邮箱对不上、邮箱已注册：都是「邀请码无效」 |
-| 400 | `bad_path` | 见上一节 |
+| 400 | `bad_path` | 见「`/public/file` 的路径检查」 |
+| 400 | `bad_cursor` | `/latest` 的 `before` 不是上一页给的 `next_before` |
 | 401 | `unauthorized` | 没有有效的令牌 |
 | 401 | `login_failed` | 邮箱不存在、密码不对、账号停用：都是「邮箱或密码不对」，状态码和返回体逐字节相同 |
 | 403 | `wrong_password` | 改密码时旧密码不对 |
-| 404 | `not_found` | 没有这个接口，或没有这个文件 |
+| 404 | `not_found` | 没有这个接口，或没有这个文件，或要关注的订阅不在目录里 |
 | 405 | `method_not_allowed` | 方法不对 |
 | 413 | `payload_too_large` | 请求体超过 64 KB |
 | 429 | `rate_limited` | 限速，带 `Retry-After`（秒） |
 | 500 | `internal_error` | 服务端出错 |
 | 503 | `busy` | 同时在算密码哈希的请求满了，或数据库忙，带 `Retry-After` |
-| 503 | `public_unavailable`、`subscriptions_unavailable` | 公共库还没建，或订阅列表读不出来 |
+| 503 | `public_unavailable`、`subscriptions_unavailable` | 公共库还没建，或订阅列表读不出来（`/catalog`、`/latest`、`PUT /follows/…` 也会回后者） |
 
 ## 防护
 

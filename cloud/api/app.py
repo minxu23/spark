@@ -140,4 +140,6 @@ def create_app(data_root: str, domain: str, *, source_limiter: guard.SourceLimit
     from cloud.api import auth, public
     app.register_blueprint(auth.bp, url_prefix=f"{PREFIX}/auth")
     app.register_blueprint(public.bp, url_prefix=f"{PREFIX}/public")
+    from cloud.api import catalog
+    app.register_blueprint(catalog.bp, url_prefix=PREFIX)        # 第 2 步第 3 批：/catalog、/follows、/latest
     return app
