@@ -12,6 +12,10 @@
   不处理、不调模型、不要钥匙；处理交给 worker。worker 正拿着处理锁时不排队，直接说忙）。
   钥匙只在 worker 进程里（第 8b 批）：管理员在主机 shell 里没有钥匙，所以 check 不做处理。
 - job list：最近的任务记录和条数。
+- account set-role（云端第 2 步第 1 批）：改角色，auth_epoch 加一，这个账号的全部会话（接口令牌、
+  管理后台会话）作废。管理员只能用这条命令或 account add --role admin 设，管理后台里没有这个功能。
+- follow apply-defaults（云端第 2 步第 1 批）：给一个已有账号套一次默认关注。取消过的不重新套上。
+  只按 public_catalog 现在的内容套，不读 subscriptions.json。
 """
 
 from __future__ import annotations
@@ -33,10 +37,11 @@ EXIT_FAIL = 1
 COMMANDS = {
     "init": "建数据目录、数据库、公共库骨架和 cloud.json（默认只预览，--apply 才写）",
     "invite": "邀请码：create 生成（只显示一次）、list 列出、revoke 作废",
-    "account": "账号：add 新建、list 列出、disable 停用、enable 恢复、reset-password 重设密码",
+    "account": "账号：add 新建、list 列出、disable 停用、enable 恢复、reset-password 重设密码、set-role 改角色",
     "session": "会话：revoke 作废一个账号的全部会话",
     "subscription": "公共订阅（简写 sub）：add 加、list 列出、remove 拿掉、check 立刻检查有没有新内容（不处理）",
     "job": "任务：list 列出最近的任务和条数",
+    "follow": "关注：apply-defaults 给一个账号套一次默认关注",
 }
 ALIASES = {"sub": "subscription"}
 
@@ -54,7 +59,7 @@ def _when(ts) -> str:
 
 
 def add_parsers(asub, add_common: Callable) -> None:
-    """在 admin 下面挂 init、invite、account、session、subscription、job。add_common(parser) 加通用选项。"""
+    """在 admin 下面挂 init、invite、account、session、subscription、job、follow。add_common(parser) 加通用选项。"""
     from cloud import config
     p = asub.add_parser("init", help=COMMANDS["init"],
                         description="建数据根目录。默认只预览（列出要建的目录、文件和权限，什么都不写）；"
@@ -96,6 +101,10 @@ def add_parsers(asub, add_common: Callable) -> None:
     add_common(x)
     x.add_argument("email")
     x.add_argument("--password-stdin", action="store_true", help="从标准输入读第一行当密码")
+    x = s.add_parser("set-role", help="改角色（admin 或 user），全部会话作废")
+    add_common(x)
+    x.add_argument("email")
+    x.add_argument("role", choices=store.ROLES)
 
     p = asub.add_parser("session", help=COMMANDS["session"])
     add_common(p)
@@ -132,6 +141,14 @@ def add_parsers(asub, add_common: Callable) -> None:
     x = s.add_parser("list", help="最近的任务和条数")
     add_common(x)
     x.add_argument("--limit", type=int, default=20, help="列几条（默认 20）")
+
+    p = asub.add_parser("follow", help=COMMANDS["follow"])
+    add_common(p)
+    s = p.add_subparsers(dest="action", metavar="动作")
+    s.required = True
+    x = s.add_parser("apply-defaults", help="给一个账号套一次默认关注（取消过的不重新套上）")
+    add_common(x)
+    x.add_argument("email")
 
 
 def _read_password(args, stdin=None) -> str:
@@ -221,6 +238,26 @@ def _dispatch(conn, group, action, args, out, err, stdin) -> int:
             n = service.reset_password(conn, args.email, _read_password(args, stdin))
             print(f"已重设密码，作废了 {n} 个会话", file=out)
             return EXIT_OK
+        if action == "set-role":
+            before = store.get(conn, args.email)
+            if before is None:
+                raise store.AccountNotFound(args.email)
+            acc = store.set_role(conn, args.email, args.role)
+            print(f"{acc['email']} 的角色：{before['role']} → {acc['role']}，全部会话已作废", file=out)
+            return EXIT_OK
+    if group == "follow" and action == "apply-defaults":
+        from cloud.accounts import follows
+        acc = store.get(conn, args.email)
+        if acc is None:
+            raise store.AccountNotFound(args.email)
+        from cloud.public import catalog
+        added = follows.apply_defaults(conn, acc["id"])
+        print(f"{acc['email']} 新套上 {len(added)} 个默认关注" + (f"：{'、'.join(added)}" if added else ""), file=out)
+        if not any(r["is_default"] for r in catalog.list_all(conn, "active")):
+            print("提示：公共目录里现在没有默认关注的订阅（或还没跟订阅列表对过账）", file=out)
+        if acc["status"] != "active":
+            print("提示：这个账号已停用", file=out)
+        return EXIT_OK
     if group == "job" and action == "list":
         from cloud.worker import jobs
         rows = jobs.recent(conn, args.limit)

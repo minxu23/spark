@@ -4,6 +4,7 @@
 第 4 批实现了 admin 下账号相关的命令（invite、account、session，见 cloud/admin/cli.py）；
 第 5 批实现了 api（cloud/api/）；第 6 批实现了 worker（cloud/worker/main.py）和 admin 下的 subscription、job。
 第 7 批实现了 admin init（cloud/admin/init.py）。admin 下的命令都实现了。
+云端第 2 步第 1 批加了 admin account set-role、admin follow apply-defaults。
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ ADMIN_COMMANDS = {
     "session": admin_cli.COMMANDS["session"],
     "subscription": admin_cli.COMMANDS["subscription"],
     "job": admin_cli.COMMANDS["job"],
+    "follow": admin_cli.COMMANDS["follow"],
 }
 
 

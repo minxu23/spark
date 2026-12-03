@@ -1,7 +1,7 @@
 """账号表的存取（云端第 1 步方案第 3 节）。
 
 这里只管表，不算哈希（哈希慢，不放在写事务里算）。密码哈希由调用方先算好传进来。
-停用账号、换密码时：auth_epoch 加一，并作废这个账号的全部会话（两道保险，见 sessions.py）。
+停用账号、换密码、改角色时：auth_epoch 加一，并作废这个账号的全部会话（两道保险，见 sessions.py）。
 """
 
 from __future__ import annotations
@@ -109,6 +109,25 @@ def set_status(conn: sqlite3.Connection, email: str, status: str, actor: str = A
         else:
             conn.execute("UPDATE accounts SET status = 'active', disabled_at = NULL WHERE id = ?", (row["id"],))
             audit(conn, actor, "account.enable", row["id"], at=t)
+        return _public(conn.execute("SELECT * FROM accounts WHERE id = ?", (row["id"],)).fetchone())
+
+
+def set_role(conn: sqlite3.Connection, email: str, role: str, actor: str = ADMIN_ACTOR,
+             now: Optional[int] = None) -> dict:
+    """改角色（admin 或 user）。auth_epoch 加一并作废这个账号的全部会话（两种会话都作废）。
+    角色没变也照样作废，结果可预期。只给主机上的命令用（云端第 2 步方案 4.3 节：后台不能改角色）。
+    返回改后的账号。"""
+    if role not in ROLES:
+        raise ValueError(f"角色只能是 {', '.join(ROLES)}")
+    t = _now(now)
+    with transaction(conn):
+        row = get_row(conn, email)
+        if row is None:
+            raise AccountNotFound(email)
+        conn.execute("UPDATE accounts SET role = ?, auth_epoch = auth_epoch + 1 WHERE id = ?", (role, row["id"]))
+        n = sessions.revoke_all(conn, row["id"], now=t, in_transaction=True)
+        audit(conn, actor, "account.set_role", row["id"], f"from={row['role']} to={role} sessions_revoked={n}",
+              at=t)
         return _public(conn.execute("SELECT * FROM accounts WHERE id = ?", (row["id"],)).fetchone())
 
 
