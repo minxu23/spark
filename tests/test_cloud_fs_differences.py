@@ -6,6 +6,8 @@ APFS（开发机）不分大小写、不分 NFC/NFD，一个名字最多 255 个
 
 标了 xfail(strict=True) 的是查到的现状问题（在 core/、apps/ 里，这一批不改）：
 修好以后这些用例会变成「意外通过」而报错，到时把标记去掉。
+名字长度：第 7b 批起云端传字节上限（cloud/public/library.NAME_MAX_BYTES），云端那一侧的用例不再 xfail；
+个人版不传、不改，那一侧照旧标 xfail。详细的用例在 tests/test_cloud_name_bytes.py。
 
 不联网，不碰 ~/.spark 和真实笔记库。
 """
@@ -17,7 +19,8 @@ import unicodedata
 
 import pytest
 
-from apps.summit import tracking
+from apps.summit import pipeline, tracking
+from cloud.public import library
 from core import cable_sync, clip_compose, layout, output_layout
 from core import manifest as core_manifest
 from core import paths as core_paths
@@ -28,6 +31,7 @@ from core.filenames import sanitize_filename
 NFC = unicodedata.normalize("NFC", "Café")
 NFD = unicodedata.normalize("NFD", "Café")
 EXT4_NAME_MAX = 255   # 字节（ext4 的 NAME_MAX）
+ATOMIC_TMP_EXTRA = 37  # core/atomic 先写「<文件名>.<32 位十六进制>.tmp」
 
 
 def test_两种写法确实不同():
@@ -129,13 +133,53 @@ def test_信息笔记的文件名_最长也不超过255字节():
         assert len(name.encode("utf-8")) <= EXT4_NAME_MAX - len("_99"), (ch, len(name.encode()))
 
 
+def test_信息笔记_云端传上限_连重名后缀和atomic临时名都不超过255字节(tmp_path):
+    from datetime import date
+    m = library.NAME_MAX_BYTES
+    folder = str(tmp_path / "feed")
+    os.makedirs(folder)
+    for ch in ("中", "😀", "a"):
+        name = clip_compose.file_name(ch * 200, date(2025, 11, 1))
+        got = tracking._unique_relpath(folder, name, {f"{name[:-3]}_{n}.md" for n in range(1, 99)} | {name},
+                                       max_name_bytes=m)
+        assert len(got.encode("utf-8")) + ATOMIC_TMP_EXTRA <= EXT4_NAME_MAX, got
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="现状问题（个人版不改）：信息笔记文件名最长 252 字节，"
+                                       "core/atomic 写文件时的临时名再多 37 字节；标题全是 4 字节字符（emoji）时超过 255 字节")
+def test_信息笔记_个人版_4字节字符的长标题_atomic临时名超过255字节():
+    from datetime import date
+    name = clip_compose.file_name("😀" * 200, date(2025, 11, 1))
+    assert len(name.encode("utf-8")) + ATOMIC_TMP_EXTRA <= EXT4_NAME_MAX
+
+
 def test_报告文件夹名_按字节截():
     name = output_layout.folder_name("20251101", "中" * 200, [])
     assert len(name.encode("utf-8")) <= output_layout.FOLDER_MAX_BYTES <= EXT4_NAME_MAX
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="现状问题：播客单集文件名按 80 个字符截（apps/summit/pipeline.name_for、"
-                                       "core/manifest.reserve_row 再接 _2），全中文标题加重名后缀超过 ext4 的 255 字节")
+def test_播客单集文件名_云端传上限_中文长标题加重名后缀_不超过255字节(tmp_path):
+    m = library.NAME_MAX_BYTES
+    title = "中" * 100
+    entry = {"id": "e2", "publish_date": "20251101"}
+
+    def name_for(rank):
+        return pipeline.episode_base_name("series", entry, title, rank, max_name_bytes=m)
+
+    folder = str(tmp_path / "show")
+    os.makedirs(folder)
+    res = core_manifest.reserve_row(folder, "e2", entry=entry, rank=2, name=name_for, subdir="transcripts",
+                                    taken={name_for(1)}, locks_dir=str(tmp_path / "locks"),
+                                    max_name_bytes=pipeline.transcript_name_bytes(m))
+    stem = os.path.splitext(os.path.basename(res.relative_path))[0]
+    assert stem.endswith("_2")
+    for name in (stem + ".md", stem + "_EN.md"):     # 文字记录、英文整理稿
+        assert len(name.encode("utf-8")) + ATOMIC_TMP_EXTRA <= EXT4_NAME_MAX
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="现状问题（个人版不改）：播客单集文件名按 80 个字符截"
+                                       "（apps/summit/pipeline.episode_base_name、core/manifest.reserve_row 再接 _2），"
+                                       "全中文标题加重名后缀超过 ext4 的 255 字节")
 def test_播客单集文件名_中文长标题加重名后缀_不超过255字节(tmp_path):
     title = "中" * 100
 
@@ -149,8 +193,17 @@ def test_播客单集文件名_中文长标题加重名后缀_不超过255字节
     assert len(os.path.basename(res.relative_path).encode("utf-8")) <= EXT4_NAME_MAX
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="现状问题：订阅文件夹名按 120 个字符截（core/filenames.sanitize_filename），"
-                                       "中文长名字超过 ext4 的 255 字节，建文件夹时报 ENAMETOOLONG")
+def test_订阅文件夹名_云端传上限_中文长名字_不超过255字节(tmp_path):
+    f = library.FOLDER_MAX_BYTES
+    for raw in ("中" * 100, "中" * 100 + " - Videos"):
+        folder = sanitize_filename(layout.show_name(raw, "podcast", ["中" * 100], max_bytes=f))
+        # 节目总结「<文件夹名>.md」的 atomic 临时名也不超过
+        assert len((folder + ".md").encode("utf-8")) + ATOMIC_TMP_EXTRA <= EXT4_NAME_MAX
+        os.makedirs(tmp_path / folder, exist_ok=True)
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason="现状问题（个人版不改）：订阅文件夹名按 120 个字符截"
+                                       "（core/filenames.sanitize_filename），中文长名字超过 ext4 的 255 字节，建文件夹时报 ENAMETOOLONG")
 def test_订阅文件夹名_中文长名字_不超过255字节():
     assert len(sanitize_filename("中" * 100).encode("utf-8")) <= EXT4_NAME_MAX
 

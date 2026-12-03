@@ -17,7 +17,7 @@ import os
 import unicodedata
 from typing import Iterable, Optional
 
-from core.filenames import sanitize_filename
+from core.filenames import fit_bytes, sanitize_filename
 
 SPARK_DIRNAME = "Spark"            # 同 core/vault.SPARK_DIRNAME（这里不导入 vault，tests/test_layout.py 核对一致）
 MANIFEST_NAME = ".manifest.json"   # 同 core/manifest.path 的文件名（同上）
@@ -215,22 +215,26 @@ NAME_MAX = 120          # 同 core/filenames.sanitize_filename 的默认 maxlen�
 MAX_NUMBER = 1000      # 「 2」「 3」…最多试到这里，再重名就抛 ValueError（保险，不许死循环）
 
 
-def _suffixed(base: str, suffix: str) -> str:
+def _suffixed(base: str, suffix: str, max_bytes: Optional[int] = None) -> str:
     """base 接上 suffix。先把 base 截短给 suffix 留出位置，免得 sanitize_filename 截到 NAME_MAX 时把 suffix 截掉
-    （截掉以后「 2」「 3」全等于 base，重名永远解不开）。sanitize_filename 只会让名字变短，按原长算够用。"""
-    return base[:max(0, NAME_MAX - len(suffix))].rstrip() + suffix
+    （截掉以后「 2」「 3」全等于 base，重名永远解不开）。sanitize_filename 只会让名字变短，按原长算够用。
+    max_bytes（云端传）：再按 UTF-8 字节截 base，接上 suffix 以后整个不超过 max_bytes 字节（不切开字符）。"""
+    head = base[:max(0, NAME_MAX - len(suffix))].rstrip()
+    if max_bytes is not None:
+        head = fit_bytes(head, max_bytes - len(suffix.encode("utf-8")))
+    return head + suffix
 
 
-def _numbered(base: str, suffix: str, keys: set[str]) -> str:
+def _numbered(base: str, suffix: str, keys: set[str], max_bytes: Optional[int] = None) -> str:
     """base + suffix + 「 2」「 3」…里第一个不重名的。截短的是 base，suffix 和数字整段留着。"""
     for n in range(2, MAX_NUMBER + 1):
-        cand = _suffixed(base, f"{suffix} {n}")
+        cand = _suffixed(base, f"{suffix} {n}", max_bytes)
         if name_key(cand) not in keys:
             return cand
     raise ValueError(f"名字重名太多，接到「 {MAX_NUMBER}」还重名：{base[:60]}")
 
 
-def show_name(raw: str, kind: str, taken: Iterable[str]) -> str:
+def show_name(raw: str, kind: str, taken: Iterable[str], *, max_bytes: Optional[int] = None) -> str:
     """新订阅、新节目的名字。纯函数，taken 由调用方给（taken_names）。
     1. 原名末尾是「 - Videos」（大小写照原样比）就去掉。
     2. 去掉后跟 taken 不重名就用它。
@@ -239,22 +243,39 @@ def show_name(raw: str, kind: str, taken: Iterable[str]) -> str:
     5. 原名没有「 - Videos」：原样返回，重名照现在的行为（订阅跟已有节目共用文件夹），这里不管；
        只有原名本身是保留名（会议、播客、信息……）时接「 2」「 3」，不许建出 Spark/播客/ 这样的文件夹
        （老库会被 is_layered 认成新布局）。
-    名字长度：接后缀前先把名字截短（_suffixed），接到「 1000」还重名抛 ValueError。"""
+    名字长度：接后缀前先把名字截短（_suffixed），接到「 1000」还重名抛 ValueError。
+    max_bytes（云端传，个人版不传）：清洗后的名字按 UTF-8 不超过这么多字节，接上「 Podcast」「 2」也不超过。
+    名字被截短了，截出来的又跟 taken 重名：不按第 5 条共用那个文件夹（那是另一个节目），接「 2」「 3」。
+    名字本来就不超过上限时，结果跟不传一样。"""
     raw = raw if isinstance(raw, str) else ""
     keys = {name_key(t) for t in taken if isinstance(t, str) and t}
     text = raw.strip()
     if not text.endswith(VIDEOS_SUFFIX) or not text[:-len(VIDEOS_SUFFIX)].rstrip():
         reserved = {name_key(r) for r in RESERVED_NAMES}
         if name_key(raw) in reserved:
-            return _numbered(sanitize_filename(raw), "", keys | reserved)
-        return raw
+            return _numbered(sanitize_filename(raw), "", keys | reserved, max_bytes)
+        cut = fit_name_bytes(raw, max_bytes)
+        if cut is None:
+            return raw
+        return cut if name_key(cut) not in keys else _numbered(cut, "", keys, max_bytes)
     base = text[:-len(VIDEOS_SUFFIX)].rstrip()
+    base = fit_name_bytes(base, max_bytes) or base
     if name_key(base) not in keys:
         return base
     suffix = PODCAST_SUFFIX if kind in PODCAST_KINDS else ""
-    if suffix and name_key(_suffixed(base, suffix)) not in keys:
-        return _suffixed(base, suffix)
-    return _numbered(base, suffix, keys)
+    if suffix and name_key(_suffixed(base, suffix, max_bytes)) not in keys:
+        return _suffixed(base, suffix, max_bytes)
+    return _numbered(base, suffix, keys, max_bytes)
+
+
+def fit_name_bytes(raw: str, max_bytes: Optional[int]) -> Optional[str]:
+    """清洗后的名字（sanitize_filename）超过 max_bytes 字节时，返回按字节截短的清洗后名字；
+    没超、或 max_bytes 为 None 时返回 None（调用方照原来的名字走）。"""
+    if max_bytes is None:
+        return None
+    clean = sanitize_filename(raw)
+    cut = fit_bytes(clean, max_bytes)
+    return None if cut == clean else cut
 
 
 def taken_names(spark_dir: str, subscriptions: Iterable[dict] = ()) -> set[str]:

@@ -34,6 +34,13 @@ MARKER_MODE = 0o644
 # 公共库按新布局建：有 会议/ 或 播客/，core/layout.is_layered 就认作分层布局
 VAULT_TOP_DIRS = (layout.SERIES_DIR, layout.TRACK_DIRNAME, layout.SUMMIT_DIR, layout.REPORTS_DIRNAME)
 
+# 云端新建的文件名按 UTF-8 最多这么多字节（第 7b 批）。ext4 上一个名字最多 255 字节；core/atomic 写文件时
+# 先写「<文件名>.<32 位十六进制>.tmp」，多 37 字节，200 + 37 = 237。播客单集的 _EN、重名的 _2 都算在 200 以内
+# （各处自己留位置）。
+NAME_MAX_BYTES = 200
+# 订阅文件夹名的上限：节目总结是「<文件夹名>.md」，留出 .md，总结的文件名也不超过 NAME_MAX_BYTES
+FOLDER_MAX_BYTES = NAME_MAX_BYTES - len(".md")
+
 
 # 相对数据根目录的两个位置。第 5 批的 cloud/api/public.py 也用这两个（合入后改成从这里取）：
 # 公共库根目录（清单里的路径以 Spark/ 开头）、公共订阅列表。

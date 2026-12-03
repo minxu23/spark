@@ -240,11 +240,12 @@ def get(sub_id: str, *, location: Optional[Location] = None) -> dict | None:
 
 def add(*, url: str, name: str, category: str, output_dir: str, source_type: str,
         auto_check: bool = True, kind: str = "track", skip_shorts: bool = False,
-        location: Optional[Location] = None) -> dict:
+        location: Optional[Location] = None, max_name_bytes: Optional[int] = None) -> dict:
     """加一条订阅。Podcast 订阅的名字是库里已有的节目文件夹时沿用原名和原文件夹（_final_name）；
     别的按 core/layout.show_name 的规则定（去掉「 - Videos」，重名时播客加「 Podcast」，再重名接「 2」「 3」）：
     在锁里拿订阅列表和磁盘上已有的名字算，name 和 folder 都用定下来的名字。
-    传了 location 时不查也不记取名对照表（core/show_names 是 $SPARK_HOME 下整台一份）。"""
+    传了 location 时不查也不记取名对照表（core/show_names 是 $SPARK_HOME 下整台一份）。
+    max_name_bytes（云端传，个人版不传）：文件夹名按 UTF-8 不超过这么多字节（layout.show_name 的 max_bytes）。"""
     kind = normalize_kind(kind)
     item = {
         "id": uuid.uuid4().hex,
@@ -268,7 +269,8 @@ def add(*, url: str, name: str, category: str, output_dir: str, source_type: str
         # 同一个链接可以既在信息跟进里、又在 Podcast 跟进里，各订各的
         if any(it.get("url") == url and it.get("kind") == kind for it in items):
             raise DuplicateSubscription(url)
-        final = _final_name(output_dir, name, kind, items, names_table=location is None)
+        final = _final_name(output_dir, name, kind, items, names_table=location is None,
+                            max_name_bytes=max_name_bytes)
         item["name"] = final
         item["folder"] = default_folder(output_dir, final, kind)
         items.append(item)
@@ -287,11 +289,12 @@ def _items_or_empty(location: Optional[Location] = None) -> list[dict]:
 
 
 def planned(output_dir: str, name: str, kind: str = "track", *,
-            location: Optional[Location] = None) -> tuple[str, str]:
+            location: Optional[Location] = None, max_name_bytes: Optional[int] = None) -> tuple[str, str]:
     """add() 会定下的 (名字, 文件夹)：锁外先按同一套规则算一遍，给调用方在探测、加订阅之前先查文件夹
     （apps/summit 的 _podcast_folder_problem）。真正加的时候 add() 在锁里再算一次。"""
     kind = normalize_kind(kind)
-    final = _final_name(output_dir, name, kind, _items_or_empty(location), names_table=location is None)
+    final = _final_name(output_dir, name, kind, _items_or_empty(location), names_table=location is None,
+                        max_name_bytes=max_name_bytes)
     return final, default_folder(output_dir, final, kind)
 
 
@@ -305,17 +308,22 @@ def _existing_show(output_dir: str, raw: str) -> bool:
                 or (spark and layout.resolve_show(spark, clean)))
 
 
-def _final_name(output_dir: str, name: str, kind: str, items: list[dict], *, names_table: bool = True) -> str:
+def _final_name(output_dir: str, name: str, kind: str, items: list[dict], *, names_table: bool = True,
+                max_name_bytes: Optional[int] = None) -> str:
     """add() 和 planned() 共用的取名，依次：
     1. Podcast 订阅的名字是库里已有的节目文件夹（比如用「放到」的候选把以前临时链接处理过的「a16z - Videos」订阅回来）：
        沿用原名，default_folder 落回原文件夹，不改名、不新建；
     2. 取名对照表（core/show_names）记过这个原名、记的文件夹还在：沿用那个名字（取名幂等）；
     3. 按 layout.show_name（§2.6）。
-    names_table=False（显式传了订阅列表位置）时跳过第 2 步。"""
-    if kind == "podcast" and _existing_show(output_dir, name):
+    names_table=False（显式传了订阅列表位置）时跳过第 2 步。
+    max_name_bytes（云端传）：名字清洗后超过这么多字节时不走第 1 步（截出来的名字可能是另一个节目），
+    第 3 步按这个上限截短（layout.show_name 的 max_bytes）。不传时跟以前一样。"""
+    too_long = layout.fit_name_bytes(name, max_name_bytes) is not None
+    if kind == "podcast" and not too_long and _existing_show(output_dir, name):
         return name
     return (show_names.lookup(_spark_root(output_dir), name, kind) if names_table else None) \
-        or layout.show_name(name, kind, layout.taken_names(_spark_root(output_dir), items))
+        or layout.show_name(name, kind, layout.taken_names(_spark_root(output_dir), items),
+                            **({} if max_name_bytes is None else {"max_bytes": max_name_bytes}))
 
 
 def new_show_name(output_dir: str, raw: str, kind: str = "series", *,

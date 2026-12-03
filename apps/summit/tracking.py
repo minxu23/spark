@@ -27,6 +27,7 @@ from core import clips
 from core import doctime
 from core import feed_ledger
 from core import feed_migrate
+from core import filenames
 from core import manifest as core_manifest
 from core import output_layout
 from core import sources
@@ -488,11 +489,14 @@ def time_fields(entry: dict) -> dict:
     return {k: entry[k] for k in ("publish_at", "captured_at") if entry.get(k)}
 
 
-def _unique_relpath(folder: str, fname: str, taken: set[str]) -> str:
+def _unique_relpath(folder: str, fname: str, taken: set[str], *, max_name_bytes: Optional[int] = None) -> str:
+    """fname 跟 taken（别的行记着的文件）或磁盘上已有的文件重了就加 _2、_3。
+    max_name_bytes（云端传）：接上「_n」以后整个文件名也不超过这么多字节（截短主名，不切开字符）；不传时跟以前一样。"""
     stem, ext = os.path.splitext(fname)
+    limit = None if max_name_bytes is None else max_name_bytes - len(ext.encode("utf-8"))
     candidate, n = fname, 2
     while candidate in taken or os.path.exists(os.path.join(folder, candidate)):
-        candidate = f"{stem}_{n}{ext}"
+        candidate = filenames.numbered(stem, n, limit) + ext
         n += 1
     return candidate
 
@@ -760,7 +764,7 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
                  translate_progress: Optional[Callable[[int, int], None]] = None,
                  existing_tags: Optional[list[str]] = None, allow_asr: bool = False,
                  asr_config=None, cookies: Optional["pipeline.CookieSource"] = None,
-                 manifest_locks_dir: Optional[str] = None) -> dict:
+                 manifest_locks_dir: Optional[str] = None, max_name_bytes: Optional[int] = None) -> dict:
     """处理一条：抓正文 → 摘要 → 外文的逐段翻译 → 写成剪藏写法的一篇 → 记进 manifest。返回
     {ok, error, relative_path, summary, title, translate_note}。translate_note：翻译没做全时的提醒，没有就空。
     文字来源同剪藏：Markdown 正文（图片已是最终写法、不下载，原地址记进来源表）、剪藏的摘要写法和标签；
@@ -770,7 +774,9 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
     （core/manifest.WAIT_KEY，记上 summary_length），不调模型。
     asr_config、cookies：同 _fetch_paragraphs；给了 cookies 时被 YouTube 拦的一条记成「等补取」（返回带 pending_fetch）。
     manifest_locks_dir：处理记录（和图片来源表）的锁目录，即 core/manifest.manifest_lock 的 locks_dir。
-    三个都不传时跟以前一样（个人版的调用方都不传）。"""
+    三个都不传时跟以前一样（个人版的调用方都不传）。
+    max_name_bytes（云端传）：新笔记的文件名（连 .md 和重名的「_2」）按 UTF-8 不超过这么多字节
+    （core/filenames.fit_file_name、_unique_relpath）。已有的一条沿用原来的文件名。不传时跟以前一样。"""
     folder = sub["folder"]
     lock_kw = {} if manifest_locks_dir is None else {"locks_dir": manifest_locks_dir}
     os.makedirs(folder, exist_ok=True)
@@ -950,13 +956,15 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
     # 定文件名、写文件、记处理记录在一个短事务里（拿着处理记录的锁）：
     # - 处理这条的时候在阅读页上删掉了它（core/feed_ledger.mark_deleted），就不再写回来（删除也拿着这把锁移文件、标记，两边排开）；
     # - 新文件名对着锁内刚读的各行取，别的写入方这期间加的行占的名字不会撞上
-    name = clip_compose.file_name(article["title"], clip_compose.name_day(article, clipped))
+    name = filenames.fit_file_name(clip_compose.file_name(article["title"], clip_compose.name_day(article, clipped)),
+                                   max_name_bytes)
 
     def write_done(m: dict) -> Optional[dict]:
         if feed_ledger.is_deleted(folder, eid):
             return None
         target = rel or _unique_relpath(folder, name, {r.get("relative_path") for r in m["entries"].values()
-                                                        if isinstance(r, dict) and r.get("relative_path")})
+                                                        if isinstance(r, dict) and r.get("relative_path")},
+                                        max_name_bytes=max_name_bytes)
         atomic.write_text(os.path.join(folder, target), content)
         return write_row(m, True, None, target, summary)
 
@@ -1183,6 +1191,7 @@ def run_batch(
     asr_config=None,
     cookies: Optional["pipeline.CookieSource"] = None,
     manifest_locks_dir: Optional[str] = None,
+    max_name_bytes: Optional[int] = None,
 ) -> dict:
     """selections: [(订阅, [要处理的条目 id])]。逐条处理，最后出一份本批简报
     （brief_model 非空时简报单独用这个模型）。
@@ -1196,8 +1205,10 @@ def run_batch(
     此后再点暂停不会生效：调用方在这里关掉暂停入口、清掉已经点下的暂停。
     allow_asr、asr_config、cookies、manifest_locks_dir：交给 list_entries、_adopt_moved、process_item（见 process_item）。
     都不传时调用写法跟以前一样（个人版的调用方都不传）。给了 cookies 时结果多一项 pending_fetch：
-    被 YouTube 拦了、记成「等补取」的条目，不算失败。"""
-    item_kw = pipeline._given(asr_config=asr_config, cookies=cookies, manifest_locks_dir=manifest_locks_dir)
+    被 YouTube 拦了、记成「等补取」的条目，不算失败。
+    max_name_bytes：交给 process_item（新笔记文件名的字节上限，云端传）；不传时跟以前一样。"""
+    item_kw = pipeline._given(asr_config=asr_config, cookies=cookies, manifest_locks_dir=manifest_locks_dir,
+                              max_name_bytes=max_name_bytes)
     if allow_asr:
         item_kw["allow_asr"] = True
 

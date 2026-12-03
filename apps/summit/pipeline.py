@@ -201,6 +201,7 @@ def summit_output_path(output_base_dir, summit_title, collection=None):
 
 # 规则搬到 core/filenames.py（core/subscriptions_store 也要用，core 不 import apps），这里转出同一个对象
 from core.filenames import sanitize_filename  # noqa: E402,F401
+from core.filenames import fit_bytes, numbered as numbered_name  # noqa: E402
 
 
 # --------------------------------------------------------------------------
@@ -5015,6 +5016,32 @@ def _parse_transcript_body(content: str) -> tuple[list[tuple[float, str]], Optio
 TEXT_SOURCE_TYPES = ("rss", "wechat", "article")
 
 
+# 英文整理稿：speech/<文字记录的文件名>_EN.md（_write_speech_outputs）。按字节限长时给它留位置
+SPEECH_EN_ENDING = "_EN"
+
+
+def transcript_name_bytes(max_name_bytes: Optional[int]) -> Optional[int]:
+    """文字记录文件名（含 .md）的字节上限：从 max_name_bytes 里留出英文整理稿多出来的「_EN」，
+    这样 transcripts/、speech/、notes/ 里由它派生的名字都不超过 max_name_bytes。None 原样返回。"""
+    return None if max_name_bytes is None else max_name_bytes - len(SPEECH_EN_ENDING)
+
+
+def episode_base_name(content_type: str, entry: dict, title: str, rank: int, *,
+                      max_name_bytes: Optional[int] = None) -> str:
+    """新的一条的文字记录主名（不带扩展名、不带重名序号）。节目（series）有播出日期时是「日期_标题前 80 字」，
+    别的是「编号_标题前 80 字」。max_name_bytes（云端传）：按 UTF-8 截短，保证接上 .md、_EN 以后整个不超过它；
+    不传时跟以前一样。"""
+    if content_type == "series" and entry.get("publish_date"):
+        # 播客/访谈类节目（栏目持续更新，不是某一场大会）用播出时间做文件名前缀，
+        # 方便直接从文件名看出期数时间；大会类议题仍按处理顺序编号。
+        base = f"{entry['publish_date']}_{sanitize_filename(title, 80)}"
+    else:
+        base = f"{rank:03d}_{sanitize_filename(title, 80)}"
+    if max_name_bytes is None:
+        return base
+    return fit_bytes(base, transcript_name_bytes(max_name_bytes) - len(".md"))
+
+
 @dataclass
 class _Job:
     """process_job 一次运行里，各处理步骤共用的设置和状态。"""
@@ -5049,6 +5076,8 @@ class _Job:
     # None 就按设置走，跟以前一样
     asr_config: object = None
     cookies: Optional[CookieSource] = None
+    # 新文件名的字节上限（云端传，见 process_job）；None 跟以前一样
+    max_name_bytes: Optional[int] = None
 
 
 def _mark_waiting(job: "_Job", row: dict, entry_do_summary: bool, note: str = "") -> dict:
@@ -5512,18 +5541,16 @@ def _process_entry(job: "_Job", i: int, total: int, entry: dict, existing: Optio
             used_names.add(fname)
         else:
             def name_for(rank: int) -> str:
-                if content_type == "series" and entry.get("publish_date"):
-                    # 播客/访谈类节目（栏目持续更新，不是某一场大会）用播出时间做文件名前缀，
-                    # 方便直接从文件名看出期数时间；大会类议题仍按处理顺序编号。
-                    return f"{entry['publish_date']}_{sanitize_filename(title, 80)}"
-                return f"{rank:03d}_{sanitize_filename(title, 80)}"
+                return episode_base_name(content_type, entry, title, rank, max_name_bytes=job.max_name_bytes)
             if job.reserve_name is not None:
                 stable_rank, transcript_rel = job.reserve_name(vid, entry, stable_rank, name_for)
             else:
                 base_name = fname = name_for(stable_rank)
+                stem_limit = transcript_name_bytes(job.max_name_bytes)
+                stem_limit = None if stem_limit is None else stem_limit - len(".md")
                 n = 2
                 while fname in used_names:
-                    fname = f"{base_name}_{n}"
+                    fname = numbered_name(base_name, n, stem_limit)
                     n += 1
                 used_names.add(fname)
                 transcript_rel = os.path.join("transcripts", fname + ".md")
@@ -5907,6 +5934,7 @@ def process_job(
     out_dir: Optional[str] = None,
     asr_config=None,
     cookies: Optional[CookieSource] = None,
+    max_name_bytes: Optional[int] = None,
 ) -> dict:
     """index_title：总结文件一级标题用的名字，默认就是 summit_title。Podcast 订阅
     更新时 summit_title 是文件夹名（清洗过的），标题要沿用原来的节目名。
@@ -5914,7 +5942,10 @@ def process_job(
     默认不识别，这一行记成「等转写」（core/manifest.WAIT_KEY）。
     out_dir：直接给定文件夹（转写批次按处理记录所在的文件夹跑），不再从标题和分组推。
     asr_config：语音识别配置（asr_backends.ASRConfig），传了就不读设置和钥匙；cookies：YouTube 登录状态来源
-    （CookieSource，NO_COOKIES 表示不用）。不传时都按设置走。模型的后端、钥匙、地址本来就是参数。"""
+    （CookieSource，NO_COOKIES 表示不用）。不传时都按设置走。模型的后端、钥匙、地址本来就是参数。
+    max_name_bytes（云端传，个人版不传）：新的一条的文件名按 UTF-8 截短，transcripts/、speech/（含 _EN）、notes/
+    里的文件名连重名序号都不超过这么多字节（episode_base_name、core/manifest.reserve_row）。已有的一条沿用原来的
+    文件名，不改名。不传时文件名跟以前逐字节相同。"""
     def report(**kw):
         if progress_cb:
             progress_cb(kw)
@@ -6028,7 +6059,8 @@ def process_job(
 
     def reserve_name(vid: str, entry: dict, rank: int, name_for: Callable[[int], str]) -> tuple[int, str]:
         res = core_manifest.reserve_row(out_dir, vid, entry=entry, rank=rank, fixed_rank=vid not in fresh_ranks,
-                                        name=name_for, subdir="transcripts", taken=used_names, into=manifest)
+                                        name=name_for, subdir="transcripts", taken=used_names, into=manifest,
+                                        **_given(max_name_bytes=transcript_name_bytes(max_name_bytes)))
         reservations[vid] = res
         used_names.add(os.path.splitext(os.path.basename(res.relative_path))[0])
         if vid in fresh_ranks:
@@ -6116,7 +6148,7 @@ def process_job(
         length_instruction=length_instruction, stop_flag=stop_flag, report=report,
         used_names=used_names, finalize_row=finalize_row, rows=rows, summary_length=summary_length,
         host_name=host_name, allow_asr=allow_asr, reserve_name=reserve_name,
-        asr_config=asr_config, cookies=cookies,
+        asr_config=asr_config, cookies=cookies, max_name_bytes=max_name_bytes,
     )
     was_stopped = False
     stopped_after = total

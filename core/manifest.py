@@ -31,7 +31,7 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Iterator, Optional, TypedDict
 
-from core import atomic
+from core import atomic, filenames
 
 NAME = ".manifest.json"
 
@@ -499,14 +499,17 @@ def _stem(rel: str) -> str:
 def reserve_row(folder: str, entry_id: str, *, entry: Optional[dict] = None, rank: Optional[int] = None,
                 fixed_rank: bool = False, name: Optional[Callable[[int], str]] = None, subdir: str = "",
                 ext: str = ".md", taken: Iterable[str] = (), into: Optional[dict] = None,
-                locks_dir: Optional[str] = None) -> Reservation:
+                locks_dir: Optional[str] = None, max_name_bytes: Optional[int] = None) -> Reservation:
     """一个短事务里给 entry_id 占编号和文件名，并先把这一行写进磁盘。两个写入方同时加行，拿到的编号、文件名不相撞。
     编号：磁盘上这一行已有整数 rank 就用它；否则用 rank（fixed_rank 为真时照用；为假时别的行没占才用）；都不行取 next_rank。
     文件名：给了 name 才分。这一行已有 relative_path 就用它；否则 name(编号) 给出不带扩展名的文件名，
     跟磁盘上各行 relative_path 的文件名（不带扩展名）和 taken 都不重，重了加 _2、_3。结果是 subdir/文件名+ext。
     磁盘上没有这一行：写一行占位行（rank、entry 只留 id/title/url、ok 假、error 是 RESERVED_ERROR、relative_path）。
     已有这一行：只补上占下的 relative_path 和缺的 rank，别的不动。
-    写入方做完用自己的事务整行写上（覆盖占位行）；停下、出错时调 release_row。"""
+    写入方做完用自己的事务整行写上（覆盖占位行）；停下、出错时调 release_row。
+    max_name_bytes（云端传，个人版不传）：新分的文件名（文件名+ext）按 UTF-8 不超过这么多字节，
+    name 给的名字和接上的「_2」「_3」都算在里面（core/filenames.fit_bytes、numbered：截短主名，不切开字符）；
+    已有的 relative_path 照用、不截。不传时跟以前一样。"""
     def fn(manifest: dict) -> Reservation:
         rows = manifest["entries"]
         row = rows.get(entry_id)
@@ -526,9 +529,12 @@ def reserve_row(folder: str, entry_id: str, *, entry: Optional[dict] = None, ran
                 used = {_stem(r["relative_path"]) for r in others if isinstance(r.get("relative_path"), str)
                         and r.get("relative_path")} | set(taken)
                 base = name(got_rank)
+                limit = None if max_name_bytes is None else max_name_bytes - len(ext.encode("utf-8"))
+                if limit is not None:
+                    base = filenames.fit_bytes(base, limit)
                 stem, n = base, 2
                 while stem in used:
-                    stem = f"{base}_{n}"
+                    stem = filenames.numbered(base, n, limit)
                     n += 1
                 rel = os.path.join(subdir, stem + ext) if subdir else stem + ext
         if not isinstance(row, dict):

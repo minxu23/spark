@@ -17,7 +17,7 @@ from typing import Optional
 
 from core import subscriptions_store as store
 
-from cloud.public.library import PublicLibrary
+from cloud.public.library import FOLDER_MAX_BYTES, PublicLibrary
 
 KINDS = {"podcast": "podcast", "track": "track", "info": "track"}   # 命令行里信息订阅也可以写 info
 DEFAULT_CATEGORY = "公共"
@@ -82,7 +82,7 @@ def find(lib: PublicLibrary, ref: str) -> Optional[dict]:
 
 def add(lib: PublicLibrary, *, url: str, name: str, kind: str, source_type: str,
         category: str = DEFAULT_CATEGORY) -> dict:
-    """加一条公共订阅。名字和文件夹由 subscriptions_store.add 在锁里定。同一个链接、同一种已有：抛 DuplicateSubscription。"""
+    """加一条公共订阅。名字和文件夹由 subscriptions_store.add 在锁里定，文件夹名不超过 FOLDER_MAX_BYTES 字节（ext4）。同一个链接、同一种已有：抛 DuplicateSubscription。"""
     url = check_url(url)
     kind = normalize_kind(kind)
     name = (name or "").strip()
@@ -91,7 +91,7 @@ def add(lib: PublicLibrary, *, url: str, name: str, kind: str, source_type: str,
     source_type = (source_type or "").strip() or "unknown"
     return store.add(url=url, name=name, category=(category or "").strip() or DEFAULT_CATEGORY,
                      output_dir=lib.spark_dir, source_type=source_type, auto_check=True, kind=kind,
-                     location=location(lib))
+                     location=location(lib), max_name_bytes=FOLDER_MAX_BYTES)
 
 
 def remove(lib: PublicLibrary, sub_id: str) -> bool:

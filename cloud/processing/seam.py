@@ -17,6 +17,7 @@
   process_job 期间先拿着这个文件夹的锁（core/manifest.manifest_lock 的 locks_dir），process_job 里面不带锁目录的
   读改写都嵌套在它里面，沿用这把锁，不会去找默认锁目录（设置文件旁边的 locks/）。
 - 错误文字交出去之前去掉钥匙（_scrub）。
+- 新文件名按 UTF-8 不超过 NAME_MAX_BYTES 字节（ext4 一个名字最多 255 字节）：run_batch、process_job 都传 max_name_bytes。
 - UA 沿用个人版现状（方案 11.4 节，用户定）。
 """
 
@@ -31,7 +32,7 @@ from core import subscriptions_store as store
 
 from cloud.processing import policy as _policy
 from cloud.public import subscriptions as public_subs
-from cloud.public.library import PublicLibrary
+from cloud.public.library import NAME_MAX_BYTES, PublicLibrary
 
 COOKIES = pipeline.NO_COOKIES
 SUMMARY_LENGTH = "medium"          # 同个人版设置的默认（ai.summary_length）
@@ -151,7 +152,8 @@ def process(lib: PublicLibrary, sub: dict, policy: _policy.Policy, *, max_items:
         result = tracking.run_batch(
             [(sub, ids)], output_dir=lib.spark_dir, llm=policy.model.llm(), summary_length=SUMMARY_LENGTH,
             max_chars=MAX_CHARS, make_brief=False, stop_flag=stop_flag, progress_cb=report,
-            allow_asr=policy.asr.enabled, asr_config=cfg, cookies=COOKIES, manifest_locks_dir=lib.locks_dir)
+            allow_asr=policy.asr.enabled, asr_config=cfg, cookies=COOKIES, manifest_locks_dir=lib.locks_dir,
+            max_name_bytes=NAME_MAX_BYTES)
         out["failed"] = sum(int(f.get("count") or 1) for f in result.get("failed") or [])
         out["waiting"] = len(result.get("waiting") or [])
         out["pending_fetch"] = len(result.get("pending_fetch") or [])
@@ -190,5 +192,5 @@ def _process_podcast(lib: PublicLibrary, sub: dict, entries: list[dict], chosen:
             index_title=sub.get("name") or None, host_name=sub.get("host_name") or host,
             topic_plan=None,   # 公共订阅没有输出计划
             stop_flag=stop_flag, progress_cb=report,
-            allow_asr=policy.asr.enabled, asr_config=cfg, cookies=COOKIES,
+            allow_asr=policy.asr.enabled, asr_config=cfg, cookies=COOKIES, max_name_bytes=NAME_MAX_BYTES,
         )
