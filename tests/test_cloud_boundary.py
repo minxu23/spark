@@ -154,6 +154,25 @@ def test_api不导入processing和worker():
     assert bad == {}, bad
 
 
+# ---------------------------------------------------------------- 管理后台（云端第 2 步方案 4.2 节）
+
+def test_api不导入console():
+    # 对外的接口进程里完全没有管理后台的代码
+    files = _py(CLOUD / "api")
+    assert files
+    bad = {_rel(p): h for p in files if (h := hits(p, "cloud.console"))}
+    assert bad == {}, bad
+
+
+def test_console不导入processing和worker():
+    # 第 6 批定：不留 jobs.py 的例外。第 7 批要看任务时，把只读查询挪到 cloud/db 旁边的存取模块里
+    console = CLOUD / "console"
+    files = _py(console)
+    assert (console / "app.py") in files and (console / "guard.py") in files and (console / "auth.py") in files
+    bad = {_rel(p): h for p in files if (h := hits(p, ("cloud.processing", "cloud.worker")))}
+    assert bad == {}, bad
+
+
 # ---------------------------------------------------------------- 检查本身
 
 def _write(root: pathlib.Path, rel: str, text: str) -> pathlib.Path:

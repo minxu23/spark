@@ -1,10 +1,11 @@
-"""spark-cloud 的入口：api、worker、admin 三类子命令（云端第 1 步方案 2.2、2.3 节）。
+"""spark-cloud 的入口：api、worker、console、admin 四类子命令（云端第 1 步方案 2.2、2.3 节）。
 
 配置照常读和核对（缺项返回 2）。
 第 4 批实现了 admin 下账号相关的命令（invite、account、session，见 cloud/admin/cli.py）；
 第 5 批实现了 api（cloud/api/）；第 6 批实现了 worker（cloud/worker/main.py）和 admin 下的 subscription、job。
 第 7 批实现了 admin init（cloud/admin/init.py）。admin 下的命令都实现了。
 云端第 2 步第 1 批加了 admin account set-role、admin follow apply-defaults。
+云端第 2 步第 6 批加了 console（管理后台，cloud/console/，只听 127.0.0.1，默认端口 8781）。
 """
 
 from __future__ import annotations
@@ -48,6 +49,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="command", metavar="命令")
     sub.required = True
     _add_common(sub.add_parser("api", help="接口进程：账号、会话、公共内容的只读接口（只听 127.0.0.1）"))
+    console = sub.add_parser("console", help="管理后台：只听 127.0.0.1，经 SSH 隧道用浏览器打开")
+    _add_common(console)
+    console.add_argument("--console-port", dest="console_port",
+                         help=f"管理后台的端口（默认 {config.DEFAULT_CONSOLE_PORT}；监听地址固定是 127.0.0.1）")
     worker = sub.add_parser("worker", help="处理进程：定时检查和处理公共订阅（不监听端口）")
     _add_common(worker)
     config.add_worker_options(worker)
@@ -81,6 +86,14 @@ def main(argv: Optional[Sequence[str]] = None, env=None) -> int:
     if args.command == "api":                            # 第 5 批：接口进程（cloud/api/server.py）
         from cloud.api import server as api_server
         return api_server.run(cfg)
+    if args.command == "console":                        # 第 2 步第 6 批：管理后台（cloud/console/server.py）
+        try:
+            console_cfg = config.load_console(cfg, args, env)
+        except config.ConfigError as e:
+            print(f"spark-cloud：配置有误：{e}", file=sys.stderr)
+            return EXIT_USAGE
+        from cloud.console import server as console_server
+        return console_server.run(cfg, console_cfg)
     if args.command == "worker":                         # 第 6 批：处理进程（cloud/worker/main.py）
         return worker_main.run(args, cfg, env, keys=keys)
     if args.command == "admin" and admin_cli.group_of(args) in admin_cli.COMMANDS:

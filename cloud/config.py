@@ -26,6 +26,14 @@
 | 每个账号私有区的总量上限（MB） | SPARK_CLOUD_PRIVATE_QUOTA_MB | private_quota_mb | 2048 |
 | 私有区单个文件的上限（MB） | SPARK_CLOUD_PRIVATE_FILE_MB | private_file_mb | 8 |
 
+管理后台（第 2 步第 6 批，cloud/console/）另有一项，由 load_console 读，优先级同上：
+
+| 项 | 命令行 | 环境变量 | cloud.json | 默认值 |
+|---|---|---|---|---|
+| 管理后台的端口 | --console-port（只在 console 子命令上） | SPARK_CLOUD_CONSOLE_PORT | console_port | 8781 |
+
+管理后台也只听 127.0.0.1（第 2 步方案 4.2 节），同样没有监听地址这一项。
+
 钥匙只从 worker 自己的环境变量读（SPARK_CLOUD_OPENROUTER_API_KEY、SPARK_CLOUD_ASR_API_KEY，方案 7.2 节），
 不从命令行、cloud.json 读；这里也不读钥匙，由 cloud/processing/policy.py 读和核对。
 
@@ -55,7 +63,9 @@ MAX_PRIVATE_QUOTA_MB = 1024 * 1024       # 1 TB：只挡写错的数
 DEFAULT_PRIVATE_FILE_MB = 8
 MAX_PRIVATE_FILE_MB = 64
 PRIVATE_FILE_KEYS = ("private_quota_mb", "private_file_mb")
-FILE_KEYS = ("domain", "port", "model", "check_interval") + WORKER_FILE_KEYS + PRIVATE_FILE_KEYS
+DEFAULT_CONSOLE_PORT = 8781
+CONSOLE_FILE_KEYS = ("console_port",)
+FILE_KEYS = ("domain", "port", "model", "check_interval") + WORKER_FILE_KEYS + PRIVATE_FILE_KEYS + CONSOLE_FILE_KEYS
 
 ENV_DATA_ROOT = "SPARK_CLOUD_DATA"
 ENV_DOMAIN = "SPARK_CLOUD_DOMAIN"
@@ -68,6 +78,7 @@ ENV_ASR_MODEL = "SPARK_CLOUD_ASR_MODEL"
 ENV_MAX_ITEMS = "SPARK_CLOUD_MAX_ITEMS"
 ENV_PRIVATE_QUOTA_MB = "SPARK_CLOUD_PRIVATE_QUOTA_MB"
 ENV_PRIVATE_FILE_MB = "SPARK_CLOUD_PRIVATE_FILE_MB"
+ENV_CONSOLE_PORT = "SPARK_CLOUD_CONSOLE_PORT"
 
 _LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 
@@ -283,3 +294,28 @@ def load_private(cfg: CloudConfig, env: Optional[Mapping[str, str]] = None) -> P
                      _mb(1, MAX_PRIVATE_FILE_MB, "私有区单个文件的上限（MB）")),
         sources=sources,
     )
+
+
+# ---------------------------------------------------------------- 管理后台的一项（第 2 步第 6 批）
+
+@dataclass(frozen=True)
+class ConsoleConfig:
+    port: int = DEFAULT_CONSOLE_PORT
+    sources: dict = field(default_factory=dict, compare=False)
+
+
+def load_console(cfg: CloudConfig, args=None, env: Optional[Mapping[str, str]] = None) -> ConsoleConfig:
+    """管理后台的端口。cfg 是 load() 的结果（用它的数据根目录找 cloud.json）。
+    命令行的选项名是 --console-port（argparse 里的 dest 是 console_port）。"""
+    env = os.environ if env is None else env
+    file = read_file(cfg.data_root)
+    sources = {}
+    cli = getattr(args, "console_port", None) if args is not None else None
+    for src, v, where in (("cli", cli, "命令行 --console-port"),
+                          ("env", env.get(ENV_CONSOLE_PORT), f"环境变量 {ENV_CONSOLE_PORT}"),
+                          ("file", file.get("console_port"), f"{FILE_NAME} 的 console_port")):
+        if v is not None and v != "":
+            sources["console_port"] = src
+            return ConsoleConfig(port=_port(v, where), sources=sources)
+    sources["console_port"] = "default"
+    return ConsoleConfig(port=DEFAULT_CONSOLE_PORT, sources=sources)
