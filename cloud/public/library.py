@@ -1,0 +1,109 @@
+"""公共库在哪、建骨架（云端第 1 步方案第 6 节）。
+
+<数据根目录>/public/ 下：
+- subscriptions.json：公共订阅列表（core/subscriptions_store 的格式）；
+- vault/Spark/：公共库，播客/ 信息/ 会议/ 报告/，格式跟个人版的笔记库一样；
+- state/locks/：订阅列表和各处理记录的跨进程锁（锁不放进库里）；
+- tmp/：留给处理中的临时文件。
+
+所有路径都从数据根目录推出来，不读 SPARK_HOME、设置、个人版的笔记库。
+
+ensure() 只建缺的目录和缺的布局标记，已有的一律不动、不覆盖。worker 和 sub add 在用公共库前调它。
+第 7 批的 admin init（预览、--apply、目标已有内容就停下）在它上面做，这一批不实现 init。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass
+
+from core import atomic, layout, output_layout
+
+PUBLIC_DIR = "public"
+VAULT_DIR = "vault"
+STATE_DIR = "state"
+LOCKS_DIR = "locks"
+TMP_DIR = "tmp"
+SUBSCRIPTIONS_FILE = "subscriptions.json"
+PRIVATE_MODE = 0o700
+# 公共库按新布局建：有 会议/ 或 播客/，core/layout.is_layered 就认作分层布局
+VAULT_TOP_DIRS = (layout.SERIES_DIR, layout.TRACK_DIRNAME, layout.SUMMIT_DIR, layout.REPORTS_DIRNAME)
+
+
+# 相对数据根目录的两个位置。第 5 批的 cloud/api/public.py 也用这两个（合入后改成从这里取）：
+# 公共库根目录（清单里的路径以 Spark/ 开头）、公共订阅列表。
+VAULT_REL = f"{PUBLIC_DIR}/{VAULT_DIR}"
+SUBSCRIPTIONS_REL = f"{PUBLIC_DIR}/{SUBSCRIPTIONS_FILE}"
+
+
+def vault_root(data_root: str) -> str:
+    """公共库根目录：<数据根目录>/public/vault。"""
+    return os.path.join(os.path.abspath(data_root), *VAULT_REL.split("/"))
+
+
+def subscriptions_path(data_root: str) -> str:
+    """公共订阅列表：<数据根目录>/public/subscriptions.json。"""
+    return os.path.join(os.path.abspath(data_root), *SUBSCRIPTIONS_REL.split("/"))
+
+
+@dataclass(frozen=True)
+class PublicLibrary:
+    data_root: str
+    root: str                 # <数据根目录>/public
+    vault_root: str           # <数据根目录>/public/vault
+    spark_dir: str            # <数据根目录>/public/vault/Spark：订阅的 output_dir
+    subscriptions_path: str   # <数据根目录>/public/subscriptions.json
+    state_dir: str
+    locks_dir: str            # 订阅列表、处理记录、图片来源表的锁都在这里
+    tmp_dir: str
+
+
+def locate(data_root: str) -> PublicLibrary:
+    if not isinstance(data_root, str) or not data_root:
+        raise ValueError("数据根目录不能为空")
+    data_root = os.path.abspath(data_root)
+    root = os.path.join(data_root, PUBLIC_DIR)
+    vault = vault_root(data_root)
+    state_dir = os.path.join(root, STATE_DIR)
+    return PublicLibrary(
+        data_root=data_root, root=root, vault_root=vault,
+        spark_dir=os.path.join(vault, layout.SPARK_DIRNAME),
+        subscriptions_path=subscriptions_path(data_root),
+        state_dir=state_dir, locks_dir=os.path.join(state_dir, LOCKS_DIR),
+        tmp_dir=os.path.join(root, TMP_DIR),
+    )
+
+
+def _mkdir(path: str, mode: int = 0o755) -> bool:
+    """建一个目录（上级要已经在）；已有就不动。不跟着符号链接走：已有的是链接就报错。返回是不是新建的。"""
+    if os.path.islink(path):
+        raise FileExistsError(f"这里是符号链接，不当目录用：{path}")
+    try:
+        os.mkdir(path, mode)
+        return True
+    except FileExistsError:
+        if not os.path.isdir(path):
+            raise
+        return False
+
+
+def ensure(lib: PublicLibrary) -> list[str]:
+    """建公共库的目录和布局标记，返回新建了哪些（相对数据根目录）。数据根目录要已经存在。
+    已有的目录、文件、标记一律不动。"""
+    if not os.path.isdir(lib.data_root):
+        raise FileNotFoundError(f"数据根目录不存在：{lib.data_root}")
+    made = []
+    for path, mode in ((lib.root, PRIVATE_MODE), (lib.state_dir, PRIVATE_MODE), (lib.locks_dir, PRIVATE_MODE),
+                       (lib.tmp_dir, PRIVATE_MODE), (lib.vault_root, 0o755), (lib.spark_dir, 0o755)):
+        if _mkdir(path, mode):
+            made.append(path)
+    for name in VAULT_TOP_DIRS:
+        path = os.path.join(lib.spark_dir, name)
+        if _mkdir(path):
+            made.append(path)
+    marker = output_layout.marker_path(lib.vault_root)
+    if not os.path.lexists(marker):
+        atomic.write_text(marker, json.dumps(output_layout.marker_content(), ensure_ascii=False))   # 同 tools/relayout_output.py
+        made.append(marker)
+    return [os.path.relpath(p, lib.data_root) for p in made]

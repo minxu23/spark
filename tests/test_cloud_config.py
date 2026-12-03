@@ -165,14 +165,16 @@ def test_命令_api缺域名返回2并说明(tmp_path, capsys):
 
 
 def test_命令_worker和admin不要域名(tmp_path, capsys):
-    assert main(["worker", "--data-root", str(tmp_path)], env={}) == 1
+    # worker 第 6 批已实现：缺模型名、钥匙时返回 2，但不是因为缺域名（测试在 tests/test_cloud_worker_admin.py）
+    main(["worker", "--data-root", str(tmp_path)], env={})
+    assert "缺对外域名" not in capsys.readouterr().err
     assert main(["admin", "init", "--data-root", str(tmp_path)], env={}) == 1
 
 
 # admin invite / account / session 第 4 批已实现，测试在 tests/test_cloud_admin_accounts.py。
 # api 第 5 批已实现，测试在 tests/test_cloud_api.py。
-@pytest.mark.parametrize("argv", [["worker"], ["admin", "init"],
-                                  ["admin", "subscription"], ["admin", "job"]])
+@pytest.mark.parametrize("argv", [["admin", "init"],
+                                  ])
 def test_命令_配置齐了也只报没实现(tmp_path, capsys, argv):
     assert main(argv + ["--data-root", str(tmp_path), "--domain", "spark.example.com"], env={}) == 1
     assert "没实现" in capsys.readouterr().err

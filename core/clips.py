@@ -626,17 +626,19 @@ def load_image_sources(folder: str) -> dict:
     return {k: v for k, v in (images if isinstance(images, dict) else {}).items() if _source_ok(k, v)}
 
 
-def add_image_sources(folder: str, images: dict) -> int:
+def add_image_sources(folder: str, images: dict, *, locks_dir: Optional[str] = None) -> int:
     """把 {名字: 地址} 并进来源表（已有的名字不动）。返回新记上的个数。
     拿着锁重读、合并、原子写。文件坏了：照 _read_json 挪到 .bad-时间，再从这次的开始记（坏的那份留着）；
-    文件在、只是读不出来：报 JournalError，不写，不拿空表盖掉。"""
+    文件在、只是读不出来：报 JournalError，不写，不拿空表盖掉。
+    locks_dir：锁文件放在哪个目录（core/manifest.manifest_lock 的 locks_dir，云端传自己的数据目录）；不传跟以前一样。"""
     new = {k: v for k, v in (images or {}).items() if _source_ok(k, v)}
     if not new:
         return 0
     path = image_sources_path(folder)
     # 锁：进程内线程和别的进程之间都排开。借处理记录那套按路径的锁（锁文件在设置目录下，不在笔记库里），钥匙是这个文件的路径
     from core import manifest as core_manifest
-    with core_manifest.manifest_lock(path):
+    with (core_manifest.manifest_lock(path) if locks_dir is None
+          else core_manifest.manifest_lock(path, locks_dir=locks_dir)):
         try:
             raw = _read_json(path, writer=True)
         except JournalError:

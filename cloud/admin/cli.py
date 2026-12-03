@@ -1,9 +1,13 @@
-"""管理命令里账号那几条（云端第 1 步方案 8.3 节）：邀请码、账号、会话。
+"""管理命令（云端第 1 步方案 8.3 节）：邀请码、账号、会话（第 4 批），公共订阅、任务（第 6 批）。
 
 - 命令只在主机上本机运行，直接读写 <数据根目录>/db/spark.sqlite3。数据根目录要已经存在。
 - 邀请码只在 invite create 那一刻打印到标准输出一次。不写日志，不进审计表，库里只有哈希。
 - 密码不从命令行参数读（会留在 shell 历史和进程列表里）：默认在终端里输两次（不回显）；
   --password-stdin 时从标准输入读第一行（给脚本用）。密码不打印。
+- subscription（简写 sub）：add 加（先探一下链接取名字和来源类型，--name 和 --source-type 都给了就不探）、
+  list、remove（只从列表拿掉，公共库里的笔记留着）、check（立刻检查并处理一次，跟 worker 同一套，
+  要模型名和 worker 的钥匙环境变量；worker 正在跑时不排队，直接说忙）。
+- job list：最近的任务记录和条数。
 """
 
 from __future__ import annotations
@@ -26,7 +30,16 @@ COMMANDS = {
     "invite": "邀请码：create 生成（只显示一次）、list 列出、revoke 作废",
     "account": "账号：add 新建、list 列出、disable 停用、enable 恢复、reset-password 重设密码",
     "session": "会话：revoke 作废一个账号的全部会话",
+    "subscription": "公共订阅（简写 sub）：add 加、list 列出、remove 拿掉、check 立刻检查并处理一次",
+    "job": "任务：list 列出最近的任务和条数",
 }
+ALIASES = {"sub": "subscription"}
+
+
+def group_of(args) -> str:
+    """admin 下一级命令的正式名字（sub 是 subscription 的简写）。"""
+    name = getattr(args, "admin_command", "")
+    return ALIASES.get(name, name)
 
 
 def _when(ts) -> str:
@@ -78,6 +91,36 @@ def add_parsers(asub, add_common: Callable) -> None:
     add_common(x)
     x.add_argument("email")
 
+    from cloud import config
+    p = asub.add_parser("subscription", aliases=["sub"], help=COMMANDS["subscription"])
+    add_common(p)
+    s = p.add_subparsers(dest="action", metavar="动作")
+    s.required = True
+    a = s.add_parser("add", help="加一个公共订阅（会联网探一下链接）")
+    add_common(a)
+    a.add_argument("url")
+    a.add_argument("--kind", required=True, help="podcast（播客）或 track / info（信息）")
+    a.add_argument("--name", help="名字（不给就用探到的）")
+    a.add_argument("--source-type", dest="source_type", help="来源类型（rss、article、substack、youtube……；不给就用探到的）")
+    a.add_argument("--category", default="", help="类别（默认「公共」）")
+    x = s.add_parser("list", help="列出公共订阅")
+    add_common(x)
+    x = s.add_parser("remove", help="从列表里拿掉一个订阅（公共库里的笔记留着）")
+    add_common(x)
+    x.add_argument("sub_id", help="订阅 id（或至少 6 位的前缀）")
+    x = s.add_parser("check", help="立刻检查并处理一个订阅（跟 worker 同一套）")
+    add_common(x)
+    config.add_worker_options(x)
+    x.add_argument("sub_id", help="订阅 id（或至少 6 位的前缀）")
+
+    p = asub.add_parser("job", help=COMMANDS["job"])
+    add_common(p)
+    s = p.add_subparsers(dest="action", metavar="动作")
+    s.required = True
+    x = s.add_parser("list", help="最近的任务和条数")
+    add_common(x)
+    x.add_argument("--limit", type=int, default=20, help="列几条（默认 20）")
+
 
 def _read_password(args, stdin=None) -> str:
     if getattr(args, "password_stdin", False):
@@ -90,10 +133,13 @@ def _read_password(args, stdin=None) -> str:
     return first
 
 
-def run(args, data_root: str, out=None, err=None, stdin=None) -> int:
+def run(args, data_root: str, out=None, err=None, stdin=None, *, cfg=None, env=None) -> int:
+    """cfg、env：subscription check 要用（模型名、检查间隔、worker 的钥匙环境变量）。"""
     out = out or sys.stdout
     err = err or sys.stderr
-    group, action = args.admin_command, args.action
+    group, action = group_of(args), args.action
+    if group == "subscription":
+        return _subscription(args, action, data_root, out, err, cfg, env)
     try:
         conn = db.open_db(data_root)
     except FileNotFoundError as e:
@@ -156,9 +202,114 @@ def _dispatch(conn, group, action, args, out, err, stdin) -> int:
             n = service.reset_password(conn, args.email, _read_password(args, stdin))
             print(f"已重设密码，作废了 {n} 个会话", file=out)
             return EXIT_OK
+    if group == "job" and action == "list":
+        from cloud.worker import jobs
+        rows = jobs.recent(conn, args.limit)
+        if not rows:
+            print("没有任务记录", file=out)
+        for r in rows:
+            print(f"{r['id'][:12]}  {_when(r['started_at'])}  {r['status']:<11}  {r['kind']:<7}  {r['sub_name']}  "
+                  f"新 {r['found']} 选 {r['selected']} 成 {r['processed']} 败 {r['failed']} "
+                  f"等转写 {r['waiting']} 等补取 {r['pending_fetch']}"
+                  + (f"  {r['error'][:80]}" if r['error'] else ""), file=out)
+        return EXIT_OK
     if group == "session" and action == "revoke":
         n = store.revoke_sessions(conn, args.email)
         print(f"作废了 {n} 个会话", file=out)
         return EXIT_OK
     print(f"spark-cloud admin {group} {action}：不认识的命令", file=err)
     return EXIT_FAIL
+
+
+# ---------------------------------------------------------------- 公共订阅
+
+def _subscription(args, action, data_root, out, err, cfg, env) -> int:
+    import os
+
+    from cloud.public import library
+    from cloud.public import subscriptions as subs
+    where = f"spark-cloud admin subscription {action}"
+    if not os.path.isdir(data_root):
+        print(f"{where}：数据根目录不存在：{data_root}", file=err)
+        return EXIT_FAIL
+    lib = library.locate(data_root)
+    try:
+        if action == "list":
+            items = subs.list_all(lib)
+            if not items:
+                print("没有公共订阅", file=out)
+            for it in items:
+                folder = os.path.relpath(it.get("folder") or "", lib.vault_root)
+                print(f"{it['id']}  {it.get('kind'):<7}  {it.get('source_type') or '-':<9}  {it.get('name')}  "
+                      f"{it.get('url')}  → {folder}  上次检查 {it.get('last_checked_at') or '-'}", file=out)
+            return EXIT_OK
+        if action == "add":
+            kind = subs.normalize_kind(args.kind)
+            url = subs.check_url(args.url)
+            name, source_type = (args.name or "").strip(), (args.source_type or "").strip()
+            if not (name and source_type):
+                from cloud.processing import seam
+                try:
+                    got = seam.discover(url)
+                except Exception as e:  # noqa: BLE001
+                    print(f"{where}：探链接失败：{e}", file=err)
+                    return EXIT_FAIL
+                name = name or got["name"] or "Untitled"
+                source_type = source_type or got["source_type"]
+            library.ensure(lib)
+            item = subs.add(lib, url=url, name=name, kind=kind, source_type=source_type, category=args.category)
+            print(f"已加：{item['id']}  {item['name']}（{item['kind']}，{item['source_type']}）"
+                  f"→ {os.path.relpath(item['folder'], lib.vault_root)}", file=out)
+            return EXIT_OK
+        if action == "remove":
+            item = subs.find(lib, args.sub_id)
+            if not item or not subs.remove(lib, item["id"]):
+                print(f"{where}：没有这个订阅：{args.sub_id}", file=err)
+                return EXIT_FAIL
+            print(f"已拿掉：{item['id']}  {item.get('name')}（公共库里的笔记留着）", file=out)
+            return EXIT_OK
+        if action == "check":
+            return _check(args, lib, cfg, env, out, err)
+    except subs.SubscriptionError as e:
+        print(f"{where}：{e}", file=err)
+        return EXIT_FAIL
+    except subs.DuplicateSubscription:
+        print(f"{where}：这个链接已经订阅过了", file=err)
+        return EXIT_FAIL
+    except subs.StoreCorrupt as e:
+        print(f"{where}：{e}", file=err)
+        return EXIT_FAIL
+    print(f"{where}：不认识的命令", file=err)
+    return EXIT_FAIL
+
+
+def _check(args, lib, cfg, env, out, err) -> int:
+    from cloud import config
+    from cloud.processing import policy
+    from cloud.public import subscriptions as subs
+    from cloud.worker import main as worker_main
+    from cloud.worker import scheduler
+    where = "spark-cloud admin subscription check"
+    item = subs.find(lib, args.sub_id)
+    if not item:
+        print(f"{where}：没有这个订阅：{args.sub_id}", file=err)
+        return EXIT_FAIL
+    if cfg is None:
+        print(f"{where}：缺配置", file=err)
+        return EXIT_FAIL
+    try:
+        st = worker_main.settings(cfg, args, env)
+    except (config.ConfigError, policy.PolicyError) as e:
+        print(f"{where}：配置有误：{e}", file=err)
+        return 2
+    worker = scheduler.Worker(st, log=lambda m: print(m, file=err))
+    try:
+        rows = worker.run_once(trigger="admin", only=item["id"])
+    except scheduler.Busy as e:
+        print(f"{where}：{e}", file=err)
+        return EXIT_FAIL
+    for r in rows:
+        print(f"任务 {r['id'][:12]}：{r['status']}；新内容 {r['found']} 条，这次处理 {r['selected']} 条：成功 {r['processed']}，"
+              f"失败 {r['failed']}，等转写 {r['waiting']}，等补取 {r['pending_fetch']}"
+              + (f"；{r['error']}" if r['error'] else ""), file=out)
+    return EXIT_OK if rows and rows[0]["status"] == "ok" else EXIT_FAIL

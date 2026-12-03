@@ -10,6 +10,18 @@
 | 模型名 | --model | SPARK_CLOUD_MODEL | model | 空（第 6 批再定） |
 | 检查间隔（秒） | --check-interval | SPARK_CLOUD_CHECK_INTERVAL | check_interval | 3600 |
 
+处理进程（worker）另有几项，由 load_worker 读，优先级同上（第 6 批）：
+
+| 项 | 命令行 | 环境变量 | cloud.json | 默认值 |
+|---|---|---|---|---|
+| 总结用的模型 | --overall-model | SPARK_CLOUD_OVERALL_MODEL | overall_model | 空（跟逐条的同一个） |
+| 转写 API 地址 | --asr-api-base | SPARK_CLOUD_ASR_API_BASE | asr_api_base | 空（不转写，没字幕的留在等转写） |
+| 转写模型名 | --asr-model | SPARK_CLOUD_ASR_MODEL | asr_model | 空 |
+| 每个订阅一次最多处理几条 | --max-items | SPARK_CLOUD_MAX_ITEMS | max_items | 5 |
+
+钥匙只从 worker 自己的环境变量读（SPARK_CLOUD_OPENROUTER_API_KEY、SPARK_CLOUD_ASR_API_KEY，方案 7.2 节），
+不从命令行、cloud.json 读；这里也不读钥匙，由 cloud/processing/policy.py 读和核对。
+
 数据根目录没有默认值：云端不猜位置，也不落到 ~/.spark。
 cloud.json 不放钥匙（方案第 7 节）。文件里出现不认识的项，报错。
 接口只听 127.0.0.1（方案 5.1），所以这里没有监听地址这一项。
@@ -28,13 +40,20 @@ from typing import Mapping, Optional
 FILE_NAME = "cloud.json"
 DEFAULT_PORT = 8780
 DEFAULT_CHECK_INTERVAL = 3600
-FILE_KEYS = ("domain", "port", "model", "check_interval")
+DEFAULT_MAX_ITEMS = 5
+MAX_MAX_ITEMS = 100
+WORKER_FILE_KEYS = ("overall_model", "asr_api_base", "asr_model", "max_items")
+FILE_KEYS = ("domain", "port", "model", "check_interval") + WORKER_FILE_KEYS
 
 ENV_DATA_ROOT = "SPARK_CLOUD_DATA"
 ENV_DOMAIN = "SPARK_CLOUD_DOMAIN"
 ENV_PORT = "SPARK_CLOUD_PORT"
 ENV_MODEL = "SPARK_CLOUD_MODEL"
 ENV_CHECK_INTERVAL = "SPARK_CLOUD_CHECK_INTERVAL"
+ENV_OVERALL_MODEL = "SPARK_CLOUD_OVERALL_MODEL"
+ENV_ASR_API_BASE = "SPARK_CLOUD_ASR_API_BASE"
+ENV_ASR_MODEL = "SPARK_CLOUD_ASR_MODEL"
+ENV_MAX_ITEMS = "SPARK_CLOUD_MAX_ITEMS"
 
 _LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 
@@ -153,3 +172,58 @@ def load(args=None, env: Optional[Mapping[str, str]] = None, *, need_domain: boo
     if need_domain and not domain:
         raise ConfigError(f"缺对外域名。用 --domain、环境变量 {ENV_DOMAIN}，或在 {os.path.join(root, FILE_NAME)} 里写 domain")
     return CloudConfig(data_root=root, domain=domain, port=port, model=model, check_interval=interval, sources=sources)
+
+
+# ---------------------------------------------------------------- 处理进程的几项（第 6 批）
+
+@dataclass(frozen=True)
+class WorkerConfig:
+    overall_model: str = ""
+    asr_api_base: str = ""
+    asr_model: str = ""
+    max_items: int = DEFAULT_MAX_ITEMS
+    sources: dict = field(default_factory=dict, compare=False)
+
+
+def add_worker_options(p) -> None:
+    """worker 和 admin subscription check 共用的命令行选项（argparse）。放在这里，接口进程建命令行时
+    不用导入处理相关的模块。"""
+    p.add_argument("--overall-model", dest="overall_model", help="总结用的模型名（默认跟逐条的同一个）")
+    p.add_argument("--asr-api-base", dest="asr_api_base", help="转写 API 地址（https，不配就不转写）")
+    p.add_argument("--asr-model", dest="asr_model", help="转写模型名")
+    p.add_argument("--max-items", dest="max_items", help=f"每个订阅一次最多处理几条（默认 {DEFAULT_MAX_ITEMS}）")
+
+
+def _max_items(value, where: str) -> int:
+    n = _int(value, where, "每个订阅一次最多处理的条数")
+    if not 1 <= n <= MAX_MAX_ITEMS:
+        raise ConfigError(f"{where}：每个订阅一次最多处理的条数要在 1 到 {MAX_MAX_ITEMS} 之间，收到 {n}")
+    return n
+
+
+def load_worker(cfg: CloudConfig, args=None, env: Optional[Mapping[str, str]] = None) -> WorkerConfig:
+    """处理进程的几项。cfg 是 load() 的结果（用它的数据根目录找 cloud.json）。只核对格式；
+    后端、地址合不合规由 cloud/processing/policy.py 在交出去之前核。"""
+    env = os.environ if env is None else env
+    file = read_file(cfg.data_root)
+    sources = {}
+
+    def pick(key, env_name, default, convert):
+        flag = "--" + key.replace("_", "-")
+        cli = getattr(args, key, None) if args is not None else None
+        for src, v, where in (("cli", cli, f"命令行 {flag}"),
+                              ("env", env.get(env_name), f"环境变量 {env_name}"),
+                              ("file", file.get(key), f"{FILE_NAME} 的 {key}")):
+            if v is not None and v != "":
+                sources[key] = src
+                return convert(v, where)
+        sources[key] = "default"
+        return default
+
+    return WorkerConfig(
+        overall_model=pick("overall_model", ENV_OVERALL_MODEL, "", _text),
+        asr_api_base=pick("asr_api_base", ENV_ASR_API_BASE, "", _text),
+        asr_model=pick("asr_model", ENV_ASR_MODEL, "", _text),
+        max_items=pick("max_items", ENV_MAX_ITEMS, DEFAULT_MAX_ITEMS, _max_items),
+        sources=sources,
+    )

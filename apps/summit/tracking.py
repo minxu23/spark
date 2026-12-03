@@ -75,32 +75,34 @@ BRIEF_PROMPT = """你是资讯主编，要写一份信息简报。以下是本�
 # 检查新内容
 # ---------------------------------------------------------------------------
 
-def list_entries(sub: dict, recent: int = 0) -> dict:
+def list_entries(sub: dict, recent: int = 0, *, cookies: Optional["pipeline.CookieSource"] = None) -> dict:
     """按订阅记下的来源类型直接走对应的抓取方式——不用每次都把 Substack→RSS→
     sitemap 整条探测链重走一遍，sitemap 源也只列链接不抓正文。
-    recent>0：YouTube 频道只取最新的这么多期（pipeline._fetch_youtube_playlist）。"""
+    recent>0：YouTube 频道只取最新的这么多期（pipeline._fetch_youtube_playlist）。
+    cookies：YouTube 登录状态从哪来（pipeline.CookieSource，NO_COOKIES 表示不用）；不传时按设置，跟以前一样。"""
     url = sub["url"]
     source_type = sub.get("source_type")
     if source_type == "rss" and not sources.is_apple_podcast_url(url):
         return sources.fetch_rss_playlist(url)
     if source_type == "article":
         return sources.fetch_sitemap_playlist(url, fetch_bodies=False)
-    return pipeline.fetch_playlist(url, recent=recent)
+    return pipeline.fetch_playlist(url, recent=recent, **pipeline._given(cookies=cookies))
 
 
 # Podcast 检查新单集时 YouTube 频道先只翻最新的这么多期
 PODCAST_RECENT = 100
 
 
-def podcast_entries(sub: dict) -> dict:
+def podcast_entries(sub: dict, *, cookies: Optional["pipeline.CookieSource"] = None) -> dict:
     """Podcast 订阅检查/更新用的单集列表：YouTube 频道先只取最新 PODCAST_RECENT 期。
     这一段里一期处理过的都没有时（好久没更新、频道又发得勤），判断不了哪些比已处理的
-    新，再把整个频道翻一遍。"""
-    got = list_entries(sub, recent=PODCAST_RECENT)
+    新，再把整个频道翻一遍。cookies 同 list_entries；不传时调用写法跟以前一样。"""
+    given = pipeline._given(cookies=cookies)
+    got = list_entries(sub, recent=PODCAST_RECENT, **given)
     if got.get("capped"):
         done = _manifest_entries(sub["folder"])
         if not any((done.get(e.get("id")) or {}).get("ok") for e in got.get("entries") or []):
-            got = list_entries(sub)
+            got = list_entries(sub, **given)
     return got
 
 
@@ -351,13 +353,15 @@ def _backfill_categories(sub: dict, entries: list[dict],
 
 
 def check(sub: dict, fresh: bool = False, folder_busy: Optional[Callable[[str], object]] = None, *,
-          subscriptions: Optional[store.Location] = None, manifest_locks_dir: Optional[str] = None) -> dict:
+          subscriptions: Optional[store.Location] = None, manifest_locks_dir: Optional[str] = None,
+          cookies: Optional["pipeline.CookieSource"] = None) -> dict:
     """探测一条订阅有没有新内容——只调免费的列表请求，不碰模型。失败不抛出去。
     源指向内网地址时照常检查，提醒放在 warnings 里（订阅管理展开那一栏显示）。
     列表里带分类的条目顺手补进以前的处理记录（_backfill_categories；folder_busy 见那里）。
     subscriptions：订阅列表在哪（core/subscriptions_store.Location），记「上次检查时间」写到那里；
     manifest_locks_dir：补分类时处理记录的锁目录。两个都不传跟以前一样（个人版的调用方都不传）。
-    只传一个抛 ValueError：只传一个时另一半会落回全局位置。"""
+    只传一个抛 ValueError：只传一个时另一半会落回全局位置。
+    cookies：列 YouTube 节目时的登录状态来源（pipeline.CookieSource）；不传时按设置，跟以前一样。"""
     if (subscriptions is None) != (manifest_locks_dir is None):
         raise ValueError("subscriptions 和 manifest_locks_dir 要么都传，要么都不传")
     only_newer = sub.get("kind") == "podcast"
@@ -367,8 +371,9 @@ def check(sub: dict, fresh: bool = False, folder_busy: Optional[Callable[[str], 
         if hit and time.time() - hit[0] < LIST_CACHE_SECONDS:
             got, warn_messages = hit[1], hit[2]
         else:
+            given = pipeline._given(cookies=cookies)
             with sources.collect_fetch_warnings() as warns:
-                got = podcast_entries(sub) if only_newer else list_entries(sub)
+                got = podcast_entries(sub, **given) if only_newer else list_entries(sub, **given)
             warn_messages = list(warns.messages)
             _list_cache[key] = (time.time(), got, warn_messages)
         entries = got.get("entries") or []
@@ -427,8 +432,23 @@ class TranscriptionFailed(Exception):
     """转写批次里识别没成功；参数是原因（local_asr.NO_SPEECH 时短视频记成没有内容）。"""
 
 
-def _fetch_paragraphs(entry: dict, cache_dir: str, allow_asr: bool = False) -> Optional[list[str]]:
-    """allow_asr：没有字幕时当场识别，只有转写批次传真；不传时没有字幕抛 WaitTranscription。"""
+# download_subtitle 的 status["reason"] 里表示「被 YouTube 拦了」的那几种（跟这一条视频本身无关）
+YOUTUBE_BLOCKED_REASONS = ("bot_check", "rate_limited")
+# 被拦的那一行的错误前缀：处理记录里这样开头的就是「等补取」（不算失败次数，下次检查照常列出来）
+PENDING_FETCH_PREFIX = "等补取"
+
+
+class YouTubeBlocked(Exception):
+    """取字幕时被 YouTube 拦了（要求验证不是机器人、限流）；参数是 download_subtitle 的 reason。
+    只在调用方给了 cookies 时抛（云端），process_item 把这一行记成「等补取」；
+    个人版不传 cookies，走原来的路（记成取不到字幕的失败）。"""
+
+
+def _fetch_paragraphs(entry: dict, cache_dir: str, allow_asr: bool = False, *, asr_config=None,
+                      cookies: Optional["pipeline.CookieSource"] = None) -> Optional[list[str]]:
+    """allow_asr：没有字幕时当场识别，只有转写批次传真；不传时没有字幕抛 WaitTranscription。
+    asr_config（asr_backends.ASRConfig）、cookies（pipeline.CookieSource）：调用方给的识别配置和 YouTube 登录状态来源，
+    传了就不读设置和钥匙；不传时按设置走，调用写法跟以前一样。给了 cookies 时被 YouTube 拦了抛 YouTubeBlocked。"""
     st = entry.get("source_type")
     if st in ("rss", "wechat", "article"):
         got = sources.fetch_source_text(entry, cache_dir)
@@ -438,11 +458,16 @@ def _fetch_paragraphs(entry: dict, cache_dir: str, allow_asr: bool = False) -> O
         return [t for _, t in got["paragraphs"]] if got else None
     status: dict = {}
     got = (pipeline.local_asr.cached(entry["id"], cache_dir)
-           or pipeline.download_subtitle(entry["id"], cache_dir, YOUTUBE_LANG_PREFS, status=status))
+           or pipeline.download_subtitle(entry["id"], cache_dir, YOUTUBE_LANG_PREFS, status=status,
+                                         **pipeline._given(cookies=cookies)))
+    if not got and cookies is not None and status.get("reason") in YOUTUBE_BLOCKED_REASONS:
+        # 调用方给了登录状态来源（云端，不用 cookie）：被 YouTube 拦了单独报出来，调用方记成「等补取」
+        raise YouTubeBlocked(status["reason"])
     if not got and status.get("reason") == "no_subtitles":
         if not allow_asr:
             raise WaitTranscription()
-        got, problem = pipeline.transcribe_without_captions(entry, cache_dir)
+        got, problem = pipeline.transcribe_without_captions(
+            entry, cache_dir, **pipeline._given(asr_config=asr_config, cookies=cookies))
         if not got:
             raise TranscriptionFailed(problem)
     if not got:
@@ -733,15 +758,21 @@ RECORD_ENTRY_KEYS = frozenset({
 def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_chars: int,
                  stop_flag: Optional[Callable[[], bool]] = None,
                  translate_progress: Optional[Callable[[int, int], None]] = None,
-                 existing_tags: Optional[list[str]] = None, allow_asr: bool = False) -> dict:
+                 existing_tags: Optional[list[str]] = None, allow_asr: bool = False,
+                 asr_config=None, cookies: Optional["pipeline.CookieSource"] = None,
+                 manifest_locks_dir: Optional[str] = None) -> dict:
     """处理一条：抓正文 → 摘要 → 外文的逐段翻译 → 写成剪藏写法的一篇 → 记进 manifest。返回
     {ok, error, relative_path, summary, title, translate_note}。translate_note：翻译没做全时的提醒，没有就空。
     文字来源同剪藏：Markdown 正文（图片已是最终写法、不下载，原地址记进来源表）、剪藏的摘要写法和标签；
     视频（字幕）的小结提示词和字照旧，也写成剪藏写法。已有的一条沿用原来的文件名，旧写法的先换成剪藏写法再接笔记。
     existing_tags：给模型看的已有标签（run_batch 每个订阅算一次传进来）；不给就这里现算（folder_tags）。
     allow_asr：YouTube 条目没有字幕时当场识别，只有转写批次传真。不传时这一行记成「等转写」
-    （core/manifest.WAIT_KEY，记上 summary_length），不调模型。"""
+    （core/manifest.WAIT_KEY，记上 summary_length），不调模型。
+    asr_config、cookies：同 _fetch_paragraphs；给了 cookies 时被 YouTube 拦的一条记成「等补取」（返回带 pending_fetch）。
+    manifest_locks_dir：处理记录（和图片来源表）的锁目录，即 core/manifest.manifest_lock 的 locks_dir。
+    三个都不传时跟以前一样（个人版的调用方都不传）。"""
     folder = sub["folder"]
+    lock_kw = {} if manifest_locks_dir is None else {"locks_dir": manifest_locks_dir}
     os.makedirs(folder, exist_ok=True)
     cache_dir = os.path.join(folder, ".cache", "sources")
     manifest = core_manifest.load(folder)
@@ -784,7 +815,7 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
                duration: int = 0, **extra) -> dict:
         """短事务：拿锁、重读、只写这一行、存；内存里这份跟着刷新成最新的。"""
         return core_manifest.update(
-            folder, lambda m: write_row(m, ok, error, rel, summary, duration, **extra), into=manifest)
+            folder, lambda m: write_row(m, ok, error, rel, summary, duration, **extra), into=manifest, **lock_kw)
 
     text_source = track_translate.wants_source(entry)   # 文字来源写成剪藏写法；视频（字幕）的小结照旧，文件也是剪藏写法
     got = None
@@ -802,7 +833,13 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
             # 按块分（块里的字不动、代码块不从中间分开）：后面 carry_paragraphs 用空行接回去，跟转换出来的一字不差
             paragraphs = clip_compose.markdown_blocks(got["markdown"]) if got else None
         else:
-            paragraphs = _fetch_paragraphs(entry, cache_dir, allow_asr=allow_asr)
+            paragraphs = _fetch_paragraphs(entry, cache_dir, allow_asr=allow_asr,
+                                           **pipeline._given(asr_config=asr_config, cookies=cookies))
+    except YouTubeBlocked as e:
+        # 云端：被 YouTube 拦了。不算失败次数（不带 blocked_count、no_content），下次检查照常列出来；这里不重试
+        why = pipeline.subtitle_error_message(str(e))
+        return dict(record(False, f"{PENDING_FETCH_PREFIX}：{why}", None, None,
+                           duration=_seconds(entry.get("duration"))), pending_fetch=True)
     except WaitTranscription:
         # 没有字幕：记成等转写（时长照列表里的记，转写批次靠它算「共 X 小时」），接着做下一条
         return dict(record(False, core_manifest.WAIT_ERROR, None, None, duration=_seconds(entry.get("duration")),
@@ -923,7 +960,7 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
         atomic.write_text(os.path.join(folder, target), content)
         return write_row(m, True, None, target, summary)
 
-    done = core_manifest.update(folder, write_done, into=manifest)
+    done = core_manifest.update(folder, write_done, into=manifest, **lock_kw)
     if done is None:
         return {"ok": False, "error": feed_ledger.DELETED_NOTE, "relative_path": None, "summary": None,
                 "title": entry.get("title")}
@@ -932,7 +969,7 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
         # 图片不下：原地址记进这个订阅的来源表，打开文章时才下（core/clips.ensure_images）
         try:
             clips.add_image_sources(folder, {k.split("/", 1)[1]: v for k, v in got["images"].items()
-                                             if k.startswith("attachments/")})
+                                             if k.startswith("attachments/")}, **lock_kw)
         except (OSError, clips.JournalError):   # 只是记账：没记上的图以后退回打开原文找
             pass
     return res
@@ -1106,11 +1143,12 @@ def newest_items(items: list[dict], limit: int) -> list[dict]:
     return [it for i, it in enumerate(items) if i in keep]
 
 
-def _adopt_moved(folder: str, entries: list[dict]) -> dict[str, str]:
+def _adopt_moved(folder: str, entries: list[dict], locks_dir: Optional[str] = None) -> dict[str, str]:
     """源里文章的 id 变了（有的订阅源给的链接带排位参数，文章在列表里挪个位置链接就变）：处理之前把
     旧记录挪到新 id 下。不挪的话 process_item 会按新 id 另记一条，同一篇越攒越多，
     「上次为什么失败」「被拦截了几次」也都接不上。
-    返回 {旧 id: 新 id}：勾选时拿到的是旧 id 的，调用方换成新的再处理。"""
+    返回 {旧 id: 新 id}：勾选时拿到的是旧 id 的，调用方换成新的再处理。
+    locks_dir：处理记录的锁目录；不传跟以前一样。"""
     try:
         if not pipeline.match_moved_entries(_manifest_entries(folder), entries):
             return {}
@@ -1119,7 +1157,9 @@ def _adopt_moved(folder: str, entries: list[dict]) -> dict[str, str]:
             pipeline.adopt_moved_entries(manifest, entries)
             return {old: new for new, old in moves.items()}
 
-        return core_manifest.update(folder, adopt, create=False)
+        if locks_dir is None:
+            return core_manifest.update(folder, adopt, create=False)
+        return core_manifest.update(folder, adopt, create=False, locks_dir=locks_dir)
     except (core_manifest.ManifestCorrupt, OSError):
         # 处理记录读不出来、锁或者写文件出错：这里不管，不让整批停下；下面逐条处理时各自报错
         return {}
@@ -1139,6 +1179,10 @@ def run_batch(
     progress_cb: Optional[ProgressCB] = None,
     pause_flag: Optional[Callable[[], bool]] = None,
     pause_closed_cb: Optional[Callable[[], None]] = None,
+    allow_asr: bool = False,
+    asr_config=None,
+    cookies: Optional["pipeline.CookieSource"] = None,
+    manifest_locks_dir: Optional[str] = None,
 ) -> dict:
     """selections: [(订阅, [要处理的条目 id])]。逐条处理，最后出一份本批简报
     （brief_model 非空时简报单独用这个模型）。
@@ -1149,7 +1193,14 @@ def run_batch(
     pause_flag()：为真时在条目之间停下等（取列表前、每条开始前、出简报前），不打断正在处理的那一条。
     等的时候让出 Ollama 闸门（同会议任务的 wait_if_paused），停止能打断等待。
     pause_closed_cb()：过了最后一个暂停点（条目循环结束、出简报前的检查做完；不出简报时就是循环结束）后调一次。
-    此后再点暂停不会生效：调用方在这里关掉暂停入口、清掉已经点下的暂停。"""
+    此后再点暂停不会生效：调用方在这里关掉暂停入口、清掉已经点下的暂停。
+    allow_asr、asr_config、cookies、manifest_locks_dir：交给 list_entries、_adopt_moved、process_item（见 process_item）。
+    都不传时调用写法跟以前一样（个人版的调用方都不传）。给了 cookies 时结果多一项 pending_fetch：
+    被 YouTube 拦了、记成「等补取」的条目，不算失败。"""
+    item_kw = pipeline._given(asr_config=asr_config, cookies=cookies, manifest_locks_dir=manifest_locks_dir)
+    if allow_asr:
+        item_kw["allow_asr"] = True
+
     def report(**kw):
         if progress_cb:
             progress_cb(kw)
@@ -1177,6 +1228,7 @@ def run_batch(
     done_items: list[dict] = []
     failed: list[dict] = []
     waiting: list[dict] = []   # 没有字幕、记成等转写的（不算失败，转写批次处理）
+    pending_fetch: list[dict] = []   # 被 YouTube 拦了、记成等补取的（只有给了 cookies 时才有；不算失败）
     warnings: list[str] = []   # 存成了、但没做全的（翻译有段落没译成）：不算失败
     i = 0
     was_stopped = False
@@ -1197,7 +1249,8 @@ def run_batch(
             name = sub.get("name") or ""
             report(log=f"获取「{name}」的条目列表……", stage="list", current=i, total=total)
             try:
-                by_id = {e["id"]: e for e in (list_entries(sub).get("entries") or []) if e.get("id")}
+                listed = list_entries(sub, **pipeline._given(cookies=cookies))
+                by_id = {e["id"]: e for e in (listed.get("entries") or []) if e.get("id")}
             except Exception as e:  # noqa: BLE001
                 # 一个源取不到列表，只记一条（勾了几条写在 count 里），不按条目各记一行
                 failed.append({"sub_name": name, "id": "", "title": "", "error": f"获取列表失败：{e}",
@@ -1206,7 +1259,8 @@ def run_batch(
                 report(log=f"  ⚠️ 获取列表失败：{e}", current=i, total=total)
                 fail_streak()
                 continue
-            renamed = _adopt_moved(sub["folder"], list(by_id.values()))
+            renamed = (_adopt_moved(sub["folder"], list(by_id.values())) if manifest_locks_dir is None
+                       else _adopt_moved(sub["folder"], list(by_id.values()), manifest_locks_dir))
             tags = folder_tags(sub["folder"])   # 给模型看的已有标签：每个订阅算一次
             # 补抓全文的名额按订阅分：一个订阅这一批最多去文章页补抓 SUMMARY_FULLTEXT_PER_BATCH 篇（按处理的先后）
             with sources.fulltext_batch():
@@ -1233,7 +1287,7 @@ def run_batch(
                     try:
                         res = process_item(sub, entry, llm=llm, summary_length=summary_length,
                                            max_chars=max_chars, stop_flag=stop_flag, translate_progress=translating,
-                                           existing_tags=tags)
+                                           existing_tags=tags, **item_kw)
                     except pipeline.Stopped:
                         raise
                     except Exception as e:  # noqa: BLE001
@@ -1244,7 +1298,10 @@ def run_batch(
                         title = res["title"] or entry.get("title") or ""
                         warnings.append(f"{name}：{title}：{res['translate_note']}")
                         report(log=f"  ⚠️ 翻译：{res['translate_note']}，文章已保存，没译的段落留原文")
-                    if res.get("waiting"):
+                    if res.get("pending_fetch"):
+                        pending_fetch.append({"sub_name": name, "id": eid, "title": entry.get("title")})
+                        report(log=f"  ⏳ {res['error']}")
+                    elif res.get("waiting"):
                         waiting.append({"sub_name": name, "id": eid, "title": entry.get("title")})
                         report(log=f"  ⏳ {res['error']}")
                     elif res["ok"]:
@@ -1276,6 +1333,8 @@ def run_batch(
 
     result = {"processed": len(done_items), "failed": failed, "waiting": waiting, "stopped": was_stopped, "network_down": network_down, "warnings": warnings,
               "brief_path": None, "brief_markdown": None, "brief_error": None}
+    if cookies is not None:
+        result["pending_fetch"] = pending_fetch   # 只在给了 cookies 时多这一项：个人版的结果跟以前一模一样
     if not done_items:
         return result
     if not make_brief:

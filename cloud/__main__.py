@@ -2,7 +2,8 @@
 
 配置照常读和核对（缺项返回 2）。
 第 4 批实现了 admin 下账号相关的命令（invite、account、session，见 cloud/admin/cli.py）；
-其余子命令还报「没实现」并返回 1。
+第 5 批实现了 api（cloud/api/）；第 6 批实现了 worker（cloud/worker/main.py）和 admin 下的 subscription、job。
+还没实现的只剩 admin init（第 7 批），它报「没实现」并返回 1。
 """
 
 from __future__ import annotations
@@ -23,8 +24,8 @@ ADMIN_COMMANDS = {
     "invite": admin_cli.COMMANDS["invite"],
     "account": admin_cli.COMMANDS["account"],
     "session": admin_cli.COMMANDS["session"],
-    "subscription": "公共订阅：列出、增删",
-    "job": "任务：列出、重跑、取消",
+    "subscription": admin_cli.COMMANDS["subscription"],
+    "job": admin_cli.COMMANDS["job"],
 }
 
 
@@ -45,7 +46,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="command", metavar="命令")
     sub.required = True
     _add_common(sub.add_parser("api", help="接口进程：账号、会话、公共内容的只读接口（只听 127.0.0.1）"))
-    _add_common(sub.add_parser("worker", help="处理进程：定时检查和处理公共订阅（不监听端口）"))
+    worker = sub.add_parser("worker", help="处理进程：定时检查和处理公共订阅（不监听端口）")
+    _add_common(worker)
+    config.add_worker_options(worker)
+    worker.add_argument("--once", action="store_true", help="只跑一轮就退出")
     admin = sub.add_parser("admin", help="管理命令（经 SSH 在主机上用）")
     _add_common(admin)
     asub = admin.add_subparsers(dest="admin_command", metavar="管理命令")
@@ -68,8 +72,11 @@ def main(argv: Optional[Sequence[str]] = None, env=None) -> int:
     if args.command == "api":                            # 第 5 批：接口进程（cloud/api/server.py）
         from cloud.api import server as api_server
         return api_server.run(cfg)
-    if args.command == "admin" and args.admin_command in admin_cli.COMMANDS:
-        return admin_cli.run(args, cfg.data_root)
+    if args.command == "worker":                         # 第 6 批：处理进程（cloud/worker/main.py）
+        from cloud.worker import main as worker_main   # 用到时才导入：接口进程不带处理相关的模块
+        return worker_main.run(args, cfg, env)
+    if args.command == "admin" and admin_cli.group_of(args) in admin_cli.COMMANDS:
+        return admin_cli.run(args, cfg.data_root, cfg=cfg, env=env)
     name = args.command if args.command != "admin" else f"admin {args.admin_command}"
     print(f"spark-cloud {name}：没实现（第 1 批只有骨架）", file=sys.stderr)
     return EXIT_NOT_IMPLEMENTED

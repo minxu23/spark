@@ -5,7 +5,7 @@
 位置（方案第 6 节）：
 - 公共库：<数据根目录>/public/vault/。清单里的路径相对这一层，形如 Spark/播客/节目/单集.md。
 - 公共订阅列表：<数据根目录>/public/subscriptions.json（core/subscriptions_store 的格式：对象的列表）。
-第 6 批会在 cloud/public/ 里定同样的位置；合并以后改成从那里取，这里的两个常量去掉。
+两个位置从 cloud/public/library 取（第 6 批定的，处理进程用的是同一份）。
 
 路径检查复用个人版的沙箱 core/api_v1/sandbox.resolve：
 `..`、绝对路径、盘符、`~`、反斜杠、控制字符、任何以点开头的段（含点开头的文件夹和文件）、
@@ -34,24 +34,15 @@ from flask import Blueprint, current_app, jsonify, request, send_file
 from core.api_v1 import sandbox
 from core.api_v1.errors import ApiError
 
+from cloud.public.library import subscriptions_path, vault_root  # noqa: F401  公共库、公共订阅列表的位置
+
 bp = Blueprint("public", __name__)
 
-PUBLIC_DIR = "public"
-VAULT_DIR = "vault"
-SUBSCRIPTIONS_FILE = "subscriptions.json"
 SKIP_SUFFIXES = (".log", ".tmp", ".partial")
 SUBSCRIPTION_FIELDS = ("id", "kind", "name", "category", "url", "source_type", "auto_check", "skip_shorts",
                        "created_at", "last_checked_at")
 _CHUNK = 1 << 20
 _cache_lock = threading.Lock()
-
-
-def vault_root(data_root: str) -> str:
-    return os.path.join(data_root, PUBLIC_DIR, VAULT_DIR)
-
-
-def subscriptions_path(data_root: str) -> str:
-    return os.path.join(data_root, PUBLIC_DIR, SUBSCRIPTIONS_FILE)
 
 
 def _root() -> str:
