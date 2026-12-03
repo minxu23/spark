@@ -8,7 +8,43 @@ import tempfile
 
 import pytest
 
-# ---- 整个测试进程：设置/锁目录指到临时目录 ----
+# ---- 整个测试进程：不许打开浏览器 ----
+# 个人版服务启动后 1.2 秒会在线程里调 webbrowser.open（server/server.py）。漏设 SPARK_NO_BROWSER 的测试
+# 一旦跑到那里，就会在用户的浏览器里弹出 Spark 窗口。所以 webbrowser 的打开函数一律换成调用就抛错的替身。
+# 本进程靠这一条；子进程里替身不生效，靠环境变量 SPARK_NO_BROWSER（见下）。
+import webbrowser  # noqa: E402
+
+_NO_BROWSER_MSG = "测试不能打开浏览器"
+
+
+def _no_browser(*args, **kwargs):
+    raise RuntimeError(_NO_BROWSER_MSG)
+
+
+class _NoBrowserController:
+    """webbrowser.get() 返回的浏览器对象的替身：open 系列调用就抛错。"""
+    name = "no-browser"
+    basename = "no-browser"
+    open = staticmethod(_no_browser)
+    open_new = staticmethod(_no_browser)
+    open_new_tab = staticmethod(_no_browser)
+
+
+def _no_browser_get(*args, **kwargs):
+    return _NoBrowserController()
+
+
+webbrowser.open = _no_browser
+webbrowser.open_new = _no_browser
+webbrowser.open_new_tab = _no_browser
+webbrowser.get = _no_browser_get
+
+# 第二道：整个测试会话里 SPARK_NO_BROWSER 非空，子进程继承它。
+# 一定要在任何测试 import spark 之前设好：spark.py 在导入时就算好 CONFIG = server_config.load([])，
+# 之后 monkeypatch.setenv 改不了它，spark.main() 用的是导入时冻住的 open_browser。
+os.environ["SPARK_NO_BROWSER"] = "1"
+
+# ---- 设置/锁目录指到临时目录 ----
 # 下面按用例换的 _isolate_spark_settings 只在用例期间有效；用例之间、后台线程、模块导入时
 # 若读到 SPARK_SETTINGS_FILE，就会落到真的 ~/.spark（manifest 的 locks/ 也跟着去）。
 # 所以进程一开始就设一个会话级默认值；用例自己再设的照旧覆盖它。
