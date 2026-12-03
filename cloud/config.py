@@ -19,6 +19,13 @@
 | 转写模型名 | --asr-model | SPARK_CLOUD_ASR_MODEL | asr_model | 空 |
 | 每个订阅一次最多处理几条 | --max-items | SPARK_CLOUD_MAX_ITEMS | max_items | 5 |
 
+私有区（第 2 步第 2 批，cloud/private/files.py）另有两项，由 load_private 读，优先级：环境变量 > cloud.json > 默认值：
+
+| 项 | 环境变量 | cloud.json | 默认值 |
+|---|---|---|---|
+| 每个账号私有区的总量上限（MB） | SPARK_CLOUD_PRIVATE_QUOTA_MB | private_quota_mb | 2048 |
+| 私有区单个文件的上限（MB） | SPARK_CLOUD_PRIVATE_FILE_MB | private_file_mb | 8 |
+
 钥匙只从 worker 自己的环境变量读（SPARK_CLOUD_OPENROUTER_API_KEY、SPARK_CLOUD_ASR_API_KEY，方案 7.2 节），
 不从命令行、cloud.json 读；这里也不读钥匙，由 cloud/processing/policy.py 读和核对。
 
@@ -43,7 +50,12 @@ DEFAULT_CHECK_INTERVAL = 3600
 DEFAULT_MAX_ITEMS = 5
 MAX_MAX_ITEMS = 100
 WORKER_FILE_KEYS = ("overall_model", "asr_api_base", "asr_model", "max_items")
-FILE_KEYS = ("domain", "port", "model", "check_interval") + WORKER_FILE_KEYS
+DEFAULT_PRIVATE_QUOTA_MB = 2048
+MAX_PRIVATE_QUOTA_MB = 1024 * 1024       # 1 TB：只挡写错的数
+DEFAULT_PRIVATE_FILE_MB = 8
+MAX_PRIVATE_FILE_MB = 64
+PRIVATE_FILE_KEYS = ("private_quota_mb", "private_file_mb")
+FILE_KEYS = ("domain", "port", "model", "check_interval") + WORKER_FILE_KEYS + PRIVATE_FILE_KEYS
 
 ENV_DATA_ROOT = "SPARK_CLOUD_DATA"
 ENV_DOMAIN = "SPARK_CLOUD_DOMAIN"
@@ -54,6 +66,8 @@ ENV_OVERALL_MODEL = "SPARK_CLOUD_OVERALL_MODEL"
 ENV_ASR_API_BASE = "SPARK_CLOUD_ASR_API_BASE"
 ENV_ASR_MODEL = "SPARK_CLOUD_ASR_MODEL"
 ENV_MAX_ITEMS = "SPARK_CLOUD_MAX_ITEMS"
+ENV_PRIVATE_QUOTA_MB = "SPARK_CLOUD_PRIVATE_QUOTA_MB"
+ENV_PRIVATE_FILE_MB = "SPARK_CLOUD_PRIVATE_FILE_MB"
 
 _LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 
@@ -225,5 +239,47 @@ def load_worker(cfg: CloudConfig, args=None, env: Optional[Mapping[str, str]] = 
         asr_api_base=pick("asr_api_base", ENV_ASR_API_BASE, "", _text),
         asr_model=pick("asr_model", ENV_ASR_MODEL, "", _text),
         max_items=pick("max_items", ENV_MAX_ITEMS, DEFAULT_MAX_ITEMS, _max_items),
+        sources=sources,
+    )
+
+
+# ---------------------------------------------------------------- 私有区的两项（第 2 步第 2 批）
+
+@dataclass(frozen=True)
+class PrivateConfig:
+    quota_mb: int = DEFAULT_PRIVATE_QUOTA_MB
+    file_mb: int = DEFAULT_PRIVATE_FILE_MB
+    sources: dict = field(default_factory=dict, compare=False)
+
+
+def _mb(lo: int, hi: int, what: str):
+    def convert(value, where: str) -> int:
+        n = _int(value, where, what)
+        if not lo <= n <= hi:
+            raise ConfigError(f"{where}：{what}要在 {lo} 到 {hi} 之间，收到 {n}")
+        return n
+    return convert
+
+
+def load_private(cfg: CloudConfig, env: Optional[Mapping[str, str]] = None) -> PrivateConfig:
+    """私有区的总量上限和单个文件上限（MB）。cfg 是 load() 的结果（用它的数据根目录找 cloud.json）。"""
+    env = os.environ if env is None else env
+    file = read_file(cfg.data_root)
+    sources = {}
+
+    def pick(key, env_name, default, convert):
+        for src, v, where in (("env", env.get(env_name), f"环境变量 {env_name}"),
+                              ("file", file.get(key), f"{FILE_NAME} 的 {key}")):
+            if v is not None and v != "":
+                sources[key] = src
+                return convert(v, where)
+        sources[key] = "default"
+        return default
+
+    return PrivateConfig(
+        quota_mb=pick("private_quota_mb", ENV_PRIVATE_QUOTA_MB, DEFAULT_PRIVATE_QUOTA_MB,
+                      _mb(1, MAX_PRIVATE_QUOTA_MB, "私有区的总量上限（MB）")),
+        file_mb=pick("private_file_mb", ENV_PRIVATE_FILE_MB, DEFAULT_PRIVATE_FILE_MB,
+                     _mb(1, MAX_PRIVATE_FILE_MB, "私有区单个文件的上限（MB）")),
         sources=sources,
     )
