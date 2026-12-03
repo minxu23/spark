@@ -38,6 +38,7 @@ struct ReaderShell: View {
     @State private var deleting: Doc?
     @State private var title: String?
     @State private var renaming = false
+    @State private var sharing: ShareRequest?
     @State private var asking = false
     @State private var paperAsking = false   // 论文的追问（PaperAskView）
     @State private var summarizing = false
@@ -384,6 +385,7 @@ struct ReaderShell: View {
                 }
             }
         }
+        .sheet(item: $sharing) { ShareSheet(request: $0).presentationDetents([.medium, .large]) }
         .sheet(isPresented: $renaming) {
             RenameSheet(current: title ?? input.title) { [tab] t in
                 guard let path = input.path(tab), let text = vault.localText(path) else { return }
@@ -605,6 +607,25 @@ struct ReaderShell: View {
         return t.isEmpty ? input.tldr : t
     }
 
+    private func share() {
+        let t = title ?? input.title
+        sharing = ShareRequest(items: DocShare<EmptyView>.activityItems(title: t, url: linkURL?.absoluteString ?? "", tldr: shareTldr, text: { shareBody }), subject: t)
+    }
+
+    /// 论文 PDF：拷一份到临时目录，文件名用论文标题（笔记库里的名字是一串哈希），笔记库里这份不动
+    private func sharePDF(_ url: URL) {
+        let t = title ?? input.title
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let copy = dir.appendingPathComponent(PaperFiles.fileName(title: t))
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: url, to: copy)
+            sharing = ShareRequest(items: [copy], subject: t)
+        } catch {
+            note = "没拷出 PDF：\(error.localizedDescription)"
+        }
+    }
+
     private var shareBody: String {
         let text = path.flatMap { vault.localText($0) }.map(DocShare<EmptyView>.articleBody) ?? ""
         return DocShare<EmptyView>.capped(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? (input.recordBody.isEmpty ? input.tldr : input.recordBody) : text)
@@ -619,9 +640,7 @@ struct ReaderShell: View {
                 Button("改名称", systemImage: "pencil") { renaming = true }
             }
             if canShare {
-                DocShare(title: title ?? input.title, url: linkURL?.absoluteString ?? "", tldr: shareTldr, text: { shareBody }) {
-                    Label("分享", systemImage: "square.and.arrow.up")
-                }
+                Button("分享", systemImage: "square.and.arrow.up") { share() }
             }
             if current != nil && !isMath {
                 Button("怎么划重点、批注", systemImage: "highlighter") { markTip = true }
@@ -639,9 +658,7 @@ struct ReaderShell: View {
             }
             if let url = input.pdfURL {
                 // 论文的 PDF 原件：系统的分享面板里有「存储到“文件”」，也能发给别的 App。给出去的是一份拷贝，笔记库里这份不动
-                ShareLink(item: PaperPDFFile(url: url, name: title ?? input.title), preview: SharePreview(title ?? input.title)) {
-                    Label("PDF 存到「文件」或分享", systemImage: "square.and.arrow.up")
-                }
+                Button("PDF 存到「文件」或分享", systemImage: "square.and.arrow.up") { sharePDF(url) }
             }
             if features.paperAsk {
                 Button("追问", systemImage: "questionmark.bubble") { paperAsking = true }

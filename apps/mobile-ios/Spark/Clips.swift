@@ -1314,9 +1314,17 @@ struct DocShare<L: View>: View {
         return text
     }
 
-    var webURL: URL? {
+    static func webURL(_ url: String) -> URL? {
         guard let u = URL(string: url), u.scheme?.hasPrefix("http") == true else { return nil }
         return u
+    }
+
+    var webURL: URL? { Self.webURL(url) }
+
+    /// 阅读页的分享面板用：有网址是 [网址, 一句话摘要（有才带）]，没有网址是 ["标题\n\n正文"]。拼法同 body 里的 ShareLink
+    static func activityItems(title: String, url: String, tldr: String, text: () -> String) -> [Any] {
+        if let u = webURL(url) { return tldr.isEmpty ? [u] : [u, tldr] }
+        return ["\(title)\n\n\(text().trimmingCharacters(in: .whitespacesAndNewlines))"]
     }
 
     var body: some View {
@@ -1330,4 +1338,25 @@ struct DocShare<L: View>: View {
             ShareLink(item: "\(title)\n\n\(text().trimmingCharacters(in: .whitespacesAndNewlines))", subject: Text(title), label: label)
         }
     }
+}
+
+
+/// 一次分享：交给 ShareSheet 的内容和邮件主题
+struct ShareRequest: Identifiable {
+    let id = UUID()
+    let items: [Any]
+    let subject: String
+}
+
+/// 系统分享面板（UIActivityViewController）。放在 sheet 里弹，iPad 上是居中的表单，不用锚点
+struct ShareSheet: UIViewControllerRepresentable {
+    let request: ShareRequest
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        let c = UIActivityViewController(activityItems: request.items, applicationActivities: nil)
+        c.setValue(request.subject, forKey: "subject")
+        return c
+    }
+
+    func updateUIViewController(_ c: UIActivityViewController, context: Context) {}
 }
