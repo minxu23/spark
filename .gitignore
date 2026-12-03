@@ -20,3 +20,6 @@ apps/summit/.state/
 web/node_modules/
 web/dist/
 
+
+# Spark Cloud 管理员的部署配置（项目 id、域名、告警邮箱），只放在管理员本机，样例见 cloud/deploy/spark-cloud.env.example
+spark-cloud.env

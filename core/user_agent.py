@@ -3,7 +3,7 @@
 - 默认一律 SPARK_UA（"Spark/1.0"）：只写程序名和版本，不带用户名、仓库地址这类身份信息。
 - 例外：网址的主机正好是 mp.weixin.qq.com（微信公众号文章页）时用 BROWSER_UA。
   公众号文章页对 Spark/1.0 回的是验证页（约 18KB），对桌面浏览器 UA 才给全文（12-03 试验）。
-- 第二个例外（待用户确认）：小红书笔记页用 IPHONE_UA。小红书给电脑浏览器的是登录页，手机剪藏
+- 第二个例外（用户 2026-12-03 确认）：小红书笔记页用 IPHONE_UA。小红书给电脑浏览器的是登录页，手机剪藏
   （Shared/Clipper.swift 的 userAgent）也用这一串。是不是小红书页由 core/clips.is_xhs_page 判断，
   调用方显式传给 sources.http_get，不走 user_agent_for。
 
