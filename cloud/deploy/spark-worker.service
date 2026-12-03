@@ -1,15 +1,23 @@
 # Spark Server 的处理进程（云端第 1 步方案 2.3、7.2、9.2 节第 18 步）。
 # 放到 /etc/systemd/system/spark-worker.service。不监听端口。
-# 钥匙：启动前用 root 跑 /opt/spark/bin/fetch-secrets（行首的 + 表示这一步用 root、不受下面的加固限制）。
-# 它从 Secret Manager 取两条密钥，写 /run/spark/secrets.env（0600，root）。
-# systemd 在 ExecStart 之前读这个文件，把钥匙放进本进程的环境变量。进程起来以后、停掉以后都删掉这个文件。
+# 钥匙：由单独的 spark-secrets.service（oneshot，root）取。它从 Secret Manager 读两条密钥，
+# 写 /run/spark/secrets.env（0600，root）。本单元 Requires= 加 After= 它：每次起 worker（含自动重启）
+# systemd 先跑一遍 spark-secrets，跑成功才起 worker。systemd 在 ExecStart 之前读这个文件，
+# 把钥匙放进本进程的环境变量。进程起来以后、停掉以后都删掉这个文件。
+#
+# 为什么拆出去（部署脚本那一批改的）：本单元加了 IPAddressDeny，挡住元数据服务器（169.254.169.254）
+# 和内网网段，免得抓订阅时被人用链接引到云主机的内网地址。IPAddressDeny 按 cgroup 生效，
+# 管着本单元的每一个进程，ExecStartPre=+ 也挡（+ 只去掉用户和沙箱限制，不出 cgroup）。
+# 取钥匙要连元数据服务器拿 gcloud 的身份，所以只能放在另一个单元里。
 # 不设个人版的三个目录变量：云端不读个人版的目录和设置。
 
 [Unit]
 Description=Spark Server worker (public subscriptions)
 Documentation=file:/opt/spark/app/cloud/deploy/README.md
-After=network-online.target
-Wants=network-online.target
+After=network-online.target spark-secrets.service systemd-resolved.service
+Wants=network-online.target systemd-resolved.service
+# 取钥匙失败，worker 就不起
+Requires=spark-secrets.service
 # 数据盘没挂上就不起，免得在系统盘的空目录里新建一个库
 RequiresMountsFor=/mnt/spark
 AssertPathIsMountPoint=/mnt/spark
@@ -28,12 +36,11 @@ Environment=PYTHONDONTWRITEBYTECODE=1
 # 音频、切片这类大的临时文件放数据盘的 tmp/，不占系统盘
 Environment=TMPDIR=/mnt/spark/tmp
 Environment=XDG_CACHE_HOME=/mnt/spark/tmp/.cache
-ExecStartPre=+/opt/spark/bin/fetch-secrets
-# 行首的 - 表示文件不在也不报错：ExecStartPre 跑之前文件还没有。
-# fetch-secrets 失败时整个单元停在这一步，到不了 ExecStart。
+# 行首的 - 表示文件不在也不报错：ExecStopPost 跑的时候文件已经删了，没有 - 它就起不来。
+# spark-secrets 失败时本单元根本不会起，到不了这里。
 EnvironmentFile=-/run/spark/secrets.env
 ExecStart=/opt/spark/app/venv/bin/python /opt/spark/app/bin/spark-cloud worker
-# 进程起来以后钥匙文件就用不到了，马上删掉（systemd 在起进程之前已经读完）。重启会重跑 ExecStartPre。
+# 进程起来以后钥匙文件就用不到了，马上删掉（systemd 在起进程之前已经读完）。重启会重跑 spark-secrets。
 ExecStartPost=+/bin/rm -f /run/spark/secrets.env
 ExecStopPost=+/bin/rm -f /run/spark/secrets.env
 Restart=on-failure
@@ -70,6 +77,30 @@ AmbientCapabilities=
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+# 地址限制：抓订阅、下音频、调模型和转写都要连公网，所以不能 IPAddressDeny=any。
+# 只挡这些（连接和收包都挡，按 IP 判断，域名解析成什么都一样挡；子进程 ffmpeg、yt-dlp 同样受限）：
+#   169.254.0.0/16  链路本地，含元数据服务器 169.254.169.254
+#   10.0.0.0/8 172.16.0.0/12 192.168.0.0/16  内网（默认 VPC 的子网都在 10.0.0.0/8 里）
+#   100.64.0.0/10   运营商级 NAT 网段
+#   127.0.0.0/8 ::1/128  本机（接口进程 8780、第 2 步的管理后台 8781 都听在这里）
+#   0.0.0.0/8       Linux 上连 0.0.0.0 等于连本机
+#   fc00::/7 fe80::/10  IPv6 的内网和链路本地（GCE 开了 IPv6 时元数据服务器在 fd20:ce::254）
+#   192.0.0.0/24 198.18.0.0/15 224.0.0.0/4 240.0.0.0/4 ff00::/8  保留网段和组播
+IPAddressDeny=0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.168.0.0/16 198.18.0.0/15 224.0.0.0/4 240.0.0.0/4 ::1/128 fc00::/7 fe80::/10 ff00::/8
+# 放行两个本机回环地址（放行表比拒绝表优先）：
+#   127.0.0.53/32  systemd-resolved 的本机解析地址。GCE 默认的 DNS 就是 169.254.169.254，已经挡了；
+#                  worker 改问 127.0.0.53，由 systemd-resolved（不受这里的限制）转给上游。
+#   127.0.0.2/32   本机转写服务（以后另开一批部署），听 127.0.0.2:<转写端口>。
+#                  IPAddressAllow 只认地址、不认端口：放行 127.0.0.1 就等于放行接口进程 8780 和
+#                  管理后台 8781，所以转写服务单独用 127.0.0.2。接口进程和管理后台只听 127.0.0.1，
+#                  worker 连不到。代价：听 0.0.0.0 的服务（sshd 的 22、Caddy 的 443）在 127.0.0.2 上也连得到；
+#                  host-install.sh 关掉了 systemd-resolved 的 LLMNR（5355），免得它也被连到。
+#                  以后新加的服务一律只听 127.0.0.1，不听 0.0.0.0。
+IPAddressAllow=127.0.0.53/32 127.0.0.2/32
+# worker 看到的 /etc/resolv.conf 换成 systemd-resolved 的那份（nameserver 127.0.0.53），
+# 不管主机自己的 /etc/resolv.conf 怎么写。这个文件不在（systemd-resolved 没起）时单元起不来。
+BindReadOnlyPaths=/run/systemd/resolve/stub-resolv.conf:/etc/resolv.conf
 
 [Install]
 WantedBy=multi-user.target

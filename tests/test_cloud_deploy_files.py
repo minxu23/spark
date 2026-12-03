@@ -6,7 +6,7 @@
 - systemd 单元：api 没有钥匙文件；两个单元都不设个人版的三个目录变量；方案 9.2 节第 18 步的加固项都在。
 - 环境变量名跟 cloud/config.py、cloud/processing/policy.py 一致。
 - Caddy：只转 /api/v1/* 到 127.0.0.1:8780，其余 404；请求体上限跟接口进程一样；HSTS；日志删请求头。
-- 防火墙：README 里的放行规则只有 tcp:443（任意来源）和 tcp:22（只限 IAP 网段）。
+- 防火墙、快照计划、worker 的地址限制、部署脚本：见 test_cloud_deploy_scripts.py。
 - 数据库导出用在线备份；在临时目录里实跑一次。
 - make-release.sh：在临时目录里打一次包，包里没有 .git、测试、.claude、node_modules。
 
@@ -45,7 +45,10 @@ README = DEPLOY / "README.md"
 SCRIPTS = (FETCH, BACKUP, MAKE_RELEASE)
 
 EXPECTED_FILES = {"__init__.py", "README.md", "Caddyfile", "fetch-secrets", "backup-db", "make-release.sh",
-                  "spark-api.service", "spark-worker.service", "spark-db-backup.service", "spark-db-backup.timer"}
+                  "spark-api.service", "spark-worker.service", "spark-secrets.service", "spark-db-backup.service",
+                  "spark-db-backup.timer", "spark-cloud.env.example", "common.sh", "cloud-setup.sh", "release.sh",
+                  "rollback.sh", "console-tunnel.sh", "status.sh", "host-install.sh", "host-release.sh", "gcp.sh",
+                  "ssh-tunnel.sh"}
 
 
 def _files():
@@ -135,7 +138,12 @@ def test_no_real_domains(path):
     assert not bad, f"{path.name} 里有真实域名（要用 <你的域名> 这类占位符）：{sorted(set(bad))}"
 
 
-ALLOWED_NETS = [ipaddress.ip_network(n) for n in ("127.0.0.0/8", "0.0.0.0/0", "35.235.240.0/20")]
+# 127.0.0.0/8、0.0.0.0/0、IAP 网段（防火墙）；其余是 worker 单元挡住的网段（元数据服务器 169.254.169.254 在
+# 169.254.0.0/16 里，host-install.sh 把它写成 systemd-resolved 的上游 DNS）
+ALLOWED_NETS = [ipaddress.ip_network(n) for n in (
+    "127.0.0.0/8", "0.0.0.0/0", "35.235.240.0/20", "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16",
+    "172.16.0.0/12", "192.168.0.0/16", "127.0.0.53/32", "127.0.0.2/32", "192.0.0.0/24", "198.18.0.0/15",
+    "224.0.0.0/4", "240.0.0.0/4")]
 
 
 @pytest.mark.parametrize("path", _files(), ids=lambda p: p.name)
@@ -168,11 +176,19 @@ def test_project_id_is_placeholder(path):
         assert m.group(2).strip().split()[0].strip("'\"").startswith("<"), f"{path.name}：{m.group(1)} 要是占位符"
 
 
-def test_readme_marks_user_steps():
+def test_readme_marks_who_does_what():
     text = _text(README)
-    assert text.count("【用户】") >= 8
-    for step in ("建项目", "DNS", "钥匙的值放进去", "邀请码", "收件邮箱"):
-        assert any(step in line and "【用户】" in line for line in text.splitlines()), step
+    # 管理员本人做的：放钥匙、注册测试账号、点告警邮件验证
+    for step in ("放钥匙", "注册测试账号", "验证邮件"):
+        assert any(step in line and "【管理员本人】" in line for line in text.splitlines()), step
+    # 项目负责人做的，单独一节：开计费、买域名、给管理员授权
+    sec = text.split("## 项目负责人要做的事", 1)[1].split("\n## ", 1)[0]
+    for step in ("计费", "域名", "授权"):
+        assert step in sec, step
+    for script in ("gcp/cloud-setup.sh", "gcp/release.sh", "gcp/rollback.sh", "gcp/console-tunnel.sh", "gcp/status.sh",
+                   "ssh-tunnel.sh", "host-install.sh", "spark-release", "keys.env"):
+        assert script in text, script
+    assert "spark-cloud.env.example" in text and "不要提交" in text
 
 
 # ---------------------------------------------------------------- 取钥匙脚本
@@ -416,7 +432,11 @@ def test_api_unit_has_no_secrets():
 
 def test_worker_unit_reads_secrets_only_via_fetch():
     u = parse_unit(WORKER_UNIT)
-    assert one(u, "Service", "ExecStartPre") == "+/opt/spark/bin/fetch-secrets"
+    # 取钥匙在 spark-secrets.service 里（worker 单元的 IPAddressDeny 会挡住 ExecStartPre=+）
+    assert not values(u, "Service", "ExecStartPre")
+    assert one(u, "Unit", "Requires") == "spark-secrets.service"
+    secrets_unit = parse_unit(DEPLOY / "spark-secrets.service")
+    assert one(secrets_unit, "Service", "ExecStart") == "/opt/spark/bin/fetch-secrets"
     assert one(u, "Service", "EnvironmentFile") == "-/run/spark/secrets.env"
     assert one(u, "Service", "ExecStopPost") == "+/bin/rm -f /run/spark/secrets.env"
     assert one(u, "Service", "ExecStartPost") == "+/bin/rm -f /run/spark/secrets.env"
@@ -521,35 +541,6 @@ def test_caddy_validate_if_installed(tmp_path):
     r = subprocess.run([caddy, "adapt", "--config", str(CADDYFILE), "--adapter", "caddyfile"],
                        env=env, capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
-
-
-# ---------------------------------------------------------------- 防火墙
-
-def test_firewall_rules_only_443_and_iap_ssh():
-    text = _text(README)
-    creates = re.findall(r"gcloud compute firewall-rules create (.+?)(?=\n\s*\n|\n\s*#|\Z)", text, re.S)
-    assert len(creates) == 2, creates
-    rules = {}
-    for cmd in creates:
-        cmd = cmd.replace("\\\n", " ")
-        allowed = re.search(r"--rules=(\S+)", cmd).group(1)
-        src = re.search(r"--source-ranges=(\S+)", cmd).group(1)
-        assert "--action=ALLOW" in cmd and "--direction=INGRESS" in cmd
-        assert "--target-tags=spark-server" in cmd
-        rules[allowed] = src
-    assert rules == {"tcp:443": "0.0.0.0/0", "tcp:22": "35.235.240.0/20"}
-    assert re.search(r"firewall-rules delete default-allow-ssh default-allow-rdp default-allow-icmp", text)
-    for port in ("80", "8760", "8770", "8780", "3389"):
-        assert not re.search(rf"--rules=\S*\b{port}\b", text), port
-
-
-def test_snapshot_storage_location_is_multi_region_eu():
-    text = _text(README)
-    schedules = re.findall(r"snapshot-schedule .+?(?=\n\s*gcloud|\n\s*\n|\Z)", text, re.S)
-    assert len(schedules) == 2
-    for s in schedules:
-        assert "--storage-location=eu" in s
-    assert "--max-retention-days=14" in schedules[0]
 
 
 # ---------------------------------------------------------------- 实跑：导出数据库
