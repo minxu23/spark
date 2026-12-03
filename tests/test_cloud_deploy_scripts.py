@@ -1287,3 +1287,68 @@ def test_printed_key_command_runs_in_bash_and_rejects_empty(tmp_path):
     assert not any("fake-value-Zt9" in a for c in calls for a in c)
     assert "fake-value-Zt9" not in rr.stdout + rr.stderr
     assert json.loads(state.read_text())["secret_lengths"]["spark-openrouter-key"] == len("fake-value-Zt9")
+
+
+# ---------------------------------------------------------------- spark-release switch：新迁移要 --after-snapshot
+
+def _fake_host(tmp_path):
+    """假主机：复制 host-release.sh，把 BASE、DATA 换成临时目录；systemctl 等换成只记录的假程序。
+    两个发布：old 只有 0001，new 多一个 0002。app 指向 old。返回（脚本, 环境, 基础目录, 日志）。"""
+    base = tmp_path / "host" / "opt-spark"
+    data = tmp_path / "host" / "mnt-spark"  # 不建：switch 改完链接就停在「数据根目录还没建」
+    old, new = "a" * 12, "b" * 12
+    for rel, migs in ((old, ["0001_accounts.sql"]), (new, ["0001_accounts.sql", "0002_jobs.sql"])):
+        mig = base / "releases" / rel / "cloud" / "db" / "migrations"
+        mig.mkdir(parents=True)
+        for m in migs:
+            (mig / m).write_text("-- x\n", encoding="utf-8")
+        (base / "releases" / rel / ".spark-installed").write_text("", encoding="utf-8")
+    (base / "app").symlink_to(f"releases/{old}")
+    src = (SCRIPTS_DIR / "host-release.sh").read_text(encoding="utf-8")
+    src = src.replace('BASE="/opt/spark"', f'BASE="{base}"', 1).replace('DATA="/mnt/spark"', f'DATA="{data}"', 1)
+    assert str(base) in src and str(data) in src
+    etc = tmp_path / "host" / "etc"  # 脚本里所有 /etc/ 都换掉，绝不碰真的 /etc
+    dropin = etc / "systemd" / "system" / "caddy.service.d"
+    dropin.mkdir(parents=True)
+    (dropin / "spark.conf").write_text(f"[Service]\nEnvironment=SPARK_DOMAIN={DOMAIN}\n", encoding="utf-8")
+    src = src.replace("/etc/", f"{etc}/")
+    script = tmp_path / "host" / "spark-release"
+    script.write_text(src, encoding="utf-8")
+    bindir = tmp_path / "fakebin"
+    bindir.mkdir(exist_ok=True)
+    log = tmp_path / "calls.log"
+    for name in ["systemctl", "systemd-analyze", "install", "runuser", "caddy", "curl"]:
+        p = bindir / name
+        p.write_text(FAKE_LOGGER, encoding="utf-8")
+        p.chmod(0o755)
+    (bindir / "id").write_text("#!/bin/sh\necho 0\n", encoding="utf-8")  # 过 need_root
+    (bindir / "mv").write_text('#!/bin/sh\nif [ "$1" = "-T" ]; then shift; if [ "$(uname)" = Darwin ]; then exec /bin/mv -h "$@"; fi; exec /bin/mv -T "$@"; fi\nexec /bin/mv "$@"\n', encoding="utf-8")  # macOS 的 mv 没有 -T，用 -h 代替（Linux 上直接用真的 mv -T）
+    for n in ("id", "mv"):
+        (bindir / n).chmod(0o755)
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    env = {"PATH": f"{bindir}:/usr/bin:/bin", "HOME": str(home), "TMPDIR": str(tmp_path), "FAKE_LOG": str(log),
+           "LANG": "C.UTF-8"}
+    return script, env, base, log
+
+
+def test_switch_新迁移_没带after_snapshot_拒绝_链接不动(tmp_path):
+    script, env, base, log = _fake_host(tmp_path)
+    r = subprocess.run([_bash(), str(script), "switch", "b" * 12, "--apply"], env=env, capture_output=True,
+                       text=True, timeout=60, cwd=env["HOME"])
+    assert r.returncode != 0, r.stdout + r.stderr
+    assert "--after-snapshot" in r.stderr and "0002_jobs.sql" in r.stderr
+    assert os.readlink(base / "app") == "releases/" + "a" * 12
+    assert not (base / "app.prev").exists()
+    # 拒绝发生在停 worker 之前
+    assert not any("systemctl" in c for c in _calls(log))
+
+
+def test_switch_新迁移_带after_snapshot_照常切换(tmp_path):
+    script, env, base, log = _fake_host(tmp_path)
+    r = subprocess.run([_bash(), str(script), "switch", "b" * 12, "--after-snapshot", "--apply"], env=env,
+                       capture_output=True, text=True, timeout=60, cwd=env["HOME"])
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert os.readlink(base / "app") == "releases/" + "b" * 12
+    assert os.readlink(base / "app.prev") == "releases/" + "a" * 12
+    assert "警告：这次带新的数据库迁移" in r.stdout

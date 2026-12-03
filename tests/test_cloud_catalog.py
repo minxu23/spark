@@ -525,6 +525,20 @@ def test_改角色_角色没变也作废会话(conn):
     assert sessions.validate(conn, api.token, now=T0 + 2) is None
 
 
+def _epoch(conn, account_id):
+    return conn.execute("SELECT auth_epoch FROM accounts WHERE id = ?", (account_id,)).fetchone()[0]
+
+
+def test_改角色_auth_epoch加一_角色没变也加一(conn):
+    acc = _account(conn)
+    e0 = _epoch(conn, acc["id"])
+    store.set_role(conn, acc["email"], "admin", now=T0 + 1)
+    e1 = _epoch(conn, acc["id"])
+    assert e1 == e0 + 1
+    store.set_role(conn, acc["email"], "admin", now=T0 + 2)
+    assert _epoch(conn, acc["id"]) == e1 + 1
+
+
 def test_改角色_参数不对(conn):
     _account(conn)
     with pytest.raises(ValueError):
