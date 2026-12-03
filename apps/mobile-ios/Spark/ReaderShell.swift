@@ -594,7 +594,20 @@ struct ReaderShell: View {
     /// 「更多」里除了删除还有没有别的
     private var hasMoreItems: Bool {
         showLater || features.rename || (current != nil && !isMath) || features.resummarize || (features.translate && canTranslate) || features.followUp
-            || features.paperAsk || input.pdfURL != nil
+            || features.paperAsk || input.pdfURL != nil || canShare
+    }
+
+    /// 分享：有文件或处理记录里的文字就能分享
+    private var canShare: Bool { path.flatMap { vault.localText($0) } != nil || !input.recordBody.isEmpty || !input.tldr.isEmpty }
+
+    private var shareTldr: String {
+        let t = path.flatMap { vault.localText($0) }.map { Clips.frontmatter($0)["tldr"] ?? "" } ?? ""
+        return t.isEmpty ? input.tldr : t
+    }
+
+    private var shareBody: String {
+        let text = path.flatMap { vault.localText($0) }.map(DocShare<EmptyView>.articleBody) ?? ""
+        return DocShare<EmptyView>.capped(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? (input.recordBody.isEmpty ? input.tldr : input.recordBody) : text)
     }
 
     private var moreMenu: some View {
@@ -604,6 +617,11 @@ struct ReaderShell: View {
             }
             if features.rename {
                 Button("改名称", systemImage: "pencil") { renaming = true }
+            }
+            if canShare {
+                DocShare(title: title ?? input.title, url: linkURL?.absoluteString ?? "", tldr: shareTldr, text: { shareBody }) {
+                    Label("分享", systemImage: "square.and.arrow.up")
+                }
             }
             if current != nil && !isMath {
                 Button("怎么划重点、批注", systemImage: "highlighter") { markTip = true }

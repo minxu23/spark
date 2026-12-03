@@ -995,13 +995,9 @@ struct ClipShelf: View {
 
     /// 分享：有原文链接分享链接，手写的分享正文
     @ViewBuilder
-    private func share<L: View>(_ m: ClipMeta, @ViewBuilder label: () -> L) -> some View {
-        if let u = URL(string: m.url), u.scheme?.hasPrefix("http") == true {
-            ShareLink(item: u, subject: Text(m.title), message: Text(m.tldr), label: label)
-        } else {
-            let body = vault.localText(m.path).flatMap { RX.first(#"(?s)\n## 正文\n+(.*)"#, $0) } ?? m.tldr
-            ShareLink(item: "\(m.title)\n\n\(body.trimmingCharacters(in: .whitespacesAndNewlines))", subject: Text(m.title), label: label)
-        }
+    private func share<L: View>(_ m: ClipMeta, @ViewBuilder label: @escaping () -> L) -> some View {
+        DocShare(title: m.title, url: m.url, tldr: m.tldr,
+                 text: { vault.localText(m.path).flatMap { RX.first(#"(?s)\n## 正文\n+(.*)"#, $0) } ?? m.tldr }, label: label)
     }
 
     private func chip(_ t: String?, _ label: String) -> some View {
@@ -1288,6 +1284,50 @@ struct AddMenu: View {
             Task { await ClipProcessor.shared.run(vault: vault) }
         } catch {
             message = "没存上：\(error.localizedDescription)"
+        }
+    }
+}
+
+
+/// 分享一篇文档（剪藏列表和阅读页「更多」共用）：有 http(s) 原文网址分享网址，没有就分享「标题 + 正文」
+struct DocShare<L: View>: View {
+    let title: String
+    let url: String
+    let tldr: String
+    let text: () -> String
+    @ViewBuilder let label: () -> L
+
+    /// 正文最多带这么多字，超出截断加「…」
+    static var maxChars: Int { 20_000 }
+
+    static func capped(_ s: String) -> String {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.count > maxChars ? String(t.prefix(maxChars)) + "…" : t
+    }
+
+    /// 阅读页用：「## 正文」一节；没有这一节就用去掉文件头后的全文
+    static func articleBody(_ text: String) -> String {
+        if let b = RX.first(#"(?s)\n## 正文\n+(.*)"#, text) { return b }
+        if text.hasPrefix("---\n"), let end = text.range(of: "\n---\n", range: text.index(text.startIndex, offsetBy: 4)..<text.endIndex) {
+            return String(text[end.upperBound...])
+        }
+        return text
+    }
+
+    var webURL: URL? {
+        guard let u = URL(string: url), u.scheme?.hasPrefix("http") == true else { return nil }
+        return u
+    }
+
+    var body: some View {
+        if let u = webURL {
+            if tldr.isEmpty {
+                ShareLink(item: u, subject: Text(title), label: label)
+            } else {
+                ShareLink(item: u, subject: Text(title), message: Text(tldr), label: label)
+            }
+        } else {
+            ShareLink(item: "\(title)\n\n\(text().trimmingCharacters(in: .whitespacesAndNewlines))", subject: Text(title), label: label)
         }
     }
 }
