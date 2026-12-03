@@ -320,6 +320,18 @@ def test_会话_过期后无效_用一次往后顺延(conn):
     assert sessions.validate(conn, issued.token, now=T0 + 4 * ttl) is None
 
 
+def test_会话_常用也在发放后180天到期(conn):
+    _, issued = _registered(conn)
+    cap = sessions.API_MAX_SECONDS
+    t = T0
+    while t < T0 + cap - sessions.TTL_SECONDS:   # 每 30 天用一次，一直顺延
+        t += 30 * 24 * 3600
+        s = sessions.validate(conn, issued.token, now=t)
+        assert s is not None and s.expires_at <= T0 + cap
+    assert sessions.validate(conn, issued.token, now=T0 + cap - 1) is not None
+    assert sessions.validate(conn, issued.token, now=T0 + cap) is None
+
+
 def test_会话_不用就过期(conn):
     _, issued = _registered(conn)
     assert sessions.validate(conn, issued.token, now=T0 + sessions.TTL_SECONDS) is None

@@ -25,6 +25,7 @@ from cloud.accounts.common import new_id, now as _now, same_hash, secret_hash
 from cloud.db.connection import transaction
 
 TTL_SECONDS = 90 * 24 * 3600
+API_MAX_SECONDS = 180 * 24 * 3600   # api 会话从发放起最长 180 天，常用也要重新登录（2026-12-03 用户定）
 TOUCH_EVERY = 300
 MAX_TOKEN_LENGTH = 256
 MAX_DEVICE_NAME = 100
@@ -69,10 +70,10 @@ def _first_expiry(kind: str, t: int) -> int:
 
 
 def _touched_expiry(kind: str, t: int, created_at: int) -> int:
-    """用一次以后的新到期时刻。console 不超过发放后 CONSOLE_MAX_SECONDS。"""
+    """用一次以后的新到期时刻。console 不超过发放后 CONSOLE_MAX_SECONDS，api 不超过发放后 API_MAX_SECONDS。"""
     if kind == "console":
         return min(t + CONSOLE_IDLE_SECONDS, created_at + CONSOLE_MAX_SECONDS)
-    return t + TTL_SECONDS
+    return min(t + TTL_SECONDS, created_at + API_MAX_SECONDS)
 
 
 def _touch_every(kind: str) -> int:
