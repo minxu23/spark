@@ -7,6 +7,7 @@ import urllib.request
 from unittest import mock
 
 import feedparser
+import pytest
 
 from core import sources
 
@@ -129,7 +130,7 @@ class RssPlaylistTests(unittest.TestCase):
     def test_下载带超时_不交给feedparser自己去请求(self):
         with self._fake_get(self._FEED_XML) as fake:
             sources.fetch_rss_playlist("https://example.com/feed.xml")
-        fake.assert_called_once_with("https://example.com/feed.xml", timeout=sources.RSS_TIMEOUT, user_agent=sources._FEED_UA)
+        fake.assert_called_once_with("https://example.com/feed.xml", timeout=sources.RSS_TIMEOUT)
 
     def test_没有条目就报错(self):
         empty_feed = """<?xml version="1.0"?><rss version="2.0"><channel><title>空节目</title></channel></rss>"""
@@ -926,23 +927,18 @@ def test_is_feed_excerpt_detects_bare_link_and_parenthesized_continue_reading():
     assert paras2 is not None and sources._is_feed_excerpt(paras2, entropic_html)
 
 
-def test_fetch_rss_playlist_uses_feed_ua_and_falls_back_to_browser_ua_on_403():
-    real_xml = b"""<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">
-      <title>Real Blog</title>
-      <entry><title>Real Post</title><id>p1</id><link href="https://example.com/p1"/><summary>Real post content.</summary></entry>
-    </feed>"""
+def test_fetch_rss_playlist_403_does_not_retry_with_browser_ua():
+    """2026-12-03 定：UA 默认一律 Spark/1.0，订阅源 403 时不再退回浏览器 UA 重试。"""
     calls = []
 
     def fake_get(url, timeout=20, user_agent=""):
         calls.append(user_agent)
-        if user_agent == sources._FEED_UA:
-            raise urllib.error.HTTPError(url, 403, "Forbidden", {}, None)
-        return real_xml
+        raise urllib.error.HTTPError(url, 403, "Forbidden", {}, None)
 
     with mock.patch.object(sources, "_http_get", side_effect=fake_get):
-        pl = sources.fetch_rss_playlist("https://example.com/atom")
-    assert calls == [sources._FEED_UA, ""]
-    assert len(pl["entries"]) == 1 and pl["entries"][0]["title"] == "Real Post"
+        with pytest.raises(RuntimeError, match="HTTP 403"):
+            sources.fetch_rss_playlist("https://example.com/atom")
+    assert calls == [""], "只请求一次，不显式换 UA（由 _http_get 按网址定 Spark/1.0）"
 
 
 def test_fetch_rss_playlist_marks_short_same_site_summary_feeds_but_not_linkblogs():
@@ -1006,8 +1002,9 @@ def test_mixed_table_cell_keeps_wrapped_prefix_and_suffix():
 
 def test_feed_ua_has_no_user_name_or_repo():
     """2026-11-30 定：对外请求的 User-Agent 只写 Spark/1.0，不带 GitHub 用户名和仓库地址。"""
-    assert sources._FEED_UA == "Spark/1.0"
-    for ua in (sources._FEED_UA, sources._UA):
+    from core import user_agent
+    assert sources.SPARK_UA == "Spark/1.0"
+    for ua in (user_agent.SPARK_UA, user_agent.BROWSER_UA, user_agent.IPHONE_UA):
         assert "minxu" not in ua.lower() and "github" not in ua.lower() and "http" not in ua.lower()
 
 

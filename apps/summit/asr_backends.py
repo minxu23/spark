@@ -34,6 +34,7 @@ from core import atomic
 from core import keys as core_keys
 from core import settings as core_settings
 from core.llm import Stopped
+from core.user_agent import SPARK_UA
 
 POLL_SECONDS = 1.0
 RETRY_ATTEMPTS = 3
@@ -337,7 +338,7 @@ def _http_json(
     for attempt in range(RETRY_ATTEMPTS):
         if stop_flag and stop_flag():
             raise Stopped("用户停止了任务")
-        req = urllib.request.Request(url, data=body, method=method, headers=headers or {})
+        req = urllib.request.Request(url, data=body, method=method, headers={**(headers or {}), "User-Agent": SPARK_UA})
         try:
             with _NO_REDIRECT_OPENER.open(req, timeout=timeout) as resp:
                 raw = resp.read().decode("utf-8", errors="replace")
@@ -453,7 +454,8 @@ def _server_model(cfg: ASRConfig) -> str:
     """尽力读 GET /health 里的 model（服务启动参数决定），洗过再用（clean_model_name）；
     任何失败返回空串，不重试、不影响识别。"""
     req = urllib.request.Request(f"{cfg.api_base}/health", method="GET",
-                                 headers={"Authorization": f"Bearer {cfg.api_key}", "Accept": "application/json"})
+                                 headers={"Authorization": f"Bearer {cfg.api_key}", "Accept": "application/json",
+                                          "User-Agent": SPARK_UA})
     try:
         with _NO_REDIRECT_OPENER.open(req, timeout=3.0) as resp:
             data = json.loads(resp.read().decode("utf-8", errors="replace"))

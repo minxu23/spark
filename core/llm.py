@@ -28,6 +28,7 @@ import urllib.request
 from typing import Callable, Optional
 
 from core import llm_gate
+from core.user_agent import SPARK_UA
 from core.keys import read_key_file  # noqa: F401  （给调用方当统一入口用）
 
 OPENROUTER_API_BASE = "https://openrouter.ai/api/v1"
@@ -161,7 +162,9 @@ def _call_anthropic_api(prompt: str, api_key: str, model: str, max_tokens: int =
         raise LLMError("未提供 Anthropic API Key")
     # SDK 默认 10 分钟超时、失败重试 2 次，一次卡住的请求最坏要等半小时；调用方传的
     # timeout 得真的生效。留 1 次重试给偶发的 529/overloaded。
-    client = anthropic.Anthropic(api_key=api_key, timeout=timeout, max_retries=1)
+    # User-Agent 统一 Spark/1.0（core/user_agent.py），不用 SDK 自带的
+    client = anthropic.Anthropic(api_key=api_key, timeout=timeout, max_retries=1,
+                                 default_headers={"User-Agent": SPARK_UA})
     args = {
         "model": model,
         "max_tokens": max_tokens,
@@ -251,7 +254,7 @@ def _call_openai_compatible_api(prompt: str, api_key: str, model: str, api_base:
         req = urllib.request.Request(
             endpoint, data=json.dumps(body, ensure_ascii=False).encode("utf-8"), method="POST",
             headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json",
-                     "Accept": "application/json"},
+                     "Accept": "application/json", "User-Agent": SPARK_UA},
         )
         try:
             with urllib.request.urlopen(req, timeout=timeout, context=ssl_context()) as resp:
@@ -327,7 +330,7 @@ def _call_ollama_api(prompt: str, model: str, api_base: str, timeout: int = 600)
     ).encode("utf-8")
     req = urllib.request.Request(
         endpoint, data=body, method="POST",
-        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        headers={"Content-Type": "application/json", "Accept": "application/json", "User-Agent": SPARK_UA},
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -352,7 +355,7 @@ def _call_ollama_api(prompt: str, model: str, api_base: str, timeout: int = 600)
 def list_ollama_models(api_base: str = "") -> list[str]:
     """列出本地 Ollama 已拉取的模型名；连不上时返回空列表。"""
     base = (api_base or DEFAULT_OLLAMA_HOST).strip().rstrip("/")
-    req = urllib.request.Request(base + "/api/tags", method="GET")
+    req = urllib.request.Request(base + "/api/tags", method="GET", headers={"User-Agent": SPARK_UA})
     try:
         with urllib.request.urlopen(req, timeout=5) as resp:
             payload = json.loads(resp.read(1 << 20).decode("utf-8"))   # 地址是用户填的，别无限读

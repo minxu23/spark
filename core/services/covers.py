@@ -38,7 +38,6 @@ from core import paths as core_paths
 from core import sources as core_sources
 from core import vault as core_vault
 
-USER_AGENT = "Spark/1.0"
 TIMEOUT_SECONDS = 10
 TOTAL_DEADLINE_SECONDS = 30  # 一次请求从发出到读完的总时长上限，防慢速服务器一直占住后台线程
 MAX_IMAGE_BYTES = 2 * 1024 * 1024
@@ -157,7 +156,7 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
             raise CoverFetchError(f"跳转次数超过上限（{self._max_redirects}）")
         new_req = urllib.request.Request(
             target,
-            headers={"User-Agent": USER_AGENT},
+            headers={"User-Agent": core_sources.user_agent_for(target)},
             method="GET",
         )
         new_req._spark_redirects = count  # type: ignore[attr-defined]
@@ -171,11 +170,11 @@ def default_fetch(
     max_bytes: int = MAX_META_BYTES,
     expect_image: bool = False,
 ) -> FetchResponse:
-    """按外发规则发起单次 GET：UA=Spark/1.0、超时 10s、限大小、只跟随 http/https。"""
+    """按外发规则发起单次 GET：UA 按 core/user_agent.py（默认 Spark/1.0）、超时 10s、限大小、只跟随 http/https。"""
     _check_http_url(url)
     deadline = time.monotonic() + TOTAL_DEADLINE_SECONDS
     opener = urllib.request.build_opener(_SafeRedirectHandler(MAX_REDIRECTS))
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT}, method="GET")
+    req = urllib.request.Request(url, headers={"User-Agent": core_sources.user_agent_for(url)}, method="GET")
     try:
         with opener.open(req, timeout=timeout) as resp:
             final_url = resp.geturl() or url

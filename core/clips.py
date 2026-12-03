@@ -23,7 +23,7 @@ from typing import Optional
 
 from core import atomic
 from core import doctime, layout
-from core import vault
+from core import user_agent, vault
 
 CLIPS_DIR = f"{vault.SPARK_DIRNAME}/剪藏"
 PAPERS_DIR = f"{vault.SPARK_DIRNAME}/论文"
@@ -1039,8 +1039,7 @@ def redownload_image(clip_text: str, src: str, root: str = "", rel_dir: str = CL
 # ---------------------------------------------------------------- 同一张图只存一份、同一篇只存一次（同手机 ClipImages、ClipLink）
 
 _FORMAT_PARAMS = {"wx_fmt", "tp", "wxfrom", "from", "format", "wx_lazy", "wx_co"}
-IPHONE_UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) "
-             "Version/18.0 Mobile/15E148 Safari/604.1")   # 同手机 Clipper.userAgent；小红书给电脑浏览器的是登录页
+IPHONE_UA = user_agent.IPHONE_UA   # 同手机 Clipper.userAgent；小红书给电脑浏览器的是登录页（UA 都在 core/user_agent.py 定）
 
 
 def _is_wechat_host(host: str) -> bool:

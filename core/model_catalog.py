@@ -24,6 +24,7 @@ from typing import Callable, Optional
 from core import atomic
 from core import keys as core_keys
 from core import settings as core_settings
+from core.user_agent import SPARK_UA
 
 REFRESH_SECONDS = 24 * 3600
 FETCH_TIMEOUT = 10
@@ -123,7 +124,7 @@ def build_options(models: list[tuple[str, str]], *, latest_aliases: bool = False
 
 
 def _get_json(url: str, headers: dict) -> dict:
-    req = urllib.request.Request(url, headers=headers, method="GET")
+    req = urllib.request.Request(url, headers={**headers, "User-Agent": SPARK_UA}, method="GET")
     with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT) as resp:
         return json.loads(resp.read(4 << 20).decode("utf-8"))
 

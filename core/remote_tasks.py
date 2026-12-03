@@ -67,6 +67,7 @@ from core.vault_media import (  # noqa: F401  搬到 core/vault_media.py，这�
     _raw_forms, _Suffixes, _Unreadable, _image_referenced, blob_sha, doc_paths, file_stamp, is_extra, name_forms,
     read_doc, search_text, vault_docs)
 from core import sync_apply
+from core.user_agent import SPARK_UA
 from core.sync_apply import (  # noqa: F401  搬到 core/sync_apply.py，这里转出
     MAX_SAVE_PATH, REVIEW_DIR, note_conflicts_dir,
     bases as _bases, contained as _contained, deleted_before as _deleted_before, delete_path_ok as _delete_path_ok,
@@ -156,7 +157,7 @@ class GitHub:
             "Authorization": f"Bearer {self._tok}",
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "Spark",
+            "User-Agent": SPARK_UA,
             **({"Content-Type": "application/json"} if data is not None else {}),
         })
         try:

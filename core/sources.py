@@ -47,8 +47,8 @@ from bs4 import BeautifulSoup, Comment
 from core import atomic
 from core import doctime
 
-_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
-_FEED_UA = "Spark/1.0"   # 只写程序名和版本：不带用户名、仓库地址这类身份信息（2026-11-30 定）
+# User-Agent 只在 core/user_agent.py 定：默认 Spark/1.0，只有 mp.weixin.qq.com 用浏览器 UA（2026-12-03 定）
+from core.user_agent import SPARK_UA, user_agent_for  # noqa: F401  （SPARK_UA 转出给调用方用）
 
 
 # --------------------------------------------------------------------------
@@ -232,6 +232,10 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
         new = super().redirect_request(req, fp, code, msg, headers, newurl)
         if new is not None:
             _pin(new, newurl, addrs)
+            # UA 按跳转后的主机重新定（跳进、跳出 mp.weixin.qq.com 都换）；调用方显式给的 UA（小红书手机 UA）照旧带着
+            if getattr(req, "_spark_auto_ua", False):
+                new.add_header("User-Agent", user_agent_for(newurl))
+                new._spark_auto_ua = True
         return new
 
 
@@ -317,7 +321,9 @@ def _http_get(url: str, timeout: int = 20, max_bytes: int = MAX_DOWNLOAD_BYTES, 
     断开、链接格式不对）统一包成 urllib.error.URLError——调用方只需要接这一种
     （HTTPError 是它的子类，照旧能按状态码区分）。"""
     addrs = _check_fetchable(url)
-    req = urllib.request.Request(url, headers={"User-Agent": user_agent or _UA})   # user_agent：个别站（小红书）要手机浏览器
+    # user_agent：调用方显式指定（小红书要手机浏览器 UA）；不给就按网址定（core/user_agent.py），跳转后按新主机重定
+    req = urllib.request.Request(url, headers={"User-Agent": user_agent or user_agent_for(url)})
+    req._spark_auto_ua = not user_agent
     _pin(req, url, addrs)
     try:
         with _opener.open(req, timeout=timeout) as resp:
@@ -570,15 +576,9 @@ def fetch_rss_playlist(url: str) -> dict:
     """RSS/Atom 订阅源发现：一次性解析出全部条目。"""
     # 自己下载再交给 feedparser 解析，而不是 feedparser.parse(url)——后者没有超时，
     # 一个卡住的源能让「检查全部订阅」一直挂着。
-    # 优先用阅读器 UA（utcc.utoronto.ca/~cks 会把旧浏览器 UA 重定向到单条提示且连续请求限流 429）；
-    # 遇到只认浏览器 UA 的 WAF（403/406）再退回浏览器 UA。
+    # UA 按默认规则（Spark/1.0）。2026-12-03 起不再在 403/406 时退回浏览器 UA：浏览器 UA 只给 mp.weixin.qq.com。
     try:
-        try:
-            raw = _http_get(url, timeout=RSS_TIMEOUT, user_agent=_FEED_UA)
-        except urllib.error.HTTPError as e:
-            if e.code not in (403, 406):
-                raise
-            raw = _http_get(url, timeout=RSS_TIMEOUT)
+        raw = _http_get(url, timeout=RSS_TIMEOUT)
     except urllib.error.HTTPError as e:
         raise RuntimeError(
             f"无法打开该地址（HTTP {e.code}），确认链接本身就是 RSS/Atom 源，而不是网站首页/播客页面"
