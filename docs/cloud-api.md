@@ -2,6 +2,7 @@
 
 方案见 `docs/云端第1步方案.md` 5.1–5.4 节。代码在 `cloud/api/`，测试在 `tests/test_cloud_api.py`。
 第 2 步加的公共目录、关注、我的最新见 `docs/云端第2步方案.md` 3.1–3.3 节和下面「公共目录、关注、我的最新」一节，测试在 `tests/test_cloud_api_catalog.py`。
+第 2 步加的私有区见方案 3.5 节、第 5 节和下面「私有区」一节，测试在 `tests/test_cloud_api_private.py`、`tests/test_cloud_isolation.py`。
 
 ## 进程和入口
 
@@ -23,10 +24,11 @@
 3. **路径**不在下表里回 404 `not_found`（双斜杠、末尾多斜杠也是 404，不跳转）；路径对、方法不对回 405。不自动回 OPTIONS。
 4. **登录**：除了 `/health`、`/auth/register`、`/auth/login`，都要 `Authorization: Bearer <令牌>`。
    没有、写法不对、过期、被作废、账号停用、改过密码：一律 401 `unauthorized`，带 `WWW-Authenticate: Bearer`。
+5. **请求体上限**：登录通过的 `PUT /private/file` 是私有区单个文件的上限（默认 8 MB，`private_file_mb`）；别的接口一律 64 KB。超了回 413。
 
 ## 接口
 
-路径前缀 `/api/v1`。请求体都是 JSON 对象，上限 64 KB（超了回 413）。
+路径前缀 `/api/v1`。请求体都是 JSON 对象，上限 64 KB（超了回 413）。例外只有 `PUT /private/file`：请求体是文件正文，上限 8 MB。
 
 | 接口 | 要登录 | 请求 | 返回 |
 |---|---|---|---|
@@ -45,6 +47,11 @@
 | `PUT /follows/<订阅 id>` | 是 | | `{"sub_id", "following": true}` |
 | `DELETE /follows/<订阅 id>` | 是 | | `{"sub_id", "following": false}` |
 | `GET /latest?before=&limit=` | 是 | `limit`：1–200，默认 50；`before`：上一页的 `next_before` | `{"items": [...], "next_before"}`，见下 |
+| `GET /private/tree` | 是 | | `{"version": 1, "files": [{"path", "sha", "size", "mtime_ms"}]}`，见下 |
+| `GET /private/file?path=…` | 是 | `path`：相对本人私有库的路径，只能给一个 | 文件内容，`ETag: "<sha>"` |
+| `PUT /private/file?path=…` | 是 | 请求体是 UTF-8 正文；`If-None-Match: *`（新建）或 `If-Match: <sha>`（覆盖） | 201（新建）或 200，`{"path", "sha", "size", "mtime_ms", "created"}` |
+| `DELETE /private/file?path=…` | 是 | `If-Match: <sha>` | `{"path", "sha", "trashed": true}` |
+| `GET /private/usage` | 是 | | `{"used_bytes", "vault_bytes", "trash_bytes", "quota_bytes", "file_max_bytes", "entries", "max_entries"}`，按占盘算，见下 |
 
 - `expires_at` 是 Unix 秒。令牌有效 90 天，用一次往后顺延。
 - **改密码**：这个账号的全部会话作废，包括发请求的这个。返回里的新令牌给当前设备接着用，设备名沿用当前会话的。
@@ -88,6 +95,49 @@
 - 缓存：推导结果按订阅文件夹缓存在进程里，处理记录（大小、修改时刻、inode）或文件夹、`notes/`、`speech/`、`transcripts/` 的修改时刻变了就重算。这是公共数据，跟账号无关。
 - 不做已读（第 5 步）。
 
+## 私有区（第 2 步）
+
+代码在 `cloud/api/private.py`，文件操作在 `cloud/private/files.py`。这是给第 5 步客户端直连打底的最小一版，不是完整的同步协议（没有墓碑，第 5 步可能大改）。
+
+**账号只来自令牌**。处理函数拿库的唯一办法是 `private_root()`，它只读令牌验出来的账号。任何接口都没有「账号」参数：网址参数只读 `path`，请求头只读 `If-Match`、`If-None-Match`，请求体只当文件正文。路径永远解析在本人的库里，所以「别人的文件」对你就是不存在。
+
+**位置**：`<数据根目录>/users/<账号 id>/vault/`，路径相对这一层（如 `Spark/笔记/a.md`）。第一次访问私有区时建库骨架（`Spark/` 下七个顶层目录：会议、播客、信息、剪藏、论文、笔记、报告）。`users/` 本身由 `admin init` 建；不在时回 503 `private_unavailable`，不顺手建。
+
+**清单** `GET /private/tree`：
+
+- `sha` 是 git 的 blob sha，同 `/public/tree`。`mtime_ms` 是修改时刻的毫秒数。按路径排序。
+- 不进点开头的文件夹，不列点开头的文件和 `.log`、`.tmp`、`.partial`，不跟随任何符号链接（库内的也不认）。
+
+**读** `GET /private/file`：路径检查同 `/public/file`（见下一节），另外：路径上任何一级（含文件本身）是符号链接，都当作不在（404）；文件夹、不存在、`.tmp` 这类也是 404。返回带 `ETag: "<sha>"`，覆盖、删除时原样放进 `If-Match`。
+
+**写** `PUT /private/file`：
+
+- 路径必须在 `Spark/<七个顶层目录之一>/` 下，只收 `.md`，每一段按 UTF-8 不超过 200 字节。缺的子文件夹自动建。
+- `Spark/` 往下最多 12 层文件夹（含七个顶层目录那一层），超了回 400 `too_deep`，什么都不建。删除也按这条查。
+- 同时在处理的 `PUT /private/file` 最多 4 个（每个最多 8 MB 进内存），多的马上回 503 `busy`，带 `Retry-After: 2`，不排队。
+- 正文要是 UTF-8，单个文件不超过 8 MB（`private_file_mb`）。
+- 跟已有的兄弟名字只差大小写或只差 NFC/NFD 的，回 409 `name_conflict`（拉到 Mac 会撞名）。
+- 必须带条件，二者只能带一个：新建带 `If-None-Match: *`；覆盖带 `If-Match: <现有文件的 sha>`（可以带双引号，不收 `W/`、`*`、多个值）。都不带回 428 `precondition_required`；写法不对回 400 `bad_precondition`。
+- 条件对不上回 412 `precondition_failed`，返回体是 `{"error": {"code", "message", "current_sha"}}`，`current_sha` 是当前文件的 sha（文件不在时是 `null`），响应头 `ETag` 也有。
+- 重发：第一次其实成功了、客户端没收到，重发得到 412；`current_sha` 等于自己这份内容的 sha，就当成功。所以不接幂等记录。
+- 写在这个账号的库锁里，先写到 `users/<id>/tmp/` 再原子地放到位置上。中途出错不留半个文件。
+
+**删** `DELETE /private/file`：必须带 `If-Match`，路径规矩同写。文件移进 `users/<id>/trash/<UTC 日期>/…`，不直接删；回收区不在库里，清单里看不到。清空回收区第 2 步不做。
+
+**上限**：
+
+- 用量按占盘算：每个文件按大小向上取整到 4096 字节、至少 4096（空文件也算 4096）；每个文件夹算 4096。库、回收区、`tmp/` 一起算（删掉的也算，不然「写了删、删了写」能把盘写满）。只加文件大小的话，空文件、深文件夹不占用量，能绕过上限。
+- 总量上限默认 2048 MB（`private_quota_mb`）。写之前比一下（新文件和要新建的文件夹都算进去），超了回 413 `quota_exceeded`，什么都不写。
+- 条目数上限（文件加文件夹，含回收区）默认 50000 个（`private_max_entries`），超了回 413 `too_many_entries`，什么都不写。
+- 删除不受这两个上限挡，满了也能删（删除会让回收区多出东西）。回收区第 2 步还没法清空，第 5 步前补。
+- 用量按账号缓存 60 秒，是软上限：并发写可能超出一点。
+
+**缓存**：指纹缓存和用量缓存一个账号一份，键是令牌里的账号 id。第 1 步 `/public/tree` 的缓存只按相对路径做键，私有区不照抄。
+
+**日志**：路径放在网址参数里，访问日志不记网址参数，所以私有文件名不进日志。错误消息里不带路径。
+
+**部署注意**：在 `Caddyfile` 给 `PUT /api/v1/private/file` 单独放大 `max_size` 之前（第 2 步第 9 批），经 Caddy 进来的请求仍被挡在 64 KiB。
+
 ## `/public/file` 的路径检查
 
 复用个人版的沙箱 `core/api_v1/sandbox.resolve`。下面这些回 400 `bad_path`：
@@ -113,16 +163,23 @@
 | 400 | `invite_invalid` | 邀请码没有、过期、用过、作废、邮箱对不上、邮箱已注册：都是「邀请码无效」 |
 | 400 | `bad_path` | 见「`/public/file` 的路径检查」 |
 | 400 | `bad_cursor` | `/latest` 的 `before` 不是上一页给的 `next_before` |
+| 400 | `bad_precondition` | 私有区的 `If-Match`、`If-None-Match` 写法不对，或两个都带了 |
+| 400 | `not_markdown`、`name_too_long`、`not_utf8`、`too_deep` | 私有区写入：不是 `.md`、某一段超过 200 字节、正文不是 UTF-8、`Spark/` 往下超过 12 层 |
 | 401 | `unauthorized` | 没有有效的令牌 |
 | 401 | `login_failed` | 邮箱不存在、密码不对、账号停用：都是「邮箱或密码不对」，状态码和返回体逐字节相同 |
 | 403 | `wrong_password` | 改密码时旧密码不对 |
 | 404 | `not_found` | 没有这个接口，或没有这个文件，或要关注的订阅不在目录里 |
 | 405 | `method_not_allowed` | 方法不对 |
-| 413 | `payload_too_large` | 请求体超过 64 KB |
+| 409 | `name_conflict`、`path_conflict`、`not_regular` | 私有区写入：只差大小写或 NFC/NFD 的同名；路径上有不是文件夹的东西；位置上不是普通文件 |
+| 412 | `precondition_failed` | 私有区的条件对不上，返回体带 `current_sha` |
+| 413 | `payload_too_large` | 请求体超过 64 KB（`PUT /private/file` 是 8 MB） |
+| 413 | `quota_exceeded`、`too_large`、`too_many_entries` | 私有区总量到了上限；单个文件超过上限；条目数到了上限 |
+| 428 | `precondition_required` | 私有区写、删没带条件 |
 | 429 | `rate_limited` | 限速，带 `Retry-After`（秒） |
 | 500 | `internal_error` | 服务端出错 |
-| 503 | `busy` | 同时在算密码哈希的请求满了，或数据库忙，带 `Retry-After` |
+| 503 | `busy` | 同时在算密码哈希的请求满了，或同时在写的私有文件满了，或数据库忙，或私有库的锁 10 秒内拿不到，带 `Retry-After`（私有库的锁拿不到时可能不带） |
 | 503 | `public_unavailable`、`subscriptions_unavailable` | 公共库还没建，或订阅列表读不出来（`/catalog`、`/latest`、`PUT /follows/…` 也会回后者） |
+| 503 | `private_unavailable` | `users/` 不在，私有库建不了 |
 
 ## 防护
 
@@ -136,4 +193,4 @@
 - **响应头**：`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`Cache-Control: no-store`、
   `Content-Security-Policy: default-src 'none'; …; frame-ancestors 'none'; form-action 'none'; sandbox`。`Server` 只写 `Spark`。
 - **日志**：每个请求一行「方法 路径 状态 来源」，路径不带网址参数，控制字符转成 `\xNN`。不记请求体、请求头。出错只记异常的类名，不记堆栈。werkzeug 自带的访问日志关掉了。审计（谁登录了）在数据库的 `audit_log` 表里，由 `cloud/accounts` 写。
-- 第 1 步没有写内容的接口，所以不接幂等记录。以后接的时候要把 `/auth/*` 排除在外（登录返回里有令牌）。
+- 第 1 步没有写内容的接口，所以不接幂等记录。以后接的时候要把 `/auth/*` 排除在外（登录返回里有令牌）。私有区的写、删靠条件（`If-Match`、`If-None-Match`）防重发，也不接幂等记录。

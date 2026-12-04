@@ -543,6 +543,33 @@ def test_我的最新_库外和点开头的不出现(world, tmp_path):
     assert [x["title"] for x in items] == ["第二期", "第一期", "没日期"]
 
 
+def test_我的最新_处理记录里的路径指向目录_不出现(world, tmp_path):
+    """第 2 步第 4 批补的缺口：/latest 只回 /public/file 能下载的路径。处理记录里的路径指向目录
+    （真目录、指向目录的链接）时，这一条不出现。两层都核：core/catalog.scan 的 isfile 过滤（端到端），
+    和 catalog._fetchable 本身（直接调，绕过 scan）。"""
+    spark, lib = world["spark"], world["lib"]
+    folder = spark / "播客/节目一"
+    (folder / "speech/011_目录.md").mkdir()
+    _write(folder / "speech/011_目录.md/里面.md", "目录里的")
+    (folder / "speech/sub").mkdir()
+    os.symlink(folder / "speech/sub", folder / "speech/012_链到目录.md")
+    man = json.loads((folder / ".manifest.json").read_text(encoding="utf-8"))
+    man["entries"]["DIR"] = _row("DIR", 11, "目录", "20261210", speech_relative_path="speech/011_目录.md")
+    man["entries"]["LDIR"] = _row("LDIR", 12, "链到目录", "20261211", speech_relative_path="speech/012_链到目录.md")
+    _write(folder / ".manifest.json", json.dumps(man, ensure_ascii=False))
+    c, ta = world["c"], world["ta"]
+    _follow_all(world, ta, ("p1",))
+    items = c.json("GET", "/api/v1/latest", ta)["items"]
+    assert [x["title"] for x in items] == ["第二期", "第一期", "没日期"]
+    for x in items:
+        assert c.call("GET", "/api/v1/public/file", token=ta, query={"path": x["path"]}).status_code == 200
+    # 指向目录的路径交给 /public/file 是 404；_fetchable 也要说「下载不了」
+    for rel in ("Spark/播客/节目一/speech/011_目录.md", "Spark/播客/节目一/speech/012_链到目录.md"):
+        assert c.call("GET", "/api/v1/public/file", token=ta, query={"path": rel}).status_code == 404
+        assert api_catalog._fetchable(lib.vault_root, rel) is False
+    assert api_catalog._fetchable(lib.vault_root, "Spark/播客/节目一/speech/002_第二期.md") is True
+
+
 @pytest.mark.parametrize("query, code", [
     ({"limit": "0"}, "bad_request"), ({"limit": "-1"}, "bad_request"), ({"limit": "abc"}, "bad_request"),
     ({"limit": "1.5"}, "bad_request"), ({"limit": "9999999"}, "bad_request"),

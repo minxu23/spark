@@ -224,6 +224,7 @@ sudo bash ~/spark-deploy/host-install.sh --domain <你的域名> \
 4. 从 python.org 下载 Python 源码，核对 SHA-256，编译装到 `/opt/python3.15`。编译要 20 到 40 分钟。
 5. 建系统用户 `spark`（不能登录）。
 6. 数据盘：警告：盘完全空白才格式化成 ext4；已经是 ext4 就跳过；有别的东西就停下；`/mnt/spark` 已经挂着盘就不碰。按 UUID 写进 `/etc/fstab`（改之前存一份 `/etc/fstab.spark-orig`），挂到 `/mnt/spark`，归 spark，0700。
+   数据根目录必须在本地盘上（像这里的挂载盘），不能放在 NFS、Filestore 这类网络盘上：私有区的写锁靠 `flock`，网络盘上不可靠。
 7. 建 `/opt/spark` 的目录和 `/etc/spark`（root 0700），装 `/opt/spark/bin/spark-release`。
 8. Caddy：建日志目录；把域名写进 caddy 单元的附加配置。
 

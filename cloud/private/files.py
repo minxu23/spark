@@ -28,9 +28,13 @@ vaults.locate(数据根目录, 账号 id) 来；这里不收别的位置。
   （写失败的收尾；新建成功后去掉多出来的那个硬链接名字）。它从来不是用户的内容。
 - 账号目录还没建（没调过 vaults.ensure）时，读写删都回 503，不顺手建目录。
 
-用量（usage）：vault/、trash/、tmp/ 里全部普通文件的大小之和（回收区也算：不算的话「写了删、删了写」能把盘
-写满）。按账号缓存 USAGE_TTL 秒；写之前比一下，超了 413 quota_exceeded。是软上限：缓存期间别的进程写的
-算不进来，可能超出一点。
+用量（usage）：vault/、trash/、tmp/ 里的东西按占盘算（回收区也算：不算的话「写了删、删了写」能把盘写满）。
+每个普通文件按 disk_bytes(大小)，即大小向上取整到 BLOCK（4096）、至少一个 BLOCK；每个目录、每个别的条目
+（符号链接等）按一个 BLOCK。只加文件大小的话，空文件、深目录不占用量，能绕过上限（第 4 批审查实测）。
+另外数条目（文件加目录，含回收区），上限 Limits.max_entries（默认 50000），超了 413 too_many_entries。
+写路径的目录层数：Spark/ 往下最多 MAX_DIR_DEPTH（12）层（含七个顶层目录那一层），超了 400 too_deep，什么都不建。
+按账号缓存 USAGE_TTL 秒；写之前比一下，超了 413 quota_exceeded。是软上限：缓存期间别的进程写的
+算不进来，可能超出一点。删除不受这两个上限挡（不然满了以后删不掉东西）。
 
 缓存（方案 5.2 节第 4 条）：指纹缓存和用量缓存都在 AccountCache 里，一个账号一个，由 CacheRegistry.get(账号 id)
 交出。键里没有别的账号的东西，拿不到别人的。第 1 步 /public/tree 的缓存只按相对路径做键，这里不照抄。
@@ -67,6 +71,9 @@ MB = 1024 * 1024
 DEFAULT_QUOTA_BYTES = 2048 * MB
 DEFAULT_FILE_MAX_BYTES = 8 * MB      # 同个人版 core/api_v1/sync.MAX_NOTE_BYTES
 USAGE_TTL = 60.0                     # 秒
+BLOCK = 4096                         # 用量按占盘算的单位（字节）
+DEFAULT_MAX_ENTRIES = 50_000         # 每个账号的条目数上限（文件加目录，含回收区）
+MAX_DIR_DEPTH = 12                   # Spark/ 往下最多几层目录。真实笔记库 12-04 实测最深 6 层
 NOTE_SUFFIX = ".md"
 SKIP_SUFFIXES = (".log", ".tmp", ".partial")
 ORIGIN_FILE = ".origin"
@@ -106,17 +113,25 @@ class PreconditionFailed(ApiError):
 class Limits:
     quota_bytes: int = DEFAULT_QUOTA_BYTES
     file_max_bytes: int = DEFAULT_FILE_MAX_BYTES
+    max_entries: int = DEFAULT_MAX_ENTRIES
 
     @classmethod
-    def from_mb(cls, quota_mb: int, file_mb: int) -> "Limits":
-        return cls(quota_bytes=int(quota_mb) * MB, file_max_bytes=int(file_mb) * MB)
+    def from_mb(cls, quota_mb: int, file_mb: int, max_entries: int = DEFAULT_MAX_ENTRIES) -> "Limits":
+        return cls(quota_bytes=int(quota_mb) * MB, file_max_bytes=int(file_mb) * MB, max_entries=int(max_entries))
+
+
+def disk_bytes(size: int) -> int:
+    """一个普通文件按占盘算的字节数：大小向上取整到 BLOCK，至少一个 BLOCK（空文件也占）。"""
+    return max(-(-int(size) // BLOCK) * BLOCK, BLOCK)
 
 
 @dataclass(frozen=True)
 class Usage:
+    """各区按占盘算的字节数（见 disk_bytes；目录各算一个 BLOCK），entries 是三区的条目总数（文件加目录）。"""
     vault_bytes: int
     trash_bytes: int
     tmp_bytes: int
+    entries: int = 0
 
     @property
     def total(self) -> int:
@@ -195,6 +210,8 @@ def check_write_path(rel) -> list[str]:
         raise _err(400, "bad_path", "只能写在 Spark/ 下的七个顶层目录里")
     if not parts[-1].endswith(NOTE_SUFFIX) or parts[-1] == NOTE_SUFFIX:
         raise _err(400, "not_markdown", "只收 .md 文件")
+    if len(parts) - 2 > MAX_DIR_DEPTH:              # parts = Spark / 目录… / 文件名
+        raise _err(400, "too_deep", f"Spark/ 往下最多 {MAX_DIR_DEPTH} 层文件夹")
     for p in parts:
         if len(p.encode("utf-8")) > NAME_MAX_BYTES:
             raise _err(400, "name_too_long", f"每一段名字最多 {NAME_MAX_BYTES} 字节（UTF-8）")
@@ -391,24 +408,29 @@ def list_files(pv: vaults.PrivateVault, cache: AccountCache) -> dict:
 
 # ---------------------------------------------------------------- 用量
 
-def _tree_bytes(data_root: str, parts) -> int:
+def _tree_usage(data_root: str, parts) -> tuple[int, int]:
+    """parts 这个区（不含它本身）按占盘算的字节数和条目数。普通文件按 disk_bytes，目录和别的条目各一个 BLOCK。
+    不跟随符号链接。"""
     try:
         fd = vaults.open_parts(data_root, parts)
     except vaults.Unavailable:
-        return 0
-    total = 0
+        return 0, 0
+    total = entries = 0
     try:
-        for _top, _dirs, files, dfd in os.fwalk(".", dir_fd=fd, follow_symlinks=False):
-            for name in files:
+        for _top, dirs, names, dfd in os.fwalk(".", dir_fd=fd, follow_symlinks=False):
+            entries += len(dirs)
+            total += len(dirs) * BLOCK
+            for name in names:
+                entries += 1
                 try:
                     st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
                 except OSError:
+                    total += BLOCK
                     continue
-                if stat.S_ISREG(st.st_mode):
-                    total += st.st_size
+                total += disk_bytes(st.st_size) if stat.S_ISREG(st.st_mode) else BLOCK
     finally:
         os.close(fd)
-    return total
+    return total, entries
 
 
 def usage(pv: vaults.PrivateVault, cache: AccountCache, *, fresh: bool = False) -> Usage:
@@ -418,19 +440,21 @@ def usage(pv: vaults.PrivateVault, cache: AccountCache, *, fresh: bool = False) 
     with cache.lock:
         if not fresh and cache.usage is not None and now - cache.usage_at < USAGE_TTL:
             return cache.usage
-    u = Usage(vault_bytes=_tree_bytes(pv.data_root, pv.vault_parts),
-              trash_bytes=_tree_bytes(pv.data_root, pv.trash_parts),
-              tmp_bytes=_tree_bytes(pv.data_root, pv.tmp_parts))
+    (vb, ve), (tb, te), (mb, me) = (_tree_usage(pv.data_root, pv.vault_parts),
+                                    _tree_usage(pv.data_root, pv.trash_parts),
+                                    _tree_usage(pv.data_root, pv.tmp_parts))
+    u = Usage(vault_bytes=vb, trash_bytes=tb, tmp_bytes=mb, entries=ve + te + me)
     with cache.lock:
         cache.usage, cache.usage_at = u, now
     return u
 
 
-def _adjust_usage(cache: AccountCache, *, vault: int = 0, trash: int = 0) -> None:
+def _adjust_usage(cache: AccountCache, *, vault: int = 0, trash: int = 0, entries: int = 0) -> None:
     with cache.lock:
         if cache.usage is not None:
             u = cache.usage
-            cache.usage = Usage(max(0, u.vault_bytes + vault), max(0, u.trash_bytes + trash), u.tmp_bytes)
+            cache.usage = Usage(max(0, u.vault_bytes + vault), max(0, u.trash_bytes + trash), u.tmp_bytes,
+                                max(0, u.entries + entries))
 
 
 # ---------------------------------------------------------------- 写
@@ -508,7 +532,8 @@ def write(pv: vaults.PrivateVault, cache: AccountCache, rel, data: bytes, *,
         _check_sha(if_match, "If-Match ")
     if not isinstance(data, (bytes, bytearray)):
         raise TypeError("data 要是 bytes")
-    data = bytes(data)
+    if isinstance(data, bytearray):       # bytes 原样用，不再拷一份
+        data = bytes(data)
     if len(data) > limits.file_max_bytes:
         raise _err(413, "too_large", f"单个文件最多 {limits.file_max_bytes // MB} MB")
     try:
@@ -537,7 +562,11 @@ def write(pv: vaults.PrivateVault, cache: AccountCache, rel, data: bytes, *,
                 if if_match is not None and (cur is None or cur.sha != if_match):
                     raise PreconditionFailed(cur.sha if cur else None)
                 used = usage(pv, cache)
-                if used.total - (cur.size if cur else 0) + len(data) > limits.quota_bytes:
+                new_entries = len(missing) + (0 if cur else 1)
+                if used.entries + new_entries > limits.max_entries:
+                    raise _err(413, "too_many_entries", f"私有区最多 {limits.max_entries} 个文件和文件夹（含回收区）")
+                grow = disk_bytes(len(data)) - (disk_bytes(cur.size) if cur else 0) + len(missing) * BLOCK
+                if used.total + grow > limits.quota_bytes:
                     raise _err(413, "quota_exceeded", "私有区的总量已到上限")
                 try:
                     tmp_fd = vaults.open_parts(pv.data_root, pv.tmp_parts)
@@ -581,7 +610,7 @@ def write(pv: vaults.PrivateVault, cache: AccountCache, rel, data: bytes, *,
             os.close(vfd)
     with cache.lock:
         cache.sha[rel] = (_ident(st), new_sha)
-    _adjust_usage(cache, vault=len(data) - (cur.size if cur else 0))
+    _adjust_usage(cache, vault=grow, entries=new_entries)
     return {"path": rel, "sha": new_sha, "size": st.st_size, "mtime_ms": st.st_mtime_ns // 1_000_000,
             "created": cur is None}
 
@@ -596,8 +625,8 @@ def _current_or_none(dir_fd: int, name: str) -> Optional[_Current]:
 
 # ---------------------------------------------------------------- 删（只移进回收区）
 
-def _trash_slot(pv: vaults.PrivateVault, when: float) -> tuple[int, str]:
-    """在 trash/<UTC 日期>/ 下独占地新建一个格子目录。返回 (格子的描述符, 相对账号目录的位置)。"""
+def _trash_slot(pv: vaults.PrivateVault, when: float) -> tuple[int, str, bool]:
+    """在 trash/<UTC 日期>/ 下独占地新建一个格子目录。返回 (格子的描述符, 相对账号目录的位置, 日期目录是不是新建的)。"""
     try:
         trash_fd = vaults.open_parts(pv.data_root, pv.trash_parts)
     except vaults.Unavailable:
@@ -606,7 +635,7 @@ def _trash_slot(pv: vaults.PrivateVault, when: float) -> tuple[int, str]:
         tm = time.gmtime(when)
         day = time.strftime("%Y-%m-%d", tm)
         try:
-            day_fd, _ = vaults.mkdir_open(day, trash_fd)
+            day_fd, day_new = vaults.mkdir_open(day, trash_fd)
         except vaults.Unavailable:
             raise _unavailable() from None
         try:
@@ -622,7 +651,7 @@ def _trash_slot(pv: vaults.PrivateVault, when: float) -> tuple[int, str]:
                     raise _unavailable() from None
                 os.fchmod(fd, vaults.DIR_MODE)
                 _fsync_dir(day_fd)
-                return fd, f"{vaults.TRASH_DIR}/{day}/{slot}"
+                return fd, f"{vaults.TRASH_DIR}/{day}/{slot}", day_new
             raise _err(503, "busy", "回收区建不了新格子，请稍后再试")
         finally:
             os.close(day_fd)
@@ -662,7 +691,7 @@ def delete(pv: vaults.PrivateVault, cache: AccountCache, rel, *, if_match: Optio
                     raise _not_found()
                 if cur.sha != if_match:
                     raise PreconditionFailed(cur.sha)
-                slot_fd, slot_rel = _trash_slot(pv, when)
+                slot_fd, slot_rel, day_new = _trash_slot(pv, when)
                 try:
                     origin = json.dumps({"path": rel, "sha": cur.sha, "size": cur.size,
                                          "deleted_at": int(when)}, ensure_ascii=False).encode("utf-8")
@@ -689,5 +718,8 @@ def delete(pv: vaults.PrivateVault, cache: AccountCache, rel, *, if_match: Optio
             os.close(vfd)
     with cache.lock:
         cache.sha.pop(rel, None)
-    _adjust_usage(cache, vault=-cur.size, trash=cur.size + len(origin))
+    new_dirs = 2 if day_new else 1                 # 格子目录，加上可能新建的日期目录
+    _adjust_usage(cache, vault=-disk_bytes(cur.size),
+                  trash=disk_bytes(cur.size) + disk_bytes(len(origin)) + new_dirs * BLOCK,
+                  entries=new_dirs + 1)                # 文件本身只是挪了地方；多了 .origin 和新目录
     return {"path": rel, "sha": cur.sha, "size": cur.size, "trash": f"{slot_rel}/{name}"}

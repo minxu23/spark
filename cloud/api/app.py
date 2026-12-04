@@ -6,6 +6,8 @@ create_app(data_root, domain) 做出应用。每个请求按这个顺序检查�
 3. 路径不在 5.2 节的清单里回 404，方法不对回 405；
 4. 除了 /health、/auth/register、/auth/login，一律要有效的 Bearer 令牌，没有回 401。
    默认拒绝：以后新加的接口不在 PUBLIC_ENDPOINTS 里就自动要登录。
+5. 请求体上限按接口分：只有登录后的 PUT /private/file 放大到私有区单个文件的上限（默认 8 MB），
+   别的接口一律 MAX_BODY_BYTES（64 KB）。超了回 413。
 
 所有错误都是 {"error": {"code", "message"}}（core/api_v1/errors）。消息里不带路径、令牌、异常原文。
 响应头：nosniff、no-referrer、Cache-Control: no-store、CSP（core/web_guard.build_csp，接口只回数据，全关）。
@@ -26,6 +28,7 @@ from core.api_v1.errors import ApiError, error_response, for_http_status, from_a
 from cloud.accounts import sessions
 from cloud.api import guard
 from cloud.db.connection import connect, db_path
+from cloud.private import files as private_files
 
 PREFIX = "/api/v1"
 SERVER_NAME = "Spark Server"
@@ -35,6 +38,8 @@ MAX_BODY_BYTES = 64 * 1024
 
 # 不登录也能用的接口（endpoint 名）。别的全要令牌。
 PUBLIC_ENDPOINTS = frozenset({"health", "auth.register", "auth.login"})
+# 请求体上限放大到私有区单个文件上限的唯一一条（cloud/api/private.PUT_ENDPOINT）
+PRIVATE_PUT_ENDPOINT = "private.put_file"
 
 CSP = web_guard.build_csp({
     "default-src": "'none'", "script-src": None, "style-src": None, "img-src": None, "connect-src": None,
@@ -58,8 +63,12 @@ def db() -> sqlite3.Connection:
 
 
 def create_app(data_root: str, domain: str, *, source_limiter: guard.SourceLimiter | None = None,
-               auth_gate: guard.AuthGate | None = None) -> Flask:
-    """data_root：数据根目录（库已经建好、迁移已经跑过）。domain：对外域名。"""
+               auth_gate: guard.AuthGate | None = None,
+               private_limits: private_files.Limits | None = None,
+               private_write_gate: guard.AuthGate | None = None) -> Flask:
+    """data_root：数据根目录（库已经建好、迁移已经跑过）。domain：对外域名。
+    private_limits：私有区的总量上限、单个文件上限、条目数上限（cloud/config.load_private 换算来的）；
+    不给用默认的 2048 MB、8 MB、50000 个。private_write_gate：PUT /private/file 的并发闸门（测试用；默认同时 4 个）。"""
     if not data_root or not domain:
         raise ValueError("要给数据根目录和对外域名")
     app = Flask(__name__, static_folder=None)
@@ -76,6 +85,10 @@ def create_app(data_root: str, domain: str, *, source_limiter: guard.SourceLimit
     app.extensions["spark_source_limiter"] = source_limiter or guard.SourceLimiter()
     app.extensions["spark_auth_gate"] = auth_gate or guard.AuthGate()
     app.extensions["spark_sha_cache"] = {}
+    app.extensions["spark_private_limits"] = private_limits or private_files.Limits()
+    app.extensions["spark_private_caches"] = private_files.CacheRegistry()   # 一个账号一份（方案 5.2 节第 4 条）
+    app.extensions["spark_private_ensured"] = set()                          # 本进程里已经建过库骨架的账号
+    app.extensions["spark_private_write_gate"] = private_write_gate or guard.AuthGate(guard.MAX_PRIVATE_WRITES_IN_FLIGHT)
 
     @app.before_request
     def _check():
@@ -93,6 +106,8 @@ def create_app(data_root: str, domain: str, *, source_limiter: guard.SourceLimit
         if session is None:
             return error_response(401, "unauthorized", "需要有效的令牌", {"WWW-Authenticate": "Bearer"})
         g.session = session
+        if request.endpoint == PRIVATE_PUT_ENDPOINT:      # 只有这一条放大请求体上限，而且要先过登录
+            request.max_content_length = app.extensions["spark_private_limits"].file_max_bytes
         return None
 
     @app.after_request
@@ -142,4 +157,8 @@ def create_app(data_root: str, domain: str, *, source_limiter: guard.SourceLimit
     app.register_blueprint(public.bp, url_prefix=f"{PREFIX}/public")
     from cloud.api import catalog
     app.register_blueprint(catalog.bp, url_prefix=PREFIX)        # 第 2 步第 3 批：/catalog、/follows、/latest
+    from cloud.api import private
+    app.register_blueprint(private.bp, url_prefix=f"{PREFIX}/private")   # 第 2 步第 4 批：私有区
+    if private.PUT_ENDPOINT != PRIVATE_PUT_ENDPOINT:
+        raise RuntimeError("PUT /private/file 的 endpoint 名对不上，请求体上限会放大错接口")
     return app

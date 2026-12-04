@@ -49,7 +49,10 @@ def _ensure_file(path: str) -> None:
     for suffix in ("-wal", "-shm"):
         side = path + suffix
         if os.path.exists(side) and not os.path.islink(side):
-            os.chmod(side, FILE_MODE)
+            try:
+                os.chmod(side, FILE_MODE)
+            except FileNotFoundError:      # 别的连接刚关掉，SQLite 删了 -wal/-shm（并发请求时会撞上）
+                pass
 
 
 def connect(path: str) -> sqlite3.Connection:

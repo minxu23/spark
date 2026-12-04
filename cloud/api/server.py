@@ -2,6 +2,7 @@
 
 - 只听 127.0.0.1（外面由 Caddy 反代）。端口来自配置，默认 8780。没有改监听地址的选项。
 - 启动时：打开数据库并跑迁移；调 passwords.warm_up() 先算好假哈希（免得第一次「邮箱不存在」耗时露馅）。
+- 私有区的总量上限、单个文件上限从 cloud/config.load_private 读，交给 create_app。
 - werkzeug 的线程服务器。它自带的访问日志、出错日志全部换掉：
   访问日志由应用记（cloud/api/app.py，不带网址参数）；服务器层只记一句不带细节的话，
   不记请求行（可能带网址参数）、不记异常堆栈（带主机上的路径）。
@@ -18,6 +19,8 @@ from werkzeug.serving import BaseWSGIServer, WSGIRequestHandler, make_server
 
 from cloud.accounts import passwords
 from cloud.api.app import create_app
+from cloud.config import ConfigError, load_private
+from cloud.private.files import Limits
 from cloud.db import open_db
 
 HOST = "127.0.0.1"
@@ -55,7 +58,9 @@ def build_server(cfg) -> BaseWSGIServer:
     """打开库、建应用、绑 127.0.0.1:<端口>。还没开始接请求。"""
     conn = open_db(cfg.data_root)
     conn.close()
-    app = create_app(cfg.data_root, cfg.domain)
+    private = load_private(cfg)
+    app = create_app(cfg.data_root, cfg.domain,
+                     private_limits=Limits.from_mb(private.quota_mb, private.file_mb, private.max_entries))
     srv = make_server(HOST, cfg.port, app, threaded=True, request_handler=QuietHandler)
     srv.log = _server_log
     return srv
@@ -73,6 +78,9 @@ def run(cfg) -> int:
     try:
         passwords.warm_up()
         srv = build_server(cfg)
+    except ConfigError as e:            # 配置写错：原文只有项名和收到的值（读不了 cloud.json 时带它的位置）
+        print(f"spark-cloud api：启动失败：{e}", file=sys.stderr)
+        return 1
     except OSError as e:
         print(f"spark-cloud api：启动失败（{type(e).__name__}）。检查数据根目录和端口 {cfg.port}", file=sys.stderr)
         return 1

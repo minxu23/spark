@@ -29,6 +29,7 @@ SOURCE_WINDOW_SECONDS = 15 * 60
 SOURCE_MAX_ATTEMPTS = 30
 SOURCE_MAX_TRACKED = 10_000
 MAX_AUTH_IN_FLIGHT = 4
+MAX_PRIVATE_WRITES_IN_FLIGHT = 4      # 同时在处理的 PUT /private/file（每个最多 8 MB 进内存）
 TOKEN_QUERY_NAMES = ("token", "access_token")
 
 _BEARER = re.compile(r"^Bearer ([A-Za-z0-9_\-]{1,256})$", re.IGNORECASE)

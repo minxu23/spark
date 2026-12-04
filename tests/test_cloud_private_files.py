@@ -238,7 +238,7 @@ def test_写_正文要UTF8_单个文件上限_总量上限(env):
     with pytest.raises(ApiError) as ex:
         write(e, NOTE, b"\xff\xfe", if_none_match=True)
     assert code_of(ex) == (400, "not_utf8")
-    small = files.Limits(quota_bytes=10_000, file_max_bytes=100)
+    small = files.Limits(quota_bytes=10 * files.MB, file_max_bytes=100)   # 第 4 批起用量按占盘算，骨架本身就占几个 BLOCK
     with pytest.raises(ApiError) as ex:
         write(e, NOTE, b"x" * 101, if_none_match=True, limits=small)
     assert code_of(ex) == (413, "too_large")
@@ -259,8 +259,8 @@ def test_用量_回收区和临时区也算(env):
     u1 = files.usage(e.pv, e.cache, fresh=True)
     files.delete(e.pv, e.cache, NOTE, if_match=r["sha"])
     u2 = files.usage(e.pv, e.cache, fresh=True)
-    assert u2.vault_bytes == u1.vault_bytes - 1000
-    assert u2.trash_bytes >= 1000 and u2.total >= u1.total
+    assert u2.vault_bytes == u1.vault_bytes - files.disk_bytes(1000)     # 第 4 批起按占盘算
+    assert u2.trash_bytes >= files.disk_bytes(1000) and u2.total >= u1.total
     assert files.usage(e.pv, e.cache).total == u2.total   # 缓存
 
 
@@ -739,7 +739,7 @@ def test_配置_默认值_环境变量_文件(tmp_path):
     cfg = config.load(SimpleNamespace(data_root=str(root)), {})
     p = config.load_private(cfg, {})
     assert (p.quota_mb, p.file_mb) == (2048, 8)
-    assert p.sources == {"private_quota_mb": "default", "private_file_mb": "default"}
+    assert p.sources == {"private_quota_mb": "default", "private_file_mb": "default", "private_max_entries": "default"}
     (root / "cloud.json").write_text(json.dumps({"private_quota_mb": 100, "private_file_mb": 2}), encoding="utf-8")
     cfg = config.load(SimpleNamespace(data_root=str(root)), {})
     p = config.load_private(cfg, {})

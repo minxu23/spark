@@ -39,6 +39,9 @@ OPEN = [("GET", "/api/v1/health"), ("POST", "/api/v1/auth/register"), ("POST", "
 # 云端第 2 步第 3 批加的接口（docs/云端第2步方案.md 3.1 节），都要登录；测试在 tests/test_cloud_api_catalog.py
 STEP2_CATALOG = [("GET", "/api/v1/catalog"), ("GET", "/api/v1/follows"), ("PUT", "/api/v1/follows/<sub_id>"),
                  ("DELETE", "/api/v1/follows/<sub_id>"), ("GET", "/api/v1/latest")]
+# 云端第 2 步第 4 批加的私有区接口（方案 3.5 节），都要登录；测试在 tests/test_cloud_api_private.py、test_cloud_isolation.py
+STEP2_PRIVATE = [("GET", "/api/v1/private/tree"), ("GET", "/api/v1/private/file"), ("PUT", "/api/v1/private/file"),
+                 ("DELETE", "/api/v1/private/file"), ("GET", "/api/v1/private/usage")]
 
 
 @pytest.fixture(autouse=True)
@@ -131,7 +134,7 @@ def test_接口清单_只有方案5_2节列的():
     for rule in app.url_map.iter_rules():
         for m in rule.methods - {"HEAD"}:
             got.add((m, rule.rule))
-    assert got == set(OPEN + PROTECTED + STEP2_CATALOG)
+    assert got == set(OPEN + PROTECTED + STEP2_CATALOG + STEP2_PRIVATE)
 
 
 @pytest.mark.parametrize("path", ["/", "/api/v1", "/api/v1/", "/api/v1/nope", "/api/v1/health/", "/api/v1/auth",
