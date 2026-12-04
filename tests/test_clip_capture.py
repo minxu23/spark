@@ -278,3 +278,82 @@ def test_信息里的简报和总览页不能补(capture, monkeypatch):
     for p in ('Spark/信息跟进/简报/20261129_简报.md', 'Spark/信息跟进/AI Insider/AI Insider.md'):
         with pytest.raises(remote_tasks.TaskError, match='只能补文章'):
             clip_capture.start_fill({'paths': [p]})
+
+
+# ---------------------------------------------------------------- 摘要档位：剪藏和信息文章同一条规则（clip_compose.summary_level）
+
+def _level_of(prompt):
+    if '### 局限与未解决的问题' in prompt:
+        return '详细'
+    if '### 这篇在讲什么' in prompt:
+        return '标准'
+    return '简短' if prompt.startswith('你是资讯编辑。下面是我收藏的一篇文章') else '?'
+
+
+def test_剪藏和信息文章补摘要和重写摘要走同一个档位(capture, monkeypatch):
+    """同一段正文放进剪藏和信息文章：补摘要（fill）按字数定档，重写摘要提一档，两边档位一样。"""
+    prompts = []
+    monkeypatch.setattr(clip_capture, '_ask', lambda: _fake_model(prompts))
+    from core import clip_compose
+    got = {}
+    for chars in (clip_compose.GUIDE_MIN_CHARS, clip_compose.GUIDE_MIN_CHARS + 1):
+        body = '字' * chars
+        clip = _saved_clip(capture, body)
+        feed = _feed(capture, monkeypatch, '---\ntitle: "A"\nsource: "AI Insider"\nurl: "https://example.com/a"\n---\n\n# A\n\n'
+                     f'## 正文\n\n{body}\n\n[阅读原文](https://example.com/a)\n')
+        for rel in ('Spark/剪藏/20261109_旧.md', 'Spark/信息跟进/AI Insider/20261129_A.md'):
+            for mode in ('fill', 'resummarize'):
+                prompts.clear()
+                job = wait(clip_capture.start_fill({'paths': [rel], 'mode': mode}))
+                assert not job['error'], job
+                got[(chars, rel.split('/')[1], mode)] = [_level_of(p) for p in prompts]
+        assert '## 摘要' in clip.read_text() and '## 摘要' in feed.read_text()
+    n = clip_compose.GUIDE_MIN_CHARS
+    assert got == {
+        (n, '剪藏', 'fill'): ['简短'], (n, '剪藏', 'resummarize'): ['标准'],
+        (n, '信息跟进', 'fill'): ['简短'], (n, '信息跟进', 'resummarize'): ['标准'],
+        (n + 1, '剪藏', 'fill'): ['标准'], (n + 1, '剪藏', 'resummarize'): ['详细'],
+        (n + 1, '信息跟进', 'fill'): ['标准'], (n + 1, '信息跟进', 'resummarize'): ['详细'],
+    }
+
+
+# 约 4000 字的英文正文，每段后面跟一行「> 中文」译文（已经译过）；文末「[阅读原文]」后面有读后感
+_EN_PARAS = [f'Paragraph {i:02d}. Agents now browse, compare and buy on behalf of people, so sites that want to be found '
+             f'must publish clean data, stable prices and clear terms that software can read without guessing at all.'
+             for i in range(20)]
+_ZH_PARAS = [f'第{i}段。代理正在替人浏览、比较和下单，想被找到的网站要发布干净的数据、稳定的价格和软件能读懂的条款，' * 2
+             for i in range(20)]
+TRANSLATED_BODY = '\n\n'.join(f'{en}\n\n> {zh}' for en, zh in zip(_EN_PARAS, _ZH_PARAS))
+REFLECTION = '## 读后感\n\n' + '读完觉得分发机制还没定下来，值得接着看各家怎么做。' * 40
+
+
+def test_重写摘要定档不算译文和读后感_剪藏和信息文章都是标准档(capture, monkeypatch):
+    """约 4000 字的英文剪藏和同样正文的信息文章，每段跟着「> 中文」译文，文末「[阅读原文]」后有读后感：
+    重写摘要按英文原文定档（简短，提一档到标准），译文和读后感不把它推成详细。"""
+    from core import clip_compose as cc
+    english = '\n\n'.join(_EN_PARAS)
+    chars = lambda md: cc.level_chars(cc._summary_text({'markdown': md}))   # noqa: E731
+    # 用例本身要能区分新旧规则：英文不超过 GUIDE_MIN_CHARS；算上译文、或者算上读后感，都会超过
+    assert 3800 <= len(english) <= cc.GUIDE_MIN_CHARS
+    assert chars(TRANSLATED_BODY) == len(english)
+    assert len(TRANSLATED_BODY) > cc.GUIDE_MIN_CHARS
+    assert len(english + '\n\n' + REFLECTION) > cc.GUIDE_MIN_CHARS
+    assert not cc.wants_translation_body(TRANSLATED_BODY), '已经译完：重写摘要不再发翻译请求'
+    tail = f'## 正文\n\n{TRANSLATED_BODY}\n\n[阅读原文](https://example.com/a)\n\n{REFLECTION}\n'
+    clip = _saved_clip(capture, '')
+    clip.write_text(clip.read_text().split('## 正文')[0] + tail, encoding='utf-8')
+    feed = _feed(capture, monkeypatch, '---\ntitle: "A"\nsource: "AI Insider"\nurl: "https://example.com/a"\n---\n\n# A\n\n' + tail)
+    for f in (clip, feed):
+        assert chars(cc.body_of(f.read_text())) == len(english)
+    prompts = []
+    monkeypatch.setattr(clip_capture, '_ask', lambda: _fake_model(prompts))
+    got = {}
+    for rel in ('Spark/剪藏/20261109_旧.md', 'Spark/信息跟进/AI Insider/20261129_A.md'):
+        prompts.clear()
+        job = wait(clip_capture.start_fill({'paths': [rel], 'mode': 'resummarize'}))
+        assert not job['error'], job
+        got[rel.split('/')[1]] = [_level_of(p) for p in prompts]
+    assert got == {'剪藏': ['标准'], '信息跟进': ['标准']}
+    for f in (clip, feed):
+        text = f.read_text()
+        assert '## 摘要' in text and text.endswith(f'[阅读原文](https://example.com/a)\n\n{REFLECTION}\n'), '读后感原样留着'

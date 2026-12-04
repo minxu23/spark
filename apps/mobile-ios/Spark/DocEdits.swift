@@ -195,8 +195,9 @@ enum DocEdit {
         s.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: #"\s*\n\s*"#, with: " ", options: .regularExpression)
     }
 
-    /// 把摘要写进一篇剪藏：换掉「## 摘要」，文件头的 tldr、tags 跟着换
-    static func withSummary(_ text: String, _ s: Clips.Summary) -> String {
+    /// 把摘要写进一篇剪藏：换掉「## 摘要」，文件头的 tldr、tags 跟着换。
+    /// 有「## 摘要」却没有整行的「## 正文」时返回 nil（不再插一节，免得出现两节摘要；同电脑 with_summary 抛 SummaryError）
+    static func withSummary(_ text: String, _ s: Clips.Summary) -> String? {
         var lines = text.components(separatedBy: "\n")
         if lines.first == "---", let end = lines.dropFirst().firstIndex(of: "---") {
             var head = Array(lines[1..<end]).filter { !$0.hasPrefix("tags:") && !$0.hasPrefix("tldr:") }
@@ -206,14 +207,19 @@ enum DocEdit {
         }
         var out = lines.joined(separator: "\n")
         let section = "## 摘要\n\n\(s.tldr)\n\n" + (s.body.isEmpty ? "" : s.body + "\n\n")
-        if let r = out.range(of: #"(?s)## 摘要\n.*?(?=## 正文)"#, options: .regularExpression) {
+        // 只认整行的「## 摘要」「## 正文」（行尾可以有空白和 \r）：摘要里「#### 正文解读」这类小标题也含「## 正文」几个字，
+        // 不能当边界（同电脑 clip_compose._SUMMARY_SECTION_RE；d：只认 \n 是换行，跟 Python 的 ^ $ 一样）
+        if let r = out.range(of: #"(?smd)^## 摘要[ \t]*\r?\n.*?(?=^## 正文[ \t]*\r?$)"#, options: .regularExpression) {
             // 旧摘要里的划线：新摘要里找得到的原处划上，找不到的放进「以前的划线」，批注号跟着走、脚注不动（同电脑 clip_compose.with_summary）
             let (kept, missed) = carrySummaryMarks(String(out[r]), section)
             out.replaceSubrange(r, with: kept)
             return withCarried(out, missed)
-        } else if let r = out.range(of: "## 正文") {
-            out.insert(contentsOf: section, at: r.lowerBound)
         }
+        guard let b = out.range(of: #"(?md)^## 正文[ \t]*\r?$"#, options: .regularExpression) else {
+            // 正文后面文章自己的「## 摘要」（中文论文的摘要）不算：有整行「## 正文」就照常插在它前面
+            return out.range(of: #"(?md)^## 摘要[ \t]*\r?$"#, options: .regularExpression) == nil ? out : nil
+        }
+        out.insert(contentsOf: section, at: b.lowerBound)
         return out
     }
 

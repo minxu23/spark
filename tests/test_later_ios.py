@@ -310,7 +310,7 @@ for t in input {
         DocEdit.flagged(t, "pinned", true), DocEdit.flagged(t, "pinned", false),
         DocEdit.setting(t, "note", "备注"),
         DocEdit.retagged(t, ["甲", "乙"]),
-        DocEdit.withSummary(t, Clips.Summary(tldr: "一句话", tags: ["丙"], body: "要点")),
+        DocEdit.withSummary(t, Clips.Summary(tldr: "一句话", tags: ["丙"], body: "要点")) ?? "<nil>",
     ])
 }
 print(String(data: try! JSONSerialization.data(withJSONObject: out), encoding: .utf8)!)

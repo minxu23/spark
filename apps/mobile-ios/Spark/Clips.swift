@@ -207,6 +207,91 @@ enum Clips {
     \"\"\"
 
     """
+    /// 详细摘要：重写摘要时标准档（导读）再提一档用，借旧「小结」的结构、改成写文章的说法（电脑 clip_compose.DEEP_PROMPT）
+    static let deepPrompt = """
+    你是资讯编辑。下面是我收藏的一篇长文章的正文（网页抓取，可能夹杂少量噪音）。这篇值得细读，请写一份详细的摘要。只根据正文写，不要补充正文里没有的信息。
+
+    来源：{source}
+    标题：{title}
+
+    请用中文输出，严格按下面的格式（不要开场白和解释；各节标题照抄）：
+    写法：每一条直接说内容本身。不要写「作者认为」「文章指出」「文中提到」「这篇文章」「本文」这类引导语和转述套话，也不要写「未核实」之类的编者按；需要区分观点和事实时，再写明是谁的观点。数据、案例、人名、公司名、产品名保留英文原名。
+
+    TLDR: <一句话核心结论，不超过40字，不要markdown>
+    TAGS: <2 到 4 个主题标签，用中文逗号分隔，每个 2 到 8 个字，用具体的领域、技术或公司名（比如 具身智能、AI芯片、OpenAI），不要用「科技」「行业动态」这类泛词>
+
+    ### 要点
+    <全文的主要论点，{points}，每条以「- 」开头>
+
+    ### 分段
+    <按文章自己的结构分成 {segments} 段。每段一个四级标题「#### 段落标题」，下面 2-4 条要点，每条以「- 」开头。>
+
+    ### 作者的观点与论据
+    <作者的核心主张和支撑它的论据，2-4 条，每条以「- 」开头；正文里没有明确的主张就省略这一节（连标题一起）>
+
+    ### 不同观点和争议
+    <正文提到的不同立场或反对意见：谁持什么立场、分歧在哪里，每条以「- 」开头；正文没提就省略这一节（连标题一起）>
+
+    ### 值得记下的原文
+    <2-4 句原文金句，每句以「- 」开头，保留原文，非中文的在后面括号里给出中文翻译，句末注明出自谁；没有值得引用的就省略这一节（连标题一起）>
+
+    ### 局限与未解决的问题
+    <正文自己提到的局限或还没解决的问题，每条以「- 」开头；正文没提就省略这一节（连标题一起），不要自己补>
+
+    小标题只用上面这几个「### 」和分段里的「#### 」，不要用「#」「##」，不要加粗小标题；小标题不要以「正文」「摘要」开头。
+    {existing}
+    正文：
+    \"\"\"
+    {text}
+    \"\"\"
+
+    """
+
+    /// 详细摘要的篇幅按正文字数（去掉图片后）分档：(不超过多少字, 要点写几条, 分几段)；最后一档不设上限（电脑 clip_compose.DEEP_TIERS）
+    static let deepTiers: [(Int, String, String)] = [
+        (12000, "6-9 条，每条 1-2 句话，写出具体的论据、数据或例子", "3-5"),
+        (25000, "8-12 条，每条 1-2 句话，写出具体的论据、数据或例子", "4-6"),
+        (0, "10-15 条，每条 2-3 句话展开：具体说了什么、依据是什么（数据/案例/人名/产品名保留原文）、为什么重要；要覆盖全文所有主要内容，不要只写前半段", "5-8"),
+    ]
+
+    /// 摘要三档：简短（summaryPrompt）、标准（guidePrompt）、详细（deepPrompt）。电脑 clip_compose.BRIEF、STANDARD、DETAILED
+    static let brief = 0, standard = 1, detailed = 2
+
+    /// 摘要档位，剪藏、信息文章、论文共用这一个入口（不记在文件里；电脑 clip_compose.summary_level）。
+    /// 文章（剪藏、信息文章同一条规则）：去掉图片后不超过 guideMinChars 是简短，超过是标准；
+    /// rewrite：点了「重写摘要」，向上提一档（简短→标准，标准→详细），详细仍是详细。
+    /// paper：论文固定是详细，重写也不变；论文的详细用 paperPrompt
+    static func summaryLevel(chars: Int, rewrite: Bool = false, paper: Bool = false) -> Int {
+        if paper { return detailed }
+        let level = chars > guideMinChars ? standard : brief
+        return rewrite ? min(level + 1, detailed) : level
+    }
+
+    /// 译文段（带汉字的「> 」段）：定档时不算（电脑 clip_compose._CJK_QUOTE_RE）。
+    /// 结尾写 \z 不写 \Z：ICU 的 \Z 还认最后一个换行前面，跟 Python 不一样
+    static let translationQuote = #"(?m)\n\n> [^\n]*[一-鿿][^\n]*(?=\n\n|\z)"#
+
+    /// 正文里有外文段：按空行分段，不是「> 」开头、ASCII 字母超过六成的一段（电脑 clip_compose.has_foreign_paragraph）
+    static func hasForeignParagraph(_ text: String) -> Bool {
+        text.components(separatedBy: "\n\n").contains { raw in
+            let b = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let latin = b.unicodeScalars.filter { $0.isASCII && $0.properties.isAlphabetic }.count
+            return !b.isEmpty && !b.hasPrefix(">") && Double(latin) > Double(b.unicodeScalars.count) * 0.6
+        }
+    }
+
+    /// 定档用的字数：去掉图片后的正文再去掉译文，按码点数（同电脑 clip_compose.level_chars 的 len）。
+    /// 抓取时还没译、重写时已译的同一篇算出来一样；没有外文段的（中文文章）「> 中文」是文章自己的引用，不去
+    static func levelChars(_ text: String) -> Int {
+        (hasForeignParagraph(text) ? text.replacingOccurrences(of: translationQuote, with: "", options: .regularExpression) : text).unicodeScalars.count
+    }
+
+    /// 详细摘要按正文字数取 deepTiers 的一档：(要点写几条, 分几段)（电脑 clip_compose.deep_tier）
+    static func deepTier(chars: Int) -> (String, String) {
+        for (most, points, segments) in deepTiers where most == 0 || chars <= most { return (points, segments) }
+        return (deepTiers[deepTiers.count - 1].1, deepTiers[deepTiers.count - 1].2)
+    }
+
     /// 论文不看长短都用这一份：导读加分节摘要，参考文献不送给模型（电脑 clip_compose.PAPER_PROMPT）
     /// 论文没有元数据标题时：让模型照抄原题，不另起、不翻译（电脑 clip_compose.PAPER_TITLE_ASK）
     static let paperTitleAsk = "这篇论文没有标题。第一行先写：TITLE: <论文的原标题，照正文开头的标题原样抄写，保持原文的语言，不要翻译，不要改写，不要写作者名>\n\n"
@@ -244,15 +329,24 @@ enum Clips {
 
     /// images：纯图片的文章（小绿书、小红书），摘要要看图写
     /// paper：这篇是论文（在论文文件夹里），不看长短都写导读加分节摘要（电脑 clip_compose.summarize 的 paper）
-    static func summarize(_ a: Clipper.Article, images: [Data] = [], existingTags: [String], config: LLM.Config, paper: Bool = false, askMeta: Bool = false) async throws -> Summary {
+    /// rewrite：点了「重写摘要」，档位提一档（summaryLevel；论文固定详细档，不提）（电脑 clip_compose.summarize 的 rewrite）
+    static func summarize(_ a: Clipper.Article, images: [Data] = [], existingTags: [String], config: LLM.Config, paper: Bool = false, askMeta: Bool = false,
+                          rewrite: Bool = false) async throws -> Summary {
         var text = a.markdown.replacingOccurrences(of: #"!\[[^\]]*\]\([^)]*\)"#, with: "", options: .regularExpression)
         text = text.replacingOccurrences(of: #"\n{3,}"#, with: "\n\n", options: .regularExpression)
         if paper { text = Paper.beforeReferences(text) }
-        let guide = paper || text.count > guideMinChars
+        let level = summaryLevel(chars: levelChars(text), rewrite: rewrite, paper: paper)
+        let guide = level != brief   // 标准、详细（论文也是详细）都按导读解析
+        let deep = level == detailed && !paper
+        var template = paper ? paperPrompt : deep ? deepPrompt : level == standard ? guidePrompt : summaryPrompt
+        if deep {   // 先换模板里的两个，再换正文（同电脑）
+            let (points, segments) = deepTier(chars: levelChars(text))
+            template = template.replacingOccurrences(of: "{points}", with: points).replacingOccurrences(of: "{segments}", with: segments)
+        }
         let limit = paper ? Paper.maxChars : 30000
         if text.count > limit { text = String(text.prefix(limit)) }
         let existing = existingTags.isEmpty ? "" : "\n已经用过的标签（合适就沿用同一个写法，不合适再起新的）：\(existingTags.prefix(40).joined(separator: "、"))\n"
-        var prompt = (paper ? paperPrompt : guide ? guidePrompt : summaryPrompt).replacingOccurrences(of: "{source}", with: a.source)
+        var prompt = template.replacingOccurrences(of: "{source}", with: a.source)
             .replacingOccurrences(of: "{title}", with: a.title).replacingOccurrences(of: "{existing}", with: existing)
             .replacingOccurrences(of: "{text}", with: text)
         if a.titleGuessed == true { prompt = (paper ? paperTitleAsk : "这篇没有标题。第一行先写：TITLE: <给它起的标题，不超过 24 字，说清内容，不要写作者名>\n\n") + prompt }
@@ -260,7 +354,8 @@ enum Clips {
         let askedMeta = paper && askMeta && ((a.published.isEmpty && (a.publishedAt ?? "").isEmpty) || (a.authors ?? []).isEmpty)
         if askedMeta { prompt = paperMetaAsk + prompt }
         if !images.isEmpty { prompt = "这篇文章的内容主要在图片里，附上了图片，请看图归纳。\n\n" + prompt }
-        let raw = try await LLM.complete(prompt, images: images, config: config, maxTokens: paper ? 4000 : guide ? 3000 : 1500, timeout: 180)
+        let raw = try await LLM.complete(prompt, images: images, config: config, maxTokens: paper ? 4000 : deep ? 8000 : guide ? 3000 : 1500,
+                                     timeout: deep ? 300 : 180)
         var tldr = "", tags: [String] = [], body: [String] = [], title = "", published = "", authors: [String] = []
         for line in raw.components(separatedBy: "\n").map({ $0.trimmingCharacters(in: .whitespaces) }) {
             if askedMeta, let r = line.range(of: #"^\**PUBLISHED\**\s*[:：]\s*"#, options: .regularExpression) {

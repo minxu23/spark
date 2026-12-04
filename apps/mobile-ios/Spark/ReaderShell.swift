@@ -921,17 +921,21 @@ struct ReaderShell: View {
         defer { summarizing = false }
         note = "正在写摘要"
         let meta = Clips.meta(path: path, text: text)
-        let raw = RX.first(#"(?s)\n## 正文\n(.*)"#, text) ?? text
-        let body = PathRules.isPaper(path) ? PaperRead.beforeFollowUp(raw) : raw   // 论文存进来的追问不当正文写摘要
+        // 正文：「## 正文」到「[阅读原文]」之前，论文还要到「## 追问」之前（同电脑 clip_compose.body_of）；
+        // 文末的读后感、以前的划线、批注定义不当正文，定档的字数跟电脑一样
+        let body = Self.translatable(text, paper: PathRules.isPaper(path)) ?? text
         let article = Clipper.Article(url: meta.url, title: meta.title, source: meta.source, published: meta.published, markdown: body, images: [:])
         // 参考这篇所在文件夹里已经用过的标签（论文看论文的，同电脑 clip_capture）
         // 信息文章看剪藏的加上它所在订阅里的（ClipProcessor.clipMetas）
         let used = Array(Set(ClipProcessor.shared.clipMetas(vault, folder: PathRules.articleFolderOf(path) ?? Clips.folder).flatMap(\.tags))).sorted()
         do {
-            let s = try await Clips.summarize(article, existingTags: used, config: config, paper: PathRules.clipFolderOf(path) == PathRules.paperFolder)
+            // 重写摘要：剪藏和信息文章按正文长短定的档位提一档（Clips.summaryLevel），论文不看它
+            let s = try await Clips.summarize(article, existingTags: used, config: config, paper: PathRules.clipFolderOf(path) == PathRules.paperFolder,
+                                              rewrite: true)
             // 写摘要的时候可能存进了追问、划了线：摘要换在手机上最新的那份上（只换「## 摘要」一节和文件头的 tags、tldr）
             guard let latest = vault.localText(path) else { note = "摘要没写成：手机上没有这篇的文件了"; return }
-            save(DocEdit.withSummary(latest, s), tab: t)
+            guard let saved = DocEdit.withSummary(latest, s) else { note = "摘要没写成：文件里的「## 摘要」后面找不到整行的「## 正文」"; return }
+            save(saved, tab: t)
             note = nil
         } catch {
             note = "摘要没写成：\(error.localizedDescription)"

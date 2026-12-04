@@ -666,8 +666,10 @@ def _fill_one(job_id, rel, mode, root, ask, label):
     if mode == 'resummarize' or clip_compose.needs_summary(text):
         _update(job_id, phase=f'{label}正在写摘要')
         used = _used_tags(root, clips.article_folder(rel))
+        # 重写摘要：剪藏和信息文章按正文长短定的档位提一档（简短→标准，标准→详细）；补缺的摘要照抓取时的档
         summary = clip_compose.summarize(clip_compose.article_of(text, paper), used, ask,
-                                         paper=clips.clip_folder(rel) == clips.PAPERS_DIR)
+                                         paper=clips.clip_folder(rel) == clips.PAPERS_DIR,
+                                         rewrite=mode == 'resummarize')
     body = translated = None
     # 论文不自动翻译（点「翻译成中文」才译）：重写摘要时不顺带补翻译
     if not (paper and mode == 'resummarize') and clip_compose.wants_translation(text, paper=paper):

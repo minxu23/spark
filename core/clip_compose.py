@@ -214,9 +214,54 @@ TAGS: <2 到 4 个主题标签，用中文逗号分隔，每个 2 到 8 个字�
 {text}
 """
 '''
+# 详细摘要：重写摘要时标准档（导读）再提一档用（借旧「小结」的结构，改成写文章的说法）
+DEEP_PROMPT = '''你是资讯编辑。下面是我收藏的一篇长文章的正文（网页抓取，可能夹杂少量噪音）。这篇值得细读，请写一份详细的摘要。只根据正文写，不要补充正文里没有的信息。
+
+来源：{source}
+标题：{title}
+
+请用中文输出，严格按下面的格式（不要开场白和解释；各节标题照抄）：
+写法：每一条直接说内容本身。不要写「作者认为」「文章指出」「文中提到」「这篇文章」「本文」这类引导语和转述套话，也不要写「未核实」之类的编者按；需要区分观点和事实时，再写明是谁的观点。数据、案例、人名、公司名、产品名保留英文原名。
+
+TLDR: <一句话核心结论，不超过40字，不要markdown>
+TAGS: <2 到 4 个主题标签，用中文逗号分隔，每个 2 到 8 个字，用具体的领域、技术或公司名（比如 具身智能、AI芯片、OpenAI），不要用「科技」「行业动态」这类泛词>
+
+### 要点
+<全文的主要论点，{points}，每条以「- 」开头>
+
+### 分段
+<按文章自己的结构分成 {segments} 段。每段一个四级标题「#### 段落标题」，下面 2-4 条要点，每条以「- 」开头。>
+
+### 作者的观点与论据
+<作者的核心主张和支撑它的论据，2-4 条，每条以「- 」开头；正文里没有明确的主张就省略这一节（连标题一起）>
+
+### 不同观点和争议
+<正文提到的不同立场或反对意见：谁持什么立场、分歧在哪里，每条以「- 」开头；正文没提就省略这一节（连标题一起）>
+
+### 值得记下的原文
+<2-4 句原文金句，每句以「- 」开头，保留原文，非中文的在后面括号里给出中文翻译，句末注明出自谁；没有值得引用的就省略这一节（连标题一起）>
+
+### 局限与未解决的问题
+<正文自己提到的局限或还没解决的问题，每条以「- 」开头；正文没提就省略这一节（连标题一起），不要自己补>
+
+小标题只用上面这几个「### 」和分段里的「#### 」，不要用「#」「##」，不要加粗小标题；小标题不要以「正文」「摘要」开头。
+{existing}
+正文：
+"""
+{text}
+"""
+'''
+# 详细摘要的篇幅按正文字数（去掉图片后）分档：(不超过多少字, 要点写几条, 分几段)；最后一档不设上限（同手机 Clips.deepTiers）
+DEEP_TIERS = [
+    (12000, "6-9 条，每条 1-2 句话，写出具体的论据、数据或例子", "3-5"),
+    (25000, "8-12 条，每条 1-2 句话，写出具体的论据、数据或例子", "4-6"),
+    (0, "10-15 条，每条 2-3 句话展开：具体说了什么、依据是什么（数据/案例/人名/产品名保留原文）、为什么重要；要覆盖全文所有主要内容，不要只写前半段", "5-8"),
+]
+# 摘要三档（同手机 Clips.summaryLevel）
+BRIEF, STANDARD, DETAILED = 0, 1, 2
 # 论文送给模型的正文上限（写摘要、追问都用它；剪藏仍是 30000）。长论文三四十万字，3 万字只够看到开头（同手机 Paper.maxChars）
 PAPER_MAX_CHARS = 400000
-GUIDE_MIN_CHARS = 5000   # 去掉图片后的正文超过这么多字，摘要写成导读（GUIDE_PROMPT），否则照旧 3-5 条要点
+GUIDE_MIN_CHARS = 5000   # 去掉图片后的正文超过这么多字，摘要写成导读（GUIDE_PROMPT，标准档），否则照旧 3-5 条要点（简短档）
 TITLE_ASK = "这篇没有标题。第一行先写：TITLE: <给它起的标题，不超过 24 字，说清内容，不要写作者名>\n\n"
 # 论文没有元数据标题时：让模型照抄原题，不另起、不翻译（同手机 Clips.paperTitleAsk）
 PAPER_TITLE_ASK = "这篇论文没有标题。第一行先写：TITLE: <论文的原标题，照正文开头的标题原样抄写，保持原文的语言，不要翻译，不要改写，不要写作者名>\n\n"
@@ -261,17 +306,59 @@ def before_references(text: str) -> str:
     return text
 
 
-def is_guide(article: dict) -> bool:
-    return len(_summary_text(article)) > GUIDE_MIN_CHARS
+def has_foreign_paragraph(text: str) -> bool:
+    """正文里有外文段：按空行分段，不是「> 」开头、ASCII 字母超过六成的一段（同 untranslated 的算法，不看长短）。
+    手机 Clips.hasForeignParagraph 同一规则。"""
+    for b in (x.strip() for x in text.split("\n\n")):
+        if b and not b.startswith(">") and sum(1 for ch in b if ch.isascii() and ch.isalpha()) > len(b) * 0.6:
+            return True
+    return False
+
+
+def level_chars(text: str) -> int:
+    """定档用的字数：去掉图片后的正文再去掉译文（带汉字的「> 」段，without_translation），抓取时还没译、重写时已译的
+    同一篇算出来一样。正文里没有外文段的（中文文章）「> 中文」是文章自己的引用，不去。手机 Clips.levelChars 同一规则（按码点数）。"""
+    return len(without_translation(text) if has_foreign_paragraph(text) else text)
+
+
+def summary_level(chars: int, rewrite: bool = False, paper: bool = False) -> int:
+    """摘要档位，剪藏、信息文章、论文共用这一个入口（不记在文件里）。
+    文章（剪藏、信息文章同一条规则，不按路径分）：去掉图片后不超过 GUIDE_MIN_CHARS 是简短（BRIEF），超过是标准（STANDARD）；
+    rewrite：点了「重写摘要」，向上提一档（简短→标准，标准→详细），详细仍是详细。
+    paper：论文固定是详细（DETAILED），重写也不变；论文的详细用 PAPER_PROMPT（summary_template）。
+    手机 Clips.summaryLevel 同一规则。"""
+    if paper:
+        return DETAILED
+    level = STANDARD if chars > GUIDE_MIN_CHARS else BRIEF
+    return min(level + 1, DETAILED) if rewrite else level
+
+
+def deep_tier(chars: int) -> tuple[str, str]:
+    """详细摘要按正文字数取 DEEP_TIERS 的一档：(要点写几条, 分几段)。"""
+    for most, points, segments in DEEP_TIERS:
+        if not most or chars <= most:
+            return points, segments
+    return DEEP_TIERS[-1][1], DEEP_TIERS[-1][2]
+
+
+def _prompt_text(article: dict, paper: bool) -> str:
+    """送给模型、也用来定档的正文：去掉图片；论文再去掉参考文献。"""
+    text = _summary_text(article)
+    return before_references(text) if paper else text
 
 
 def summary_prompt(article: dict, existing_tags: list[str], with_images: bool = False, paper: bool = False,
-                   ask_meta: bool = False) -> str:
-    """paper：论文，不看长短都用 PAPER_PROMPT，参考文献不送给模型。ask_meta：论文还缺发表日期或作者，前面加 PAPER_META_ASK。"""
-    text = _summary_text(article)
-    if paper:
-        text = before_references(text)
-    template = PAPER_PROMPT if paper else GUIDE_PROMPT if len(text) > GUIDE_MIN_CHARS else SUMMARY_PROMPT
+                   ask_meta: bool = False, rewrite: bool = False, level: Optional[int] = None) -> str:
+    """paper：论文，不看长短都用 PAPER_PROMPT，参考文献不送给模型。ask_meta：论文还缺发表日期或作者，前面加 PAPER_META_ASK。
+    rewrite：重写摘要（summary_level 提一档；论文固定详细档，不提）。level：调用方已经定好的档（summarize 只算一次），不给就在这里算。"""
+    text = _prompt_text(article, paper)
+    if level is None:
+        level = summary_level(level_chars(text), rewrite, paper)
+    template = PAPER_PROMPT if paper else DEEP_PROMPT if level == DETAILED else GUIDE_PROMPT if level == STANDARD \
+        else SUMMARY_PROMPT
+    if template is DEEP_PROMPT:   # 先换模板里的两个，再换正文：正文里碰巧有「{points}」不会被换掉
+        points, segments = deep_tier(level_chars(text))
+        template = template.replace("{points}", points).replace("{segments}", segments)
     limit = PAPER_MAX_CHARS if paper else 30000
     if len(text) > limit:
         text = text[:limit]
@@ -371,13 +458,18 @@ def paper_lacks_meta(article: dict) -> bool:
 
 
 def summarize(article: dict, existing_tags: list[str], ask: Ask, images: Optional[list] = None, paper: bool = False,
-              ask_meta: bool = False) -> dict:
-    """ask_meta：只有新收的论文传 True（重写摘要不传，不动已有的 published 和 authors）；传了也只在缺项时才问。"""
+              ask_meta: bool = False, rewrite: bool = False) -> dict:
+    """ask_meta：只有新收的论文传 True（重写摘要不传，不动已有的 published 和 authors）；传了也只在缺项时才问。
+    rewrite：点了「重写摘要」，档位提一档（summary_level；论文固定详细档，不提）。"""
     ask_meta = paper and ask_meta and paper_lacks_meta(article)
-    prompt = summary_prompt(article, existing_tags, with_images=bool(images), paper=paper, ask_meta=ask_meta)
-    guide = paper or is_guide(article)
-    tokens = 4000 if paper else 3000 if guide else 1500
-    return parse_summary(ask(prompt, max_tokens=tokens, timeout=180, images=images or None), guide=guide, meta=ask_meta)
+    level = summary_level(level_chars(_prompt_text(article, paper)), rewrite, paper)   # 只算一次：提示词和解析、篇幅用同一个档
+    prompt = summary_prompt(article, existing_tags, with_images=bool(images), paper=paper, ask_meta=ask_meta,
+                            rewrite=rewrite, level=level)
+    guide = level != BRIEF   # 标准、详细（论文也是详细）都按导读解析：段落和「### 」「#### 」小标题原样留着
+    deep = level == DETAILED and not paper
+    tokens = 4000 if paper else 8000 if deep else 3000 if guide else 1500
+    timeout = 300 if deep else 180
+    return parse_summary(ask(prompt, max_tokens=tokens, timeout=timeout, images=images or None), guide=guide, meta=ask_meta)
 
 
 # ---------------------------------------------------------------- 翻译
@@ -565,7 +657,8 @@ def translate(markdown: str, ask: Ask, progress: Callable[[int, int], None] = la
 
 BODY_HEADING = "正文"   # 剪藏的正文一节；信息文章的是「原文」（core/track_translate.py）
 _BODY_RE = re.compile(r"\n## 正文\n(.*)", re.S)
-_CJK_QUOTE_RE = re.compile(r"(?m)\n\n> [^\n]*[一-鿿][^\n]*(?=\n\n|\Z)")
+# \z：只在全文最末尾（Python 的 \Z 也是这个意思，但手机 ICU 的 \Z 还认最后一个换行前面，两边都写 \z 才一样）
+_CJK_QUOTE_RE = re.compile(r"(?m)\n\n> [^\n]*[一-鿿][^\n]*(?=\n\n|\z)")
 # 正文后面读的人自己加的：读后感、重新生成后接回来的「以前的划线」这类 ## 小节，批注脚注
 _SECTION_END_RE = re.compile(r"\n## |\n\[\^note-\d+\]:")
 
@@ -679,6 +772,12 @@ def article_of(text: str, paper: bool = False) -> dict:
             "markdown": body_of(text, paper)}
 
 
+# with_summary 认的三种整行（行尾可以有空白和 \r）。手机 DocEdit.withSummary 用同样的写法，前面多一个 d（ICU 只认 \n 是换行）
+_SUMMARY_SECTION_RE = re.compile(r"^## 摘要[ \t]*\r?\n.*?(?=^## 正文[ \t]*\r?$)", re.S | re.M)
+_SUMMARY_HEAD_RE = re.compile(r"^## 摘要[ \t]*\r?$", re.M)
+_BODY_HEAD_RE = re.compile(r"^## 正文[ \t]*\r?$", re.M)
+
+
 def with_summary(text: str, s: dict) -> str:
     lines = text.split("\n")
     if lines and lines[0] == "---" and "---" in lines[1:]:
@@ -689,14 +788,22 @@ def with_summary(text: str, s: dict) -> str:
         lines[1:end] = head
     out = "\n".join(lines)
     section = f"## 摘要\n\n{s['tldr']}\n\n" + (s["body"] + "\n\n" if s["body"] else "")
-    m = re.search(r"## 摘要\n.*?(?=## 正文)", out, re.S)
+    # 只认整行的「## 摘要」「## 正文」（行尾可以有空白和 \r）：摘要里「#### 正文解读」这类小标题也含「## 正文」几个字，
+    # 不能当边界（同手机 DocEdit.withSummary）
+    m = _SUMMARY_SECTION_RE.search(out)
     if m:
         # 旧摘要里的划线：新摘要里找得到的原处划上，找不到的放进「以前的划线」，批注号跟着走、脚注不动（同手机 DocEdit.withSummary）
         from core import annotations
         section, missed = annotations.carry_summary_marks(m.group(0), section)
         return annotations.with_carried(out[:m.start()] + section + out[m.end():], missed)
-    i = out.find("## 正文")
-    return out[:i] + section + out[i:] if i >= 0 else out
+    b = _BODY_HEAD_RE.search(out)
+    if not b:
+        # 有「## 摘要」却没有整行的「## 正文」：不再插一节，免得出现两节摘要。
+        # 正文后面文章自己的「## 摘要」（中文论文的摘要）不算：有整行「## 正文」就照常插在它前面
+        if _SUMMARY_HEAD_RE.search(out):
+            raise SummaryError("文件里的「## 摘要」后面找不到整行的「## 正文」，摘要没写进去")
+        return out
+    return out[:b.start()] + section + out[b.start():]
 
 
 def replacing_body(text: str, body: str, paper: bool = False) -> str:
