@@ -1,8 +1,9 @@
-# Spark Server 对外接口（云端第 1 步）
+# Spark Server 对外接口（云端第 1、2 步）
 
 方案见 `docs/云端第1步方案.md` 5.1–5.4 节。代码在 `cloud/api/`，测试在 `tests/test_cloud_api.py`。
 第 2 步加的公共目录、关注、我的最新见 `docs/云端第2步方案.md` 3.1–3.3 节和下面「公共目录、关注、我的最新」一节，测试在 `tests/test_cloud_api_catalog.py`。
 第 2 步加的私有区见方案 3.5 节、第 5 节和下面「私有区」一节，测试在 `tests/test_cloud_api_private.py`、`tests/test_cloud_isolation.py`。
+2026-12-04 第 2 步第 10 批跟代码逐条核对过：接口、错误码、上限。本机端到端走查见 `docs/云端第2步验收记录.md`。
 
 ## 进程和入口
 
@@ -15,6 +16,8 @@
 - 启动时打开数据库并跑迁移，再先算好一次假的密码哈希（`passwords.warm_up()`）。
 - 服务器是 werkzeug 的线程服务器。慢连接交给 Caddy；单个连接的读写超时 30 秒。
 - 启动失败（库打不开、端口被占）返回 1，只报异常的类名。
+- 接口进程不看预算，也不联网：预算到上限、`worker` 暂停处理时，公共内容照常能读（第 10 批本机走查核对过 `/latest`、`/public/tree`；暂停时私有区的读写没有走查，代码上接口进程不读预算）。
+- 管理功能不在这个进程里。管理后台是另一个进程（`spark-cloud console`，只听 `127.0.0.1:8781`，`Caddyfile` 里没有通向它的规则），见 `cloud/deploy/README.md`。
 
 ## 每个请求的检查顺序
 
@@ -53,9 +56,9 @@
 | `DELETE /private/file?path=…` | 是 | `If-Match: <sha>` | `{"path", "sha", "trashed": true}` |
 | `GET /private/usage` | 是 | | `{"used_bytes", "vault_bytes", "trash_bytes", "quota_bytes", "file_max_bytes", "entries", "max_entries"}`，按占盘算，见下 |
 
-- `expires_at` 是 Unix 秒。令牌有效 90 天，用一次往后顺延。
+- `expires_at` 是 Unix 秒。令牌有效 90 天，用一次往后顺延；但从发放起最长 180 天（`cloud/accounts/sessions.API_MAX_SECONDS`），到了要重新登录。
 - **改密码**：这个账号的全部会话作废，包括发请求的这个。返回里的新令牌给当前设备接着用，设备名沿用当前会话的。
-- 最后三个是临时的只读接口（方案 11.6 节），格式在第 3 步重定。
+- `/public/subscriptions`、`/public/tree`、`/public/file` 是第 1 步的临时只读接口（第 1 步方案 11.6 节），格式在第 3 步重定。
   - 公共库是 `<数据根目录>/public/vault/`，路径相对这一层（如 `Spark/播客/节目/单集.md`）。
   - `sha` 是 git 的 blob sha：`sha1("blob <大小>\0" + 内容)`，跟个人版的同步清单一样。
   - 清单不进点开头的文件夹，不列点开头的文件和 `.log`、`.tmp`、`.partial`，不跟随文件夹的符号链接，不列指向库外的文件。清单里有的都能下载。
@@ -136,7 +139,7 @@
 
 **日志**：路径放在网址参数里，访问日志不记网址参数，所以私有文件名不进日志。错误消息里不带路径。
 
-**部署注意**：在 `Caddyfile` 给 `PUT /api/v1/private/file` 单独放大 `max_size` 之前（第 2 步第 9 批），经 Caddy 进来的请求仍被挡在 64 KiB。
+**经 Caddy 的上限**（第 2 步第 9 批，`cloud/deploy/Caddyfile`）：`PUT /api/v1/private/file` 的请求体上限 8 MiB（跟 `private_file_mb` 的默认值一致），不缓冲；别的 `/api/v1/*` 上限 64 KiB，`reverse_proxy` 先收完请求体（`request_buffers 64KiB`）再转给接口进程。改了 `private_file_mb` 的，`Caddyfile` 里的 8MiB 要跟着改，否则大文件在 Caddy 那一层就被 413 挡回。
 
 ## `/public/file` 的路径检查
 
@@ -171,8 +174,9 @@
 | 404 | `not_found` | 没有这个接口，或没有这个文件，或要关注的订阅不在目录里 |
 | 405 | `method_not_allowed` | 方法不对 |
 | 409 | `name_conflict`、`path_conflict`、`not_regular` | 私有区写入：只差大小写或 NFC/NFD 的同名；路径上有不是文件夹的东西；位置上不是普通文件 |
+| 409 | `changed` | 私有区写、删：核对条件时文件正好被换掉了。重试即可 |
 | 412 | `precondition_failed` | 私有区的条件对不上，返回体带 `current_sha` |
-| 413 | `payload_too_large` | 请求体超过 64 KB（`PUT /private/file` 是 8 MB） |
+| 413 | `payload_too_large` | 请求体超过 64 KB（`PUT /private/file` 是 `private_file_mb`，默认 8 MB） |
 | 413 | `quota_exceeded`、`too_large`、`too_many_entries` | 私有区总量到了上限；单个文件超过上限；条目数到了上限 |
 | 428 | `precondition_required` | 私有区写、删没带条件 |
 | 429 | `rate_limited` | 限速，带 `Retry-After`（秒） |
