@@ -452,6 +452,28 @@ def test_管理员的立刻检查_走run_sub_也被闸门挡住(wk):
     assert seam.processed == [] and row["trigger"] == "admin" and row["error"] == spend_store.PAUSE_MESSAGE
 
 
+def test_花费正好等于上限_算到上限_闸门挡住(wk):
+    w, usage, seam = wk["worker"], wk["usage"], wk["seam"]
+    usage.month = 100                                       # 上限是 100 美元，正好等于
+    c = db.open_db(str(wk["root"]))
+    try:
+        w.meter.begin_round()
+        row = w.run_sub(c, wk["subs"][0], "admin")
+        st = spend_store.status(c, 100 * M, 80)
+    finally:
+        c.close()
+    assert seam.processed == [] and row["error"] == spend_store.PAUSE_MESSAGE
+    assert st["level"] == "over" and st["red"]
+
+
+def test_花费正好等于提醒线_算到提醒线(root, conn, clock):
+    snap(conn, 80, 80, DEC)
+    clock["now"] = DEC
+    assert spend_store.status(conn, 100 * M, 80)["level"] == "warn"
+    snap(conn, 80, 79.999999, DEC + 60)
+    assert spend_store.status(conn, 100 * M, 80)["level"] == "ok"
+
+
 def test_调高上限以后_下一轮恢复_记一条恢复事件(wk):
     w, usage, seam, root = wk["worker"], wk["usage"], wk["seam"], wk["root"]
     usage.month = 120
