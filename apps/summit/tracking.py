@@ -311,7 +311,46 @@ def find_new(sub: dict, entries: list[dict], *, only_newer: bool = False) -> lis
             item["last_error"] = UNFINISHED_NOTE
         new.append(item)
     new.sort(key=lambda e: e.get("publish_date") or "", reverse=True)
+    if sub.get("kind") == "track":
+        # 信息订阅的积压（2026-12-04 用户定）：第一次检查只收最新 FIRST_CHECK_LIMIT 篇，记下界线 backlog_cutoff
+        # （check 里写进订阅）；以后比界线早、又从没碰过的旧文章不算新内容。处理过、失败过、半路断掉的照常列。
+        # 界线那天的：第一次检查时挡掉的那几条（backlog_skip）不列，别的照列——同一天发很多篇、sitemap 的 lastmod 全一样时，
+        # 第二次检查不会把积压又列出来；界线那天后来才出现的文章也不会被藏住
+        cutoff = sub.get("backlog_cutoff")
+        if cutoff:
+            skip = set(sub.get("backlog_skip") or [])
+            new = [e for e in new if e["id"] in done or e["id"] in queued or not e.get("publish_date")
+                   or e["publish_date"] > cutoff or (e["publish_date"] == cutoff and e["id"] not in skip)]
+        elif not done and not queued:
+            new = new[:FIRST_CHECK_LIMIT]
     return new
+
+
+FIRST_CHECK_LIMIT = 10
+
+
+BACKLOG_SKIP_MAX = 2000   # 界线那天挡掉的条目最多记这么多个（订阅列表里存得下；再多的源本来就少见）
+
+
+def first_check_cutoff(sub: dict, entries: list[dict], today: Optional[str] = None) -> Optional[tuple[str, list[str]]]:
+    """该给这条信息订阅记下的积压界线：(界线 YYYYMMDD, 界线那天挡掉的条目 id)。还没记过、文件夹里一条都没处理过
+    （也没有半路断掉的）时才算：按发表日期从新到旧（同一天按源里的先后）取前 FIRST_CHECK_LIMIT 条，界线是其中最早那天，
+    但不晚于今天（日期写错、活动日历把日子排在将来时，不能把以后真的新文章藏起来）。界线那天、不在这几条里的记下来，
+    以后不列；界线那天后来才出现的照列。用不着记时返回 None。"""
+    if sub.get("kind") != "track" or sub.get("backlog_cutoff"):
+        return None
+    if _manifest_entries(sub["folder"]) or _queued_ids(sub["folder"]):
+        return None
+    dated = [e for e in entries if e.get("publish_date") and e.get("id")]
+    if not dated:
+        return None
+    ranked = sorted(dated, key=lambda e: e["publish_date"], reverse=True)   # sorted 是稳定的
+    top = ranked[:FIRST_CHECK_LIMIT]
+    today = today or time.strftime("%Y%m%d")
+    cutoff = min(top[-1]["publish_date"], today)
+    kept = {e["id"] for e in top}
+    skip = [e["id"] for e in ranked if e["publish_date"] == cutoff and e["id"] not in kept]
+    return cutoff, skip[:BACKLOG_SKIP_MAX]
 
 
 # 打开/刷新页面就会把订阅全查一遍；YouTube 一个列表要几十秒，几分钟内再打开页面
@@ -383,6 +422,13 @@ def check(sub: dict, fresh: bool = False, folder_busy: Optional[Callable[[str], 
             _backfill_categories(sub, entries, folder_busy)
         else:
             _backfill_categories(sub, entries, folder_busy, manifest_locks_dir=manifest_locks_dir)
+        got_cut = first_check_cutoff(sub, entries)
+        if got_cut:
+            # 第一次检查：记下积压界线，这次和以后都按它筛（find_new），比它早的旧文章不再列出来
+            loc = {} if subscriptions is None else {"location": subscriptions}
+            patch = {"backlog_cutoff": got_cut[0], "backlog_skip": got_cut[1]}
+            store.update(sub["id"], patch, **loc)
+            sub = dict(sub, **patch)
         new = find_new(sub, entries, only_newer=only_newer)
         waiting = waiting_entries(sub, entries)
         # 比已处理的更早、也没处理过的往期：不列出来，但告诉页面有多少

@@ -723,6 +723,8 @@ def api_subscription_detail(sub_id):
                 return jsonify({"error": f"新地址打不开：{e}"}), 400
             patch["url"] = url
             patch["source_type"] = _guess_source_type(url, result)
+            # 换了源：旧源的积压界线不套到新源上（下次检查按新源重新算，tracking.first_check_cutoff）
+            patch["backlog_cutoff"], patch["backlog_skip"] = "", []
     try:
         item = subscriptions_store.update(sub_id, patch)
     except subscriptions_store.DuplicateSubscription:

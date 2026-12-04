@@ -61,7 +61,8 @@ _LOCK = threading.Lock()
 # folder 可以改（比如想挪到别的位置），但不会因为改名字而自动变——订阅的历史
 # （manifest、已生成的笔记）跟着 folder 走，改名不该让它"失忆"。
 _EDITABLE_FIELDS = {"name", "category", "folder", "auto_check", "url", "source_type", "dialogue", "host_name",
-                    "skip_shorts"}
+                    "skip_shorts", "backlog_cutoff", "backlog_skip"}
+# backlog_cutoff、backlog_skip：信息订阅第一次检查记下的积压界线和界线那天挡掉的条目（apps/summit/tracking.first_check_cutoff）
 
 
 def is_dialogue(sub: dict) -> bool:
