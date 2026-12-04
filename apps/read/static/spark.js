@@ -8,6 +8,8 @@
 //   {type: "tags"}           加、去、撤销了标签：标签相关的显示要重取；
 //   {type: "open", url}      点了卡片里的一篇：外壳在阅读栏打开这个地址（不在浮层里打开）。
 //   {type: "close"}          点了右上角的关闭：外壳收起浮层（浏览器里没有外壳，这个按钮不显示）。
+// 外壳调用：SparkAgent.refresh()（每次打开浮层）、SparkAgent.focus()（打开后把光标放进输入框）。
+// Esc 分层：改名时只取消改名、菜单开着时只收菜单（preventDefault，外壳注入的 Esc 脚本就不再收浮层）。
 (function () {
   "use strict";
   const $ = (id) => document.getElementById(id);
@@ -53,25 +55,36 @@
     name = n;
     $("spark-name").textContent = n;
     document.title = `${n} — Spark`;
-    $("spark-rename").setAttribute("aria-label", `给${n}改名`);
+    $("spark-name-btn").setAttribute("aria-label", `${n}：点开改名`);
     $("spark-input").placeholder = `跟 ${n} 说要怎么整理，比如：把 a16z 的投资短讯折叠起来`;
     $("spark-input").setAttribute("aria-label", `跟${n}说`);
   }
 
-  $("spark-rename").addEventListener("click", () => {
+  function startRename() {
+    closeMenus();
+    $("spark-name-pop").hidden = true;
     $("spark-rename-form").hidden = false;
     $("spark-name-input").value = name;
     $("spark-name-input").focus();
     $("spark-name-input").select();
+  }
+  function endRename() {
+    $("spark-rename-form").hidden = true;
+    $("spark-name-pop").hidden = false;
+    $("spark-name-btn").focus();
+  }
+  $("spark-rename").addEventListener("click", startRename);
+  $("spark-rename-cancel").addEventListener("click", endRename);
+  $("spark-name-input").addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") { ev.preventDefault(); endRename(); }
   });
-  $("spark-rename-cancel").addEventListener("click", () => { $("spark-rename-form").hidden = true; });
   $("spark-rename-form").addEventListener("submit", async (ev) => {
     ev.preventDefault();
     try {
       const d = await call(AGENT_API, { name: $("spark-name-input").value }, "PUT");
       showName(d.name);
       if (!chatId) drawChat(null);   // 空对话那句提示里有名字
-      $("spark-rename-form").hidden = true;
+      endRename();
       say(`以后叫我「${d.name}」。`);
       tellShell({ type: "name", name: d.name });
     } catch (e) { say(e.message, true); }
@@ -197,11 +210,14 @@
       return el("li", {}, b);
     }));
     return el("div", { className: "spark-empty" },
-      el("p", { textContent: `用一句话告诉 ${name} 怎么整理列表。它会先给你看要改什么、改哪几篇，你点「执行」才生效。` }),
+      el("p", { textContent: `用一句话告诉 ${name} 怎么整理列表。它先列出要改哪几篇，你点「执行」才会改。` }),
       el("p", { className: "spark-tips-head", textContent: "可以这样说：" }), tips);
   }
 
-  function drawChat(chat) {
+  // keepScroll：同一段对话重画时留在原来的位置（浮层再打开时），否则滚到最后
+  function drawChat(chat, keepScroll) {
+    const sameChat = !!chat && chat.id === chatId;
+    const top = $("spark-log").scrollTop;
     chatId = chat ? chat.id : "";
     const msgs = chat ? chat.messages : [];
     $("spark-log").replaceChildren(...(msgs.length ? msgs.map((m) => {
@@ -210,33 +226,84 @@
       (m.plans || []).forEach((p) => turn.append(planCard(p)));
       return turn;
     }) : [emptyState()]));
-    $("spark-clear").hidden = !chatId;
-    $("spark-chats").value = chatId;
-    $("spark-log").scrollTop = $("spark-log").scrollHeight;
+    drawHistory();
+    $("spark-log").scrollTop = keepScroll && sameChat ? top : $("spark-log").scrollHeight;
   }
 
-  async function loadChats(openId) {
+  // 「以前的对话」菜单：每行时间和第一句话，当前这段打勾；最下面隔一条线是「清除这段」（只在当前是一段旧对话时有）
+  function drawHistory() {
+    $("spark-hist-pop").hidden = chatList.length === 0;
+    const items = chatList.map((c) => {
+      const b = el("button", { type: "button", role: "menuitemradio", className: "hist" },
+        el("span", { className: "when", textContent: when(c.updated_at) }),
+        el("span", { className: "what", textContent: c.title || "（空）" }));
+      b.setAttribute("aria-checked", String(c.id === chatId));
+      b.addEventListener("click", () => { closeMenus(); loadChats(c.id); });
+      return b;
+    });
+    if (chatId) {
+      const clear = el("button", { type: "button", role: "menuitem", className: "danger", textContent: "清除这段" });
+      clear.addEventListener("click", async () => {
+        closeMenus();
+        if (!window.confirm("清除这段对话？清除后找不回来；已经执行的改动不受影响。")) return;
+        if (await post("clear", { chat_id: chatId })) { drawChat(null); loadChats(""); }
+      });
+      items.push(el("hr", { role: "separator" }), clear);
+    }
+    $("spark-hist-menu").replaceChildren(...items);
+  }
+
+  // openId：不给时留在当前这段（没有就是新对话）；给 "" 时开新对话
+  async function loadChats(openId, keepScroll) {
     try {
       chatList = (await call(API + "/chats")).chats;
     } catch (e) { say(e.message, true); return; }
-    $("spark-chats").replaceChildren(el("option", { value: "", textContent: "以前的对话" }),
-      ...chatList.map((c) => el("option", { value: c.id, textContent: `${when(c.updated_at)}　${c.title || "（空）"}` })));
-    $("spark-chats").hidden = chatList.length === 0;
-    // 不指定时打开一段新对话（浮层是随手说一句的地方）；以前的对话在下拉框里选
     const id = openId === undefined ? chatId : openId;
     if (!id) { drawChat(null); return; }
-    try { drawChat(await call(`${API}/chats/${id}`)); } catch (e) { say(e.message, true); drawChat(null); }
+    try { drawChat(await call(`${API}/chats/${id}`), keepScroll); } catch (e) {
+      drawChat(null);
+      // 别的设备清掉了这段：直接开新对话并说一声；其他错误照原样显示
+      say(/找不到这段对话/.test(e.message) ? "那段对话已经清除了，这是一段新对话。" : e.message, !/找不到这段对话/.test(e.message));
+    }
   }
 
-  const inShell = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.sparkAgent);
-  $("spark-close").hidden = !inShell;
-  $("spark-close").addEventListener("click", () => tellShell({ type: "close" }));
-  $("spark-chats").addEventListener("change", () => { if ($("spark-chats").value) loadChats($("spark-chats").value); });
-  $("spark-new").addEventListener("click", () => { drawChat(null); say(""); $("spark-input").focus(); });
-  $("spark-clear").addEventListener("click", async () => {
-    if (!chatId || !window.confirm("清除这段对话？清除后找不回来；已经执行的改动不受影响。")) return;
-    if (await post("clear", { chat_id: chatId })) loadChats();
+  // ---------------------------------------------------------------- 菜单（名字、以前的对话）
+  const MENUS = [["spark-name-btn", "spark-name-menu"], ["spark-hist", "spark-hist-menu"]];
+  function closeMenus(returnFocus) {
+    MENUS.forEach(([b, m]) => {
+      if ($(m).hidden) return;
+      $(m).hidden = true;
+      $(b).setAttribute("aria-expanded", "false");
+      if (returnFocus) $(b).focus();
+    });
+  }
+  function menuItems(m) { return [...$(m).querySelectorAll("[role^=menuitem]")]; }
+  MENUS.forEach(([b, m]) => {
+    $(b).addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const open = $(m).hidden;
+      closeMenus();
+      if (!open) return;
+      $(m).hidden = false;
+      $(b).setAttribute("aria-expanded", "true");
+      const items = menuItems(m);
+      (items.find((i) => i.getAttribute("aria-checked") === "true") || items[0] || $(b)).focus();
+    });
+    $(m).addEventListener("keydown", (ev) => {
+      const items = menuItems(m);
+      const i = items.indexOf(document.activeElement);
+      if (ev.key === "ArrowDown") { ev.preventDefault(); items[(i + 1) % items.length].focus(); }
+      else if (ev.key === "ArrowUp") { ev.preventDefault(); items[(i - 1 + items.length) % items.length].focus(); }
+      else if (ev.key === "Tab") closeMenus();
+    });
   });
+  document.addEventListener("click", (ev) => { if (!ev.target.closest(".spark-pop")) closeMenus(); });
+  // 先于外壳的 Esc 脚本登记：菜单开着时只收菜单
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && MENUS.some(([, m]) => !$(m).hidden)) { ev.preventDefault(); closeMenus(true); }
+  });
+
+  $("spark-new").addEventListener("click", () => { closeMenus(); drawChat(null); say(""); $("spark-input").focus(); });
   $("spark-form").addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const text = $("spark-input").value.trim();
@@ -260,7 +327,10 @@
     async refresh() {
       try { showName((await call(AGENT_API)).name); } catch (e) { /* 留着旧名字 */ }
       if (!chatId) drawChat(null);
-      loadChats(chatId || undefined);
+      loadChats(undefined, true);
+    },
+    focus() {
+      if ($("spark-rename-form").hidden) $("spark-input").focus();
     },
   };
   showName(name);

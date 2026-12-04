@@ -801,6 +801,15 @@ final class AppModel: ObservableObject {
         pane.webView.evaluateJavaScript("window.SparkAgent && SparkAgent.refresh && SparkAgent.refresh()")
     }
 
+    /// 浮层出现后：网页成为第一响应者，光标放进输入框（改名进行中时不动）
+    func focusAgent() {
+        let pane = agentPane
+        DispatchQueue.main.async {
+            pane.webView.window?.makeFirstResponder(pane.webView)
+            pane.webView.evaluateJavaScript("window.SparkAgent && SparkAgent.focus && SparkAgent.focus()")
+        }
+    }
+
     func refreshAgentName() {
         Task {
             if let agent: AgentInfo = await fetch("read/api/agent") { agentName = AgentLogic.displayName(agent.name) }

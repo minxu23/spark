@@ -4022,7 +4022,8 @@ def api_agent():
 @app.route("/spark")
 def spark_page():
     """和智能体对话的页面（Mac 的浮层用 WebPane 加载它）。接口是 /api/tags/organize/*（core/tag_organize.py）；
-    显示智能体的名字，能改名；卡片能执行、撤销。没有顶栏，配色、字体跟阅读页一样（read-prefs）。"""
+    顶栏：名字（点开菜单里改名）、以前的对话（菜单，最下面是「清除这段」）、新对话、关闭（只在 Mac 外壳里显示）；
+    卡片能执行、撤销。没有阅读页的顶栏，配色、字体跟阅读页一样（read-prefs）。"""
     from core import agent_profile
     sr = html.escape(request.script_root)
     name = html.escape(agent_profile.load_name())
@@ -4042,16 +4043,24 @@ def spark_page():
 <body>
 <main class="spark" id="spark" data-base="{sr}">
 <header class="spark-head">
-<div class="spark-name" role="heading" aria-level="1"><span id="spark-name">{name}</span>
-<button type="button" class="link-btn" id="spark-rename" aria-label="给{name}改名">改名</button></div>
+<div class="spark-name">
+<div class="spark-pop" id="spark-name-pop">
+<button type="button" class="spark-name-btn" id="spark-name-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="spark-name-menu"><span id="spark-name">{name}</span><svg class="chev" viewBox="0 0 10 10" width="10" height="10" aria-hidden="true"><path d="M2 3.5l3 3 3-3" stroke="currentColor" stroke-width="1.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+<div class="spark-menu" id="spark-name-menu" role="menu" hidden>
+<button type="button" role="menuitem" id="spark-rename">改名…</button>
+</div>
+</div>
 <form class="spark-rename" id="spark-rename-form" hidden>
 <input id="spark-name-input" maxlength="{agent_profile.NAME_MAX}" aria-label="新名字" />
-<button type="submit" class="btn">好</button> <button type="button" class="btn" id="spark-rename-cancel">算了</button>
+<button type="submit" class="btn">保存</button><button type="button" class="btn quiet" id="spark-rename-cancel">取消</button>
 </form>
+</div>
 <div class="spark-tools">
-<select id="spark-chats" aria-label="以前的对话" hidden></select>
+<div class="spark-pop" id="spark-hist-pop" hidden>
+<button type="button" class="btn" id="spark-hist" aria-haspopup="menu" aria-expanded="false" aria-controls="spark-hist-menu">以前的对话<svg class="chev" viewBox="0 0 10 10" width="10" height="10" aria-hidden="true"><path d="M2 3.5l3 3 3-3" stroke="currentColor" stroke-width="1.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+<div class="spark-menu right" id="spark-hist-menu" role="menu" hidden></div>
+</div>
 <button type="button" class="btn" id="spark-new">新对话</button>
-<button type="button" class="btn" id="spark-clear" hidden>清除这段</button>
 <button type="button" class="spark-close" id="spark-close" aria-label="关闭" title="关闭（Esc）" hidden>
 <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg>
 </button>

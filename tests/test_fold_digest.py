@@ -311,6 +311,10 @@ def test_接口_名字_对话页(client, lib):
     assert "小星" in page and "spark.js" in page and 'data-base=""' in page
     # 关闭按钮：页面里有，默认 hidden，只有在 Mac 外壳里（有 sparkAgent）才由 spark.js 显示
     assert 'id="spark-close"' in page and 'aria-label="关闭"' in page
+    # 顶栏：名字是菜单按钮（里面改名…），以前的对话是菜单（不再是下拉框），「清除这段」不单放在顶栏
+    assert 'id="spark-name-btn"' in page and 'aria-haspopup="menu"' in page and "改名…" in page
+    assert 'id="spark-hist-menu"' in page and "<select" not in page and 'id="spark-clear"' not in page
+    assert ">保存<" in page and ">取消<" in page and "算了" not in page
     assert client.put("/api/agent", json={"name": "x"}, headers={"Origin": "https://evil.example"}).status_code == 403
 
 

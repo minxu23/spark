@@ -5,6 +5,7 @@ struct RootView: View {
     @ObservedObject var model: AppModel
     @AppStorage("ui.appearance") private var appearance = "system"
     @Environment(\.colorScheme) private var systemScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var colorScheme: ColorScheme? {
         switch appearance {
@@ -62,7 +63,7 @@ struct RootView: View {
                 Button {
                     model.toggleAgent()
                 } label: {
-                    Label(model.agentName, systemImage: "bubble.left")
+                    Label(model.agentName, systemImage: "sparkles")
                         .labelStyle(.titleAndIcon)
                 }
                 .keyboardShortcut("j")
@@ -93,9 +94,14 @@ struct RootView: View {
             }
         }
         .overlay {
-            if model.agentVisible {
-                AgentOverlay(model: model)
+            // 打开、收起：120ms 淡入淡出加一点缩放；系统设了「减少动态效果」时直接出现
+            ZStack {
+                if model.agentVisible {
+                    AgentOverlay(model: model)
+                        .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
+                }
             }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: model.agentVisible)
         }
         .frame(minWidth: 960, minHeight: 600)
         // 标题栏和侧栏用同一个底色（设计文档 3.1 bg.sidebar）：系统默认侧栏是半透明材质、标题栏是另一种底色，
@@ -879,7 +885,10 @@ enum ReadingLayout {
 }
 
 
-/// 智能体浮层：跟快速跳转一样盖在窗口上，里面是 /read/spark 的网页。点外面或按 Esc 关闭
+/// 智能体浮层：跟快速跳转一样盖在窗口上，里面是 /read/spark 的网页。
+/// 关闭：右上角 ×、Esc、点外面。打开后光标直接在输入框里。
+/// Esc 由网页处理（WebPane.addEscapeClose）：改名、菜单开着时网页自己先收那一层，不会连浮层一起关掉
+
 private struct AgentOverlay: View {
     @ObservedObject var model: AppModel
 
@@ -901,7 +910,7 @@ private struct AgentOverlay: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel(model.agentName)
                 .onKeyPress(.escape) { model.agentVisible = false; return .handled }
-                .background(Button("") { model.agentVisible = false }.keyboardShortcut(.cancelAction).hidden())
+                .onAppear { model.focusAgent() }
         }
     }
 }
