@@ -139,6 +139,24 @@ final class WebPane: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
         webView.evaluateJavaScript("document.documentElement.dataset.speech = '\(lang)'")
     }
 
+    /// 登记网页发消息的入口（window.webkit.messageHandlers.<name>.postMessage）。消息体原样交给 handler
+    func addScriptHandler(name: String, _ handler: @escaping (Any) -> Void) {
+        webView.configuration.userContentController.add(ScriptMessageProxy(handler), name: name)
+    }
+
+    /// 页面里按 Esc（页面自己没处理时）通知 App：焦点在网页里时，SwiftUI 的 Esc 快捷键收不到
+    func addEscapeClose(_ onEscape: @escaping () -> Void) {
+        let name = "sparkEscape"
+        webView.configuration.userContentController.add(ScriptMessageProxy { _ in onEscape() }, name: name)
+        let source = """
+            document.addEventListener('keydown', e => {
+              if (e.key === 'Escape' && !e.defaultPrevented) window.webkit.messageHandlers.\(name).postMessage('esc');
+            });
+            """
+        webView.configuration.userContentController.addUserScript(
+            WKUserScript(source: source, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+    }
+
     func load(_ url: URL) {
         webView.load(URLRequest(url: url))
     }
@@ -342,5 +360,16 @@ private final class MarksMessageProxy: NSObject, WKScriptMessageHandler {
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         pane?.refreshMarks()
+    }
+}
+
+
+/// 通用的消息处理者：WKUserContentController 强引用它，handler 里要用弱引用
+private final class ScriptMessageProxy: NSObject, WKScriptMessageHandler {
+    let handler: (Any) -> Void
+    init(_ handler: @escaping (Any) -> Void) { self.handler = handler }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        handler(message.body)
     }
 }

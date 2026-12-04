@@ -74,6 +74,8 @@ struct Item: Codable, Identifiable, Hashable {
     /// 信息订阅的文章才有：原文链接、是不是已经存进剪藏
     var origin: String?
     var saved: Bool?
+    /// 属于某个折叠组：同一个 fold.id 的几篇在列表里收成一行（FoldLogic.group）
+    var fold: FoldRef?
 }
 
 /// 剪藏列表的排法，跟手机（ClipSort）一样三种
@@ -355,6 +357,17 @@ final class AppModel: ObservableObject {
     private var pendingDirectoryReturn: SourceKind?
     @Published var paletteVisible = false
 
+    // MARK: 智能体与折叠
+
+    /// 工具栏按钮上的智能体名字（/read/api/agent），默认 Spark
+    @Published var agentName = AgentLogic.defaultName
+    @Published var agentVisible = false
+    private var agentPaneStore: WebPane?
+    /// 阅读栏里正打开的折叠页（rule id）；选中的是折叠行时有值
+    @Published var pickedFold: String?
+    /// 在阅读栏打开文章时附带的查询串（?fold=<id>），让阅读页顶上有「回到〈组名〉」
+    private var readerSuffix = ""
+
     /// 书架 6 项自定义顺序（持久化至 sidebar.shelfOrder）
     @Published var shelfOrder: [ShelfItem] {
         didSet {
@@ -506,7 +519,12 @@ final class AppModel: ObservableObject {
         if let list: SourceList = readCache("sources") { sources = list.sources }
         if case .directory(let kind) = readPlace { openedDirectories = [kind] }
         showCachedList()
-        reader.openLink = { [weak self] path in ["/read/notes", "/read/jottings"].contains(path) && (self?.follow(path) ?? false) }
+        reader.openLink = { [weak self] path in
+            guard let self else { return false }
+            // 「回到〈组名〉」：阅读栏里换成折叠页，列表上选中那一行
+            if let id = FoldLogic.foldID(inLink: path) { self.openFold(id); return true }
+            return ["/read/notes", "/read/jottings"].contains(path) && self.follow(path)
+        }
         server.onChange = { [weak self] in
             Task { @MainActor in self?.serverChanged() }
         }
@@ -671,7 +689,12 @@ final class AppModel: ObservableObject {
         // 传进来的可能带查询串、# 片段（WebPane 一起交过来）：认剪藏、取文件名之前先去掉，免得当成文件名的一部分
         let bare = String(path.prefix { $0 != "?" && $0 != "#" })
         if bare.hasPrefix("/read/f/"), Place.isArticleID(String(bare.dropFirst("/read/f/".count))) {
-            openClip("Spark/" + bare.dropFirst("/read/f/".count))
+            // 查询串（?fold=<id>）要带到阅读页，不然页面顶上没有「回到〈组名〉」
+            openClip("Spark/" + bare.dropFirst("/read/f/".count), query: FoldLogic.query(ofLink: path))
+            return true
+        }
+        if let id = FoldLogic.foldID(inLink: path) {
+            openFold(id)
             return true
         }
         if path == "/read/notes" {
@@ -700,6 +723,7 @@ final class AppModel: ObservableObject {
             }
         }
         refreshSources()
+        refreshAgentName()
         refreshLaterCount()
         refreshTranscribeCount()
         if mode == .workbench { ensureWorkbenchLoaded() }
@@ -736,6 +760,77 @@ final class AppModel: ObservableObject {
     func backToDirectory() {
         guard let kind = directoryReturn else { return }
         readPlace = .directory(kind)
+    }
+
+    // MARK: 折叠行
+
+    /// 点列表里的折叠行：阅读栏打开 /read/fold/<rule_id>，列表上选中这一行
+    func openFold(_ id: String) {
+        mode = .read
+        if readPlace.isDirectory {
+            readPlace = .latest
+            needsFirstPage = false   // 换位置会自动打开第一篇，这里要显示折叠页
+        }
+        pickedFold = id
+        picked = nil
+        reader.load(URL(string: FoldLogic.foldPath(id), relativeTo: SparkServer.baseURL)!)
+    }
+
+    // MARK: 智能体
+
+    var agentPane: WebPane {
+        if let pane = agentPaneStore { return pane }
+        let pane = WebPane()
+        pane.addScriptHandler(name: "sparkAgent") { [weak self] body in
+            Task { @MainActor in self?.agentMessage(body) }
+        }
+        pane.addEscapeClose { [weak self] in Task { @MainActor in self?.agentVisible = false } }
+        if let url = URL(string: "read/spark", relativeTo: SparkServer.baseURL) { pane.load(url) }
+        agentPaneStore = pane
+        return pane
+    }
+
+    func toggleAgent() {
+        if agentVisible { agentVisible = false } else { openAgent() }
+    }
+
+    /// 打开浮层：每次都叫页面 SparkAgent.refresh()，页面里的内容跟最新状态对上
+    func openAgent() {
+        let pane = agentPane
+        agentVisible = true
+        pane.webView.evaluateJavaScript("window.SparkAgent && SparkAgent.refresh && SparkAgent.refresh()")
+    }
+
+    func refreshAgentName() {
+        Task {
+            if let agent: AgentInfo = await fetch("read/api/agent") { agentName = AgentLogic.displayName(agent.name) }
+        }
+    }
+
+    /// 页面（sparkAgent 消息）发来的四种消息，外加 Esc 的 close
+    private func agentMessage(_ body: Any) {
+        switch AgentLogic.parse(body) {
+        case .name(let name): agentName = name
+        case .rules: loadList()          // 折叠规则变了：重取列表，折叠行跟着变
+        case .tags: break                // 标签显示：Mac 端没有单独的标签栏，忽略
+        case .open(let path):
+            agentVisible = false
+            openInReader(path)
+        case .close: agentVisible = false
+        case nil: break
+        }
+    }
+
+    /// 在阅读栏打开一个 /read/… 地址（智能体页面里点的链接）
+    func openInReader(_ path: String) {
+        if follow(path) { return }
+        mode = .read
+        if readPlace.isDirectory {
+            readPlace = .latest
+            needsFirstPage = false
+        }
+        pickedFold = nil
+        if let url = URL(string: String(path.dropFirst()), relativeTo: SparkServer.baseURL) { reader.load(url) }
     }
 
     // MARK: ⌘K
@@ -807,7 +902,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func openClip(_ path: String) {
+    func openClip(_ path: String, query: String = "") {
         // 信息订阅里的文章：打开那个订阅的列表（信息/<订阅>），其余是剪藏、论文
         let target: Place
         switch MacPathRules.place(forArticle: path) {
@@ -824,6 +919,9 @@ final class AppModel: ObservableObject {
             homeURL = list.home ?? ""
             needsFirstPage = false
             loadingItems = false
+            readerSuffix = query
+            defer { readerSuffix = "" }
+            pickedFold = nil
             picked = String(path.dropFirst("Spark/".count))
             openPicked()
         }
@@ -1079,12 +1177,13 @@ final class AppModel: ObservableObject {
     }
 
     private func pickChanged() {
+        if picked != nil { pickedFold = nil }
         if fileIndex != 0 { fileIndex = 0 } else { openPicked() }
     }
 
     private func openPicked() {
         guard let item = pickedItem, item.files.indices.contains(fileIndex) else { return }
-        reader.load(URL(string: String(item.files[fileIndex].url.dropFirst()), relativeTo: SparkServer.baseURL)!)
+        reader.load(URL(string: String(item.files[fileIndex].url.dropFirst()) + readerSuffix, relativeTo: SparkServer.baseURL)!)
         if let at = items.firstIndex(where: { $0.id == picked }) { items[at].read = true }
     }
 
@@ -1151,6 +1250,7 @@ final class AppModel: ObservableObject {
 }
 
 private struct Library: Codable { let shows: [ShowInfo] }
+private struct AgentInfo: Codable { let name: String? }
 private struct LaterCount: Codable { let count: Int }
 private struct TranscribeQueueCount: Codable { let count: Int }
 private struct ItemList: Codable {

@@ -4,5 +4,8 @@ import PackageDescription
 let package = Package(
     name: "Spark",
     platforms: [.macOS(.v14)],
-    targets: [.executableTarget(name: "Spark")]
+    targets: [
+        .executableTarget(name: "Spark"),
+        .testTarget(name: "SparkTests", dependencies: ["Spark"]),
+    ]
 )

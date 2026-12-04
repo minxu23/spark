@@ -58,6 +58,18 @@ struct RootView: View {
                 )
             }
             ToolbarItemGroup(placement: .primaryAction) {
+                // ⌘K 已是「快速跳转」，智能体用 ⌘J
+                Button {
+                    model.toggleAgent()
+                } label: {
+                    Label(model.agentName, systemImage: "bubble.left")
+                        .labelStyle(.titleAndIcon)
+                }
+                .keyboardShortcut("j")
+                .help("和\(model.agentName)对话（⌘J）")
+                .accessibilityLabel(model.agentName)
+                .disabled(model.state != .running)
+
                 Button {
                     model.openQuickCapture()
                 } label: {
@@ -78,6 +90,11 @@ struct RootView: View {
         .overlay {
             if model.paletteVisible {
                 CommandPaletteView(model: model)
+            }
+        }
+        .overlay {
+            if model.agentVisible {
+                AgentOverlay(model: model)
             }
         }
         .frame(minWidth: 960, minHeight: 600)
@@ -236,6 +253,24 @@ private struct ItemList: View {
         let sorted = sort.apply(picked)
         return sorted.filter { $0.pinned == true } + sorted.filter { $0.pinned != true }
     }
+    /// 列表的行：fold.id 相同的几篇收成一行（搜索结果不收）
+    private var entries: [ListEntry] {
+        model.search.isEmpty ? FoldLogic.group(shown) : shown.map { .item($0) }
+    }
+    /// 选中的行：折叠行用 fold:<id>，文章用路径；点折叠行在阅读栏打开折叠页
+    private var listSelection: Binding<String?> {
+        Binding(
+            get: { model.pickedFold.map { FoldLogic.rowPrefix + $0 } ?? model.picked },
+            set: { new in
+                if let new, new.hasPrefix(FoldLogic.rowPrefix) {
+                    model.openFold(String(new.dropFirst(FoldLogic.rowPrefix.count)))
+                } else {
+                    model.pickedFold = nil
+                    model.picked = new
+                }
+            }
+        )
+    }
     /// 筛选里的「星标」：只看加了星标的剪藏（同手机书架的「星标」分类）
     static let starTag = "\u{1}starred"
     private var starCount: Int { model.items.filter { $0.starred == true }.count }
@@ -288,7 +323,14 @@ private struct ItemList: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                List(shown, selection: $model.picked) { item in
+                List(selection: listSelection) {
+                  ForEach(entries) { entry in
+                    switch entry {
+                    case .fold(let group):
+                        FoldRow(group: group, selected: model.pickedFold == group.id)
+                            .tag(group.rowID)
+                            .listRowSeparator(.hidden)
+                    case .item(let item):
                     ItemRow(item: item, source: item.show == model.placeTitle ? "" : item.show,
                             published: clipMode && clipSort == ClipSort.published.rawValue).tag(item.id)
                         .contextMenu {
@@ -306,6 +348,8 @@ private struct ItemList: View {
                                 .disabled(item.saved == true || model.clipSaving.contains(origin))
                             }
                         }
+                    }
+                  }
                 }
                 .listStyle(.inset)
             }
@@ -401,6 +445,37 @@ private struct DirectoryBreadcrumb: View {
         .font(.system(size: 12.5))
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+    }
+}
+
+/// 折叠行（A 样式）：组名加篇数徽标，下面写最新一篇的标题，再下面是未读数和日期跨度
+private struct FoldRow: View {
+    let group: FoldGroup
+    let selected: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text(group.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                Text("\(group.count)")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(SparkTheme.accent)
+                    .padding(.horizontal, 5).padding(.vertical, 1)
+                    .background(SparkTheme.accentSoft, in: Capsule())
+                    .accessibilityLabel("\(group.count) 篇")
+                Spacer(minLength: 0)
+            }
+            Text(group.latestLine).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            Text(group.statusLine).font(.caption).foregroundStyle(SparkTheme.inkMuted).lineLimit(1)
+        }
+        .padding(.horizontal, 9).padding(.vertical, 7)
+        .background(SparkTheme.bgHover, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
+            .stroke(selected ? SparkTheme.accent : SparkTheme.borderHairline, lineWidth: selected ? 1.5 : 0.5))
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(group.name)，\(group.count) 篇。\(group.latestLine)。\(group.statusLine)")
+        .accessibilityHint("打开这一组")
     }
 }
 
@@ -788,5 +863,33 @@ enum ReadingLayout {
     /// 侧栏右边整块阅读区有多宽，能不能再放下检视栏（两条分隔线各算 1）
     static func inspectorFits(_ width: CGFloat) -> Bool {
         width >= listMin + readerMin + inspectorWidth + 2
+    }
+}
+
+
+/// 智能体浮层：跟快速跳转一样盖在窗口上，里面是 /read/spark 的网页。点外面或按 Esc 关闭
+private struct AgentOverlay: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            Color.black.opacity(0.18)
+                .ignoresSafeArea()
+                .onTapGesture { model.agentVisible = false }
+                .accessibilityHidden(true)
+            WebHost(pane: model.agentPane)
+                .frame(width: 640)
+                .frame(maxHeight: 640)
+                .frame(minHeight: 420)
+                .background(SparkTheme.bgElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(SparkTheme.borderStrong, lineWidth: 0.5))
+                .shadow(color: .black.opacity(0.22), radius: 24, y: 10)
+                .padding(.top, 48).padding(.bottom, 24)
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel(model.agentName)
+                .onKeyPress(.escape) { model.agentVisible = false; return .handled }
+                .background(Button("") { model.agentVisible = false }.keyboardShortcut(.cancelAction).hidden())
+        }
     }
 }
