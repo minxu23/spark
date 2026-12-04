@@ -181,6 +181,25 @@
   }
 
   // ---------------------------------------------------------------- 对话
+  // 新对话的空状态：一句说明，加几条能点的建议句（点了只填进输入框，不发送）
+  const SUGGESTIONS = ["把某个来源的短讯折叠起来", "给某个网站的剪藏加上标签", "看看哪些文章没有标签"];
+
+  function emptyState() {
+    const tips = el("ul", { className: "spark-tips" }, ...SUGGESTIONS.map((t) => {
+      const b = el("button", { type: "button", className: "spark-tip", textContent: t });
+      b.addEventListener("click", () => {
+        const box = $("spark-input");
+        box.value = t;
+        box.focus();
+        box.setSelectionRange(t.length, t.length);
+      });
+      return el("li", {}, b);
+    }));
+    return el("div", { className: "spark-empty" },
+      el("p", { textContent: `用一句话告诉 ${name} 怎么整理列表。它会先给你看要改什么、改哪几篇，你点「执行」才生效。` }),
+      el("p", { className: "spark-tips-head", textContent: "可以这样说：" }), tips);
+  }
+
   function drawChat(chat) {
     chatId = chat ? chat.id : "";
     const msgs = chat ? chat.messages : [];
@@ -189,7 +208,7 @@
       const turn = el("div", {}, el("p", { className: "a", textContent: m.text }));
       (m.plans || []).forEach((p) => turn.append(planCard(p)));
       return turn;
-    }) : [el("p", { className: "empty", textContent: `跟 ${name} 说说要怎么整理：加标签、去标签、把一类文章折叠成一组，或者问问有哪些。` })]));
+    }) : [emptyState()]));
     $("spark-clear").hidden = !chatId;
     $("spark-chats").value = chatId;
     $("spark-log").scrollTop = $("spark-log").scrollHeight;

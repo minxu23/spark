@@ -3948,6 +3948,7 @@ def _fold_payload(rule: dict) -> dict:
     digest = fold_digest.load(rule["id"])
     return {"rule": {"id": rule["id"], "name": rule["name"], "conditions": tag_organize.describe_where(rule["where"])},
             "agent": agent_profile.load_name(), "members": rows, "digest": digest,
+            "prefix": fold_digest.shared_prefix([m["title"] for m in members]),   # 显示时行标题去掉的共同前缀
             "stale": fold_digest.is_stale(digest, [m["id"] for m in members])}
 
 

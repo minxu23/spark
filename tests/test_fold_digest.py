@@ -590,3 +590,40 @@ def test_名字不许有双向控制符和零宽字符(lib, bad):
     assert agent_profile.clean_name(bad) == ""
     with pytest.raises(agent_profile.ProfileError):
         agent_profile.set_name(bad, lib)
+
+
+# ---------------------------------------------------------------- 第二轮（12-04）：一句话的截断、标题的共同前缀
+
+@pytest.mark.parametrize("text, want", [
+    ("短的一句。", "短的一句。"),
+    ("为远程办公打造的远程桌面方案，支持多屏和低延迟。适合设计师在家接入公司电脑使用，还能顺带录屏，后面还有很多很多字没有写完的部分",
+     "为远程办公打造的远程桌面方案，支持多屏和低延迟。"),
+    ("A remote desktop for designers. It streams several screens with low latency, records sessions, and much more here",
+     "A remote desktop for designers."),
+    ("版本 3.5 的新功能很多" + "字" * 60, ("版本 3.5 的新功能很多" + "字" * 60)[:59] + "…"),
+    ("没有句末标点" + "长" * 70, ("没有句末标点" + "长" * 70)[:59] + "…"),
+])
+def test_一句话超长截到句末标点_没有就加省略号(text, want):
+    got = fd.cut_blurb(text)
+    assert got == want and len(got) <= fd.BLURB_CHARS == 60
+
+
+def test_提示词要求一句话以句号结尾():
+    assert "只写一句，以句号结尾，不超过 40 个字" in fd.PROMPT
+
+
+@pytest.mark.parametrize("titles, want", [
+    (["Investing in Linq", "Investing in Boltz", "Investing in Phantom", "How to Win Bots"], "Investing in "),
+    (["Investing in Linq", "Investing in Boltz", "How to Win Bots", "Why AI Now"], ""),
+    (["信息简报：面包发酵", "信息简报：卫星时钟", "信息简报：开放日"], "信息简报："),
+    (["Investing in Linq", "Investing in Boltz"], ""),
+    (["The Linq", "The Boltz", "The Phantom"], ""),
+    (["Investing in", "Investing in", "Investing in"], ""),
+])
+def test_标题共同前缀(titles, want):
+    assert fd.shared_prefix(titles) == want
+
+
+def test_接口带prefix(client, lib):
+    r = rules.add("实验室博客", WHERE, lib, NOW)
+    assert client.get(f"/api/fold/{r['id']}").get_json()["prefix"] == ""

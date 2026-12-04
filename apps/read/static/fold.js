@@ -8,7 +8,7 @@
   const root = $("fold");
   if (!root) return;
   const API = root.dataset.api;
-  const BLURB_CHARS = 40;
+  const BLURB_CHARS = 60;   // 同 core/fold_digest.BLURB_CHARS
   const POLL_MS = 5000, POLL_MAX = 36;   // 别处在写：每 5 秒看一次，最多看 3 分钟
   let data = null;
   let by = "theme";
@@ -47,15 +47,43 @@
     }
   }
 
+  // 一组标题有共同的开头（服务端 fold_digest.shared_prefix 算的 prefix，比如「Investing in 」）：显示时去掉，
+  // 悬停提示（title）和无障碍标签里留完整标题
+  function shownTitle(m) {
+    const full = m.title || m.id;
+    const p = data.prefix || "";
+    return p && full.startsWith(p) && full.length > p.length ? full.slice(p.length) : full;
+  }
+
+  function titleLink(m, cls) {
+    const full = m.title || m.id;
+    const a = el("a", { className: cls, href: m.url, textContent: shownTitle(m), title: full });
+    a.setAttribute("aria-label", full);
+    return a;
+  }
+
+  // 同 core/fold_digest.cut_blurb：超长截到最后一个句末标点，没有就硬截加「…」
+  function cutBlurb(text) {
+    const b = text.replace(/\s+/g, " ").trim();
+    if (b.length <= BLURB_CHARS) return b;
+    const head = b.slice(0, BLURB_CHARS);
+    let end = -1;
+    for (let i = 0; i < head.length; i++) {
+      const c = head[i];
+      if ("。！？；".includes(c) || (".!?".includes(c) && (i + 1 === b.length || /\s/.test(b[i + 1])))) end = i;
+    }
+    return end >= 0 ? head.slice(0, end + 1) : head.slice(0, BLURB_CHARS - 1) + "…";
+  }
+
   function blurbOf(m) {
     const d = data.digest;
     const b = d && d.blurbs ? d.blurbs[m.id] : "";
-    return b || (m.tldr || "").slice(0, BLURB_CHARS);
+    return b || cutBlurb(m.tldr || "");
   }
 
   function row(m, showDate) {
-    const t = el("a", { className: "t" + (m.read ? "" : " unread"), href: m.url, textContent: m.title || m.id });
-    if (!m.read) t.title = "还没读";
+    const t = titleLink(m, "t" + (m.read ? "" : " unread"));
+    if (!m.read) t.setAttribute("aria-label", `${m.title || m.id}（还没读）`);
     if (showDate && m.date) t.append(el("span", { className: "d", textContent: md(m.date) }));
     const li = el("li", {}, t);
     const b = blurbOf(m);
@@ -105,7 +133,7 @@
     $("fold-sign").hidden = !d;
     if (d) $("fold-sign-text").textContent = `${data.agent} 在 ${when(d.written_at)} 写的。有新文章进这一组时重写。`;
     $("fold-unread").hidden = !unread.length;
-    $("fold-unread-list").replaceChildren(...unread.map((m) => el("li", {}, el("a", { href: m.url, textContent: m.title || m.id }))));
+    $("fold-unread-list").replaceChildren(...unread.map((m) => el("li", {}, titleLink(m, ""))));
     drawList();
   }
 

@@ -39,8 +39,13 @@
   最多 THEME_NAME_CHARS 字，空名的主题整个当没有（它的文章进「其他」）；名字是「其他」的主题并进最后的「其他」；
   去掉无效编号后空了的主题丢掉；超过 MAX_THEMES 个，多出来的主题里的文章进「其他」。
 - 没被分到的（含没给模型的那些）按成员的排序（从新到旧）进「其他」，「其他」有文章时放在最后一个。
-- blurbs：键是编号（字符串或整数都认），值去掉开头重复的标题和标点，空白压成一个空格，最多 BLURB_CHARS 字。
-  没给、没给模型的，用摘要（tldr_of）截到 BLURB_CHARS 字。
+- blurbs：键是编号（字符串或整数都认），值去掉开头重复的标题和标点，空白压成一个空格，再过 cut_blurb。
+  没给、没给模型的，用摘要（tldr_of）过 cut_blurb。
+  cut_blurb：不超过 BLURB_CHARS 字原样；超了先取前 BLURB_CHARS 字，截到其中最后一个句末标点（BLURB_ENDS：中文「。！？；」
+  任何位置都算；英文「.!?」后面紧跟空白或正好是原文末尾才算，免得断在 3.5、e.g. 里），截到的标点保留；
+  一个都没有就取前 BLURB_CHARS - 1 字，末尾加「…」。
+
+显示（不改数据）：shared_prefix(titles) 算一组标题的共同前缀，/read/api/fold 回包带 prefix，页面上行标题去掉它。
 读回别的设备写的文件（normalize）：同样的修补，只是按路径而不是编号：不在 members 里的路径丢掉，漏掉的进「其他」。
 """
 
@@ -69,7 +74,13 @@ SUMMARY_MAX = 3
 PARAGRAPH_CHARS = 800
 MAX_THEMES = 6            # 不算「其他」
 THEME_NAME_CHARS = 20
-BLURB_CHARS = 40
+BLURB_CHARS = 60          # 一句话最多几个字（提示词要求 40 字以内；超了按句末标点截，见 cut_blurb）
+BLURB_ENDS_CJK = "。！？；"
+BLURB_ENDS_LATIN = ".!?"
+PREFIX_MIN_ITEMS = 3      # shared_prefix：至少几篇
+PREFIX_SHARE = 0.7        # shared_prefix：至少多少比例的标题以它开头
+PREFIX_MIN_WORDS = 2      # shared_prefix：前缀至少几个词，或者
+PREFIX_MIN_CJK = 4        # 至少几个汉字
 NO_TLDR = "（没有摘要）"
 NO_DATE = "日期不详"
 ITEM_FORMAT = "[{n}]｜{date}｜{title}\n摘要：{tldr}"
@@ -95,7 +106,7 @@ PROMPT = """你给 Spark 笔记库里的一组文章写综述。这一组叫「{
 要求：
 1. summary：2 到 3 段纯文字，不用 Markdown，不加标题。第一段说这一组有多少篇、时间跨度、主要讲哪几个方向；后面一两段说值得注意的文章或变化，提到某篇时写它的名字。不要写哪些读过、哪些没读，程序会另外算。
 2. themes：把下面的文章分成 3 到 6 个主题，每篇只放进一个主题，用编号表示。主题名不超过 12 个字，说清楚这类文章讲什么。实在归不进去的放进名为「其他」的主题。文章少于 6 篇时可以只分 1 到 2 个主题。
-3. blurbs：每篇一句话，键是编号（写成字符串），说这篇讲了什么。不要重复这篇的名字（标题、公司名、产品名已经显示在这一句上面），直接说内容。用中文，不超过 40 个字。
+3. blurbs：每篇一句话，键是编号（写成字符串），说这篇讲了什么。不要重复这篇的名字（标题、公司名、产品名已经显示在这一句上面），直接说内容。用中文，只写一句，以句号结尾，不超过 40 个字。
 4. 只根据下面给的标题和摘要写，不要编造数字、金额、人名和日期。拿不准就写得概括一些。
 5. 用中文写。公司名、产品名、人名保留原文。
 
@@ -276,12 +287,27 @@ def _repair_themes(themes: list[tuple[object, list[str]]], order: list[str]) -> 
     return out
 
 
+def cut_blurb(text, limit: int = BLURB_CHARS) -> str:
+    """一句话截到 limit 字以内，尽量断在句末标点上（规则见文件开头）。"""
+    b = _flat(text)
+    if len(b) <= limit:
+        return b
+    head = b[:limit]
+    end = -1
+    for i, c in enumerate(head):
+        if c in BLURB_ENDS_CJK or (c in BLURB_ENDS_LATIN and (i + 1 == len(b) or b[i + 1].isspace())):
+            end = i
+    if end >= 0:
+        return head[:end + 1]
+    return head[:limit - 1] + "…"
+
+
 def _clean_blurb(text, title: str) -> str:
     b = _flat(text)
     t = _flat(title)
     if t and b.casefold().startswith(t.casefold()):
         b = b[len(t):].lstrip(" ：:，,、—-–|｜")
-    return b[:BLURB_CHARS]
+    return cut_blurb(b)
 
 
 def _num(v) -> Optional[int]:
@@ -320,10 +346,45 @@ def parse_reply(text: str, shown: list[dict], ordered: list[dict]) -> dict:
                 got[by_num[n]] = b
     blurbs = {}
     for m in ordered:
-        b = got.get(m["id"]) or _flat(m.get("tldr"), BLURB_CHARS)
+        b = got.get(m["id"]) or cut_blurb(m.get("tldr"))
         if b:
             blurbs[m["id"]] = b
     return {"summary": summary, "themes": _repair_themes(themes, order), "blurbs": blurbs}
+
+
+# ---------------------------------------------------------------- 显示：标题的共同前缀（手机照这个函数移植）
+
+_PREFIX_TOKEN_RE = re.compile(r"[^\s：:，,、；;。—|｜\-]+[\s：:，,、；;。—|｜\-]*")
+_CJK_RE = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
+
+
+def shared_prefix(titles) -> str:
+    """一组标题共同的开头（只用来显示时去掉，不改数据）；没有是空串。
+    - 至少 PREFIX_MIN_ITEMS 篇（空标题也算篇数）；
+    - 每个标题按 _PREFIX_TOKEN_RE 切成词（一个词连着它后面的空白和中文标点）；候选前缀是前 k 个词拼起来，
+      k 从 1 到「词数 - 1」（去掉以后得还剩下字）；
+    - 候选要至少 PREFIX_MIN_WORDS 个词，或者含至少 PREFIX_MIN_CJK 个汉字；
+    - 以它开头的标题（逐字比，分大小写）不少于篇数 × PREFIX_SHARE；
+    - 符合的候选里取最长的（字数一样取先出现的）。"""
+    titles = [t if isinstance(t, str) else "" for t in titles]
+    n = len(titles)
+    if n < PREFIX_MIN_ITEMS:
+        return ""
+    order: list[str] = []
+    for t in titles:
+        tokens = _PREFIX_TOKEN_RE.findall(t)
+        if "".join(tokens) != t:   # 开头是空白、标点之类：不切
+            continue
+        for k in range(1, len(tokens)):
+            cand = "".join(tokens[:k])
+            if (k >= PREFIX_MIN_WORDS or len(_CJK_RE.findall(cand)) >= PREFIX_MIN_CJK) and cand not in order:
+                order.append(cand)
+    best = ""
+    for cand in order:
+        hits = sum(1 for t in titles if t.startswith(cand) and len(t) > len(cand))
+        if hits >= n * PREFIX_SHARE and len(cand) > len(best):
+            best = cand
+    return best
 
 
 # ---------------------------------------------------------------- 存取
@@ -368,7 +429,7 @@ def normalize(data, rule_id: str = "") -> Optional[dict]:
     blurbs = {}
     for k, v in raw_blurbs.items():
         if isinstance(k, str) and nfc(k) in allowed and isinstance(v, str) and _flat(v):
-            blurbs[nfc(k)] = _flat(v, BLURB_CHARS)
+            blurbs[nfc(k)] = cut_blurb(v)
     at = data.get("written_at")
     if at is not None and not _ok_time(at):
         return None
