@@ -25,6 +25,9 @@ RICH = ("<p>The robot gripper <b>software</b> is now open source, see <a href='/
 @pytest.fixture
 def sub(tmp_path, monkeypatch):
     monkeypatch.setattr(sources, "_http_get", mock.Mock(side_effect=AssertionError("不该联网")))
+    # 收文章时会下图（tracking.download_article_images → clips.download_images）：默认当成都没下成，不联网。
+    # 要看下图调用的测试自己再换一层
+    monkeypatch.setattr(clips, "download_images", lambda images, root="", write_guard=None: (0, len(images)))
     monkeypatch.setattr(sources, "BLOCKED_RETRY_DELAY", 0)
     monkeypatch.setattr(tracking, "_network_down", lambda: False)
     spark = tmp_path / "Spark"

@@ -511,11 +511,11 @@ struct HTMLToMarkdown {
         case "br":
             out += pre > 0 ? "\n" : (mdTable ? " " : "  \n")
         case "code":
-            // 行内代码；<pre> 里的 <code> 不加；空的 <code></code> 什么都不留
+            // 行内代码；<pre> 里的 <code> 不加；空的 <code></code> 什么都不留（位置按 UTF-16 数：out.count 每次从头数字形簇，长页面很慢）
             if pre == 0 {
                 if !closing {
-                    out += "`"; codeStart = out.count
-                } else if codeStart == out.count {
+                    out += "`"; codeStart = out.utf16.count
+                } else if codeStart == out.utf16.count {
                     out.removeLast(); codeStart = -1
                 } else {
                     out += "`"; codeStart = -1
