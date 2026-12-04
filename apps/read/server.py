@@ -4052,6 +4052,9 @@ def spark_page():
 <select id="spark-chats" aria-label="以前的对话" hidden></select>
 <button type="button" class="btn" id="spark-new">新对话</button>
 <button type="button" class="btn" id="spark-clear" hidden>清除这段</button>
+<button type="button" class="spark-close" id="spark-close" aria-label="关闭" title="关闭（Esc）" hidden>
+<svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg>
+</button>
 </div>
 </header>
 <div class="spark-log" id="spark-log" aria-live="polite"></div>

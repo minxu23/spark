@@ -7,6 +7,7 @@
 //   {type: "rules"}          存、删、撤销了折叠规则：列表要重新取 /read/api/items 再折叠；
 //   {type: "tags"}           加、去、撤销了标签：标签相关的显示要重取；
 //   {type: "open", url}      点了卡片里的一篇：外壳在阅读栏打开这个地址（不在浮层里打开）。
+//   {type: "close"}          点了右上角的关闭：外壳收起浮层（浏览器里没有外壳，这个按钮不显示）。
 (function () {
   "use strict";
   const $ = (id) => document.getElementById(id);
@@ -227,6 +228,9 @@
     try { drawChat(await call(`${API}/chats/${id}`)); } catch (e) { say(e.message, true); drawChat(null); }
   }
 
+  const inShell = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.sparkAgent);
+  $("spark-close").hidden = !inShell;
+  $("spark-close").addEventListener("click", () => tellShell({ type: "close" }));
   $("spark-chats").addEventListener("change", () => { if ($("spark-chats").value) loadChats($("spark-chats").value); });
   $("spark-new").addEventListener("click", () => { drawChat(null); say(""); $("spark-input").focus(); });
   $("spark-clear").addEventListener("click", async () => {

@@ -46,6 +46,12 @@ html.spark-page main.spark { max-width: none; padding: 14px 16px 16px; display: 
 .spark-rename[hidden] { display: none; }
 .spark-rename input { font: 14px/1.3 var(--sans); padding: 5px 8px; border: 1px solid var(--rule); border-radius: 4px; background: var(--paper); color: var(--ink); width: 12em; }
 .spark-tools { display: flex; gap: 6px; align-items: center; }
+.spark-close {
+  display: inline-grid; place-items: center; width: 28px; height: 28px; margin-left: 4px; padding: 0;
+  border: 0; border-radius: 50%; background: transparent; color: var(--ink-2); cursor: pointer;
+}
+.spark-close[hidden] { display: none; }
+.spark-close:hover { background: var(--chip); color: var(--ink); }
 .spark-tools select { font: 13px/1 var(--sans); max-width: 14em; padding: 5px; background: var(--paper); color: var(--ink); border: 1px solid var(--rule); border-radius: 4px; }
 .spark-log { flex: 1; overflow-y: auto; padding: 10px 0; font: 14.5px/1.6 var(--sans); }
 .spark-log .q { margin: .9em 0 .4em auto; max-width: 85%; width: fit-content; padding: 6px 12px; border-radius: 12px; background: var(--chip); }

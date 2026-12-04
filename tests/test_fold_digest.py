@@ -309,6 +309,8 @@ def test_接口_名字_对话页(client, lib):
     assert client.put("/api/agent", data="x").status_code == 400
     page = client.get("/spark").get_data(as_text=True)
     assert "小星" in page and "spark.js" in page and 'data-base=""' in page
+    # 关闭按钮：页面里有，默认 hidden，只有在 Mac 外壳里（有 sparkAgent）才由 spark.js 显示
+    assert 'id="spark-close"' in page and 'aria-label="关闭"' in page
     assert client.put("/api/agent", json={"name": "x"}, headers={"Origin": "https://evil.example"}).status_code == 403
 
 
