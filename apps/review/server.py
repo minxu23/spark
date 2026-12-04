@@ -227,7 +227,18 @@ def api_discuss():
     if tag not in (None, "") and (not isinstance(tag, str) or len(tag.strip()) > 100):
         return jsonify({"error": "tag 应该是一个标签名"}), 400
     tag = (tag or "").strip()
-    return _start_chat("discuss", lambda progress: discuss.ask(question, history, tag, progress))
+    return _start_chat("discuss", lambda progress: _with_html(discuss.ask(question, history, tag, progress)))
+
+
+def _with_html(result: dict) -> dict:
+    """回答另带一份排好的 HTML（answer_html），对话框按 Markdown 显示（12-04：原来按纯文本，代码块的 ``` 露在外面）。
+    用阅读页同一个 Markdown 排版（apps/read/server.render_markdown：原始 HTML 一律转义、危险链接改掉）；排不出来就不带，页面退回纯文本。"""
+    try:
+        from apps.read import server as read_server
+        result = dict(result, answer_html=read_server.render_markdown(result.get("answer") or "", read_server._root())[1])
+    except Exception:  # noqa: BLE001
+        pass
+    return result
 
 
 def _start_chat(kind: str, ask) -> tuple:
@@ -260,7 +271,7 @@ def api_paper_ask():
         paper_read._paper_path(rel)
     except review.ReviewError as e:
         return jsonify({"error": str(e)}), 400
-    return _start_chat("paper_ask", lambda progress: paper_read.ask(rel, question, history, progress))
+    return _start_chat("paper_ask", lambda progress: _with_html(paper_read.ask(rel, question, history, progress)))
 
 
 @app.route("/api/discuss/save", methods=["POST"])

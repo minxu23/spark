@@ -198,10 +198,12 @@ def test_正文去掉参考文献_截断():
     assert "问" not in t and "Second paragraph." in t
 
 
-def test_回答提示词带历史_只根据这篇():
+def test_回答提示词带历史_先按论文_论文没写的标明是一般知识_代码进代码块():
     hist = [{"q": f"问{i}", "a": "答" * 900} for i in range(8)]
     p = pr.answer_prompt("标题", "正文", "最后一问", hist)
-    assert "请只根据这篇论文" in p and pr.NOT_IN_PAPER in p and "问7" in p and "问1\n" not in p and "问2" in p
+    assert "请根据这篇论文" in p and "论文里没有写，下面是一般知识：" in p and "代码块" in p
+    assert "不要用常识补" not in p, "12-04 用户定：论文没写的可以用一般知识补，标明出处"
+    assert "问7" in p and "问1\n" not in p and "问2" in p
     assert "答" * 800 + "……" in p and p.endswith("===== 我最后的问题 =====\n最后一问\n")
     assert "之前的问答" not in pr.answer_prompt("标题", "正文", "q", [])
 
@@ -402,7 +404,8 @@ def test_追问接口(lib, client, monkeypatch):
     r = client.post("/review/api/paper_ask", json={"path": "Spark/论文/a.md", "question": "讲了什么",
                                                    "history": [{"q": "前一问", "a": "前一答"}]})
     st = _wait(client, r.get_json()["job_id"])
-    assert st["ok"] and st["kind"] == "paper_ask" and st["result"] == {"answer": "回答。", "sources": []}
+    assert st["ok"] and st["kind"] == "paper_ask"
+    assert st["result"] == {"answer": "回答。", "sources": [], "answer_html": "<p>回答。</p>\n"}, "回答另带排好的 HTML"
     assert "Body text." in calls[0] and "[1] x" not in calls[0] and "问：前一问\n答：前一答" in calls[0]
 
 
@@ -613,3 +616,11 @@ def test_本地模型时跨模块一次只跑一件事(lib, client, monkeypatch)
     finally:
         with srv.LOCK:
             srv.JOBS.pop("x", None)
+
+
+def test_对话回答另带排好的HTML_原始HTML转义():
+    from apps.review import server as review_server
+    got = review_server._with_html({"answer": "**结论**\n\n```py\nprint(1)\n```\n\n<script>x</script>", "sources": []})
+    h = got["answer_html"]
+    assert "<strong>结论</strong>" in h and "<pre><code" in h and "<script>" not in h and "&lt;script&gt;" in h
+    assert got["answer"].startswith("**结论**") and got["sources"] == []

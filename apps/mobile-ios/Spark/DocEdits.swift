@@ -1019,7 +1019,7 @@ struct FollowUpSheet: View {
                     HStack(spacing: 8) { ProgressView(); Text("正在想").foregroundStyle(p.ink2) }
                 }
                 if let answer {
-                    Section("回答") { Text(Markdown.inline(answer)).textSelection(.enabled) }
+                    Section("回答") { MarkdownView(blocks: Markdown.parse(answer)).textSelection(.enabled) }   // 代码块、列表也排好
                 }
             }
             .scrollContentBackground(.hidden)

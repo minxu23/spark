@@ -3,7 +3,8 @@
 //   ask(question, history, stage) → Promise<{ answer, sources }>   history：[{q, a}]；stage(文字)：显示等待中的进度
 //   save(turns) → Promise<{ url, rel } | { message }>             turns：[{q, a, sources}]
 //   saveLabel：保存按钮的字（默认「存成复盘」）；incremental：只交上次存过以后新问的几组（追问往同一篇里接，不重复写）
-// 页面上的文字一律 textContent 写入；回答没有现成的 Markdown 渲染可用，按纯文本加换行显示，出处单独列在下面。
+// 页面上的文字一律 textContent 写入。回答按服务端排好的 HTML 显示（answer_html：阅读页同一套 Markdown 排版，原始 HTML 已转义）；
+// 没带这份时退回纯文本加换行。出处单独列在下面。
 (function () {
   "use strict";
   const el = (tag, props, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
@@ -39,10 +40,17 @@
       }));
     }
 
+    function answerBlock(t) {
+      if (!t.html) return el("p", { className: "chat-a", textContent: t.a });
+      const d = el("div", { className: "chat-a chat-md" });
+      d.innerHTML = t.html;   // 服务端 render_markdown 出的，原始 HTML 已转义、危险链接已改掉
+      return d;
+    }
+
     function draw() {
       log.replaceChildren(...turns.map((t) => el("div", { className: "chat-turn" },
         el("p", { className: "chat-q", textContent: t.q }),
-        el("p", { className: "chat-a", textContent: t.a }),
+        answerBlock(t),
         sourceList(t.sources) || "")));
       log.hidden = !turns.length;
       sync();
@@ -55,7 +63,7 @@
       busy = true; sync(); say("正在回答…");
       try {
         const r = await opts.ask(q, turns.map((t) => ({ q: t.q, a: t.a })), (text) => say(text));
-        turns.push({ q, a: r.answer, sources: r.sources || [] });
+        turns.push({ q, a: r.answer, html: r.answer_html || "", sources: r.sources || [] });
         input.value = "";
         say("");
       } catch (e) {

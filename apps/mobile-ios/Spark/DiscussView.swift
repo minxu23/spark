@@ -112,7 +112,8 @@ struct ChatView: View {
     private func turn(_ t: Turn) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             question(t.q)
-            Text(t.a).font(.system(size: 15)).foregroundStyle(p.ink).lineSpacing(4).textSelection(.enabled)
+            // 回答按 Markdown 排（代码块、列表、加粗），同存进文章后在阅读页看到的一样（12-04：原来按纯文本显示，代码块的 ``` 露在外面）
+            MarkdownView(blocks: Markdown.parse(t.a)).textSelection(.enabled)
             if !t.sources.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("出处").font(.system(size: 12, weight: .medium)).foregroundStyle(p.ink2)

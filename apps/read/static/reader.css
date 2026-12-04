@@ -552,6 +552,10 @@ article.doc[data-pane="text"] .paper-pane:not([data-pane="text"]) { display: non
 .paper-ask .chat-turn + .chat-turn { border-top: 1px solid var(--rule); margin-top: 1.2em; padding-top: 1.2em; }
 .paper-ask .chat-q { margin: 0 0 .5em; font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
 .paper-ask .chat-a { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.paper-ask .chat-md { white-space: normal; }
+.paper-ask .chat-md > :first-child { margin-top: 0; }
+.paper-ask .chat-md > :last-child { margin-bottom: 0; }
+.paper-ask .chat-md pre { overflow-x: auto; }
 .paper-ask .chat-input { width: 100%; box-sizing: border-box; font: inherit; padding: .6em .7em; border-radius: 8px;
   border: 1px solid var(--rule); background: var(--paper-2); color: var(--ink); resize: vertical; }
 .paper-ask .chat-input:disabled { opacity: .55; }
