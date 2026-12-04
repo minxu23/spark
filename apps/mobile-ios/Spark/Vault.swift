@@ -115,6 +115,8 @@ final class Vault {
         let name = (path as NSString).lastPathComponent
         // 文章图片的来源表（.image-sources.json）：打开文章时按它下缺的图（ArticleImages），只读
         if name == ".manifest.json" || name == ArticleImages.sourcesName || PathRules.clipFolders.contains(where: { path == "\($0)/.renames.json" }) || path == "Spark/.tags.json" || path == "Spark/.related.json" || path == VaultMoves.mirrorPath { return true }   // 改名记录、标签索引、相关推荐同步完就要用
+        // 折叠规则、智能体名字、折叠组的综述（docs/方案-Spark智能体与折叠综述.md 第 1 节）：列表和对话一打开就要用
+        if path == OrganizeRules.filePath || path == OrganizeStore.agentPath || path.hasPrefix(FoldDigest.folder + "/") { return true }
         guard name.hasSuffix(".md") else { return false }
         let parts = path.split(separator: "/").map(String.init)
         if parts.contains("transcripts") || parts.contains("speech") {

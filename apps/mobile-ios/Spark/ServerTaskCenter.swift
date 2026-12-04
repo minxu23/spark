@@ -82,6 +82,7 @@ final class ServerTaskCenter {
         lastDrain = .now
         if !syncPaired() {
             await handBack(vault: vault)
+            OrganizeStore.shared.settle()   // 整理任务不交回旧路，记成只在本机
             return
         }
         switch await ServerTasks.drain() {
@@ -89,6 +90,7 @@ final class ServerTaskCenter {
         case .offline: problem = ServerTasks.offlineNote
         case .halt(let why): problem = why
         }
+        OrganizeStore.shared.settle()   // 整理任务交上去的结果（noop、Mac 没收）
         rebuild()
     }
 

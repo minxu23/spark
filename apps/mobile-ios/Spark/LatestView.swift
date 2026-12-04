@@ -10,10 +10,12 @@ struct LatestView: View {
     @State private var hits: [LibrarySearch.Hit] = []
     @State private var searching = false
 
-    private var groups: [(day: String, items: [FeedItem])] {
-        var out: [(String, [FeedItem])] = []
-        for item in vault.library.feed where filter == nil || item.kind == filter {
-            if out.last?.0 == item.date { out[out.count - 1].1.append(item) } else { out.append((item.date, [item])) }
+    /// 按天分的行：命中折叠规则的几篇收成一行，放在组里最新那篇的位置（OrganizeStore、FoldList）
+    private var groups: [(day: String, items: [FoldList.Row])] {
+        var out: [(String, [FoldList.Row])] = []
+        let items = vault.library.feed.filter { filter == nil || $0.kind == filter }
+        for row in FoldList.fold(items, by: OrganizeStore.shared.foldOf) {
+            if out.last?.0 == row.date { out[out.count - 1].1.append(row) } else { out.append((row.date, [row])) }
         }
         return out.prefix(60).map { $0 }
     }
@@ -40,8 +42,13 @@ struct LatestView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) { SyncButton() }
             ToolbarItem(placement: .topBarTrailing) { AddMenu() }
+            ToolbarItem(placement: .topBarTrailing) { AgentButton() }
         }
         .refreshable { await vault.sync() }
+        // 同步完、书架重建后重算折叠（规则文件跟着同步来）
+        .task(id: "\(vault.lastSync?.timeIntervalSince1970 ?? 0)|\(vault.library.feed.count)") { await OrganizeStore.shared.reload(vault) }
+        .navigationDestination(for: FoldRoute.self) { FoldDigestView(ruleID: $0.ruleID) }
+        .navigationDestination(for: AgentRoute.self) { _ in AgentChatView() }
         .navigationDestination(for: Episode.self) { ReaderView(episode: $0) }
         .navigationDestination(for: Doc.self) { DocReaderView(doc: $0) }
         .navigationDestination(for: ReadingNoteRef.self) { ReadingNoteView(path: $0.path, episode: $0.episode) }
@@ -111,8 +118,13 @@ struct LatestView: View {
             let _ = CrashLog.list("最新", groups.map { $0.items.map(\.id) }, keys: groups.map(\.day))
             ForEach(groups, id: \.day) { group in
                 Section {
-                    ForEach(group.items) { item in
-                        FeedRow(item: item, unread: !readState.isRead(item.id))
+                    ForEach(group.items) { row in
+                        Group {
+                            switch row {
+                            case .item(let item): FeedRow(item: item, unread: !readState.isRead(item.id))
+                            case .fold(let g): FoldGroupRow(group: g)
+                            }
+                        }
                             .listRowBackground(Color.clear)
                             .listRowSeparatorTint(p.rule)
                             .listRowInsets(EdgeInsets(top: 12, leading: 20, bottom: 14, trailing: 20))
@@ -142,6 +154,14 @@ struct LatestView: View {
         }
         if vault.deferred > 0 { parts.append("\(vault.deferred) 份整理稿等连上 Wi-Fi 再下") }
         return parts.joined(separator: "，")
+    }
+}
+
+/// 「最新」右上角：推出跟智能体的对话。无障碍标签用智能体现在的名字（Spark/.agent.json）
+struct AgentButton: View {
+    var body: some View {
+        NavigationLink(value: AgentRoute()) { Image(systemName: "sparkles") }
+            .accessibilityLabel(OrganizeStore.shared.agentName)
     }
 }
 

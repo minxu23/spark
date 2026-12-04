@@ -174,12 +174,14 @@ struct LibraryView: View {
             }
         }
         .task { await loadBadge() }
+        .task { if !OrganizeStore.shared.loaded { await OrganizeStore.shared.reload(vault) } }
         // 存进剪藏的成功提示：离开书架（打开文章、换到别的标签）或换页签后不再显示；失败的留着（ClipProcessor.statusSticky）
         .onDisappear { ClipProcessor.shared.dropFinishedResult() }
         .onChange(of: tabRaw) { ClipProcessor.shared.dropFinishedResult() }
         .task(id: needle.isEmpty ? "" : "search|\(vault.libraryVersion)") { if !needle.isEmpty { await loadCorpus() } }
         .searchable(text: $query, prompt: "搜索笔记、节目、文章、剪藏和报告")
         .navigationDestination(for: Show.self) { ShowView(show: $0) }
+        .navigationDestination(for: FoldRoute.self) { FoldDigestView(ruleID: $0.ruleID) }
         .navigationDestination(for: Episode.self) { ReaderView(episode: $0) }
         .navigationDestination(for: Doc.self) { DocReaderView(doc: $0) }
         .navigationDestination(for: ReadingNoteRef.self) { ReadingNoteView(path: $0.path, episode: $0.episode) }
@@ -638,8 +640,19 @@ struct ShowView: View {
                 let rows = listed
                 let docs = show.kind == .summit || showFlashes ? [] : extraDocs
                 let _ = CrashLog.list("节目单集", [rows.map(\.id) + docs.map(\.id)])
-                ForEach(Array(rows.enumerated()), id: \.element.id) { i, e in
-                    episodeRow(i, e)
+                // 订阅（信息）列表：命中折叠规则的几篇收成一行（同「最新」）。按主题看、按议程排时不折
+                if show.kind == .track, topic == nil, !OrganizeStore.shared.foldOf.isEmpty {
+                    ForEach(FoldList.fold(rows.map(FeedItem.episode), by: OrganizeStore.shared.foldOf)) { r in
+                        switch r {
+                        case .item(.episode(let e)): episodeRow(0, e)
+                        case .fold(let g): FoldGroupRow(group: g).listRowBackground(Color.clear).listRowSeparatorTint(p.rule)
+                        case .item(.doc): EmptyView()
+                        }
+                    }
+                } else {
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { i, e in
+                        episodeRow(i, e)
+                    }
                 }
                 ForEach(docs) { d in
                     PlainLink(value: d) {

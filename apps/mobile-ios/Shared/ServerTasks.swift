@@ -59,6 +59,21 @@ enum ServerTasks {
             return ["kind": "image_cleanup", "params": params]
         case "transcribe":
             return ["kind": "transcribe", "params": [String: Any]()]
+        case "organize_plan":
+            // 手机上执行的整理指令（docs/方案-Spark智能体与折叠综述.md 第 3、5 节）：{op_id, plan, said}
+            guard params["op_id"] is String, params["plan"] is [String: Any] else { return nil }
+            return ["kind": "organize_plan", "params": params]
+        case "organize_undo":
+            guard let op = params["op_id"] as? String else { return nil }
+            return ["kind": "organize_undo", "params": ["op_id": op]]
+        case "agent_name":
+            // 智能体改名（Spark/.agent.json）：手机不能用 /sync/file 推点开头的文件，走任务
+            guard let name = params["name"] as? String else { return nil }
+            return ["kind": "agent_name", "params": ["name": name]]
+        case "fold_digest":
+            // 手机写好的折叠组综述（Spark/.fold-digests/<rule_id>.json）：电脑那份 written_at 更大时服务端不覆盖
+            guard let digest = params["digest"] as? [String: Any] else { return nil }
+            return ["kind": "fold_digest", "params": ["digest": digest]]
         default:
             return nil
         }
@@ -79,6 +94,8 @@ enum ServerTasks {
     }
 
     static let offlineNote = "不在家或电脑没开，回家连上后再交"
+    /// 发请求前发现这件已经被拿回（withdraw）
+    static let withdrawnCode = "withdrawn"
     static let busyNote = "电脑在忙，稍后自动再交"
 
     /// 交了一次以后给人看的一句话
@@ -112,6 +129,16 @@ enum ServerTasks {
         var failed: String?
         /// 上次看到的状态（waiting / running / paused / done / failed / stopped）
         var state: String?
+        /// 202 回包里提交时就算好的结果（整理指令的 organize_plan 等，JSON 文字）；别的任务没有
+        var result: String?
+    }
+
+    /// 202 回包里的 result（JSON 对象）原样写成文字；没有：nil
+    static func acceptedResult(_ data: Data?) -> String? {
+        guard let data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let r = obj["result"] as? [String: Any],
+              let d = try? JSONSerialization.data(withJSONObject: r, options: [.sortedKeys]) else { return nil }
+        return String(decoding: d, as: UTF8.self)
     }
 
     static let stateFile = "Library/Spark/server-tasks.json"
@@ -157,12 +184,13 @@ enum ServerTasks {
         return id
     }
 
-    /// 同 send，不用 await（分享扩展用）
-    static func enqueue(_ spec: (title: String, task: [String: Any])) -> String? {
+    /// 同 send，不用 await（分享扩展用）。path：要跟别的件排成先后的给一个队列路径（同一路径串行，见 ServerQueue.ready），
+    /// 比如整理指令和它的撤销都用 organize/<op_id>，撤销不会抢在指令前面交
+    static func enqueue(_ spec: (title: String, task: [String: Any]), path: String? = nil) -> String? {
         guard isPaired, let body = requestBody(spec.task), let dir = ServerQueue.appGroupDir else { return nil }
         let payload: [String: Any] = ["title": spec.title, "task": spec.task, "request": body]
         guard JSONSerialization.isValidJSONObject(payload),
-              let item = try? ServerQueue.enqueue(kind: .task, path: nil, payload: payload, in: dir) else { return nil }
+              let item = try? ServerQueue.enqueue(kind: .task, path: path, payload: payload, in: dir) else { return nil }
         return item.id
     }
 
@@ -177,6 +205,10 @@ enum ServerTasks {
         let records = loadRecords()
         if records.contains(where: { $0.queueID == item.id && !$0.id.isEmpty }) { return .http(status: 202, code: nil) }
         guard let transport else { return .offline }
+        // 发请求前在 Flight 里再看一眼：这件刚被拿回（撤销整理时 withdraw）就不交了。终结结果，出队时文件已经没了，不记失败
+        if let dir = ServerQueue.appGroupDir, !FileManager.default.fileExists(atPath: ServerQueue.fileURL(item.id, in: dir).path) {
+            return .http(status: 410, code: withdrawnCode)
+        }
         guard let request = item.payload["request"] as? [String: Any],
               let body = try? JSONSerialization.data(withJSONObject: request, options: [.sortedKeys]) else {
             return .http(status: 400, code: "bad_request")
@@ -190,7 +222,8 @@ enum ServerTasks {
         case .success:
             if let got = parseAccepted(reply.body) {
                 saveRecords(upsert(loadRecords(), Record(queueID: item.id, title: title, type: type, kind: got.kind,
-                                                         id: got.id, at: Date().timeIntervalSince1970, state: "waiting")))
+                                                         id: got.id, at: Date().timeIntervalSince1970, state: "waiting",
+                                                         result: acceptedResult(reply.body))))
             }
         case .terminal:
             if case .http(422, "idempotency_key_reused") = reply.attempt { break }   // drain 换键再交，不算没交上
@@ -219,6 +252,8 @@ enum ServerTasks {
     actor Flight {
         static let shared = Flight()
         private var running: [String: Task<ServerQueue.Attempt, Never>] = [:]
+
+        func isRunning(_ id: String) -> Bool { running[id] != nil }
 
         func run(_ id: String, _ work: @escaping @Sendable () async -> ServerQueue.Attempt) async -> ServerQueue.Attempt {
             if let t = running[id] { return await t.value }
@@ -310,9 +345,39 @@ enum ServerTasks {
         let sent = Set(loadRecords().filter { !$0.id.isEmpty }.map(\.queueID))
         var out: [ServerQueue.Item] = []
         for item in queued() {
-            if sent.contains(item.id) { dequeue(item.id) } else { out.append(item) }
+            if sent.contains(item.id) {
+                dequeue(item.id)
+            } else if serverOnly(item.payload["task"] as? [String: Any]) {
+                // 整理、改名、综述只走服务端：不交回 GitHub 或发件箱（用户说的那句话不能进 Issue）。
+                // 记一笔「只在本机」，手机上的卡片照实显示
+                saveRecords(upsert(loadRecords(), Record(queueID: item.id, title: item.payload["title"] as? String ?? "任务",
+                                                         type: (item.payload["task"] as? [String: Any])?["type"] as? String ?? "",
+                                                         kind: "", id: "", at: Date().timeIntervalSince1970,
+                                                         failed: localNote, state: localState)))
+                dequeue(item.id)
+            } else {
+                out.append(item)
+            }
         }
         return out
+    }
+
+    /// 只走服务端的任务类型（整理指令、撤销、改名、综述）
+    static let serverOnlyTypes: Set<String> = ["organize_plan", "organize_undo", "agent_name", "fold_digest"]
+    static func serverOnly(_ task: [String: Any]?) -> Bool { serverOnlyTypes.contains(task?["type"] as? String ?? "") }
+    /// 解除配对时没交、也不交回旧路的件：状态文件里记的 state 和给人看的一句
+    static let localState = "local"
+    static let localNote = "解除了配对，没交给电脑"
+
+    /// 拿回一件还没交过的任务（整理的撤销用）：还在队里、一次都没试着交过、这会儿也没在交，就拿掉，返回 true。
+    /// 交过、正在交、不在队里：false，调用方按「可能交过了」处理（排一件撤销任务）
+    static func withdraw(_ id: String) async -> Bool {
+        guard let dir = ServerQueue.appGroupDir, ServerQueue.validID(id),
+              let item = ServerQueue.load(from: dir).first(where: { $0.id == id && $0.kind == .task }),
+              item.attempts == 0, Notes.shared.get(id) == nil,
+              !loadRecords().contains(where: { $0.queueID == id && !$0.id.isEmpty }),
+              await !Flight.shared.isRunning(id) else { return false }
+        return (try? FileManager.default.removeItem(at: ServerQueue.fileURL(id, in: dir))) != nil
     }
 
     /// 从队里拿掉一件（不交了、交回了原来的路）
@@ -391,6 +456,9 @@ enum ServerTasks {
         case "review": return "复盘"
         case "cleanup", "image_cleanup": return "数据清理"
         case "transcribe": return "转写"
+        case "organize_plan", "organize_undo", "organize": return "整理"
+        case "agent_name": return "改名"
+        case "fold_digest": return "综述"
         case "summit": return "会议、节目"
         case "track": return "信息订阅"
         case "notes": return "洞察分析"

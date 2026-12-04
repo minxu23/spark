@@ -1,0 +1,2530 @@
+{
+ "match": [
+  {
+   "name": "主规则表",
+   "rules_text": "{\n \"version\": 1,\n \"rules\": [\n  {\n   \"id\": \"000000000001\",\n   \"kind\": \"fold\",\n   \"name\": \"a16z 投资短讯\",\n   \"where\": {\n    \"folder\": \"信息/a16z\",\n    \"title_contains\": \"Investing in\"\n   },\n   \"created_at\": 1796400001\n  },\n  {\n   \"id\": \"000000000002\",\n   \"kind\": \"fold\",\n   \"name\": \"推特（原样大写不命中）\",\n   \"where\": {\n    \"domains\": [\n     \"X.com\",\n     \"*.twitter.com\"\n    ]\n   },\n   \"created_at\": 1796400002\n  },\n  {\n   \"id\": \"000000000003\",\n   \"kind\": \"fold\",\n   \"name\": \"Stratechery（原样带空白）\",\n   \"where\": {\n    \"source_contains\": \" Strate \"\n   },\n   \"created_at\": 1796400003\n  },\n  {\n   \"id\": \"ABCDEF012345\",\n   \"kind\": \"fold\",\n   \"name\": \"id 大写\",\n   \"where\": {\n    \"types\": [\n     \"clip\"\n    ]\n   },\n   \"created_at\": 1796400004\n  },\n  {\n   \"id\": \"000000000005\",\n   \"kind\": \"fold\",\n   \"name\": \"用了标签条件\",\n   \"where\": {\n    \"has_tag\": \"Rust\"\n   },\n   \"created_at\": 1796400005\n  },\n  {\n   \"id\": \"000000000006\",\n   \"kind\": \"fold\",\n   \"name\": \"播客和演讲\",\n   \"where\": {\n    \"types\": [\n     \"episode\",\n     \"talk\"\n    ]\n   },\n   \"created_at\": 1796400006\n  },\n  {\n   \"id\": \"000000000007\",\n   \"kind\": \"fold\",\n   \"name\": \"剪藏 straße\",\n   \"where\": {\n    \"types\": [\n     \"clip\"\n    ],\n    \"title_contains\": \"STRASSE\"\n   },\n   \"created_at\": 1796400007\n  },\n  {\n   \"id\": \"000000000008\",\n   \"kind\": \"fold\",\n   \"name\": \"文件夹带斜杠结尾\",\n   \"where\": {\n    \"folder\": \"信息/示例/\"\n   },\n   \"created_at\": 1796400008\n  },\n  {\n   \"id\": \"000000000009\",\n   \"kind\": \"fold\",\n   \"name\": \"example 站\",\n   \"where\": {\n    \"domains\": [\n     \"example.com\"\n    ]\n   },\n   \"created_at\": 1796400009\n  },\n  {\n   \"id\": \"00000000000a\",\n   \"kind\": \"merge\",\n   \"name\": \"不是折叠\",\n   \"where\": {\n    \"types\": [\n     \"paper\"\n    ]\n   },\n   \"created_at\": 1796400010\n  },\n  {\n   \"id\": \"00000000000b\",\n   \"kind\": \"fold\",\n   \"name\": \"跟第一条一样（后存的）\",\n   \"where\": {\n    \"folder\": \"信息/a16z\",\n    \"title_contains\": \"Investing in\"\n   },\n   \"created_at\": 1796400011\n  },\n  {\n   \"id\": \"00000000000c\",\n   \"kind\": \"fold\",\n   \"name\": \"Example Lab\",\n   \"where\": {\n    \"folder\": \"信息跟进/Example Lab Blog\"\n   },\n   \"created_at\": 1796400012\n  },\n  {\n   \"id\": \"00000000000d\",\n   \"kind\": \"fold\",\n   \"name\": \"全角 full\",\n   \"where\": {\n    \"title_contains\": \"ｆｕｌｌ\"\n   },\n   \"created_at\": 1796400013\n  },\n  {\n   \"id\": \"00000000000e\",\n   \"kind\": \"fold\",\n   \"name\": \"空条件\",\n   \"where\": {},\n   \"created_at\": 1796400014\n  },\n  {\n   \"id\": \"00000000000f\",\n   \"kind\": \"fold\",\n   \"name\": \"空类型\",\n   \"where\": {\n    \"types\": []\n   },\n   \"created_at\": 1796400015\n  },\n  {\n   \"id\": \"000000000010\",\n   \"kind\": \"fold\",\n   \"name\": \"   \",\n   \"where\": {\n    \"types\": [\n     \"paper\"\n    ]\n   },\n   \"created_at\": 1796400016\n  },\n  {\n   \"id\": \"000000000011\",\n   \"kind\": \"fold\",\n   \"name\": \"上一级\",\n   \"where\": {\n    \"folder\": \"../x\"\n   },\n   \"created_at\": 1796400017\n  },\n  {\n   \"id\": \"000000000012\",\n   \"kind\": \"fold\",\n   \"name\": \"café\",\n   \"where\": {\n    \"title_contains\": \"café\"\n   },\n   \"created_at\": 1796400018\n  },\n  {\n   \"id\": \"000000000013\",\n   \"kind\": \"fold\",\n   \"name\": \"合成写法的文件夹\",\n   \"where\": {\n    \"folder\": \"信息/Café\"\n   },\n   \"created_at\": 1796400019\n  },\n  {\n   \"id\": \"000000000014\",\n   \"kind\": \"fold\",\n   \"name\": \"论文 arxiv\",\n   \"where\": {\n    \"types\": [\n     \"paper\"\n    ],\n    \"domains\": [\n     \"arxiv.org\"\n    ]\n   },\n   \"created_at\": 1796400020\n  },\n  {\n   \"id\": \"000000000015\",\n   \"kind\": \"fold\",\n   \"name\": \"Stratechery 来源\",\n   \"where\": {\n    \"source_contains\": \"stratechery\"\n   },\n   \"created_at\": 1796400021\n  },\n  {\n   \"id\": \"000000000016\",\n   \"kind\": \"fold\",\n   \"name\": \"未知条件键\",\n   \"where\": {\n    \"title_contains\": \"x\",\n    \"color\": \"red\"\n   },\n   \"created_at\": 1796400022\n  },\n  \"不是对象\",\n  {\n   \"id\": \"000000000017\",\n   \"kind\": \"fold\",\n   \"name\": 5,\n   \"where\": {\n    \"types\": [\n     \"track\"\n    ]\n   },\n   \"created_at\": 1796400023\n  }\n ]\n}",
+   "rows": [
+    {
+     "path": "信息/a16z/20261128_Investing in Linq.md",
+     "title": "Investing in Linq",
+     "url": "https://a16z.com/announcement/investing-in-linq/"
+    },
+    {
+     "path": "信息/a16z/20261127_Big Ideas 2027.md",
+     "title": "Big Ideas 2027",
+     "url": "https://www.a16z.com/big-ideas"
+    },
+    {
+     "path": "剪藏/20261101_thread.md",
+     "title": "A thread",
+     "source": "X",
+     "url": "https://x.com/someone/status/1"
+    },
+    {
+     "path": "剪藏/20261102_m.md",
+     "title": "Mobile",
+     "source": "",
+     "url": "https://mobile.twitter.com/a"
+    },
+    {
+     "path": "剪藏/20261103_strasse.md",
+     "title": "Die Straße am Fluss",
+     "source": "Blog",
+     "url": ""
+    },
+    {
+     "path": "播客/Show/notes/20261101 ep.md",
+     "title": "Ep 1",
+     "url": "https://example.com/ep"
+    },
+    {
+     "path": "会议/Conf 2026/speech/20261102_talk.md",
+     "title": "Talk"
+    },
+    {
+     "path": "信息跟进/Example Lab Blog/20261117_Measuring Bread Rise.md",
+     "title": "Measuring Bread Rise",
+     "url": "http://user:pw@Sub.Example.COM:8080/p"
+    },
+    {
+     "path": "论文/20261009_paper.md",
+     "title": "Paper",
+     "source": "arXiv",
+     "url": "https://arxiv.org/abs/2601.00001"
+    },
+    {
+     "path": "Quiet Workshop/notes/20261119 ep.md",
+     "title": "Old layout"
+    },
+    {
+     "path": "信息/Stratechery/20261101_aggregation.md",
+     "title": "Aggregation",
+     "url": "https://stratechery.com/a"
+    },
+    {
+     "path": "笔记/20261121_周末读书清单.md",
+     "title": "周末读书清单"
+    },
+    {
+     "path": "信息/x.md",
+     "title": "two parts",
+     "url": "https://example.com/x"
+    },
+    {
+     "path": "信息/示例/20261101_a.md",
+     "title": "示例文章"
+    },
+    {
+     "path": "剪藏/20261104_full.md",
+     "title": "ＦＵＬＬ text",
+     "source": "Ｓ",
+     "url": "https://ｅxample.com/a"
+    },
+    {
+     "path": "剪藏/20261105_cafe.md",
+     "title": "Le café noir",
+     "source": "Blog"
+    },
+    {
+     "path": "信息/Café/20261106_a.md",
+     "title": "NFD folder"
+    },
+    {
+     "path": "信息/Café/20261106_b.md",
+     "title": "NFC folder"
+    },
+    {
+     "path": "论文/20261010_p2.md",
+     "title": "P2",
+     "source": "",
+     "url": "https://export.arxiv.org/abs/1"
+    },
+    {
+     "path": "播客/Stratechery/notes/x.md",
+     "title": "pod",
+     "url": "https://stratechery.com/p"
+    }
+   ],
+   "expect": [
+    {
+     "type": "track",
+     "source": "a16z",
+     "host": "a16z.com",
+     "fold": {
+      "id": "000000000001",
+      "name": "a16z 投资短讯"
+     }
+    },
+    {
+     "type": "track",
+     "source": "a16z",
+     "host": "www.a16z.com",
+     "fold": null
+    },
+    {
+     "type": "clip",
+     "source": "X",
+     "host": "x.com",
+     "fold": null
+    },
+    {
+     "type": "clip",
+     "source": "",
+     "host": "mobile.twitter.com",
+     "fold": null
+    },
+    {
+     "type": "clip",
+     "source": "Blog",
+     "host": "",
+     "fold": {
+      "id": "000000000007",
+      "name": "剪藏 straße"
+     }
+    },
+    {
+     "type": "episode",
+     "source": "Show",
+     "host": "",
+     "fold": {
+      "id": "000000000006",
+      "name": "播客和演讲"
+     }
+    },
+    {
+     "type": "talk",
+     "source": "Conf 2026",
+     "host": "",
+     "fold": {
+      "id": "000000000006",
+      "name": "播客和演讲"
+     }
+    },
+    {
+     "type": "track",
+     "source": "Example Lab Blog",
+     "host": "sub.example.com",
+     "fold": {
+      "id": "000000000009",
+      "name": "example 站"
+     }
+    },
+    {
+     "type": "paper",
+     "source": "arXiv",
+     "host": "arxiv.org",
+     "fold": {
+      "id": "000000000014",
+      "name": "论文 arxiv"
+     }
+    },
+    {
+     "type": "",
+     "source": "notes",
+     "host": "",
+     "fold": null
+    },
+    {
+     "type": "track",
+     "source": "Stratechery",
+     "host": "stratechery.com",
+     "fold": {
+      "id": "000000000015",
+      "name": "Stratechery 来源"
+     }
+    },
+    {
+     "type": "",
+     "source": "",
+     "host": "",
+     "fold": null
+    },
+    {
+     "type": "track",
+     "source": "",
+     "host": "example.com",
+     "fold": {
+      "id": "000000000009",
+      "name": "example 站"
+     }
+    },
+    {
+     "type": "track",
+     "source": "示例",
+     "host": "",
+     "fold": null
+    },
+    {
+     "type": "clip",
+     "source": "Ｓ",
+     "host": "ｅxample.com",
+     "fold": {
+      "id": "00000000000d",
+      "name": "全角 full"
+     }
+    },
+    {
+     "type": "clip",
+     "source": "Blog",
+     "host": "",
+     "fold": {
+      "id": "000000000012",
+      "name": "café"
+     }
+    },
+    {
+     "type": "track",
+     "source": "Café",
+     "host": "",
+     "fold": null
+    },
+    {
+     "type": "track",
+     "source": "Café",
+     "host": "",
+     "fold": {
+      "id": "000000000013",
+      "name": "合成写法的文件夹"
+     }
+    },
+    {
+     "type": "paper",
+     "source": "",
+     "host": "export.arxiv.org",
+     "fold": {
+      "id": "000000000014",
+      "name": "论文 arxiv"
+     }
+    },
+    {
+     "type": "episode",
+     "source": "Stratechery",
+     "host": "",
+     "fold": {
+      "id": "000000000006",
+      "name": "播客和演讲"
+     }
+    }
+   ]
+  },
+  {
+   "name": "网址拆主机名",
+   "rules_text": "{\"version\": 1, \"rules\": [{\"id\": \"00000000001f\", \"kind\": \"fold\", \"name\": \"信息全部\", \"where\": {\"types\": [\"track\"]}, \"created_at\": 1796400031}, {\"id\": \"000000000020\", \"kind\": \"fold\", \"name\": \"example 子域\", \"where\": {\"domains\": [\"example.com\"], \"types\": [\"track\"]}, \"created_at\": 1796400032}]}",
+   "rows": [
+    {
+     "path": "信息/Example/20261100_u.md",
+     "title": "u0",
+     "url": "example.com/path"
+    },
+    {
+     "path": "信息/Example/20261101_u.md",
+     "title": "u1",
+     "url": "//example.com/a"
+    },
+    {
+     "path": "信息/Example/20261102_u.md",
+     "title": "u2",
+     "url": "HTTPS://Example.com./x"
+    },
+    {
+     "path": "信息/Example/20261103_u.md",
+     "title": "u3",
+     "url": "https://[::1]/x"
+    },
+    {
+     "path": "信息/Example/20261104_u.md",
+     "title": "u4",
+     "url": "https://exa mple.com/a"
+    },
+    {
+     "path": "信息/Example/20261105_u.md",
+     "title": "u5",
+     "url": " \thttps://example.com/b"
+    },
+    {
+     "path": "信息/Example/20261106_u.md",
+     "title": "u6",
+     "url": "https://example.com?x=1"
+    },
+    {
+     "path": "信息/Example/20261107_u.md",
+     "title": "u7",
+     "url": "mailto:a@example.com"
+    },
+    {
+     "path": "信息/Example/20261108_u.md",
+     "title": "u8",
+     "url": "https://a@b@example.com/c"
+    },
+    {
+     "path": "信息/Example/20261109_u.md",
+     "title": "u9",
+     "url": "https://example.com%zone/x"
+    },
+    {
+     "path": "信息/Example/202611010_u.md",
+     "title": "u10",
+     "url": "ht!tp://example.com/a"
+    },
+    {
+     "path": "信息/Example/202611011_u.md",
+     "title": "u11",
+     "url": "https://a℀b.com/x"
+    },
+    {
+     "path": "信息/Example/202611012_u.md",
+     "title": "u12",
+     "url": "1http://example.com/z"
+    },
+    {
+     "path": "信息/Example/202611013_u.md",
+     "title": "u13",
+     "url": "https://ex\nample.com/n"
+    },
+    {
+     "path": "信息/Example/202611014_u.md",
+     "title": "u14",
+     "url": "https://EXAMPLE.com:80"
+    },
+    {
+     "path": "信息/Example/202611015_u.md",
+     "title": "u15",
+     "url": "https://"
+    },
+    {
+     "path": "信息/Example/202611016_u.md",
+     "title": "u16",
+     "url": "https://:8080/x"
+    },
+    {
+     "path": "信息/Example/202611017_u.md",
+     "title": "u17",
+     "url": "https://user@/x"
+    },
+    {
+     "path": "信息/Example/202611018_u.md",
+     "title": "u18",
+     "url": "HTTP://WWW.Example.Com/"
+    },
+    {
+     "path": "信息/Example/202611019_u.md",
+     "title": "u19",
+     "url": "https://[::1/x"
+    },
+    {
+     "path": "信息/Example/202611020_u.md",
+     "title": "u20",
+     "url": "https://news.example.com#frag"
+    },
+    {
+     "path": "信息/Example/202611021_u.md",
+     "title": "u21",
+     "url": ""
+    },
+    {
+     "path": "信息/Example/202611022_u.md",
+     "title": "u22",
+     "url": "ftp://files.example.com/x"
+    },
+    {
+     "path": "信息/Example/202611023_u.md",
+     "title": "u23",
+     "url": "https://xn--fsq.example.com/"
+    },
+    {
+     "path": "信息/Example/202611024_u.md",
+     "title": "u24",
+     "url": "https://例子.example.com/"
+    }
+   ],
+   "expect": [
+    {
+     "type": "track",
+     "source": "Example",
+     "host": "",
+     "fold": {
+      "id": "00000000001f",
+      "name": "信息全部"
+     }
+    },
+    {
+     "type": "track",
+     "source": "Example",
+     "host": "example.com",
+     "fold": {
+      "id": "00000000001f",
+      "name": "信息全部"
+     }
+    },
+    {
+     "type": "track",
+     "source": "Example",
+     "host": "example.com.",
+     "fold": {
+      "id": "00000000001f",
+      "name": "信息全部"
+     }
+    },
+    {
+     "type": "track",
+     "source": "Example",
+     "host": "::1",
+     "fold": {
+      "id": "00000000001f",
+      "name": "信息全部"
+     }
+    },
+    {
+     "type": "track",
+     "source": "Example",
+     "host": "exa mple.com",
+     "fold": {
+      "id": "00000000001f",
+      "name": "信息全部"
+     }
+    },
+    {
+     "type": "track",
+     "source": "Example",
+     "host": "example.com",
+     "fold": {
+      "id": "00000000001f",
+      "name": "信息全部"
+     }
+    },
+    {
+     "type": "track",
+     "source": "Example",
+     "host": "example.com",
+     "fold": {
+      "id": "00000000001f",
+      "name": "信息全部"
+     }
+    },
+    {
+     "type": "track",
+     "source": "Example",
+     "host": "",
+     "fold": {
+      "id": "00000000001f",
+      "name": "信息全部"
+     }
+    },
+    {
+     "type": "track",
+     "source": "Example",
+     "host": "example.com",
+     "fold": {
+      "id": "00000000001f",
+      "name": "信息全部"
+     }
+    },
+    {
+     "type": "track",
+     "source": "Example",
+     "host": "example.com%zone",
+     "fold": {
+      "id": "00000000001f",
+      "name": "信息全部"
+     }
+    },
+    {
+     "type": "track",
+     "source": "Example",
+     "host": "",
+     "fold": {
+      "id": "00000000001f",
+      "name": "信息全部"
+     }
+    },
+    {
+     "type": "track",
+     "source": "Example",
+     "host": "",
+     "fold": {
+      "id": "00000000001f",
+      "name": "信息全部"
+     }
+    },
+    {
+     "type": "track",
+     "source": "Example",
+     "host": "",
+     "fold": {
+      "id": "00000000001f",
+      "name": "信息全部"
+     }
+    },
+    {
+     "type": "track",
+     "source": "Example",
+     "host": "example.com",
+     "fold": {
+      "id": "00000000001f",
+      "name": "信息全部"
+     }
+    },
+    {
+     "type": "track",
+     "source": "Example",
+     "host": "example.com",
+     "fold": {
+      "id": "00000000001f",
+      "name": "信息全部"
+     }
+    },
+    {
+     "type": "track",
+     "source": "Example",
+     "host": "",
+     "fold": {
+      "id": "00000000001f",
+      "name": "信息全部"
+     }
+    },
+    {
+     "type": "track",
+     "source": "Example",
+     "host": "",
+     "fold": {
+      "id": "00000000001f",
+      "name": "信息全部"
+     }
+    },
+    {
+     "type": "track",
+     "source": "Example",
+     "host": "",
+     "fold": {
+      "id": "00000000001f",
+      "name": "信息全部"
+     }
+    },
+    {
+     "type": "track",
+     "source": "Example",
+     "host": "www.example.com",
+     "fold": {
+      "id": "00000000001f",
+      "name": "信息全部"
+     }
+    },
+    {
+     "type": "track",
+     "source": "Example",
+     "host": "",
+     "fold": {
+      "id": "00000000001f",
+      "name": "信息全部"
+     }
+    },
+    {
+     "type": "track",
+     "source": "Example",
+     "host": "news.example.com",
+     "fold": {
+      "id": "00000000001f",
+      "name": "信息全部"
+     }
+    },
+    {
+     "type": "track",
+     "source": "Example",
+     "host": "",
+     "fold": {
+      "id": "00000000001f",
+      "name": "信息全部"
+     }
+    },
+    {
+     "type": "track",
+     "source": "Example",
+     "host": "files.example.com",
+     "fold": {
+      "id": "00000000001f",
+      "name": "信息全部"
+     }
+    },
+    {
+     "type": "track",
+     "source": "Example",
+     "host": "xn--fsq.example.com",
+     "fold": {
+      "id": "00000000001f",
+      "name": "信息全部"
+     }
+    },
+    {
+     "type": "track",
+     "source": "Example",
+     "host": "例子.example.com",
+     "fold": {
+      "id": "00000000001f",
+      "name": "信息全部"
+     }
+    }
+   ]
+  },
+  {
+   "name": "坏文件0",
+   "rules_text": "not json",
+   "rows": [
+    {
+     "path": "剪藏/20261101_a.md",
+     "title": "a",
+     "source": "s"
+    }
+   ],
+   "expect": [
+    {
+     "type": "clip",
+     "source": "s",
+     "host": "",
+     "fold": null
+    }
+   ]
+  },
+  {
+   "name": "坏文件1",
+   "rules_text": "{\"version\": 2, \"rules\": [{\"id\": \"000000000029\", \"kind\": \"fold\", \"name\": \"\\u7248\\u672c\\u66f4\\u9ad8\", \"where\": {\"types\": [\"clip\"]}, \"created_at\": 1796400041}]}",
+   "rows": [
+    {
+     "path": "剪藏/20261101_a.md",
+     "title": "a",
+     "source": "s"
+    }
+   ],
+   "expect": [
+    {
+     "type": "clip",
+     "source": "s",
+     "host": "",
+     "fold": null
+    }
+   ]
+  },
+  {
+   "name": "坏文件2",
+   "rules_text": "{\"rules\": \"x\"}",
+   "rows": [
+    {
+     "path": "剪藏/20261101_a.md",
+     "title": "a",
+     "source": "s"
+    }
+   ],
+   "expect": [
+    {
+     "type": "clip",
+     "source": "s",
+     "host": "",
+     "fold": null
+    }
+   ]
+  },
+  {
+   "name": "坏文件3",
+   "rules_text": "[1, 2]",
+   "rows": [
+    {
+     "path": "剪藏/20261101_a.md",
+     "title": "a",
+     "source": "s"
+    }
+   ],
+   "expect": [
+    {
+     "type": "clip",
+     "source": "s",
+     "host": "",
+     "fold": null
+    }
+   ]
+  },
+  {
+   "name": "坏文件4",
+   "rules_text": "{\"version\": true, \"rules\": [{\"id\": \"00000000002a\", \"kind\": \"fold\", \"name\": \"\\u7248\\u672c\\u662f true\", \"where\": {\"types\": [\"clip\"]}, \"created_at\": 1796400042}]}",
+   "rows": [
+    {
+     "path": "剪藏/20261101_a.md",
+     "title": "a",
+     "source": "s"
+    }
+   ],
+   "expect": [
+    {
+     "type": "clip",
+     "source": "s",
+     "host": "",
+     "fold": null
+    }
+   ]
+  },
+  {
+   "name": "坏文件5",
+   "rules_text": "{\"rules\": [{\"id\": \"00000000002b\", \"kind\": \"fold\", \"name\": \"\\u6ca1\\u6709\\u7248\\u672c\\u53f7\\u4e5f\\u884c\", \"where\": {\"types\": [\"clip\"]}, \"created_at\": 1796400043}]}",
+   "rows": [
+    {
+     "path": "剪藏/20261101_a.md",
+     "title": "a",
+     "source": "s"
+    }
+   ],
+   "expect": [
+    {
+     "type": "clip",
+     "source": "s",
+     "host": "",
+     "fold": {
+      "id": "00000000002b",
+      "name": "没有版本号也行"
+     }
+    }
+   ]
+  },
+  {
+   "name": "坏文件6",
+   "rules_text": "",
+   "rows": [
+    {
+     "path": "剪藏/20261101_a.md",
+     "title": "a",
+     "source": "s"
+    }
+   ],
+   "expect": [
+    {
+     "type": "clip",
+     "source": "s",
+     "host": "",
+     "fold": null
+    }
+   ]
+  }
+ ],
+ "where": [
+  {
+   "name": "有标签",
+   "where": {
+    "has_tag": "Rust"
+   },
+   "entry": {
+    "path": "信息/a16z/x.md",
+    "title": "Title",
+    "source": "a16z",
+    "host": "a16z.com",
+    "type": "track",
+    "tags": [
+     "Rust"
+    ],
+    "date": ""
+   },
+   "expect": true
+  },
+  {
+   "name": "有标签_没有",
+   "where": {
+    "has_tag": "Rust"
+   },
+   "entry": {
+    "path": "信息/a16z/x.md",
+    "title": "Title",
+    "source": "a16z",
+    "host": "a16z.com",
+    "type": "track",
+    "tags": [
+     "Go"
+    ],
+    "date": ""
+   },
+   "expect": false
+  },
+  {
+   "name": "没有标签",
+   "where": {
+    "lacks_tag": "Rust"
+   },
+   "entry": {
+    "path": "信息/a16z/x.md",
+    "title": "Title",
+    "source": "a16z",
+    "host": "a16z.com",
+    "type": "track",
+    "tags": [
+     "Go"
+    ],
+    "date": ""
+   },
+   "expect": true
+  },
+  {
+   "name": "没有标签_有",
+   "where": {
+    "lacks_tag": "Rust"
+   },
+   "entry": {
+    "path": "信息/a16z/x.md",
+    "title": "Title",
+    "source": "a16z",
+    "host": "a16z.com",
+    "type": "track",
+    "tags": [
+     "Rust"
+    ],
+    "date": ""
+   },
+   "expect": false
+  },
+  {
+   "name": "日期在范围里",
+   "where": {
+    "date_from": "2026-11-01",
+    "date_to": "2026-11-30"
+   },
+   "entry": {
+    "path": "信息/a16z/x.md",
+    "title": "Title",
+    "source": "a16z",
+    "host": "a16z.com",
+    "type": "track",
+    "tags": [],
+    "date": "2026-11-28T10:00:00+00:00"
+   },
+   "expect": true
+  },
+  {
+   "name": "日期正好是两头",
+   "where": {
+    "date_from": "2026-11-28",
+    "date_to": "2026-11-28"
+   },
+   "entry": {
+    "path": "信息/a16z/x.md",
+    "title": "Title",
+    "source": "a16z",
+    "host": "a16z.com",
+    "type": "track",
+    "tags": [],
+    "date": "2026-11-28"
+   },
+   "expect": true
+  },
+  {
+   "name": "日期早了",
+   "where": {
+    "date_from": "2026-11-29"
+   },
+   "entry": {
+    "path": "信息/a16z/x.md",
+    "title": "Title",
+    "source": "a16z",
+    "host": "a16z.com",
+    "type": "track",
+    "tags": [],
+    "date": "2026-11-28"
+   },
+   "expect": false
+  },
+  {
+   "name": "日期晚了",
+   "where": {
+    "date_to": "2026-11-27"
+   },
+   "entry": {
+    "path": "信息/a16z/x.md",
+    "title": "Title",
+    "source": "a16z",
+    "host": "a16z.com",
+    "type": "track",
+    "tags": [],
+    "date": "2026-11-28"
+   },
+   "expect": false
+  },
+  {
+   "name": "没有日期",
+   "where": {
+    "date_from": "2000-01-01"
+   },
+   "entry": {
+    "path": "信息/a16z/x.md",
+    "title": "Title",
+    "source": "a16z",
+    "host": "a16z.com",
+    "type": "track",
+    "tags": [],
+    "date": ""
+   },
+   "expect": false
+  },
+  {
+   "name": "类型对",
+   "where": {
+    "types": [
+     "clip",
+     "track"
+    ]
+   },
+   "entry": {
+    "path": "信息/a16z/x.md",
+    "title": "Title",
+    "source": "a16z",
+    "host": "a16z.com",
+    "type": "track",
+    "tags": [],
+    "date": ""
+   },
+   "expect": true
+  },
+  {
+   "name": "类型不对",
+   "where": {
+    "types": [
+     "clip"
+    ]
+   },
+   "entry": {
+    "path": "信息/a16z/x.md",
+    "title": "Title",
+    "source": "a16z",
+    "host": "a16z.com",
+    "type": "track",
+    "tags": [],
+    "date": ""
+   },
+   "expect": false
+  },
+  {
+   "name": "域名子域",
+   "where": {
+    "domains": [
+     "a16z.com"
+    ]
+   },
+   "entry": {
+    "path": "信息/a16z/x.md",
+    "title": "Title",
+    "source": "a16z",
+    "host": "www.a16z.com",
+    "type": "track",
+    "tags": [],
+    "date": ""
+   },
+   "expect": true
+  },
+  {
+   "name": "域名只是后缀不算",
+   "where": {
+    "domains": [
+     "16z.com"
+    ]
+   },
+   "entry": {
+    "path": "信息/a16z/x.md",
+    "title": "Title",
+    "source": "a16z",
+    "host": "a16z.com",
+    "type": "track",
+    "tags": [],
+    "date": ""
+   },
+   "expect": false
+  },
+  {
+   "name": "没有主机名",
+   "where": {
+    "domains": [
+     "a16z.com"
+    ]
+   },
+   "entry": {
+    "path": "信息/a16z/x.md",
+    "title": "Title",
+    "source": "a16z",
+    "host": "",
+    "type": "track",
+    "tags": [],
+    "date": ""
+   },
+   "expect": false
+  },
+  {
+   "name": "全部条件同时",
+   "where": {
+    "types": [
+     "track"
+    ],
+    "domains": [
+     "a16z.com"
+    ],
+    "source_contains": "A16Z",
+    "folder": "信息/a16z",
+    "has_tag": "投资",
+    "title_contains": "tit",
+    "date_from": "2026-01-01"
+   },
+   "entry": {
+    "path": "信息/a16z/x.md",
+    "title": "Title",
+    "source": "a16z",
+    "host": "a16z.com",
+    "type": "track",
+    "tags": [
+     "投资"
+    ],
+    "date": "2026-11-28"
+   },
+   "expect": true
+  },
+  {
+   "name": "空条件全命中",
+   "where": {},
+   "entry": {
+    "path": "信息/a16z/x.md",
+    "title": "Title",
+    "source": "a16z",
+    "host": "a16z.com",
+    "type": "track",
+    "tags": [],
+    "date": ""
+   },
+   "expect": true
+  },
+  {
+   "name": "来源名大小写和全角",
+   "where": {
+    "source_contains": "ａ16z"
+   },
+   "entry": {
+    "path": "信息/a16z/x.md",
+    "title": "Title",
+    "source": "A16Z News",
+    "host": "a16z.com",
+    "type": "track",
+    "tags": [],
+    "date": ""
+   },
+   "expect": true
+  }
+ ],
+ "plan": [
+  {
+   "name": "加标签",
+   "plan": {
+    "action": "add_tag",
+    "tag": "投资",
+    "where": {
+     "folder": "信息/a16z"
+    }
+   },
+   "expect": {
+    "ok": {
+     "action": "add_tag",
+     "where": {
+      "folder": "信息/a16z"
+     },
+     "tag": "投资",
+     "suggest": []
+    }
+   }
+  },
+  {
+   "name": "加标签_带建议",
+   "plan": {
+    "action": "add_tag",
+    "tag": "投资",
+    "where": {
+     "folder": "信息/a16z"
+    },
+    "suggest": [
+     "风投",
+     "AI",
+     "风投",
+     " 创投 ",
+     5,
+     "a|b",
+     "x",
+     "y"
+    ]
+   },
+   "expect": {
+    "ok": {
+     "action": "add_tag",
+     "where": {
+      "folder": "信息/a16z"
+     },
+     "tag": "投资",
+     "suggest": [
+      "风投",
+      "创投",
+      "x"
+     ]
+    }
+   }
+  },
+  {
+   "name": "加标签_没条件",
+   "plan": {
+    "action": "add_tag",
+    "tag": "投资",
+    "where": {}
+   },
+   "expect": {
+    "error": "没有筛选条件：会命中整个笔记库，没有采用"
+   }
+  },
+  {
+   "name": "加标签_没有where",
+   "plan": {
+    "action": "add_tag",
+    "tag": "投资"
+   },
+   "expect": {
+    "error": "没有筛选条件：会命中整个笔记库，没有采用"
+   }
+  },
+  {
+   "name": "加标签_泛词",
+   "plan": {
+    "action": "add_tag",
+    "tag": "AI",
+    "where": {
+     "types": [
+      "clip"
+     ]
+    }
+   },
+   "expect": {
+    "error": "「AI」不能当标签：标签不超过 20 个字，不能带竖线、换行，也不能是「AI」「人工智能」「科技」「技术」这类泛词"
+   }
+  },
+  {
+   "name": "加标签_泛词小写",
+   "plan": {
+    "action": "add_tag",
+    "tag": "ai",
+    "where": {
+     "types": [
+      "clip"
+     ]
+    }
+   },
+   "expect": {
+    "error": "「ai」不能当标签：标签不超过 20 个字，不能带竖线、换行，也不能是「AI」「人工智能」「科技」「技术」这类泛词"
+   }
+  },
+  {
+   "name": "加标签_太长",
+   "plan": {
+    "action": "add_tag",
+    "tag": "一一一一一一一一一一一一一一一一一一一一一",
+    "where": {
+     "types": [
+      "clip"
+     ]
+    }
+   },
+   "expect": {
+    "error": "「一一一一一一一一一一一一一一一一一一一一一」不能当标签：标签不超过 20 个字，不能带竖线、换行，也不能是「AI」「人工智能」「科技」「技术」这类泛词"
+   }
+  },
+  {
+   "name": "加标签_正好20字",
+   "plan": {
+    "action": "add_tag",
+    "tag": "一一一一一一一一一一一一一一一一一一一一",
+    "where": {
+     "types": [
+      "clip"
+     ]
+    }
+   },
+   "expect": {
+    "ok": {
+     "action": "add_tag",
+     "where": {
+      "types": [
+       "clip"
+      ]
+     },
+     "tag": "一一一一一一一一一一一一一一一一一一一一",
+     "suggest": []
+    }
+   }
+  },
+  {
+   "name": "加标签_竖线",
+   "plan": {
+    "action": "add_tag",
+    "tag": "a|b",
+    "where": {
+     "types": [
+      "clip"
+     ]
+    }
+   },
+   "expect": {
+    "error": "「a|b」不能当标签：标签不超过 20 个字，不能带竖线、换行，也不能是「AI」「人工智能」「科技」「技术」这类泛词"
+   }
+  },
+  {
+   "name": "加标签_全角竖线",
+   "plan": {
+    "action": "add_tag",
+    "tag": "a｜b",
+    "where": {
+     "types": [
+      "clip"
+     ]
+    }
+   },
+   "expect": {
+    "error": "「a｜b」不能当标签：标签不超过 20 个字，不能带竖线、换行，也不能是「AI」「人工智能」「科技」「技术」这类泛词"
+   }
+  },
+  {
+   "name": "加标签_没给标签",
+   "plan": {
+    "action": "add_tag",
+    "where": {
+     "types": [
+      "clip"
+     ]
+    }
+   },
+   "expect": {
+    "error": "要给 tag"
+   }
+  },
+  {
+   "name": "加标签_标签是空的",
+   "plan": {
+    "action": "add_tag",
+    "tag": "",
+    "where": {
+     "types": [
+      "clip"
+     ]
+    }
+   },
+   "expect": {
+    "error": "要给 tag"
+   }
+  },
+  {
+   "name": "加标签_标签是数字",
+   "plan": {
+    "action": "add_tag",
+    "tag": 5,
+    "where": {
+     "types": [
+      "clip"
+     ]
+    }
+   },
+   "expect": {
+    "error": "「5」不能当标签：标签不超过 20 个字，不能带竖线、换行，也不能是「AI」「人工智能」「科技」「技术」这类泛词"
+   }
+  },
+  {
+   "name": "加标签_标签带换行",
+   "plan": {
+    "action": "add_tag",
+    "tag": "a\nb",
+    "where": {
+     "types": [
+      "clip"
+     ]
+    }
+   },
+   "expect": {
+    "error": "「a\nb」不能当标签：标签不超过 20 个字，不能带竖线、换行，也不能是「AI」「人工智能」「科技」「技术」这类泛词"
+   }
+  },
+  {
+   "name": "加标签_标签前后有全角空格",
+   "plan": {
+    "action": "add_tag",
+    "tag": " Rust　",
+    "where": {
+     "types": [
+      "clip"
+     ]
+    }
+   },
+   "expect": {
+    "ok": {
+     "action": "add_tag",
+     "where": {
+      "types": [
+       "clip"
+      ]
+     },
+     "tag": "Rust",
+     "suggest": []
+    }
+   }
+  },
+  {
+   "name": "加标签_带name",
+   "plan": {
+    "action": "add_tag",
+    "tag": "x",
+    "where": {
+     "types": [
+      "clip"
+     ]
+    },
+    "name": null
+   },
+   "expect": {
+    "error": "add_tag 不带 name"
+   }
+  },
+  {
+   "name": "加标签_带src",
+   "plan": {
+    "action": "add_tag",
+    "tag": "x",
+    "where": {
+     "types": [
+      "clip"
+     ]
+    },
+    "src": [
+     "a"
+    ]
+   },
+   "expect": {
+    "error": "add_tag 不带 src"
+   }
+  },
+  {
+   "name": "去标签",
+   "plan": {
+    "action": "remove_tag",
+    "tag": "旧标签",
+    "where": {
+     "has_tag": "旧标签",
+     "types": [
+      "clip"
+     ]
+    }
+   },
+   "expect": {
+    "ok": {
+     "action": "remove_tag",
+     "where": {
+      "has_tag": "旧标签",
+      "types": [
+       "clip"
+      ]
+     },
+     "tag": "旧标签",
+     "suggest": []
+    }
+   }
+  },
+  {
+   "name": "只看_没条件",
+   "plan": {
+    "action": "query"
+   },
+   "expect": {
+    "ok": {
+     "action": "query",
+     "where": {}
+    }
+   }
+  },
+  {
+   "name": "只看_where是null",
+   "plan": {
+    "action": "query",
+    "where": null
+   },
+   "expect": {
+    "ok": {
+     "action": "query",
+     "where": {}
+    }
+   }
+  },
+  {
+   "name": "只看_带标签",
+   "plan": {
+    "action": "query",
+    "tag": "x"
+   },
+   "expect": {
+    "error": "query 不带 tag"
+   }
+  },
+  {
+   "name": "只看_标签空串",
+   "plan": {
+    "action": "query",
+    "tag": "",
+    "where": {
+     "types": [
+      "paper"
+     ]
+    }
+   },
+   "expect": {
+    "ok": {
+     "action": "query",
+     "where": {
+      "types": [
+       "paper"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "name": "折叠",
+   "plan": {
+    "action": "fold",
+    "name": "a16z 投资短讯",
+    "where": {
+     "folder": "信息/a16z",
+     "title_contains": "Investing in"
+    }
+   },
+   "expect": {
+    "ok": {
+     "action": "fold",
+     "name": "a16z 投资短讯",
+     "where": {
+      "folder": "信息/a16z",
+      "title_contains": "Investing in"
+     }
+    }
+   }
+  },
+  {
+   "name": "折叠_组名空白压成一个",
+   "plan": {
+    "action": "fold",
+    "name": "  a16z \n\n 投资\t短讯 ",
+    "where": {
+     "folder": "信息/a16z"
+    }
+   },
+   "expect": {
+    "ok": {
+     "action": "fold",
+     "name": "a16z 投资 短讯",
+     "where": {
+      "folder": "信息/a16z"
+     }
+    }
+   }
+  },
+  {
+   "name": "折叠_组名太长",
+   "plan": {
+    "action": "fold",
+    "name": "名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名",
+    "where": {
+     "folder": "信息/a16z"
+    }
+   },
+   "expect": {
+    "error": "组名最多 40 字"
+   }
+  },
+  {
+   "name": "折叠_组名正好40字",
+   "plan": {
+    "action": "fold",
+    "name": "名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名",
+    "where": {
+     "folder": "信息/a16z"
+    }
+   },
+   "expect": {
+    "ok": {
+     "action": "fold",
+     "name": "名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名名",
+     "where": {
+      "folder": "信息/a16z"
+     }
+    }
+   }
+  },
+  {
+   "name": "折叠_没组名",
+   "plan": {
+    "action": "fold",
+    "where": {
+     "folder": "信息/a16z"
+    }
+   },
+   "expect": {
+    "error": "折叠要给一个组名（name）"
+   }
+  },
+  {
+   "name": "折叠_组名是空白",
+   "plan": {
+    "action": "fold",
+    "name": " 　 ",
+    "where": {
+     "folder": "信息/a16z"
+    }
+   },
+   "expect": {
+    "error": "折叠要给一个组名（name）"
+   }
+  },
+  {
+   "name": "折叠_用了标签条件",
+   "plan": {
+    "action": "fold",
+    "name": "x",
+    "where": {
+     "has_tag": "Rust"
+    }
+   },
+   "expect": {
+    "error": "折叠规则的条件只能用 types、domains、source_contains、folder、title_contains，不能用 has_tag"
+   }
+  },
+  {
+   "name": "折叠_用了日期",
+   "plan": {
+    "action": "fold",
+    "name": "x",
+    "where": {
+     "date_from": "2026-01-01"
+    }
+   },
+   "expect": {
+    "error": "折叠规则的条件只能用 types、domains、source_contains、folder、title_contains，不能用 date_from"
+   }
+  },
+  {
+   "name": "折叠_没条件",
+   "plan": {
+    "action": "fold",
+    "name": "x",
+    "where": {}
+   },
+   "expect": {
+    "error": "没有筛选条件：会命中整个笔记库，没有采用"
+   }
+  },
+  {
+   "name": "折叠_带标签",
+   "plan": {
+    "action": "fold",
+    "name": "x",
+    "where": {
+     "types": [
+      "clip"
+     ]
+    },
+    "tag": "t"
+   },
+   "expect": {
+    "error": "fold 不带 tag"
+   }
+  },
+  {
+   "name": "折叠_带空标签不算",
+   "plan": {
+    "action": "fold",
+    "name": "x",
+    "where": {
+     "types": [
+      "clip"
+     ]
+    },
+    "tag": "",
+    "suggest": [],
+    "rule": null
+   },
+   "expect": {
+    "ok": {
+     "action": "fold",
+     "name": "x",
+     "where": {
+      "types": [
+       "clip"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "name": "折叠_带false不算空",
+   "plan": {
+    "action": "fold",
+    "name": "x",
+    "where": {
+     "types": [
+      "clip"
+     ]
+    },
+    "rule": false
+   },
+   "expect": {
+    "error": "fold 不带 rule"
+   }
+  },
+  {
+   "name": "折叠_suggest不是列表",
+   "plan": {
+    "action": "fold",
+    "name": "x",
+    "where": {
+     "types": [
+      "clip"
+     ]
+    },
+    "suggest": "a"
+   },
+   "expect": {
+    "error": "suggest 要是标签列表"
+   }
+  },
+  {
+   "name": "删规则",
+   "plan": {
+    "action": "delete_rule",
+    "rule": "0123456789ab"
+   },
+   "expect": {
+    "ok": {
+     "action": "delete_rule",
+     "rule": "0123456789ab"
+    }
+   }
+  },
+  {
+   "name": "删规则_id大写",
+   "plan": {
+    "action": "delete_rule",
+    "rule": "0123456789AB"
+   },
+   "expect": {
+    "error": "delete_rule 要给 rule（规则 id，12 位十六进制）"
+   }
+  },
+  {
+   "name": "删规则_id短了",
+   "plan": {
+    "action": "delete_rule",
+    "rule": "0123456789a"
+   },
+   "expect": {
+    "error": "delete_rule 要给 rule（规则 id，12 位十六进制）"
+   }
+  },
+  {
+   "name": "删规则_没id",
+   "plan": {
+    "action": "delete_rule"
+   },
+   "expect": {
+    "error": "delete_rule 要给 rule（规则 id，12 位十六进制）"
+   }
+  },
+  {
+   "name": "删规则_带where",
+   "plan": {
+    "action": "delete_rule",
+    "rule": "0123456789ab",
+    "where": {
+     "types": [
+      "clip"
+     ]
+    }
+   },
+   "expect": {
+    "error": "delete_rule 不带 where"
+   }
+  },
+  {
+   "name": "合并_python收手机不收",
+   "plan": {
+    "action": "merge",
+    "src": [
+     "a",
+     "b"
+    ],
+    "dst": "c"
+   },
+   "expect": {
+    "ok": {
+     "action": "merge",
+     "src": [
+      "a",
+      "b"
+     ],
+     "dst": "c",
+     "suggest": []
+    }
+   }
+  },
+  {
+   "name": "合并_带name",
+   "plan": {
+    "action": "merge",
+    "src": [
+     "a"
+    ],
+    "dst": "c",
+    "name": "x"
+   },
+   "expect": {
+    "error": "merge 不带 name"
+   }
+  },
+  {
+   "name": "不认识的字段",
+   "plan": {
+    "action": "add_tag",
+    "tag": "x",
+    "where": {
+     "types": [
+      "clip"
+     ]
+    },
+    "color": "red"
+   },
+   "expect": {
+    "error": "不认识的字段：color"
+   }
+  },
+  {
+   "name": "不认识的动作",
+   "plan": {
+    "action": "move",
+    "where": {
+     "types": [
+      "clip"
+     ]
+    }
+   },
+   "expect": {
+    "error": "不认识的动作：move"
+   }
+  },
+  {
+   "name": "动作是null",
+   "plan": {
+    "action": null
+   },
+   "expect": {
+    "error": "不认识的动作：None"
+   }
+  },
+  {
+   "name": "不是对象",
+   "plan": [
+    "add_tag"
+   ],
+   "expect": {
+    "error": "指令要是一个 JSON 对象"
+   }
+  },
+  {
+   "name": "是null",
+   "plan": null,
+   "expect": {
+    "error": "指令要是一个 JSON 对象"
+   }
+  },
+  {
+   "name": "where不是对象",
+   "plan": {
+    "action": "query",
+    "where": [
+     "types"
+    ]
+   },
+   "expect": {
+    "error": "where 要是一个对象"
+   }
+  },
+  {
+   "name": "where不认识的条件",
+   "plan": {
+    "action": "query",
+    "where": {
+     "color": "red"
+    }
+   },
+   "expect": {
+    "error": "不认识的条件：color"
+   }
+  },
+  {
+   "name": "类型去重按固定顺序",
+   "plan": {
+    "action": "query",
+    "where": {
+     "types": [
+      "track",
+      "clip",
+      "track"
+     ]
+    }
+   },
+   "expect": {
+    "ok": {
+     "action": "query",
+     "where": {
+      "types": [
+       "clip",
+       "track"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "name": "类型不认识",
+   "plan": {
+    "action": "query",
+    "where": {
+     "types": [
+      "video"
+     ]
+    }
+   },
+   "expect": {
+    "error": "types 要从 clip、paper、episode、talk、track 里选，不能是空的"
+   }
+  },
+  {
+   "name": "类型是空列表",
+   "plan": {
+    "action": "query",
+    "where": {
+     "types": []
+    }
+   },
+   "expect": {
+    "error": "types 要从 clip、paper、episode、talk、track 里选，不能是空的"
+   }
+  },
+  {
+   "name": "类型是字",
+   "plan": {
+    "action": "query",
+    "where": {
+     "types": "clip"
+    }
+   },
+   "expect": {
+    "error": "types 要从 clip、paper、episode、talk、track 里选，不能是空的"
+   }
+  },
+  {
+   "name": "域名规范化",
+   "plan": {
+    "action": "query",
+    "where": {
+     "domains": [
+      " *.Example.COM. ",
+      "example.com",
+      ".news.example.com"
+     ]
+    }
+   },
+   "expect": {
+    "ok": {
+     "action": "query",
+     "where": {
+      "domains": [
+       "example.com",
+       "news.example.com"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "name": "域名写法不对",
+   "plan": {
+    "action": "query",
+    "where": {
+     "domains": [
+      "exa mple.com"
+     ]
+    }
+   },
+   "expect": {
+    "error": "域名写法不对：exa mple.com"
+   }
+  },
+  {
+   "name": "域名没点",
+   "plan": {
+    "action": "query",
+    "where": {
+     "domains": [
+      "localhost"
+     ]
+    }
+   },
+   "expect": {
+    "error": "域名写法不对：localhost"
+   }
+  },
+  {
+   "name": "域名是数字",
+   "plan": {
+    "action": "query",
+    "where": {
+     "domains": [
+      5
+     ]
+    }
+   },
+   "expect": {
+    "error": "域名写法不对：5"
+   }
+  },
+  {
+   "name": "域名是空列表",
+   "plan": {
+    "action": "query",
+    "where": {
+     "domains": []
+    }
+   },
+   "expect": {
+    "error": "domains 要是不空的域名列表"
+   }
+  },
+  {
+   "name": "域名中文",
+   "plan": {
+    "action": "query",
+    "where": {
+     "domains": [
+      "例子.com"
+     ]
+    }
+   },
+   "expect": {
+    "error": "域名写法不对：例子.com"
+   }
+  },
+  {
+   "name": "文件夹去掉Spark前缀和斜杠",
+   "plan": {
+    "action": "query",
+    "where": {
+     "folder": "/Spark/信息/a16z/"
+    }
+   },
+   "expect": {
+    "ok": {
+     "action": "query",
+     "where": {
+      "folder": "信息/a16z"
+     }
+    }
+   }
+  },
+  {
+   "name": "文件夹有空段",
+   "plan": {
+    "action": "query",
+    "where": {
+     "folder": "信息//a16z"
+    }
+   },
+   "expect": {
+    "error": "文件夹写法不对：信息//a16z"
+   }
+  },
+  {
+   "name": "文件夹有上一级",
+   "plan": {
+    "action": "query",
+    "where": {
+     "folder": "信息/../a16z"
+    }
+   },
+   "expect": {
+    "error": "文件夹写法不对：信息/../a16z"
+   }
+  },
+  {
+   "name": "文件夹有反斜杠",
+   "plan": {
+    "action": "query",
+    "where": {
+     "folder": "信息\\a16z"
+    }
+   },
+   "expect": {
+    "error": "文件夹写法不对：信息\\a16z"
+   }
+  },
+  {
+   "name": "文字前后空白去掉",
+   "plan": {
+    "action": "query",
+    "where": {
+     "title_contains": "  Investing 　"
+    }
+   },
+   "expect": {
+    "ok": {
+     "action": "query",
+     "where": {
+      "title_contains": "Investing"
+     }
+    }
+   }
+  },
+  {
+   "name": "文字太长",
+   "plan": {
+    "action": "query",
+    "where": {
+     "source_contains": "长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长"
+    }
+   },
+   "expect": {
+    "error": "条件 source_contains 要是一段不超过 200 字的文字"
+   }
+  },
+  {
+   "name": "文字正好200字",
+   "plan": {
+    "action": "query",
+    "where": {
+     "source_contains": "长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长"
+    }
+   },
+   "expect": {
+    "ok": {
+     "action": "query",
+     "where": {
+      "source_contains": "长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长"
+     }
+    }
+   }
+  },
+  {
+   "name": "文字有控制字符",
+   "plan": {
+    "action": "query",
+    "where": {
+     "title_contains": "a\tb"
+    }
+   },
+   "expect": {
+    "error": "条件 title_contains 要是一段不超过 200 字的文字"
+   }
+  },
+  {
+   "name": "文字是空白",
+   "plan": {
+    "action": "query",
+    "where": {
+     "title_contains": "   "
+    }
+   },
+   "expect": {
+    "error": "条件 title_contains 要是一段不超过 200 字的文字"
+   }
+  },
+  {
+   "name": "文字是数字",
+   "plan": {
+    "action": "query",
+    "where": {
+     "title_contains": 3
+    }
+   },
+   "expect": {
+    "error": "条件 title_contains 要是一段不超过 200 字的文字"
+   }
+  },
+  {
+   "name": "日期",
+   "plan": {
+    "action": "query",
+    "where": {
+     "date_from": " 2026-02-28 ",
+     "date_to": "2026-03-01"
+    }
+   },
+   "expect": {
+    "ok": {
+     "action": "query",
+     "where": {
+      "date_from": "2026-02-28",
+      "date_to": "2026-03-01"
+     }
+    }
+   }
+  },
+  {
+   "name": "日期闰年",
+   "plan": {
+    "action": "query",
+    "where": {
+     "date_from": "2024-02-29"
+    }
+   },
+   "expect": {
+    "ok": {
+     "action": "query",
+     "where": {
+      "date_from": "2024-02-29"
+     }
+    }
+   }
+  },
+  {
+   "name": "日期不存在",
+   "plan": {
+    "action": "query",
+    "where": {
+     "date_from": "2026-02-29"
+    }
+   },
+   "expect": {
+    "error": "date_from 要写成 YYYY-MM-DD：2026-02-29"
+   }
+  },
+  {
+   "name": "日期写法不对",
+   "plan": {
+    "action": "query",
+    "where": {
+     "date_to": "2026/03/01"
+    }
+   },
+   "expect": {
+    "error": "date_to 要写成 YYYY-MM-DD：2026/03/01"
+   }
+  },
+  {
+   "name": "日期是数字",
+   "plan": {
+    "action": "query",
+    "where": {
+     "date_to": 20260301
+    }
+   },
+   "expect": {
+    "error": "date_to 要写成 YYYY-MM-DD：20260301"
+   }
+  },
+  {
+   "name": "日期反了",
+   "plan": {
+    "action": "query",
+    "where": {
+     "date_from": "2026-03-02",
+     "date_to": "2026-03-01"
+    }
+   },
+   "expect": {
+    "error": "date_from 比 date_to 晚"
+   }
+  },
+  {
+   "name": "标签条件泛词",
+   "plan": {
+    "action": "query",
+    "where": {
+     "has_tag": "科技"
+    }
+   },
+   "expect": {
+    "error": "「科技」不能当标签：标签不超过 20 个字，不能带竖线、换行，也不能是「AI」「人工智能」「科技」「技术」这类泛词"
+   }
+  },
+  {
+   "name": "标签条件空的",
+   "plan": {
+    "action": "query",
+    "where": {
+     "lacks_tag": ""
+    }
+   },
+   "expect": {
+    "error": "要给 lacks_tag"
+   }
+  }
+ ],
+ "reply": [
+  {
+   "name": "只有JSON",
+   "text": "{\"reply\": \"好的\", \"plans\": [{\"action\": \"query\"}]}",
+   "expect": {
+    "ok": {
+     "reply": "好的",
+     "plans": [
+      {
+       "action": "query"
+      }
+     ],
+     "dropped": 0
+    }
+   }
+  },
+  {
+   "name": "包在代码块里",
+   "text": "```json\n{\"reply\": \"好\", \"plans\": []}\n```",
+   "expect": {
+    "ok": {
+     "reply": "好",
+     "plans": [],
+     "dropped": 0
+    }
+   }
+  },
+  {
+   "name": "代码块没写json",
+   "text": "```\n{\"reply\": \"好\"}\n```",
+   "expect": {
+    "ok": {
+     "reply": "好",
+     "plans": [],
+     "dropped": 0
+    }
+   }
+  },
+  {
+   "name": "代码块前后空白",
+   "text": "\n  ```json  \n{\"reply\": \"x\", \"plans\": null}\n  ```\n",
+   "expect": {
+    "ok": {
+     "reply": "x",
+     "plans": [],
+     "dropped": 0
+    }
+   }
+  },
+  {
+   "name": "前面多了字",
+   "text": "好的：{\"reply\": \"x\"}",
+   "expect": {
+    "error": "模型回的不只是一个 JSON 对象，没有采用"
+   }
+  },
+  {
+   "name": "解析不出来",
+   "text": "{\"reply\": \"x\",}",
+   "expect": {
+    "error": "模型回的 JSON 解析不出来，没有采用"
+   }
+  },
+  {
+   "name": "不是对象",
+   "text": "[{\"reply\": \"x\"}]",
+   "expect": {
+    "error": "模型回的不只是一个 JSON 对象，没有采用"
+   }
+  },
+  {
+   "name": "plans不是列表",
+   "text": "{\"reply\": \"x\", \"plans\": {}}",
+   "expect": {
+    "error": "模型回的 plans 不是列表，没有采用"
+   }
+  },
+  {
+   "name": "什么都没给",
+   "text": "{\"reply\": \"  \", \"plans\": []}",
+   "expect": {
+    "error": "模型没给回复，也没给指令"
+   }
+  },
+  {
+   "name": "reply不是字",
+   "text": "{\"reply\": 5, \"plans\": [{\"action\": \"query\"}]}",
+   "expect": {
+    "ok": {
+     "reply": "",
+     "plans": [
+      {
+       "action": "query"
+      }
+     ],
+     "dropped": 0
+    }
+   }
+  },
+  {
+   "name": "超过8条",
+   "text": "{\"reply\": \"\\u591a\", \"plans\": [{\"action\": \"query\", \"where\": {\"types\": [\"clip\"]}}, {\"action\": \"query\", \"where\": {\"types\": [\"clip\"]}}, {\"action\": \"query\", \"where\": {\"types\": [\"clip\"]}}, {\"action\": \"query\", \"where\": {\"types\": [\"clip\"]}}, {\"action\": \"query\", \"where\": {\"types\": [\"clip\"]}}, {\"action\": \"query\", \"where\": {\"types\": [\"clip\"]}}, {\"action\": \"query\", \"where\": {\"types\": [\"clip\"]}}, {\"action\": \"query\", \"where\": {\"types\": [\"clip\"]}}, {\"action\": \"query\", \"where\": {\"types\": [\"clip\"]}}, {\"action\": \"query\", \"where\": {\"types\": [\"clip\"]}}, {\"action\": \"query\", \"where\": {\"types\": [\"clip\"]}}]}",
+   "expect": {
+    "ok": {
+     "reply": "多",
+     "plans": [
+      {
+       "action": "query",
+       "where": {
+        "types": [
+         "clip"
+        ]
+       }
+      },
+      {
+       "action": "query",
+       "where": {
+        "types": [
+         "clip"
+        ]
+       }
+      },
+      {
+       "action": "query",
+       "where": {
+        "types": [
+         "clip"
+        ]
+       }
+      },
+      {
+       "action": "query",
+       "where": {
+        "types": [
+         "clip"
+        ]
+       }
+      },
+      {
+       "action": "query",
+       "where": {
+        "types": [
+         "clip"
+        ]
+       }
+      },
+      {
+       "action": "query",
+       "where": {
+        "types": [
+         "clip"
+        ]
+       }
+      },
+      {
+       "action": "query",
+       "where": {
+        "types": [
+         "clip"
+        ]
+       }
+      },
+      {
+       "action": "query",
+       "where": {
+        "types": [
+         "clip"
+        ]
+       }
+      }
+     ],
+     "dropped": 3
+    }
+   }
+  },
+  {
+   "name": "回复太长截断",
+   "text": "{\"reply\": \"  字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字\", \"plans\": []}",
+   "expect": {
+    "ok": {
+     "reply": "字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字",
+     "plans": [],
+     "dropped": 0
+    }
+   }
+  },
+  {
+   "name": "空的",
+   "text": "",
+   "expect": {
+    "error": "模型回的不只是一个 JSON 对象，没有采用"
+   }
+  },
+  {
+   "name": "全角空格包着",
+   "text": "　{\"reply\": \"x\"}　",
+   "expect": {
+    "ok": {
+     "reply": "x",
+     "plans": [],
+     "dropped": 0
+    }
+   }
+  },
+  {
+   "name": "多余字段不管",
+   "text": "{\"reply\": \"x\", \"other\": 1}",
+   "expect": {
+    "ok": {
+     "reply": "x",
+     "plans": [],
+     "dropped": 0
+    }
+   }
+  },
+  {
+   "name": "代码块后面还有字",
+   "text": "```json\n{\"reply\": \"好\", \"plans\": []}\n```\n多说一句",
+   "expect": {
+    "error": "模型回的不只是一个 JSON 对象，没有采用"
+   }
+  }
+ ],
+ "member": [
+  {
+   "name": "综述成员：类型、第一条、NFC",
+   "rules_text": "{\"version\": 1, \"rules\": [{\"id\": \"aaaaaaaaaaaa\", \"kind\": \"fold\", \"name\": \"信息 a16z\", \"where\": {\"folder\": \"信息/a16z\"}, \"created_at\": 1}, {\"id\": \"bbbbbbbbbbbb\", \"kind\": \"fold\", \"name\": \"标题含 Investing\", \"where\": {\"title_contains\": \"Investing\"}, \"created_at\": 2}, {\"id\": \"cccccccccccc\", \"kind\": \"fold\", \"name\": \"笔记和简报也命中\", \"where\": {\"title_contains\": \"周\"}, \"created_at\": 3}, {\"id\": \"dddddddddddd\", \"kind\": \"fold\", \"name\": \"NFD 文件夹\", \"where\": {\"folder\": \"信息/Café\"}, \"created_at\": 4}]}",
+   "rows": [
+    {
+     "path": "信息/a16z/20261128_Investing in Linq.md",
+     "title": "Investing in Linq",
+     "url": "https://a16z.com/x",
+     "entry_type": "track",
+     "rule": "aaaaaaaaaaaa"
+    },
+    {
+     "path": "信息/a16z/20261128_Investing in Linq.md",
+     "title": "Investing in Linq",
+     "url": "https://a16z.com/x",
+     "entry_type": "track",
+     "rule": "bbbbbbbbbbbb"
+    },
+    {
+     "path": "剪藏/20261101_Investing 101.md",
+     "title": "Investing 101",
+     "source": "Blog",
+     "entry_type": "clip",
+     "rule": "bbbbbbbbbbbb"
+    },
+    {
+     "path": "播客/Show/notes/20261101 Investing.md",
+     "title": "Investing",
+     "entry_type": "episode",
+     "rule": "bbbbbbbbbbbb"
+    },
+    {
+     "path": "笔记/20261121_周末读书清单.md",
+     "title": "周末读书清单",
+     "entry_type": "",
+     "rule": "cccccccccccc"
+    },
+    {
+     "path": "信息/简报/20261122 信息简报：一周.md",
+     "title": "信息简报：一周",
+     "entry_type": "",
+     "rule": "cccccccccccc"
+    },
+    {
+     "path": "信息/示例/20261120_每周一读.md",
+     "title": "每周一读",
+     "entry_type": "track",
+     "rule": "cccccccccccc"
+    },
+    {
+     "path": "信息/Café/20261106_a.md",
+     "title": "a",
+     "entry_type": "track",
+     "rule": "dddddddddddd"
+    },
+    {
+     "path": "信息/Café/20261106_b.md",
+     "title": "b",
+     "entry_type": "track",
+     "rule": "dddddddddddd"
+    },
+    {
+     "path": "会议/Conf/speech/x.md",
+     "title": "Investing talk",
+     "entry_type": "talk",
+     "rule": "bbbbbbbbbbbb"
+    }
+   ],
+   "expect": [
+    "信息/a16z/20261128_Investing in Linq.md",
+    null,
+    "剪藏/20261101_Investing 101.md",
+    "播客/Show/notes/20261101 Investing.md",
+    null,
+    null,
+    "信息/示例/20261120_每周一读.md",
+    "信息/Café/20261106_a.md",
+    null,
+    "会议/Conf/speech/x.md"
+   ]
+  }
+ ]
+}
