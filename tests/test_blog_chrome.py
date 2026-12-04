@@ -217,3 +217,10 @@ def test_第二轮_指向别的页面锚点的小标题链接留着():
     assert sources._trim_markdown_chrome("\n\n".join([keep, B.strip()]), "x").startswith(keep)
     assert sources._trim_markdown_chrome("\n\n".join(["### [#Install](https://e.com/x#setup)", B.strip()]), "x") \
         .startswith("### Install"), "链接文字以 # 开头：是本页锚点"
+
+
+def test_结尾只有日期的一行去掉_正文里的日期句子留着():
+    assert _blog(B, B, "November 6, 2026") == [B, B]
+    assert _blog(B, B, "Updated on 2026-11-06") == [B, B]
+    keep = [B, B, "We shipped it on November 6, 2026 after a long beta."]
+    assert _blog(*keep) == keep

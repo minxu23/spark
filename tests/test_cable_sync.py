@@ -1752,10 +1752,12 @@ print(PDFOutbox.sha256File(URL(fileURLWithPath: CommandLine.arguments[1] + ".non
 
 # ---------------------------------------------------------------- 信息文章的图：来源表、手机交来的 images 任务
 
-def test_phone_track_item_images_only_recorded_not_downloaded(env, monkeypatch):
-    """新版手机的 track_item 带 images：电脑记进订阅文件夹的来源表，不下图（打开时才下）。旧形状照收。"""
+def test_phone_track_item_images_recorded_and_downloaded(env, monkeypatch):
+    """新版手机的 track_item 带 images：电脑记进订阅文件夹的来源表，再当场下图（2026-12-04 起；下不成打开时按表补）。旧形状照收。"""
     from core import clips, sources
     monkeypatch.setattr(sources, "http_get", lambda *a, **kw: pytest.fail("不该联网"))
+    calls = []
+    monkeypatch.setattr(clips, "download_images", lambda images, root="", write_guard=None: calls.append((images, root)) or (0, 0))
     v = cs.vault.vault_root()
     key = "Spark/信息跟进/AI Insider/attachments/0123456789abcdef.png"
     t = cs.remote_tasks.parse_task(dict(_track_task(), images={key: "https://img.example.com/1.png"}))
@@ -1763,13 +1765,36 @@ def test_phone_track_item_images_only_recorded_not_downloaded(env, monkeypatch):
     assert cs.remote_tasks.save_track_item(t).startswith("存进了笔记库")
     folder = os.path.join(v, "Spark", "信息跟进", "AI Insider")
     assert clips.load_image_sources(folder) == {"0123456789abcdef.png": "https://img.example.com/1.png"}
-    assert not os.path.exists(os.path.join(folder, "attachments"))
+    assert calls == [({key: "https://img.example.com/1.png"}, os.path.realpath(v))]
     assert "images" not in cs.remote_tasks.parse_task(_track_task(eid="1111111111111111"))
     for bad in ({"Spark/信息跟进/别的订阅/attachments/0123456789abcdef.png": "https://a/b"},
                 {"Spark/剪藏/attachments/0123456789abcdef.png": "https://a/b"},
                 {key: "file:///etc/passwd"}, {"Spark/信息跟进/AI Insider/attachments/../x.png": "https://a/b"}):
         with pytest.raises(cs.remote_tasks.TaskError, match="images"):
             cs.remote_tasks.parse_task(dict(_track_task(), images=bad))
+
+
+def test_phone_track_item_images_downloaded_after_sync_lock_released(env, monkeypatch):
+    """数据线同步存信息文章：写文章时拿着同步锁，下图在放开锁以后（审查 12-04：图床不响应时不能一直占着锁）。"""
+    import contextlib
+    from core import clips
+    held = []
+
+    @contextlib.contextmanager
+    def guard():
+        held.append(True)
+        try:
+            yield
+        finally:
+            held.pop()
+    seen = []
+    monkeypatch.setattr(clips, "download_images",
+                        lambda images, root="", write_guard=None: seen.append(bool(held)) or (1, 0))
+    key = "Spark/信息跟进/AI Insider/attachments/0123456789abcdef.png"
+    t = cs.remote_tasks.parse_task(dict(_track_task(), images={key: "https://img.example.com/1.png"}))
+    text = cs._save_one(t, guard)
+    assert text.startswith("存进了笔记库") and "图片下了 1 张" in text
+    assert seen == [False], "下图时同步锁已经放开"
 
 
 def test_phone_track_item_images_not_recorded_when_not_written(env):

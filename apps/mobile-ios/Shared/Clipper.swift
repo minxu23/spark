@@ -328,6 +328,9 @@ enum Clipper {
         return nil
     }
 
+    /// <table> 对应的 </table> 结束的位置（HTMLToMarkdown 认简单表格用）
+    static func tableClose(_ ns: NSString, from: Int) -> Int? { matchingClose(ns, tag: "table", from: from) }
+
     /// 从 from 开始数同名标签的开合，找到对应的结束标签，返回它结束的位置
     private static func matchingClose(_ ns: NSString, tag: String, from: Int) -> Int? {
         guard let re = try? NSRegularExpression(pattern: "<(/?)\(tag)(?=[\\s>/])[^>]*>", options: .caseInsensitive) else { return nil }
@@ -357,8 +360,43 @@ struct HTMLToMarkdown {
     private var listStack: [String] = []
     private var linkStarts: [(Int, String)] = []
     private var quoteStarts: [Int] = []
+    /// 简单表格（格子里只有文字、行内格式）写成 Markdown 表格；别的表格（排版用的）照旧一格一段（同 core/html_markdown）
+    private var simpleTables: Set<Int> = []
+    private var tableStack: [Bool] = []
+    private var cells = 0
+    private var headerDone = false
+    private var pos = 0
+    private var codeStart = -1
+    private var mdTable: Bool { tableStack.last ?? false }
+
+    /// Markdown 表格的一行收尾（</tr>，或者省略了 </tr> 时下一个 <tr>、</table>）；第一行后面加分隔行
+    private mutating func endRow() {
+        if cells > 0 {
+            while out.hasSuffix(" ") { out.removeLast() }
+            out += " |\n"
+            if !headerDone { out += "|" + String(repeating: " --- |", count: cells) + "\n"; headerDone = true }
+        }
+        cells = 0
+    }
 
     init(base: URL) { self.base = base }
+
+    /// 简单表格的 <table> 起点（UTF-16 位置）：里面没有段落、图片、列表、嵌套表格这类块
+    private static func simpleTables(_ ns: NSString) -> Set<Int> {
+        guard let open = try? NSRegularExpression(pattern: "<table(?=[\\s>/])[^>]*>", options: .caseInsensitive),
+              let blocky = try? NSRegularExpression(
+                pattern: "<(?:p|div|ul|ol|li|img|table|pre|h[1-6]|blockquote|figure|section|article)(?=[\\s>/])",
+                options: .caseInsensitive) else { return [] }
+        var out: Set<Int> = []
+        for m in open.matches(in: ns as String, range: NSRange(location: 0, length: ns.length)) {
+            let start = m.range.location + m.range.length
+            guard let end = Clipper.tableClose(ns, from: start) else { continue }
+            if blocky.firstMatch(in: ns as String, range: NSRange(location: start, length: end - start)) == nil {
+                out.insert(m.range.location)
+            }
+        }
+        return out
+    }
 
     private static let blockTags: Set<String> = ["p", "div", "section", "article", "header", "footer", "figure", "figcaption",
                                                  "table", "tr", "ul", "ol", "dl", "dd", "dt", "center", "main", "aside", "h1", "h2",
@@ -369,11 +407,13 @@ struct HTMLToMarkdown {
     mutating func convert(_ html: String) -> String {
         let ns = html as NSString
         guard let re = try? NSRegularExpression(pattern: "<!--[\\s\\S]*?-->|<(/?)([a-zA-Z][a-zA-Z0-9-]*)([^>]*)>") else { return "" }
+        simpleTables = Self.simpleTables(ns)
         var last = 0
         for m in re.matches(in: html, range: NSRange(location: 0, length: ns.length)) {
             text(ns.substring(with: NSRange(location: last, length: m.range.location - last)))
             last = m.range.location + m.range.length
             guard m.range(at: 2).location != NSNotFound else { continue }   // 注释
+            pos = m.range.location
             let closing = m.range(at: 1).length > 0
             let name = ns.substring(with: m.range(at: 2)).lowercased()
             let attrs = ns.substring(with: m.range(at: 3))
@@ -388,12 +428,17 @@ struct HTMLToMarkdown {
         let t = Self.decodeEntities(raw)
         if pre > 0 { out += t; return }
         var s = t.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+        if mdTable { s = s.replacingOccurrences(of: "|", with: "\\|") }
         if out.hasSuffix("\n") || out.hasSuffix(" ") || out.isEmpty { s = String(s.drop { $0 == " " }) }
         out += s
     }
 
     private mutating func block() {
         guard !out.isEmpty else { return }
+        if mdTable {   // 表格里的段落、换行都并成一个空格：表格一行就是一行
+            if !out.hasSuffix(" ") && !out.hasSuffix("\n") { out += " " }
+            return
+        }
         while out.hasSuffix(" ") { out.removeLast() }
         if !out.hasSuffix("\n\n") { out += out.hasSuffix("\n") ? "\n" : "\n\n" }
     }
@@ -435,9 +480,47 @@ struct HTMLToMarkdown {
             if Self.blockTags.contains(name) { block() }
             return
         }
+        if name == "table" {
+            if closing {
+                if mdTable { endRow() }
+                _ = tableStack.popLast()
+                block()
+            } else {
+                block()
+                tableStack.append(simpleTables.contains(pos))
+                cells = 0; headerDone = false
+            }
+            return
+        }
+        if mdTable {
+            if name == "tr" {
+                endRow()
+                if !closing && !out.isEmpty && !out.hasSuffix("\n") { out += "\n" }
+                return
+            }
+            if name == "td" || name == "th" {
+                if !closing {
+                    while out.hasSuffix(" ") { out.removeLast() }
+                    out += cells == 0 ? "| " : " | "
+                    cells += 1
+                }
+                return
+            }
+        }
         switch name {
         case "br":
-            out += pre > 0 ? "\n" : "  \n"
+            out += pre > 0 ? "\n" : (mdTable ? " " : "  \n")
+        case "code":
+            // 行内代码；<pre> 里的 <code> 不加；空的 <code></code> 什么都不留
+            if pre == 0 {
+                if !closing {
+                    out += "`"; codeStart = out.count
+                } else if codeStart == out.count {
+                    out.removeLast(); codeStart = -1
+                } else {
+                    out += "`"; codeStart = -1
+                }
+            }
         case "hr":
             block(); out += "---"; block()
         case "img":
@@ -525,7 +608,8 @@ struct HTMLToMarkdown {
         // 空的标题行；跨了换行的加粗（「**上半句\n\n下半句**」）接成一行
         t = t.replacingOccurrences(of: #"(?m)^#{1,6}[ \t]*$"#, with: "", options: .regularExpression)
         for _ in 0..<3 {
-            t = t.replacingOccurrences(of: #"\*\*([^*\n]+)\n+([^*\n]+)\*\*"#, with: "**$1 $2**", options: .regularExpression)
+            // 下一行是列表项、标题、引用时不接：「- **A** x\n- **B** y」里 A 的收尾和 B 的开头不是一对
+            t = t.replacingOccurrences(of: #"\*\*([^*\n]+)\n+(?![-*+] |\d{1,3}[.)] |#|>)([^*\n]+)\*\*"#, with: "**$1 $2**", options: .regularExpression)
         }
         t = t.replacingOccurrences(of: #"\n{3,}"#, with: "\n\n", options: .regularExpression)
         return t.trimmingCharacters(in: .whitespacesAndNewlines) + "\n"

@@ -153,7 +153,10 @@ def lib(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("steps", [EPISODE_STEPS, TRACK_STEPS], ids=["存一期节目", "存一篇信息文章"])
-def test_经登记接口和改前直接导入_返回值和写出的文件一字不差(lib, steps):
+def test_经登记接口和改前直接导入_返回值和写出的文件一字不差(lib, steps, monkeypatch):
+    # 2026-12-04 起 save_track_item 写好以后会下图（改前的写法没有这一步）：这里不联网、不下，只比写法
+    from core import clips
+    monkeypatch.setattr(clips, "download_images", lambda images, root="", write_guard=None: (0, 0))
     new = _play(lib, steps, rt.save_episode_item, rt.save_track_item)
     old = _play(lib, steps, _old_save_episode_item, _old_save_track_item)
     assert len(new) == len(old) == len(steps)

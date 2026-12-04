@@ -353,3 +353,18 @@ def _no_real_vault(tmp_path, monkeypatch):
     from core import vault
     monkeypatch.setattr(vault, "DEFAULT_VAULT", str(tmp_path / "_no_vault"))
     monkeypatch.delenv("SPARK_VAULT", raising=False)   # shell 里设了它的话，vault_root 会先读它
+
+
+# ---- 信息订阅里很短的文章不调模型写摘要（apps/summit/tracking.is_short_article，2026-12-04 加的）----
+# 以前写的测试拿几十个字的假正文测「调模型写摘要」那条路，这里默认关掉这条规则；
+# 要测它的测试（tests/test_track_short_and_images.py）用 short_articles 夹具打开。
+@pytest.fixture(autouse=True)
+def _short_article_rule_off(monkeypatch):
+    from apps.summit import tracking
+    monkeypatch.setattr(tracking, "SHORT_ARTICLE_CHARS", 0)
+
+
+@pytest.fixture
+def short_articles(monkeypatch):
+    from apps.summit import tracking
+    monkeypatch.setattr(tracking, "SHORT_ARTICLE_CHARS", tracking.SHORT_ARTICLE_CHARS_DEFAULT)

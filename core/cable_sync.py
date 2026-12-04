@@ -1210,14 +1210,14 @@ def _save_one(task: dict, guard: Callable[[], Any]) -> str:
     kind = task["type"]
     if kind == "images":
         return remote_tasks.save_images(task, write_guard=guard)
-    if kind == "save":
+    if kind in ("save", "track_item"):   # 信息文章带的图同剪藏：放开锁以后再下
         with guard(), remote_tasks.images_later() as later:
-            text = remote_tasks.save_file(task)
+            text = remote_tasks.save_file(task) if kind == "save" else remote_tasks.save_track_item(task)
         for pending in later:
             text += remote_tasks._images_after_save(pending, write_guard=guard)
         return text
     fn = {"delete": remote_tasks.delete_file, "purge_images": remote_tasks.purge_images,
-          "track_item": remote_tasks.save_track_item, "episode_item": remote_tasks.save_episode_item}[kind]
+          "episode_item": remote_tasks.save_episode_item}[kind]
     with guard():
         return fn(task)
 

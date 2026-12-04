@@ -266,14 +266,35 @@ class HTMLToMarkdown:
         self.list_stack: list[str] = []
         self.link_starts: list[tuple[int, str]] = []
         self.quote_starts: list[int] = []
+        # 简单表格（格子里只有文字、行内格式）写成 Markdown 表格；别的表格（排版用的）照旧一格一段
+        self.simple_tables: set[int] = set()
+        self.table_stack: list[bool] = []
+        self.cells = 0
+        self.header_done = False
+        self.pos = 0
+        self.code_start = -1
+
+    def _md_table(self) -> bool:
+        return bool(self.table_stack) and self.table_stack[-1]
+
+    def _end_row(self) -> None:
+        """Markdown 表格的一行收尾（</tr>，或者省略了 </tr> 时下一个 <tr>、</table>）；第一行后面加分隔行。"""
+        if self.cells:
+            self.out = self.out.rstrip(" ") + " |\n"
+            if not self.header_done:
+                self.out += "|" + " --- |" * self.cells + "\n"
+                self.header_done = True
+        self.cells = 0
 
     def convert(self, html: str) -> str:
+        self.simple_tables = simple_tables(html)
         last = 0
         for m in _RE_TAG.finditer(html):
             self._text(html[last:m.start()])
             last = m.end()
             if m.group(2) is None:   # 注释
                 continue
+            self.pos = m.start()
             self._tag(m.group(2).lower(), bool(m.group(1)), m.group(3))
         self._text(html[last:])
         return tidy(self.out)
@@ -286,12 +307,18 @@ class HTMLToMarkdown:
             self.out += t
             return
         s = _RE_S.sub(" ", t)
+        if self._md_table():
+            s = s.replace("|", "\\|")
         if _ends_nl(self.out) or self.out.endswith(" ") or not self.out:
             s = s.lstrip(" ")
         self.out += s
 
     def _block(self) -> None:
         if not self.out:
+            return
+        if self._md_table():   # 表格里的段落、换行都并成一个空格：表格一行就是一行
+            if not self.out.endswith((" ", "\n")):
+                self.out += " "
             return
         self.out = self.out.rstrip(" ")
         if not _ends_nlnl(self.out):
@@ -325,8 +352,42 @@ class HTMLToMarkdown:
                     if name in _BLOCK_TAGS:
                         self._block()
                     return
+        if name == "table":
+            if closing:
+                if self._md_table():
+                    self._end_row()
+                if self.table_stack:
+                    self.table_stack.pop()
+                self._block()
+            else:
+                self._block()
+                self.table_stack.append(self.pos in self.simple_tables)
+                self.cells, self.header_done = 0, False
+            return
+        if self._md_table():
+            if name == "tr":
+                self._end_row()
+                if not closing and self.out and not _ends_nl(self.out):
+                    self.out += "\n"
+                return
+            if name in ("td", "th"):
+                if not closing:
+                    self.out = self.out.rstrip(" ") + ("| " if self.cells == 0 else " | ")
+                    self.cells += 1
+                return
         if name == "br":
-            self.out += "\n" if self.pre > 0 else "  \n"
+            self.out += "\n" if self.pre > 0 else ("  \n" if not self._md_table() else " ")
+        elif name == "code":
+            if self.pre == 0:   # 行内代码；<pre> 里的 <code> 不加；空的 <code></code> 什么都不留
+                if not closing:
+                    self.out += "`"
+                    self.code_start = len(self.out)
+                elif self.code_start == len(self.out):
+                    self.out = self.out[:-1]
+                    self.code_start = -1
+                else:
+                    self.out += "`"
+                    self.code_start = -1
         elif name == "hr":
             self._block()
             self.out += "---"
@@ -459,7 +520,8 @@ def tidy(s: str) -> str:
     # 空的标题行；跨了换行的加粗（「**上半句\n\n下半句**」）接成一行
     t = re.sub(r"(?m)^#{1,6}[ \t]*$", "", t)
     for _ in range(3):
-        t = re.sub(r"\*\*([^*\n]+)\n+([^*\n]+)\*\*", lambda m: f"**{m.group(1)} {m.group(2)}**", t)
+        # 下一行是列表项、标题、引用时不接：「- **A** x\n- **B** y」里 A 的收尾和 B 的开头不是一对
+        t = re.sub(r"\*\*([^*\n]+)\n+(?![-*+] |\d{1,3}[.)] |#|>)([^*\n]+)\*\*", lambda m: f"**{m.group(1)} {m.group(2)}**", t)
     t = re.sub(r"\n{3,}", "\n\n", t)
     return _trim(t, _WSNL) + "\n"
 
@@ -484,6 +546,20 @@ def pair_bold(line: str) -> str:
 
 
 # ---------------------------------------------------------------- 找正文、去广告
+
+_RE_TABLE_OPEN = re.compile(rf"<table(?=[{_S}>/])[^>]*>", re.I)
+_RE_TABLE_BLOCKY = re.compile(rf"<(?:p|div|ul|ol|li|img|table|pre|h[1-6]|blockquote|figure|section|article)(?=[{_S}>/])", re.I)
+
+
+def simple_tables(html: str) -> set:
+    """简单表格的 <table> 起点：里面没有段落、图片、列表、嵌套表格这类块，只有文字和行内格式（同 Swift HTMLToMarkdown.simpleTables）。"""
+    out = set()
+    for m in _RE_TABLE_OPEN.finditer(html):
+        end = _matching_close(html, "table", m.end())
+        if end is not None and not _RE_TABLE_BLOCKY.search(html, m.end(), end):
+            out.add(m.start())
+    return out
+
 
 def _matching_close(html: str, tag: str, start: int) -> "int | None":
     depth = 1

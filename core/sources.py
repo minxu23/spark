@@ -1185,6 +1185,7 @@ _MONTH = (r"(?:january|february|march|april|may|june|july|august|september|octob
 _DATE_RE = re.compile(
     rf"\b(?:{_MONTH}\s+\d{{1,2}}(?:st|nd|rd|th)?,?\s+\d{{4}}|\d{{1,2}}\s+{_MONTH},?\s+\d{{4}}|{_MONTH},?\s+\d{{4}}"
     r"|\d{4}-\d{2}-\d{2})\b", re.IGNORECASE)
+_DATE_ONLY_RE = re.compile(rf"^(?:(?:posted|published|updated)(?: on)?\s+)?(?:{_DATE_RE.pattern})$", re.IGNORECASE)
 _META_LINE_RE = re.compile(r"^(?:posted (?:on|by)\b|published\b|by [\w .'-]{1,40},? published\b|tags:|on under$)",
                            re.IGNORECASE)
 _META_REST_RE = re.compile(r"^(?:at \d{1,2}:\d{2}(?:\s*[ap]m)?)?\s*(?:tags?\b.*)?$", re.IGNORECASE)
@@ -1323,8 +1324,8 @@ def _trim_blog_chrome(paragraphs: list, title: str) -> list:
         out = out[:cut] + [p for p in out[cut:] if _FOOTNOTE_RE.match(_plain_line(p[1]))]
     # 任何位置：零散的按钮、占位提示
     out = [p for p in out if not _JUNK_RE.match(_plain_line(p[1]))] or out
-    # 结尾多出来的分隔线、「Read more」
-    while len(out) > 1 and _TAIL_JUNK_RE.match(_plain_line(out[-1][1])):
+    # 结尾多出来的分隔线、「Read more」、只有一个日期的一行（页脚前面那行发表日期）
+    while len(out) > 1 and (_TAIL_JUNK_RE.match(_plain_line(out[-1][1])) or _DATE_ONLY_RE.match(_plain_line(out[-1][1]))):
         out = out[:-1]
     return out or list(paragraphs)
 

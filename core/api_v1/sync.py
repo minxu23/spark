@@ -706,6 +706,7 @@ def post_item():
     kinds: set = set()
     task: dict = {}
     text = ""
+    later: list = []
     try:
         with remote_tasks.vault_kinds() as kinds:
             with _vault_lock(root):
@@ -715,7 +716,9 @@ def post_item():
                 if kind == "purge_images":
                     text = remote_tasks.purge_images(task)
                 elif kind == "track_item":
-                    text = remote_tasks.save_track_item(task)
+                    # 带的图不在锁里下：记下来交给下图队列（同 save）
+                    with remote_tasks.images_later() as later:
+                        text = remote_tasks.save_track_item(task)
                 elif kind == "episode_item":
                     text = remote_tasks.save_episode_item(task)
     except remote_tasks.TaskError as e:
@@ -738,6 +741,8 @@ def post_item():
     if isinstance(actual, str) and actual and actual != body.get(key):
         # 换了位置（别名表、新布局下老版手机的 Spark/<节目>、电脑重定的新节目名）：告诉手机实际写在哪
         out["actual_path"] = actual
+    if later:
+        out["images_pending"] = _queue_images(root, later)
     if kind == "images":
         # 下图联网、不拿锁：交给推送用的同一个下图队列，整件跑 save_images（查文章在不在、记来源表、下图）
         n = _queue_images(root, [{"task": task}])

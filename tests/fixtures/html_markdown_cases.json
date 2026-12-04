@@ -398,12 +398,12 @@
   "html": "<p>前</p><pre><code>line1\n  line2 &lt;tag&gt;\n\n    indented</code></pre><p>后 <code>行内</code></p>",
   "base": "https://example.com/blog/post/index.html",
   "expect": {
-   "markdown": "前\n\n```\nline1\n  line2 <tag>\n\n    indented\n\n```\n\n后 行内\n",
+   "markdown": "前\n\n```\nline1\n  line2 <tag>\n\n    indented\n\n```\n\n后 `行内`\n",
    "shapes": {},
    "images": [],
    "article": {
     "images": {},
-    "markdown": "前\n\n```\nline1\n  line2 <tag>\n\n    indented\n\n```\n\n后 行内\n"
+    "markdown": "前\n\n```\nline1\n  line2 <tag>\n\n    indented\n\n```\n\n后 `行内`\n"
    }
   }
  },
@@ -440,9 +440,9 @@
   "html": "<table><tr><th>列一</th><th>列二</th></tr><tr><td>1</td><td>2</td></tr><tr><td>三</td><td></td></tr></table>",
   "base": "https://example.com/blog/post/index.html",
   "expect": {
-   "markdown": "列一　列二\n\n1　2\n\n三\n",
+   "markdown": "| 列一 | 列二 |\n| --- | --- |\n| 1 | 2 |\n| 三 | |\n",
    "article": {
-    "markdown": "列一　列二\n\n1　2\n\n三\n",
+    "markdown": "| 列一 | 列二 |\n| --- | --- |\n| 1 | 2 |\n| 三 | |\n",
     "images": {}
    },
    "images": [],
@@ -871,11 +871,11 @@
   "html": "<li>孤立项</li><p>x</p><table><tr><td>a</td><td>b</td></tr></table>",
   "base": "https://example.com/blog/post/index.html",
   "expect": {
-   "markdown": "- 孤立项\n\nx\n\na　b\n",
+   "markdown": "- 孤立项\n\nx\n\n| a | b |\n| --- | --- |\n",
    "images": [],
    "shapes": {},
    "article": {
-    "markdown": "- 孤立项\n\nx\n\na　b\n",
+    "markdown": "- 孤立项\n\nx\n\n| a | b |\n| --- | --- |\n",
     "images": {}
    }
   }
@@ -1673,10 +1673,10 @@
   "expect": {
    "images": [],
    "shapes": {},
-   "markdown": "a\n\nx\n\n孤td\n",
+   "markdown": "| a |\n| --- |\n\nx\n\n孤td\n",
    "article": {
     "images": {},
-    "markdown": "a\n\nx\n\n孤td\n"
+    "markdown": "| a |\n| --- |\n\nx\n\n孤td\n"
    }
   }
  },
@@ -1839,6 +1839,99 @@
      0,
      false
     ]
+   }
+  }
+ },
+ {
+  "name": "列表项以加粗开头不接成一行",
+  "html": "<p>Each platform gets:</p><ul>\n<li><strong>Linux</strong> gets a shared library and\nversioned symbols.</li>\n<li><strong>macOS</strong> gets a <code>dylib</code>.</li>\n</ul>",
+  "base": "https://mitchellh.com/writing/x",
+  "expect": {
+   "images": [],
+   "shapes": {},
+   "markdown": "Each platform gets:\n\n- **Linux** gets a shared library and versioned symbols.\n- **macOS** gets a `dylib`.\n",
+   "article": {
+    "markdown": "Each platform gets:\n\n- **Linux** gets a shared library and versioned symbols.\n- **macOS** gets a `dylib`.\n",
+    "images": {}
+   }
+  }
+ },
+ {
+  "name": "行内代码",
+  "html": "<p>Call <code>client.subscribe()</code> and pass <code>x_86</code> twice.</p><pre><code>let a = 1\n</code></pre>",
+  "base": "https://e.com/",
+  "expect": {
+   "images": [],
+   "shapes": {},
+   "markdown": "Call `client.subscribe()` and pass `x_86` twice.\n\n```\nlet a = 1\n\n```\n",
+   "article": {
+    "markdown": "Call `client.subscribe()` and pass `x_86` twice.\n\n```\nlet a = 1\n\n```\n",
+    "images": {}
+   }
+  }
+ },
+ {
+  "name": "简单表格写成Markdown表格",
+  "html": "<p>Platforms:</p><table><thead><tr><th>Platform</th><th>Architectures</th></tr></thead><tbody><tr><td>Linux (glibc, musl)</td><td><code>x86_64</code>, <code>aarch64</code></td></tr><tr><td>A|B</td><td>one<br>two</td></tr></tbody></table><p>After the table.</p>",
+  "base": "https://e.com/",
+  "expect": {
+   "images": [],
+   "shapes": {},
+   "markdown": "Platforms:\n\n| Platform | Architectures |\n| --- | --- |\n| Linux (glibc, musl) | `x86_64`, `aarch64` |\n| A\\|B | one two |\n\nAfter the table.\n",
+   "article": {
+    "markdown": "Platforms:\n\n| Platform | Architectures |\n| --- | --- |\n| Linux (glibc, musl) | `x86_64`, `aarch64` |\n| A\\|B | one two |\n\nAfter the table.\n",
+    "images": {}
+   }
+  }
+ },
+ {
+  "name": "排版用的表格照旧一格一段",
+  "html": "<table><tr><td><p>Left column text.</p></td><td><img src=\"https://e.com/a.png\" width=\"300\"><p>Caption</p></td></tr></table>",
+  "base": "https://e.com/",
+  "expect": {
+   "images": [
+    "https://e.com/a.png"
+   ],
+   "shapes": {
+    "0": [
+     0,
+     false
+    ]
+   },
+   "markdown": "Left column text.\n\n![](IMG:0)\n\nCaption\n",
+   "article": {
+    "markdown": "Left column text.\n\n![](attachments/715a6ba7eeddf977.png)\n\nCaption\n",
+    "images": {
+     "attachments/715a6ba7eeddf977.png": "https://e.com/a.png"
+    }
+   }
+  }
+ },
+ {
+  "name": "表格省略了收尾标签",
+  "html": "<table><tr><th>A<th>B<tr><td>1<td>2</table><p>after</p>",
+  "base": "https://e.com/",
+  "expect": {
+   "images": [],
+   "shapes": {},
+   "markdown": "| A | B |\n| --- | --- |\n| 1 | 2 |\n\nafter\n",
+   "article": {
+    "markdown": "| A | B |\n| --- | --- |\n| 1 | 2 |\n\nafter\n",
+    "images": {}
+   }
+  }
+ },
+ {
+  "name": "空的行内代码不留反引号",
+  "html": "<p>Before <code></code>after and <code>x</code>.</p>",
+  "base": "https://e.com/",
+  "expect": {
+   "images": [],
+   "shapes": {},
+   "markdown": "Before after and `x`.\n",
+   "article": {
+    "markdown": "Before after and `x`.\n",
+    "images": {}
    }
   }
  }

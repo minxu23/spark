@@ -77,7 +77,8 @@ def render(article: dict, note: str, summary: Optional[dict], clipped: doctime.W
     if note:
         lines.append(f"- 备注：{note.replace(chr(10), ' ')}")
     lines.append("")
-    if summary:
+    if summary and not summary.get("from_body"):
+        # from_body（信息订阅里很短的文章，apps/summit/tracking）：一句话取自正文第一段，只写进文件头，不另起「摘要」重复一遍
         lines += ["## 摘要", "", summary['tldr'], ""]   # 一句话放在最前面，不再加「一句话：」的标签
         if summary["body"]:
             lines += [summary["body"], ""]

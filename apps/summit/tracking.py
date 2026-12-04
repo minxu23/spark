@@ -17,6 +17,7 @@ import os
 import re
 import socket
 import time
+import urllib.parse
 from datetime import datetime, timedelta
 from typing import Callable, Optional
 
@@ -555,13 +556,49 @@ def save_item(folder: str, entry: dict, summary: dict, rel: str, content: str, i
     note, got = core_manifest.update(folder, record)
     if got is None:
         return note
-    if images:   # 手机带来的图片原地址（{文件名: 地址}）记进来源表，打开时才下（core/clips.ensure_images）
+    if images:   # 手机带来的图片原地址（{文件名: 地址}）记进来源表。下图不在这里：调用方拿着同步锁，
+        # 由 core/remote_tasks.save_track_item 交给放开锁以后再下的那一套（images_later / _images_after_save）
         from core import clips
         try:
             clips.add_image_sources(folder, images)
         except (OSError, clips.JournalError):   # 只是记账：没记上的图以后退回打开原文找
             pass
     return f"存进了笔记库：`{os.path.basename(folder)}/{got}`"
+
+
+IMAGE_BUDGET_SECONDS = 60     # 一篇文章下图最多花这么久（单张图自己还有 20 秒超时）
+IMAGE_HOST_FAILS = 2          # 同一个主机连着下不成这么多张：这篇后面它的图不下了
+
+
+def download_article_images(folder: str, images: dict, *, stop_flag: Optional[Callable[[], bool]] = None,
+                            budget: float = IMAGE_BUDGET_SECONDS) -> tuple[int, int]:
+    """收文章时把图片下到 <订阅文件夹>/attachments/（2026-12-04 用户定：收的时候就下，Obsidian 里直接能看）。
+    images：{本地名（16 位十六进制.扩展名，或 attachments/<名>）: 原地址}。一张一张走 clips.download_images
+    （防内网地址、每张 8MB、已有的不重下）。每张之前看一次 stop_flag 和这篇的总时限 budget；同一主机连着
+    IMAGE_HOST_FAILS 张没下成就跳过它后面的图。没下的、下不成的不影响文章：来源表里有地址，打开时 clips.ensure_images 再补。
+    返回 (下好的, 没下的)。名字不合规矩、不是网页地址的不下也不算。"""
+    from core import clips
+    todo = {}
+    for name, url in images.items():
+        key = name if name.startswith("attachments/") else f"attachments/{name}"
+        if clips._RE_IMAGE_NAME.match(key) and isinstance(url, str) and url.startswith(("http://", "https://")):
+            todo[key] = url
+    ok = bad = 0
+    deadline = time.monotonic() + budget
+    host_fails: dict[str, int] = {}
+    for key, url in todo.items():
+        host = (urllib.parse.urlparse(url).hostname or "").lower()
+        if (stop_flag and stop_flag()) or time.monotonic() >= deadline or host_fails.get(host, 0) >= IMAGE_HOST_FAILS:
+            bad += 1
+            continue
+        try:
+            got, failed = clips.download_images({key: url}, folder)
+        except OSError:
+            got, failed = 0, 1
+        ok += got
+        bad += failed
+        host_fails[host] = host_fails.get(host, 0) + 1 if failed else 0
+    return ok, bad
 
 
 EPISODE_WAITING_NOTE = "这一期在电脑上等转写，转写完会同步到手机"
@@ -903,7 +940,11 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
     if old is None:
         # 旧写法、转不成剪藏写法（CRLF、认不出的小节、核对没过）：文件一字不动，不调模型，这一条算失败
         return record(False, OLD_UNCONVERTIBLE, None, None)
-    if text_source:
+    # 重做已有的一条、文件里原来有摘要的：照旧调模型，不把以前写好的摘要换成第一段
+    short = text_source and not (old and clips.frontmatter(old).get("tldr")) and is_short_article(article["markdown"])
+    if short:
+        summary = shown = None   # 很短的文章不调模型写摘要（2026-12-04 用户定）：翻译做完后取第一段当一句话概括
+    elif text_source:
         # 摘要同剪藏（clip_compose.summarize：剪藏的提示词、标签，长文写导读）。没写成整条算失败：简报要用摘要
         try:
             tags = existing_tags if existing_tags is not None else folder_tags(folder)
@@ -944,6 +985,9 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
     body, translate_note = _original_body(entry, paragraphs, old, llm=llm, folder=folder, stop_flag=stop_flag,
                                           progress=translate_progress)
     article["markdown"] = body
+    if short:
+        summary = {"tldr": short_article_tldr(body, article.get("title") or ""), "body": ""}
+        shown = dict(summary, from_body=True)   # 没有 tags 这一项：不写标签行；from_body：不写「摘要」一节
     content = clip_compose.render(article, clips.frontmatter(old).get("note") or "", shown, clipped)
     if old:
         # 重做已有的一条：文件里原来写着的发表日期、收录时间不丢；划线、批注、读后感、星标接回去
@@ -974,13 +1018,96 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
                 "title": entry.get("title")}
     res = dict(done, translate_note=translate_note)
     if got and got.get("images"):
-        # 图片不下：原地址记进这个订阅的来源表，打开文章时才下（core/clips.ensure_images）
+        # 原地址记进这个订阅的来源表（图丢了按表重下，core/clips.ensure_images），再当场把图下好。
+        # 云端（传了 manifest_locks_dir）照旧只记表、打开时才下：公共目录不替每篇文章存图
         try:
             clips.add_image_sources(folder, {k.split("/", 1)[1]: v for k, v in got["images"].items()
                                              if k.startswith("attachments/")}, **lock_kw)
         except (OSError, clips.JournalError):   # 只是记账：没记上的图以后退回打开原文找
             pass
+        if manifest_locks_dir is None and done.get("ok"):
+            download_article_images(folder, got["images"], stop_flag=stop_flag)
     return res
+
+
+# 很短的文章（2026-12-04 用户定）：不调模型写摘要、不打标签，一句话概括取正文第一段（外文取它的中文译文）。
+# 字数按去掉图片、链接地址、排版符号后的字算，中日韩文字一个字顶 SHORT_CJK_WEIGHT 个字母
+SHORT_ARTICLE_CHARS_DEFAULT = 800
+SHORT_ARTICLE_CHARS = SHORT_ARTICLE_CHARS_DEFAULT
+SHORT_CJK_WEIGHT = 2.7
+SHORT_TLDR_MAX = 120
+_CJK_CHAR_RE = re.compile(r"[\u3400-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]")
+
+
+def _plain_text(markdown: str) -> str:
+    t = re.sub(r"```.*?```", " ", markdown, flags=re.DOTALL)        # 代码不算字
+    t = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", t)                    # 图片
+    t = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", t)                  # 链接只留文字
+    t = re.sub(r"(?m)^>\s?", "", t)
+    return re.sub(r"[\s*_#>`|~\-]+", "", t)
+
+
+def is_short_article(markdown: str) -> bool:
+    """原文（还没有译文）很短：中日韩文字按 SHORT_CJK_WEIGHT 折算后不到 SHORT_ARTICLE_CHARS。没有字的不算短（另有抓不到正文的处理）。"""
+    t = _plain_text(markdown or "")
+    if not t:
+        return False
+    cjk = len(_CJK_CHAR_RE.findall(t))
+    return (len(t) - cjk) + cjk * SHORT_CJK_WEIGHT < SHORT_ARTICLE_CHARS
+
+
+_ABBREV_RE = re.compile(r"(?:\b(?:e\.g|i\.e|etc|vs|mr|mrs|ms|dr|prof|inc|ltd|no|fig|st)|\b[A-Za-z])$", re.IGNORECASE)
+
+
+def _first_sentence(t: str) -> str:
+    """截到第一句：中文的句号、问号、叹号后面直接截；英文的要后面跟空白或结尾，并且前面不是缩写（e.g.、Dr.、单个字母）。
+    找不到就截到 SHORT_TLDR_MAX 字加「…」。"""
+    for m in re.finditer(r"[。！？]|[.!?](?=\s|$)", t):
+        end = m.end()
+        if end < 10:
+            continue
+        if end > SHORT_TLDR_MAX:
+            break
+        if m.group(0) == "." and _ABBREV_RE.search(t[:m.start()]):
+            continue
+        return t[:end]
+    return t[:SHORT_TLDR_MAX].rstrip() + "…"
+
+
+def _tldr_text(block: str) -> str:
+    """一块的纯文字：去掉引用符号、列表符号（列表只取第一项）、图片、链接地址、加粗斜体和行内代码的符号。"""
+    lines = [re.sub(r"^>\s?", "", x) for x in block.split("\n")]
+    if lines and re.match(r"^\s*(?:[-*+]|\d{1,3}[.)])\s", lines[0]):
+        lines = [lines[0]]
+    t = " ".join(re.sub(r"^\s*(?:[-*+]|\d{1,3}[.)])\s+", "", x) for x in lines)
+    t = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", t)
+    t = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", t)
+    t = re.sub(r"\*\*|__|`", "", t)
+    t = re.sub(r"(?<!\w)[*_](?=\S)|(?<=\S)[*_](?!\w)", "", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def short_article_tldr(body: str, title: str = "") -> str:
+    """一句话概括：正文第一段文字。外文段后面跟着中文译文（「> 」块）时取译文；第一段是列表时取第一项。
+    跳过图片、代码、表格、小标题、日期署名行（连同它的译文）。截到第一句或 SHORT_TLDR_MAX 字。正文里一段字都没有时用标题。"""
+    from core import sources
+    blocks = [b.strip() for b in clip_compose.markdown_blocks(body or "") if b.strip()]
+    i = 0
+    while i < len(blocks):
+        b = blocks[i]
+        nxt = blocks[i + 1] if i + 1 < len(blocks) else ""
+        has_tr = nxt.startswith(">") and _CJK_CHAR_RE.search(nxt) and not _CJK_CHAR_RE.search(b)
+        skip = (b.startswith(("```", "|", "#", ">", "[阅读原文]")) or not _tldr_text(b)
+                or sources._is_meta_line(b) or sources._DATE_ONLY_RE.match(_tldr_text(b)))
+        if skip:
+            i += 2 if has_tr and not b.startswith(">") else 1
+            continue
+        t = _tldr_text(nxt) if has_tr else _tldr_text(b)
+        if t:
+            return t if len(t) <= SHORT_TLDR_MAX else _first_sentence(t)
+        i += 1
+    t = re.sub(r"\s+", " ", title or "").strip()
+    return t if len(t) <= SHORT_TLDR_MAX else _first_sentence(t)
 
 
 def _fetch_article(entry: dict, cache_dir: str) -> Optional[dict]:

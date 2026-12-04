@@ -970,6 +970,16 @@ def save_track_item(task: dict) -> str:
         raise TaskError("路径不在笔记库里")
     images = {k.rsplit("/", 1)[1]: v for k, v in (task.get("images") or {}).items()}   # 来源表里的写法：只要文件名
     text = save_track_item(folder, task["entry"], task["summary"], task["name"], task["content"], images=images)
+    if images and text.startswith("存进了笔记库"):
+        # 真的写了才下图（2026-12-04 起收的时候就下）。同 save_file：调用方拿着同步锁时（images_later）记下来，
+        # 放开锁以后再下；没人要延后就在这里下（_images_after_save：记来源表、联网不拿锁）
+        rel = os.path.relpath(folder, root).replace(os.sep, "/")
+        pending = {"root": root, "images": {f"{rel}/attachments/{name}": url for name, url in images.items()}}
+        later = _DEFER_IMAGES.get()
+        if later is not None:
+            later.append(pending)
+        else:
+            text += _images_after_save(pending)
     return text   # 同上：tracking.save_item 真的写了才记 new
 
 

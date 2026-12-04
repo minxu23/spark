@@ -75,7 +75,7 @@ def rows(sub):
 
 # ---------------------------------------------------------------- 新抓的一篇
 
-def test_new_article_is_clip_format_without_downloading_images(sub):
+def test_new_article_is_clip_format_and_tries_images_without_failing(sub):
     prompts = []
     res = process(sub, entry(), llm_stub(prompts))
     assert res["ok"] and res["relative_path"] == "20261101_Robot gripper.md" and res["translate_note"] == ""
@@ -98,12 +98,12 @@ def test_new_article_is_clip_format_without_downloading_images(sub):
     name = clips.local_name("https://img.example.com/fig1.png")
     assert f"![]({name})" in body
     assert "- Works with arms from three vendors and more." in body
-    assert "Vendor\u3000Arms" in body and "pip install gripper" in body and "```" in body   # 表格同手机：一行一段、全角空格分格
+    assert "| Vendor | Arms |\n| --- | --- |\n| A | 3 |" in body and "pip install gripper" in body and "```" in body   # 简单表格写成 Markdown 表格（同手机）
     # 外文：逐段配译文，补摘要、补翻译都不用再做
     assert "> 译文" in body and not clip_capture.needs_fill(text)
-    # 图片不下：attachments/ 里什么都没有，原地址记进来源表
-    assert not os.path.exists(os.path.join(sub["folder"], "attachments"))
+    # 图片：原地址记进来源表，收的时候就下（这里不联网：替身 _http_get 抛错，下不成也不影响文章，打开时再按表补）
     assert clips.load_image_sources(sub["folder"]) == {name.split("/", 1)[1]: "https://img.example.com/fig1.png"}
+    assert not os.path.exists(os.path.join(sub["folder"], name))
     # 处理记录：ok，摘要只存 {tldr, body}
     row = rows(sub)["e1"]
     assert row["ok"] is True and row["relative_path"] == "20261101_Robot gripper.md"
@@ -113,6 +113,16 @@ def test_new_article_is_clip_format_without_downloading_images(sub):
     assert feed_migrate.is_new_format(text) and track_translate.is_clip_format(text)
     assert annotations.reading_note(text)["items"] == []
     assert track_translate.original_section(text) == body
+
+
+def test_new_article_downloads_images_into_the_subscription_folder(sub):
+    calls = []
+    with mock.patch.object(clips, "download_images",
+                           side_effect=lambda images, root="", write_guard=None: calls.append((images, root)) or (1, 0)):
+        res = process(sub, entry(), llm_stub([]))
+    assert res["ok"]
+    name = clips.local_name("https://img.example.com/fig1.png")
+    assert calls == [({name: "https://img.example.com/fig1.png"}, sub["folder"])]
 
 
 def test_brief_is_built_from_new_rows(sub):
@@ -277,7 +287,8 @@ def test_redo_clip_format_keeps_notes_flags_time_and_name(sub):
     cap_line = next(ln for ln in text.split("\n") if ln.startswith("- 收录时间："))
     # 读的人加了：摘要里的划线带批注、正文和译文上的划线、读后感、星标、置顶
     text = text.replace("- 要点一", "- ==要点一==[^note-1]", 1)
-    text = text.replace("> 译文7", "> ==译文7==", 1)
+    # 表格现在是一整块 Markdown 表格（不再一行一段），后面段落的编号往前挪了一位：第一段「Paragraph explaining」的译文是 6
+    text = text.replace("> 译文6", "> ==译文6==", 1)
     text = text.replace("factories and labs today.", "==factories and labs== today.", 1)
     text = text.replace("\n---\n", "\nstarred: true\npinned: 2026-11-02T08:00:00+00:00\n---\n", 1)
     text += "\n## 读后感\n\n很有用。\n\n[^note-1]: 我的批注\n"
@@ -289,7 +300,7 @@ def test_redo_clip_format_keeps_notes_flags_time_and_name(sub):
     res2 = process(sub, e2, llm_stub([], "TLDR: 夹爪软件开源了\nTAGS: 具身智能\n- 要点一\n- 新要点"))
     assert res2["ok"] and res2["relative_path"] == rel and os.listdir(sub["folder"]).count(rel) == 1
     new = read(sub, rel)
-    assert "- ==要点一==[^note-1]" in new and "> ==译文7==" in new and "==factories and labs==" in new
+    assert "- ==要点一==[^note-1]" in new and "> ==译文6==" in new and "==factories and labs==" in new
     assert "## 读后感\n\n很有用。" in new and "[^note-1]: 我的批注" in new and "以前的划线" not in new
     fm = clips.frontmatter(new)
     assert fm["starred"] == "true" and fm["pinned"] == "2026-11-02T08:00:00+00:00"
