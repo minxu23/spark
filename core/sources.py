@@ -447,12 +447,23 @@ _RELATED_CONTENT_HEADING_RE = re.compile(
 def _strip_related_content_sections(container) -> None:
     """按常见的推荐区块标题文字（"Related content"/"猜你喜欢"之类）找到这类
     区块，把标题所在的最近语义容器（section/aside，找不到就用标题的直接父
-    元素）整块摘掉，剩下内容原地保留、顺序不变。"""
+    元素）整块摘掉，剩下内容原地保留、顺序不变。
+    标题不在 section/aside 里、前面还有正文（WordPress 把「Related posts」直接写在 .entry-content 里，johndcook.com）：
+    只摘标题和紧跟的那个列表（ul/ol/div/nav），不摘父元素——不然整篇正文一起没了。"""
     for heading in container.find_all(["h1", "h2", "h3", "h4"]):
+        if heading.decomposed:
+            continue
         text = heading.get_text(strip=True)
         if not text or not _RELATED_CONTENT_HEADING_RE.match(text):
             continue
         section = heading.find_parent(["section", "aside"])
+        if (section is None or section is container) and heading.parent is not container \
+                and any(getattr(s, "name", None) and s.get_text(strip=True) for s in heading.previous_siblings):
+            block = heading.find_next_sibling()
+            if block is not None and block.name in ("ul", "ol", "div", "nav"):
+                block.decompose()
+            heading.decompose()
+            continue
         target = section if (section is not None and section is not container) else heading.parent
         if target is not None and target is not container:
             target.decompose()
@@ -868,7 +879,8 @@ def fetch_source_text(entry: dict, cache_dir: str) -> Optional[dict]:
     return result
 
 
-def fetch_source_article(entry: dict, cache_dir: str, *, strict_fetch: bool = False) -> Optional[dict]:
+def fetch_source_article(entry: dict, cache_dir: str, *, strict_fetch: bool = False,
+                         refresh: bool = False) -> Optional[dict]:
     """信息文章写成剪藏写法用的正文：返回 {"markdown", "images", "lang", "paragraphs", "speakers", "speaker_mode"}；
     抓不到正文返回 None。markdown 里图片已是最终写法 ![](attachments/<16hex>.<扩展名>)，images 是 {本地名: 原图地址}
     （core/html_markdown.to_article；这里不下图）。
@@ -878,15 +890,20 @@ def fetch_source_article(entry: dict, cache_dir: str, *, strict_fetch: bool = Fa
     缓存跟 fetch_source_text 同一个文件，多存 markdown、images；以前存的没有这两项的重新抓。
     FetchBlocked、PageGone 原样往外抛。
     strict_fetch=True（信息跟进的 Medium 预告）：RSS 条目去文章页时出的错都往外抛（FetchBlocked、PageGone、URLError），
-    不退回 feed 里的节选、也不当成没有正文。"""
+    不退回 feed 里的节选、也不当成没有正文。
+    refresh=True（阅读页的「重新抓取」，core/clip_capture）：不读也不写缓存、联网重抓。重抓的结果还要过调用方的检查
+    （节选、会员预告、变短），没过的不能把缓存里原来的好全文换掉；缓存目录也不建。"""
     source_type = entry.get("source_type")
     entry_meta: dict = {}
     cache_id = entry.get("id") or _stable_id(entry.get("url") or "")
-    os.makedirs(cache_dir, exist_ok=True)
+    if not refresh:
+        os.makedirs(cache_dir, exist_ok=True)
     cache_path = os.path.join(cache_dir, f"{cache_id}.{source_type}.json")
     try:
-        with open(cache_path, encoding="utf-8") as f:
-            cached = json.load(f)
+        cached = None
+        if not refresh:   # 重新抓取：不读缓存
+            with open(cache_path, encoding="utf-8") as f:
+                cached = json.load(f)
         if (isinstance(cached, dict) and cached.get("paragraphs") and isinstance(cached.get("markdown"), str)
                 and cached["markdown"].strip() and isinstance(cached.get("images"), dict)
                 and not (source_type == "rss" and _rss_excerpt_result(entry, cached["paragraphs"]))):
@@ -956,7 +973,8 @@ def fetch_source_article(entry: dict, cache_dir: str, *, strict_fetch: bool = Fa
     images = {k: v for k, v in images.items() if f"]({k})" in markdown}   # 切掉的块里的图不记
     result = {"paragraphs": paragraphs, "markdown": markdown, "images": images,
               "speakers": None, "speaker_mode": None, "lang": lang}
-    atomic.write_json(cache_path, {**result, "entry_meta": entry_meta} if entry_meta else result)
+    if not refresh:   # 重新抓取不写缓存（见上）
+        atomic.write_json(cache_path, {**result, "entry_meta": entry_meta} if entry_meta else result)
     if body.get(FULLTEXT_SKIPPED_KEY):
         result[FULLTEXT_SKIPPED_KEY] = True   # 写完缓存再带上：不进缓存
     return result
@@ -987,6 +1005,47 @@ def _full_body_for_excerpt(url: str, excerpt: list, html: str, *, fetch: bool = 
 
 # fetch_source_article 的结果上的这一项：这批补抓名额用完，没去文章页，正文是 feed 里的节选。不写进缓存
 FULLTEXT_SKIPPED_KEY = "fulltext_skipped"
+
+
+# ---------------------------------------------------------------- Medium 会员文章（信息跟进收文章、阅读页重新抓取共用）
+
+MEMBER_ONLY_NOTE = "Medium 会员文章：订阅源里只有一句简介，全文要会员登录才能看，取不到。不再列进新内容"
+# 不登录打开会员文章，文章页给的是预告：正文最前面一块是这句（后面几段正文，再往后要登录）
+_MEMBER_PREVIEW_MARK = "member-only story"
+
+
+def medium_entry(entry: dict) -> bool:
+    """Medium 订阅源里的一条：medium.com、*.medium.com，或者链接带 Medium 订阅源的标记（?source=rss-…）。"""
+    if entry.get("source_type") != "rss":
+        return False
+    url = entry.get("url") or ""
+    parts = urllib.parse.urlparse(url)
+    host = (parts.hostname or "").lower()
+    # Medium 自有域名的刊物（pub.towardsai.net 这类）：链接带 ?source=rss-…。只认 source 这个参数，utm_source 不算
+    from_feed = any(v.startswith("rss-") for v in urllib.parse.parse_qs(parts.query).get("source", []))
+    return host == "medium.com" or host.endswith(".medium.com") or from_feed
+
+
+def medium_teaser_only(entry: dict) -> bool:
+    """Medium 的订阅源：免费文章带全文，会员文章只带简介——一句话，或者一段末尾像节选的预告。"""
+    if not medium_entry(entry):
+        return False
+    html = entry.get("rss_content_html") or ""
+    paras = _substantial_paragraphs(html)
+    return paras is None or _is_feed_excerpt(paras, html)
+
+
+def medium_member_only(entry: dict, got: Optional[dict]) -> bool:
+    """fetch_source_article 的结果 got 仍是会员文章的预告（Medium 的一条）：
+    - feed 里只有简介（medium_teaser_only），抠出的正文仍是那段简介（_rss_excerpt_result）——信息跟进收文章用的认法；
+    - 或者文章页给的是不登录看到的预告：正文第一块是「Member-only story」。"""
+    if not got or not medium_entry(entry):
+        return False
+    if medium_teaser_only(entry) and _rss_excerpt_result(entry, got.get("paragraphs") or []):
+        return True
+    from core import clip_compose
+    blocks = [b for b in clip_compose.markdown_blocks(got.get("markdown") or "") if b.strip()]
+    return bool(blocks) and _block_plain(blocks[0]).strip("* ").lower() == _MEMBER_PREVIEW_MARK
 
 
 _APPEARED_RE = r"(appeared first on|first appeared on)"

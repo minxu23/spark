@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import unicodedata
 import uuid
 from datetime import datetime
 
@@ -239,14 +240,20 @@ def _save_stub(job_id, url, title, note, root, later, why='', folder=clips.CLIPS
 
 def start_refetch(raw):
     """{path: 文章的路径（Spark/剪藏/…md 这样的）, article?: 跟 start 一样的 article（Mac 应用抓好的；不给就电脑这边抓）,
-    force?: true}。
+    force?: true, force_shorter?: true}。
     不带 force：只收占位剪藏。带 force：已有正文的文章（剪藏、论文、剪藏写法的信息文章）也重新抓，正文换成抓到的。
     抓到了：照新剪藏的做法写摘要、翻译，换掉原来的正文，去掉 stub；星标、置顶、稍后再读、划线、批注、读后感、
     备注、收录时间、文件名都留着；没变的段落连译文一起留着（track_translate.carry_paragraphs），
     找不到原处的划线放进「以前的划线」（annotations.with_carried）。抓不到：任务报错，文件不动。
+    电脑这边抓：信息文章走订阅收文章的那一套（_fetch_for_refetch → fetch_feed_article，不读不写缓存）；
+    剪藏、论文、文件夹对不上订阅的信息文章走 fetch_article。
+    已有正文的重新抓：新正文明显变短（_much_shorter）时不覆盖，任务报错；force_shorter=true 才照样覆盖
+    （只给以后手动用，界面上不带）。旧文件没有「以前的划线」一节、换完却多出这一节的也不写（_new_carried_section：
+    旧正文里的代码像「== NULL」会被当成划线，找不到原处）。
     旧写法的信息文章（「## 小结」「## 原文」）不收：换成剪藏写法要等迁移工具，这里不顺手改格式。"""
     rel = raw.get('path') if isinstance(raw, dict) else None
     force = isinstance(raw, dict) and raw.get('force') is True
+    force_shorter = isinstance(raw, dict) and raw.get('force_shorter') is True
     if not isinstance(rel, str) or not clips.is_article_path(rel):
         raise remote_tasks.TaskError('只能补抓文章（剪藏、论文、信息）')
     root = vault.vault_root()
@@ -264,11 +271,185 @@ def start_refetch(raw):
         article, _ = parse({'article': raw['article'], 'note': ''}, clips.article_folder(rel))
     job_id = _new_job('正在抓取正文')
     _update(job_id, path=rel)
-    threading.Thread(target=_refetch_run, args=(job_id, rel, article, root, force), daemon=True).start()
+    threading.Thread(target=_refetch_run, args=(job_id, rel, article, root, force, force_shorter),
+                     daemon=True).start()
     return status(job_id)
 
 
-def _refetch_run(job_id, rel, article, root, force=False):
+# 信息文章重新抓取走订阅收文章的那一套（sources.fetch_source_article）的来源类型。
+# wechat 的正文在 feed 里（manifest 没存），substack 是对话文字稿（apps/summit/pipeline）：这两种和别的照旧走 fetch_article
+_FEED_REFETCH_TYPES = ('rss', 'article')
+
+
+def _nfc(path):
+    return unicodedata.normalize('NFC', os.path.realpath(path))
+
+
+def _track_subs():
+    """信息订阅列表；读不出来当没有（重新抓取退回 fetch_article）。"""
+    from core import subscriptions_store
+    try:
+        return subscriptions_store.list_all('track')
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def feed_entry(root, rel, url, subs):
+    """信息文章 rel 所属的订阅和收它时的条目，照 apps/summit/tracking.process_item 的写法拼：
+    返回 (订阅, entry, cache_dir)；文件夹对不上任何订阅、来源类型不在 _FEED_REFETCH_TYPES 里返回 None。
+    订阅按文件夹认（真实路径、NFC，名字和文件夹可以不一样）。entry 是 .manifest.json 里按文件名找到的那一行
+    的 entry（带 id、title：切掉开头重复的标题要用），来源类型取订阅的，url 取文件头的；找不到那一行就只有
+    source_type 和 url，不设 id（fetch_source_article 按网址的摘要取缓存名，网址里的斜杠不进文件名）。
+    cache_dir 跟收文章时同一个：<订阅文件夹>/.cache/sources。"""
+    from core import manifest as core_manifest
+    folder_rel, name = rel.replace('\\', '/').strip('/').rsplit('/', 1)
+    folder = os.path.join(root, *folder_rel.split('/'))
+    want = _nfc(folder)
+    sub = next((s for s in subs if isinstance(s, dict) and s.get('folder') and _nfc(s['folder']) == want), None)
+    if sub is None or sub.get('source_type') not in _FEED_REFETCH_TYPES:
+        return None
+    key = unicodedata.normalize('NFC', name)
+    try:
+        records = core_manifest.load(folder).get('entries') or {}
+    except Exception:  # noqa: BLE001  处理记录读不出来：按没有这一行算
+        records = {}
+    row = next((r for r in records.values() if isinstance(r, dict) and isinstance(r.get('relative_path'), str)
+                and unicodedata.normalize('NFC', r['relative_path']) == key), None) or {}
+    base = row.get('entry') if isinstance(row.get('entry'), dict) else {}
+    entry = {k: v for k, v in base.items() if k in ('id', 'title', 'publish_date', 'publish_at', 'captured_at',
+                                                     'publish_guessed', 'categories') and v}
+    if url and base.get('url') and _url_key(url) != _url_key(base['url']):
+        # 处理记录那一行的网址跟文件头的对不上（去掉查询串也不同）：这行的 id 不可信，去订阅源里按文件头的网址找
+        entry.pop('id', None)
+    entry['source_type'] = sub['source_type']
+    entry['url'] = url or base.get('url') or ''
+    return sub, entry, os.path.join(folder, '.cache', 'sources')
+
+
+def _url_key(url):
+    """比网址用：去掉查询串、#后面的和末尾的斜杠。"""
+    return str(url).split('#', 1)[0].split('?', 1)[0].rstrip('/')
+
+
+# 订阅源的解析结果：{订阅地址: (取到的时刻, 条目)}。同一个订阅连着重抓几篇时只下载一次源；FEED_CACHE_SECONDS 后过期
+FEED_CACHE_SECONDS = 600
+_FEED_CACHE = {}
+_FEED_CACHE_LOCK = threading.Lock()
+
+
+def _feed_items(url):
+    """订阅源的条目（sources.fetch_rss_playlist），进程里按地址缓存 FEED_CACHE_SECONDS 秒。取不到的不缓存，抛原来的错。"""
+    from core import sources
+    now = time.monotonic()
+    with _FEED_CACHE_LOCK:
+        hit = _FEED_CACHE.get(url)
+        if hit and now - hit[0] < FEED_CACHE_SECONDS:
+            return hit[1]
+    items = sources.fetch_rss_playlist(url).get('entries') or []
+    with _FEED_CACHE_LOCK:
+        _FEED_CACHE[url] = (now, items)
+    return items
+
+
+def _with_feed_item(sub, entry):
+    """RSS 订阅：重新拉一次订阅源，按 id、再按网址找到这一条，把 feed 才有的几项（rss_ 开头：feed 里的正文、语言、
+    是不是摘要源）并进 entry，跟订阅检查时交给 process_item 的条目一样。正文只在 feed 里的站（antirez 这类：
+    文章页的 <article> 里只有标题）靠它。拉不到、找不到：照旧只用处理记录里那份，去文章页抓。"""
+    if sub.get('source_type') != 'rss' or not sub.get('url'):
+        return entry
+    try:
+        items = _feed_items(sub['url'])
+    except Exception:  # noqa: BLE001  订阅源打不开、解析不了
+        return entry
+    eid, url = entry.get('id'), entry.get('url')
+    item = (next((e for e in items if eid and e.get('id') == eid), None)
+            or next((e for e in items if url and e.get('url') == url), None))
+    if item:
+        entry.update({k: v for k, v in item.items() if k.startswith('rss_') and v})
+    return entry
+
+
+def fetch_feed_article(sub, entry, cache_dir):
+    """按订阅收文章的那一套联网重抓一篇（sources.fetch_source_article，refresh=True：不读也不写缓存），
+    换成 parse 那样的 article（照 tracking._article：来源是订阅名）。images 的键是 attachments/<名>，
+    调用方用 _in_folder 换成库内写法。
+    strict_fetch=True：文章页被拦截、不在、网络出错都往外抛，不拿 feed 里的节选盖掉原来的全文；抓到的仍是节选
+    （这批没去文章页、或文章页抠出来的不比节选长）也当没抓到。抓不到正文抛 RuntimeError；FetchBlocked、PageGone 原样抛。"""
+    from core import sources
+    entry = _with_feed_item(sub, entry)
+    got = sources.fetch_source_article(entry, cache_dir, strict_fetch=True, refresh=True)
+    if not got or not (got.get('markdown') or '').strip():
+        raise RuntimeError('没能在页面里抠出足够的正文内容')
+    if got.get(sources.FULLTEXT_SKIPPED_KEY) or (
+            entry.get('source_type') == 'rss' and sources._rss_excerpt_result(entry, got.get('paragraphs') or [])):
+        raise RuntimeError('只抓到订阅源里的节选，没抓到全文')
+    if sources.medium_member_only(entry, got):   # 不登录打开会员文章给的预告页：同节选
+        raise RuntimeError('只抓到订阅源里的节选，没抓到全文（Medium 会员文章的预告）')
+    when = None if entry.get('publish_guessed') else doctime.entry_published(entry)
+    markdown = got['markdown'].strip('\n')[:_MAX_MARKDOWN]
+    return {'url': entry.get('url') or '', 'title': str(entry.get('title') or '').strip()[:500],
+            'source': sub.get('name') or '',
+            'published': doctime.day(when).isoformat() if when else '',
+            'publishedAt': doctime.iso(when) if isinstance(when, datetime) else '',
+            'markdown': markdown,
+            'images': {k: v for k, v in (got.get('images') or {}).items() if f']({k})' in markdown},
+            'titleGuessed': False, 'imagesOnly': False}
+
+
+def _fetch_for_refetch(root, rel, url, folder):
+    """重新抓取拿 article：信息文章（订阅对得上、rss/article）走订阅那一套，别的（剪藏、论文、对不上订阅的信息文章）走 fetch_article。"""
+    if clips.is_feed_article(rel):
+        found = feed_entry(root, rel, url, _track_subs())
+        if found is not None:
+            return _in_folder(fetch_feed_article(*found), folder)
+    return _in_folder(fetch_article(url), folder)
+
+
+# 重新抓取已有正文的文章：新正文的原文字数不到原来的 SHORTER_RATIO，并且原来的超过 SHORTER_MIN_CHARS 字，不覆盖
+SHORTER_RATIO = 0.6
+SHORTER_MIN_CHARS = 800
+
+
+def _plain_chars(markdown):
+    """正文的纯文字字数：按块（clip_compose.markdown_blocks）去掉图片、链接地址、标题和加粗的符号、
+    划线的「==」、批注号，空白并成一个空格（sources._block_plain）。"""
+    from core import sources
+    n = 0
+    for block in clip_compose.markdown_blocks(markdown or ''):
+        t = re.sub(r'\[\^note-\d+\]', '', block).replace('==', '')
+        n += len(sources._block_plain(t).replace('**', ''))
+    return n
+
+
+def _much_shorter(old_text, new_markdown, paper=False):
+    """新抓的正文比文件里原来的短很多：返回 (新字数, 原字数)，不是返回 None。
+    原来的按「原文部分」算：track_translate.original_only 去掉译文后取「## 正文」一节；新的按抓到的 markdown 算。"""
+    from core import track_translate
+    old_n = _plain_chars(clip_compose.body_of(track_translate.original_only(old_text), paper))
+    new_n = _plain_chars(new_markdown)
+    if old_n > SHORTER_MIN_CHARS and new_n < old_n * SHORTER_RATIO:
+        return new_n, old_n
+    return None
+
+
+CARRIED_ERROR = '重抓后有划线对不上原处，没有写入'
+
+
+def _new_carried_section(old_text, new_text):
+    """旧文件没有「以前的划线」一节，换完正文的新文件却多出了这一节：有划线在新正文里找不到原处。
+    重新抓取不写这种结果。旧正文里的代码（「if (x == NULL)」压成一段）会被划线规则当成划线，换正文后就成了这一节里的假划线；
+    划线规则（core/annotations）跟手机端对照，不在这里改。"""
+    from core import annotations
+    def has(t):
+        return re.search(rf'(?m)^{re.escape(annotations.CARRIED_HEADING)}$', t or '') is not None
+    return not has(old_text) and has(new_text)
+
+
+def _shorter_error(counts):
+    return f'新抓的正文比原来短很多（新 {counts[0]} 字 / 原 {counts[1]} 字），没覆盖'
+
+
+def _refetch_run(job_id, rel, article, root, force=False, force_shorter=False):
     from core import annotations, atomic, feed_ledger, track_translate
     full = os.path.join(root, *rel.split('/'))
     folder = clips.article_folder(rel)
@@ -278,7 +459,7 @@ def _refetch_run(job_id, rel, article, root, force=False):
         url = fm.get('url') or ''
         if article is None:
             try:
-                article = _in_folder(fetch_article(url), folder)
+                article = _fetch_for_refetch(root, rel, url, folder)
             except Exception as e:  # noqa: BLE001
                 _update(job_id, done=True, error=f'没抓到正文：{e}', phase='没抓到')
                 return
@@ -294,7 +475,15 @@ def _refetch_run(job_id, rel, article, root, force=False):
         if body_only and not _body_slot(old, paper):
             _update(job_id, done=True, error='这篇的「## 正文」或文末「阅读原文」那一行找不到，没覆盖', phase='没覆盖')
             return
+        shorter = body_only and not force_shorter and _much_shorter(old, article['markdown'], paper)
+        if shorter:   # 在写摘要、翻译之前挡下：不白调模型
+            _update(job_id, done=True, error=_shorter_error(shorter), phase='没覆盖')
+            return
         fetched = clip_compose.markdown_blocks(article['markdown'])   # 块里的字不动、代码块不从中间分开
+        if body_only and _new_carried_section(old, _with_new_body(old, fetched, article['markdown'], paper, None)):
+            # 在写摘要、翻译之前先换一遍看看：多出「以前的划线」就不调模型（写回前按最新的文件再查一次）
+            _update(job_id, done=True, error=CARRIED_ERROR, phase='没覆盖')
+            return
         if body_only:
             # 跟旧正文里一样的段落先接上旧的译文，免得再送去翻译（写回时还会按最新的文件再接一遍，见下面）
             article['markdown'] = track_translate.carry_paragraphs(old, fetched)
@@ -316,7 +505,16 @@ def _refetch_run(job_id, rel, article, root, force=False):
                 if not _body_slot(latest, paper):
                     _update(job_id, done=True, error='这篇的「## 正文」或文末「阅读原文」那一行找不到，没覆盖', phase='没覆盖')
                     return
+                # 抓取的时候文件可能被换过正文：按最新的这份再比一次（新的按翻译前的原文算）
+                shorter = not force_shorter and _much_shorter(latest, clip_compose.without_translation(article['markdown']),
+                                                              paper)
+                if shorter:
+                    _update(job_id, done=True, error=_shorter_error(shorter), phase='没覆盖')
+                    return
                 new = _with_new_body(latest, fetched, article['markdown'], paper, summary)
+                if _new_carried_section(latest, new):
+                    _update(job_id, done=True, error=CARRIED_ERROR, phase='没覆盖')
+                    return
                 summary = summary if clip_compose.needs_summary(latest) else None
             else:
                 fm = clips.frontmatter(latest)

@@ -789,7 +789,7 @@ def _original_body(entry: dict, paragraphs: list[str], old_text: str, *, llm: di
 # 被网站拦截、或者文章页不存在（404），到第几次就不再列进新内容。被拦截的每一次里面 sources 已经隔几秒重试过一遍
 BLOCKED_GIVE_UP = 2
 BLOCKED_ERROR_PREFIX = "网站拦截了自动抓取"   # sources.FetchBlocked 的说法；加这个功能之前记下的失败靠它认
-MEMBER_ONLY_NOTE = "Medium 会员文章：订阅源里只有一句简介，全文要会员登录才能看，取不到。不再列进新内容"
+MEMBER_ONLY_NOTE = sources.MEMBER_ONLY_NOTE
 # Medium 预告这一批没轮到补抓全文（每批名额 sources.SUMMARY_FULLTEXT_PER_BATCH）：这次不处理，下次检查时再列出来
 FULLTEXT_DEFERRED_NOTE = "这一批补抓全文的名额已用完，这一篇下一批再取"
 
@@ -798,25 +798,9 @@ class _PageUnreachable(Exception):
     """Medium 预告去文章页时网络出错、超时、HTTP 5xx 这类：跟被拦截、打不开一起计数。"""
 
 
-def _medium_entry(entry: dict) -> bool:
-    """Medium 订阅源里的一条：medium.com、*.medium.com，或者链接带 Medium 订阅源的标记（?source=rss-…）。"""
-    if entry.get("source_type") != "rss":
-        return False
-    url = entry.get("url") or ""
-    parts = sources.urllib.parse.urlparse(url)
-    host = (parts.hostname or "").lower()
-    # Medium 自有域名的刊物（pub.towardsai.net 这类）：链接带 ?source=rss-…。只认 source 这个参数，utm_source 不算
-    from_feed = any(v.startswith("rss-") for v in sources.urllib.parse.parse_qs(parts.query).get("source", []))
-    return host == "medium.com" or host.endswith(".medium.com") or from_feed
-
-
-def _medium_teaser_only(entry: dict) -> bool:
-    """Medium 的订阅源：免费文章带全文，会员文章只带简介——一句话，或者一段末尾像节选的预告。"""
-    if not _medium_entry(entry):
-        return False
-    html = entry.get("rss_content_html") or ""
-    paras = sources._substantial_paragraphs(html)
-    return paras is None or sources._is_feed_excerpt(paras, html)
+# Medium 会员文章的认法在 core/sources（阅读页的重新抓取也用）；这里留原来的名字
+_medium_entry = sources.medium_entry
+_medium_teaser_only = sources.medium_teaser_only
 
 
 def _seconds(value) -> int:
