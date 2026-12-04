@@ -11,6 +11,13 @@
   （catalog.reconcile），再执行等着的管理请求，然后才检查订阅。两轮之间每 POLL_SECONDS 秒醒一次：
   写心跳；有等着的请求就拿处理锁执行（拿不到就等下一次）。等待用 stop 事件，收到信号立刻醒。
 - 心跳写在 worker_state：heartbeat（每次醒来）、round_started、round_finished。写不进库只记日志。
+- 费用和预算（云端第 2 步第 8 批，cloud/worker/spend.py）：Settings.usage 是查用量的入口（main.settings 给
+  spend.UsageSource；为 None 时不查）。每轮开头、要检查的订阅不是空的才查一次；每个订阅检查到新内容、
+  要调 seam.process 之前先过预算闸门（spend.gate，cloud.json 的预算项每次重读），到上限就不调，任务记录 found 照写、selected 为 0、
+  error 写「本月预算已到上限，暂停处理」、状态是 stopped（不记成 failed，免得塞满后台「失败的」一栏）。
+  调完 seam.process（成功、出错都算）再查一次，前后累计值的差写进 jobs.cost_micros。
+  闸门放在 run_sub 里：管理员的「立刻检查」（cloud/worker/requests.py）也走 run_sub，同样被挡。
+  查用量失败不让处理停下（方案 6.4 节、8.2 第 6 条）。
 """
 
 from __future__ import annotations
@@ -21,14 +28,15 @@ import os
 import sqlite3
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable, Iterator, Optional
 
-from cloud import db
+from cloud import config, db
 from cloud.processing import policy as _policy
 from cloud.public import admin_requests, library
 from cloud.public import subscriptions as public_subs
-from cloud.worker import jobs
+from cloud.public import spend_store
+from cloud.worker import jobs, spend
 from cloud.worker import requests as admin_work
 
 LOCK_NAME = "worker.lock"
@@ -63,6 +71,8 @@ class Settings:
     policy: _policy.Policy
     max_items: int
     check_interval: int
+    budget: config.BudgetConfig = field(default_factory=config.BudgetConfig)
+    usage: Optional[Callable[[], "spend.Usage"]] = field(default=None, repr=False)   # None：不查用量
 
 
 def _seam():
@@ -79,9 +89,27 @@ class Worker:
         self.lib = library.locate(settings.data_root)
         self.stop = stop or threading.Event()
         self._log = log or (lambda msg: None)
+        self.meter = spend.Meter(settings.usage, log=self.log, secrets=self._secrets())
+        self._budget_bad = False
+
+    def _secrets(self) -> list[str]:
+        return [s for s in (self.settings.policy.model.api_key, self.settings.policy.asr.api_key) if s]
 
     def log(self, msg: str) -> None:
         self._log(msg)
+
+    def budget(self) -> config.BudgetConfig:
+        """cloud.json 的预算项，每次重读（管理员改了文件不用重启 worker，跟管理后台看到的一样）。
+        读不出来时用启动时的值，记一行日志（固定的一句，不带文件内容）；连着读不出来只记一次。"""
+        try:
+            cfg = config.load_budget(self.settings.data_root)
+        except config.ConfigError:
+            if not self._budget_bad:
+                self.log("cloud.json 的预算项读不出来，按 worker 启动时的值判断预算")
+            self._budget_bad = True
+            return self.settings.budget
+        self._budget_bad = False
+        return cfg
 
     def should_stop(self) -> bool:
         return self.stop.is_set()
@@ -95,7 +123,9 @@ class Worker:
         kind = sub.get("kind") if sub.get("kind") in ("podcast", "track") else "track"
         job_id = jobs.start(conn, sub_id=sub["id"], sub_name=name, kind=kind, trigger=trigger)
         counts: dict = {}
-        secrets = [s for s in (self.settings.policy.model.api_key, self.settings.policy.asr.api_key) if s]
+        secrets = self._secrets()
+        before = after = None
+        processing = False
         try:
             got = seam.check(self.lib, sub)
             if got.get("error"):
@@ -106,8 +136,19 @@ class Worker:
             if not counts["found"] or self.should_stop():
                 jobs.finish(conn, job_id, status="stopped" if self.should_stop() else "ok", counts=counts)
                 return jobs.get(conn, job_id)
-            res = seam.process(self.lib, sub, self.settings.policy, max_items=self.settings.max_items,
-                               stop_flag=self.should_stop, progress=lambda m: self.log(f"「{name}」{m}"))
+            before = self.meter.current(conn)
+            verdict = spend.gate(conn, self.budget(), log=self.log)
+            if verdict.paused:
+                counts["selected"] = 0
+                jobs.finish(conn, job_id, status="stopped", counts=counts, error=spend_store.PAUSE_MESSAGE)
+                self.log(f"「{name}」新内容 {counts['found']} 条：{spend_store.PAUSE_MESSAGE}")
+                return jobs.get(conn, job_id)
+            processing = True
+            try:
+                res = seam.process(self.lib, sub, self.settings.policy, max_items=self.settings.max_items,
+                                   stop_flag=self.should_stop, progress=lambda m: self.log(f"「{name}」{m}"))
+            finally:
+                after = self.meter.refresh(conn)
             counts = {k: res[k] for k in jobs.COUNT_FIELDS}
             error = "；".join(res.get("errors") or [])
             jobs.finish(conn, job_id, status="stopped" if res.get("stopped") else "ok", counts=counts, error=error)
@@ -118,6 +159,11 @@ class Worker:
             except (LookupError, sqlite3.Error):
                 pass   # 已经收过尾（收尾那一步本身出错）或库写不进去：下次启动时没收尾的记成 interrupted
             self.log(f"「{name}」处理出错：{type(e).__name__}")
+        if processing:
+            try:
+                jobs.set_cost(conn, job_id, spend_store.job_cost(before, after))
+            except sqlite3.Error as e:
+                self.log(f"「{name}」花费写不进库：{type(e).__name__}")
         row = jobs.get(conn, job_id)
         self.log(f"「{name}」新内容 {row['found']} 条，这次处理 {row['selected']} 条：成功 {row['processed']}，"
                  f"失败 {row['failed']}，等转写 {row['waiting']}，等补取 {row['pending_fetch']}")
@@ -141,6 +187,7 @@ class Worker:
             try:
                 self.beat(conn, "round_started")
                 self.beat(conn, "heartbeat")
+                self.meter.begin_round()
                 n = jobs.interrupt_stale(conn)
                 if n:
                     self.log(f"上次有 {n} 条任务没收尾，记成 interrupted")
@@ -155,6 +202,8 @@ class Worker:
                     subs = [s for s in subs if s.get("id") == only]
                 else:
                     subs = [s for s in subs if s.get("auto_check", True)]
+                if subs and self.meter.enabled and not self.should_stop():
+                    self.meter.refresh(conn)
                 for sub in subs:
                     if self.should_stop():
                         break
@@ -181,6 +230,7 @@ class Worker:
                 return 0
             library.ensure(self.lib)
             with processing_lock(self.lib):
+                self.meter.begin_round()
                 return len(admin_work.run_pending(self, conn))
         except Busy:
             return 0

@@ -4,6 +4,8 @@
 - 钥匙：只从 worker 自己的环境变量读，不经过 core/keys 的钥匙文件。启动时 prepare() 一次性读进
   env_keys.WorkerKeys，随即从 os.environ 删掉，子进程继承不到；Linux 上还关掉进程转储（env_keys）。
   cloud/__main__.py 在读配置之前就调 prepare()，此前不起任何子进程。
+- 预算（第 2 步第 8 批）：config.load_budget 读 cloud.json 的 budget_usd、budget_warn_percent；查用量用
+  spend.UsageSource，拿的是同一把 OpenRouter 钥匙（policy 核对过的那份）。
 - 后端、地址、钥匙不合规：启动就拒，返回 2，一个请求都不发。
 - --once：只跑一轮就退出（排查用）。不带时一轮接一轮，中间等检查间隔。
 - SIGTERM、SIGINT：置停止标志，当前这一条做完或被打断后退出，返回 0。
@@ -20,7 +22,7 @@ from typing import Callable, Mapping, Optional
 
 from cloud import config
 from cloud.processing import policy as _policy
-from cloud.worker import env_keys, scheduler
+from cloud.worker import env_keys, scheduler, spend
 
 EXIT_OK = 0
 EXIT_FAIL = 1
@@ -49,7 +51,8 @@ def settings(cfg: config.CloudConfig, args=None, env: Optional[Mapping[str, str]
     pol = _policy.build(model=cfg.model, overall_model=wcfg.overall_model, asr_api_base=wcfg.asr_api_base,
                         asr_model=wcfg.asr_model, env=keys.env())
     return scheduler.Settings(data_root=cfg.data_root, policy=pol, max_items=wcfg.max_items,
-                              check_interval=cfg.check_interval)
+                              check_interval=cfg.check_interval, budget=config.load_budget(cfg.data_root),
+                              usage=spend.UsageSource(pol.model.api_key))
 
 
 def _log(msg: str) -> None:

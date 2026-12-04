@@ -1,6 +1,6 @@
 """管理后台的 Flask 应用（云端第 2 步方案 4.1–4.3 节。第 6 批：登录页、退出、首页；
 第 7 批：邀请码、账号、公共订阅、任务四个页面，路由在各自的模块里：invites.py、accounts.py、
-subscriptions.py、jobs.py，这里统一挂上）。
+subscriptions.py、jobs.py，这里统一挂上；第 8 批：费用页 spend.py，首页加预算告警条）。
 
 create_app(data_root) 做出应用。每个请求按这个顺序检查（before_request）：
 1. Host 必须是回环的写法（guard.host_ok），不对回 400，不看路径。挡 DNS 重绑定。
@@ -38,6 +38,7 @@ from cloud.console import accounts as accounts_pages
 from cloud.console import auth, guard, web
 from cloud.console import invites as invites_pages
 from cloud.console import jobs as jobs_pages
+from cloud.console import spend as spend_pages
 from cloud.console import subscriptions as subscriptions_pages
 from cloud.public import admin_requests
 
@@ -199,7 +200,8 @@ def create_app(data_root: str, *, limiter: SourceLimiter | None = None, gate: Au
             "failed_jobs": conn.execute("SELECT COUNT(*) FROM jobs WHERE status IN ('failed', 'interrupted')"
                                         ).fetchone()[0],
         }
-        return render_template("index.html", **_common(), counts=counts, beat=jobs_pages.heartbeat(conn))
+        return render_template("index.html", **_common(), counts=counts, beat=jobs_pages.heartbeat(conn),
+                               st=spend_pages.summary(conn), usd=spend_pages.spend_store.micros_to_usd)
 
     def login_form():
         if g.admin is not None:
@@ -263,7 +265,7 @@ def create_app(data_root: str, *, limiter: SourceLimiter | None = None, gate: Au
         ("/logout", "logout", logout, ["POST"]),
         ("/static/console.css", "stylesheet", stylesheet, ["GET"]),
     ]
-    for module in (invites_pages, accounts_pages, subscriptions_pages, jobs_pages):
+    for module in (invites_pages, accounts_pages, subscriptions_pages, jobs_pages, spend_pages):
         rules += module.ROUTES
     for rule, endpoint, view, methods in rules:
         app.add_url_rule(rule, endpoint, view, methods=methods, provide_automatic_options=False)

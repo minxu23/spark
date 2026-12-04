@@ -12,6 +12,9 @@
   *.internal 这类本机或内网名字；不能带账号密码、查询串。没配地址就是「不转写」：没字幕的条目留在等转写。
 - 钥匙只从调用方给的环境变量字典读（worker 进程自己的环境变量，方案 7.2 节），过一遍 core/keys.clean
   （带换行、空白、控制字符的当没配）。缺钥匙就拒：不把缺钥匙的配置交给处理代码（那里的提示会带出本机的钥匙目录）。
+- 查用量（云端第 2 步第 8 批，cloud/worker/spend.py）：地址只许 USAGE_URL（https://openrouter.ai/api/v1/key），
+  一个字都不能差：不收别的路径、查询串、#、端口、大小写不同的写法。spend.py 每次发请求之前调 check_usage_url。
+  UA 只许 USAGE_USER_AGENT（Spark/1.0），不带身份信息。
 - 这里不发任何请求。核对在组装时做完，处理代码拿到的配置都已经合规。
 - 钥匙不进 repr、报错和日志。
 
@@ -30,6 +33,8 @@ from typing import Mapping, Optional
 from core import keys as core_keys
 
 OPENROUTER_API_BASE = "https://openrouter.ai/api/v1"   # 同 core/llm.OPENROUTER_API_BASE（测试核对一致）
+USAGE_URL = OPENROUTER_API_BASE + "/key"                # 查这把钥匙的用量（普通钥匙就行）
+USAGE_USER_AGENT = "Spark/1.0"
 MODEL_BACKEND = "openrouter"
 ASR_BACKEND = "openai_audio"
 
@@ -107,6 +112,19 @@ def check_model(backend: str, api_base: str) -> None:
         raise PolicyError(f"模型后端只能是 {MODEL_BACKEND}，收到 {backend!r}")
     if (api_base or "").strip().rstrip("/") != OPENROUTER_API_BASE:
         raise PolicyError(f"模型地址只能是 {OPENROUTER_API_BASE}，收到 {api_base!r}")
+
+
+def check_usage_url(url: str) -> str:
+    """查用量的地址必须正好是 USAGE_URL。不是就拒（PolicyError）。合规原样返回。"""
+    if not isinstance(url, str) or url != USAGE_URL:
+        raise PolicyError(f"查用量的地址只能是 {USAGE_URL}")
+    return url
+
+
+def check_usage_user_agent(ua: str) -> str:
+    if ua != USAGE_USER_AGENT:
+        raise PolicyError(f"查用量的请求 UA 只能是 {USAGE_USER_AGENT}")
+    return ua
 
 
 def check_asr_url(url: str) -> str:

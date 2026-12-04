@@ -50,7 +50,8 @@ PAGES = {("invites_list", "GET"), ("invites_create", "POST"), ("invites_created"
          ("accounts_revoke_sessions", "POST"),
          ("subscriptions_list", "GET"), ("subscriptions_add", "POST"), ("subscriptions_remove", "POST"),
          ("subscriptions_check", "POST"), ("subscriptions_auto_check", "POST"), ("subscriptions_default", "POST"),
-         ("jobs_list", "GET")}
+         ("jobs_list", "GET"),
+         ("spend_page", "GET"), ("spend_budget", "POST")}   # 第 8 批（tests/test_cloud_spend.py）
 BASE = {("index", "GET"), ("logout", "POST"), ("login_form", "GET"), ("login_submit", "POST"), ("stylesheet", "GET")}
 
 
@@ -238,6 +239,7 @@ def _snapshot(root):
                                                        " ORDER BY sub_id")],
             "accounts": [tuple(r) for r in conn.execute("SELECT id, status, auth_epoch FROM accounts ORDER BY id")],
             "sessions": [tuple(r) for r in conn.execute("SELECT id, revoked_at FROM sessions ORDER BY id")],
+            "settings": [tuple(r) for r in conn.execute("SELECT key, value FROM server_settings ORDER BY key")],
         }
     finally:
         conn.close()
@@ -265,6 +267,7 @@ def _valid_forms(root):
         "subscriptions_check": {"sub_id": SUB_A},
         "subscriptions_auto_check": {"sub_id": SUB_A, "value": "off"},
         "subscriptions_default": {"sub_id": SUB_A, "value": "on"},
+        "spend_budget": {"budget_usd": "750"},
         "logout": {},
     }
 
@@ -814,7 +817,8 @@ def test_每个管理动作都有一条审计_actor是管理员的账号id(app, 
                 "accounts_disable": "account.disable", "accounts_enable": "account.enable",
                 "accounts_revoke_sessions": "session.revoke_all", "subscriptions_add": "admin_request.submit",
                 "subscriptions_remove": "admin_request.submit", "subscriptions_check": "admin_request.submit",
-                "subscriptions_auto_check": "admin_request.submit", "subscriptions_default": "catalog.set_default"}
+                "subscriptions_auto_check": "admin_request.submit", "subscriptions_default": "catalog.set_default",
+                "spend_budget": "budget.set"}
     assert set(expected) == {e for e, m in PAGES if m == "POST"}
     for endpoint, action in expected.items():
         since = _last_audit_id(root)

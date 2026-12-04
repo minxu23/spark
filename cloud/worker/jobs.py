@@ -4,6 +4,7 @@
 - finish：写结果和条数，状态改成 ok / failed / stopped。
 - interrupt_stale：worker 启动时把上一次没收尾的 running（进程被杀、机器重启）改成 interrupted。
 - recent：最近的几条，给 admin job list。
+- set_cost：写这个任务的模型花费（前后两次用量快照的差，百万分之一美元；第 2 步第 8 批）。
 
 error 只写给人看的原因，调用方保证不带钥匙（cloud/processing/seam.py 出的错误文字已经过了一遍）。
 """
@@ -49,6 +50,11 @@ def finish(conn: sqlite3.Connection, job_id: str, *, status: str, counts: Option
             (status, _now(), *values, (error or "")[:MAX_ERROR_CHARS], job_id))
         if cur.rowcount != 1:
             raise LookupError(f"没有在跑的任务 {job_id}")
+
+
+def set_cost(conn: sqlite3.Connection, job_id: str, cost_micros: int) -> None:
+    with transaction(conn):
+        conn.execute("UPDATE jobs SET cost_micros = ? WHERE id = ?", (max(0, int(cost_micros)), job_id))
 
 
 def interrupt_stale(conn: sqlite3.Connection) -> int:

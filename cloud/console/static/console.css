@@ -27,3 +27,6 @@ table.grid th, table.grid td { border-bottom: 1px solid var(--line); padding: 6p
 td.wrap { word-break: break-all; }
 .code { font: 600 20px/1.4 ui-monospace, Menlo, monospace; padding: 8px 12px; border: 1px dashed var(--line); display: inline-block; user-select: all; }
 .ok { color: var(--muted); }
+.alert { padding: 8px 12px; border: 1px solid var(--line); border-radius: 6px; }
+.alert.bad { color: var(--bad); border-color: var(--bad); }
+meter { width: 240px; vertical-align: middle; }

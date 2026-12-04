@@ -1,11 +1,13 @@
 {% extends "base.html" %}
 {% block main %}
 <h1>首页</h1>
+{% include "_budget_banner.html" %}
 <table class="grid">
   <tr><th>没用过的邀请码</th><td>{{ counts.unused_invites }}</td><td><a href="/invites">邀请码</a></td></tr>
   <tr><th>账号</th><td>{{ counts.accounts }}</td><td><a href="/accounts">账号</a></td></tr>
   <tr><th>公共订阅（在用）</th><td>{{ counts.subs }}</td><td><a href="/subscriptions">公共订阅</a></td></tr>
   <tr><th>排队中的管理请求</th><td>{{ counts.open_requests }}</td><td><a href="/subscriptions">公共订阅</a></td></tr>
+  <tr><th>本月模型花费</th><td>{% if st.spend is none %}未知{% else %}{{ usd(st.spend) }} / {{ usd(st.budget) }} 美元{% endif %}</td><td><a href="/spend">费用</a></td></tr>
   <tr><th>失败的任务</th><td>{{ counts.failed_jobs }}</td><td><a href="/jobs">任务</a></td></tr>
 </table>
 {% include "_heartbeat.html" %}

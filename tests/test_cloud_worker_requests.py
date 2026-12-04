@@ -26,6 +26,7 @@ from cloud.public import admin_requests, catalog, library
 from cloud.public import subscriptions as public_subs
 from cloud.worker import jobs, scheduler, urlguard
 from cloud.worker import requests as admin_work
+from tests.test_cloud_processing import offline_child_env
 from tests.test_cloud_processing import (ENV, FEED_URL, MODEL_KEY, _items, _rss, install_guards,  # noqa: F401
                                          make_worker, net, note_files)
 
@@ -443,6 +444,7 @@ def test_worker被SIGKILL在执行中间_重启后请求记成failed(root, tmp_p
     """)
     env = {k: v for k, v in os.environ.items() if not k.startswith("SPARK_")}
     env["SPARK_NO_BROWSER"] = "1"
+    env = offline_child_env(env)
     proc = subprocess.Popen([sys.executable, "-c", script], cwd=str(ROOT), env=env,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
@@ -538,6 +540,7 @@ def test_等待期间收到SIGTERM_30秒内退出(tmp_path):
     env = {k: v for k, v in os.environ.items() if not k.startswith("SPARK_")}
     env.update(ENV, SPARK_NO_BROWSER="1", SPARK_CLOUD_DATA=str(root), SPARK_CLOUD_MODEL="m",
                SPARK_CLOUD_CHECK_INTERVAL="3600")
+    env = offline_child_env(env)
     proc = subprocess.Popen([sys.executable, str(ROOT / "bin" / "spark-cloud"), "worker"], env=env,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:

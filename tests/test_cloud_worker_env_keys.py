@@ -25,6 +25,7 @@ from cloud.__main__ import main
 from cloud.processing import policy
 from cloud.worker import env_keys
 from cloud.worker import main as worker_main
+from tests.test_cloud_processing import offline_child_env
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -127,7 +128,10 @@ def hook(event, args):
             bad.append(event)
 sys.addaudithook(hook)
 from cloud.__main__ import main
-from cloud.worker import scheduler
+from cloud.worker import scheduler, spend
+def _no_usage(req, timeout):
+    raise OSError("测试子进程不查用量")
+spend._open = _no_usage
 real_run_once = scheduler.Worker.run_once
 during = []
 def run_once(self, **kw):
@@ -144,6 +148,7 @@ print(json.dumps({"rc": rc, "bad": bad, "events": len(events), "main_events": ma
 """
     env = _clean_env()
     env.update({policy.ENV_OPENROUTER_KEY: FAKE_OR, policy.ENV_ASR_KEY: FAKE_ASR})
+    env = offline_child_env(env)
     r = subprocess.run([sys.executable, "-c", code, str(root), *NAMES], cwd=str(ROOT), env=env,
                        capture_output=True, text=True, timeout=120)
     assert r.returncode == 0 and _leaks(r.stderr) == [], f"worker 进程出错（{len(r.stderr)} 字的标准错误）"

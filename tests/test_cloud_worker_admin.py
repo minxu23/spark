@@ -22,6 +22,7 @@ from cloud.processing import policy
 from cloud.public import library
 from cloud.public import subscriptions as public_subs
 from cloud.worker import jobs, scheduler
+from tests.test_cloud_processing import offline_child_env
 from tests.test_cloud_processing import (ENV, FEED_URL, MODEL_KEY, ASR_KEY, _items, _rss, install_guards,  # noqa: F401
                                          net, note_files)
 
@@ -99,6 +100,7 @@ def test_worker_收到SIGTERM_退出返回0(tmp_path):
     root = _root(tmp_path)
     env = {k: v for k, v in os.environ.items() if not k.startswith("SPARK_")}
     env.update(ENV, SPARK_CLOUD_DATA=str(root), SPARK_CLOUD_MODEL="m", SPARK_CLOUD_CHECK_INTERVAL="3600")
+    env = offline_child_env(env)
     proc = subprocess.Popen([sys.executable, str(ROOT / "bin" / "spark-cloud"), "worker"], env=env,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:

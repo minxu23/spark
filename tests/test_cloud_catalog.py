@@ -126,6 +126,9 @@ def test_迁移_从0002带数据升到0003_一行不少_旧会话仍有效(data_
             if t == "sessions":
                 assert [r[:-1] for r in after] == rows    # 原有各列逐字节不变，只在末尾多一列
                 assert [r[-1] for r in after] == ["api"] * len(rows)
+            elif t == "jobs":                             # 迁移 0004 在末尾加了 cost_micros、asr_cost_micros
+                assert [r[:-2] for r in after] == rows
+                assert [r[-2:] for r in after] == [(0, 0)] * len(rows)
             else:
                 assert after == rows, t
         for tok in tokens:

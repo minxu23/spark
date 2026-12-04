@@ -35,7 +35,7 @@ from cloud import db
 from cloud.processing import policy, seam
 from cloud.public import library
 from cloud.public import subscriptions as public_subs
-from cloud.worker import jobs, scheduler
+from cloud.worker import jobs, scheduler, spend
 from core import keys as core_keys
 from core import layout, llm_gate
 from core import manifest as core_manifest
@@ -141,6 +141,14 @@ class FakeNet:
             self.on_llm(prompt)
         return _Resp(json.dumps({"choices": [{"message": {"content": LLM_REPLY}, "finish_reason": "stop"}]}).encode())
 
+    def usage_open(self, req, timeout=None):
+        """查用量（cloud/worker/spend._open）的替身：记下地址，回累计 0 美元。"""
+        with self.lock:
+            self.requests.append(("usage", req.full_url))
+        if req.full_url != policy.USAGE_URL:
+            raise AssertionError(f"查用量的请求发到了不该去的地址：{req.full_url}")
+        return _Resp(json.dumps({"data": {"usage": 0, "usage_monthly": 0}}).encode())
+
     def asr_open(self, req, timeout=None):
         url = req.full_url
         with self.lock:
@@ -153,12 +161,26 @@ class FakeNet:
                                               {"start": 2.0, "end": 4.0, "text": "云端转写的测试句子。"}]}).encode())
 
 
+DEAD_PROXY = "http://127.0.0.1:9"   # 本机 discard 端口，没有服务在听：连上就被拒
+
+
+def offline_child_env(env: dict) -> dict:
+    """起真 worker 子进程用的环境：子进程里没有 conftest 的断网保险，这里把 urllib 的代理指到本机一个
+    没人听的端口（HTTP、HTTPS 都是），并去掉 NO_PROXY。子进程里 urllib 发的请求（查用量、模型）都连不出去。
+    这几条测试本身也不加订阅，worker 不会走到查用量那一步；这是第二道。"""
+    out = {k: v for k, v in env.items() if k.lower() not in ("no_proxy", "all_proxy")}
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+        out[name] = DEAD_PROXY
+    return out
+
+
 @pytest.fixture
 def net(monkeypatch):
     fake = FakeNet()
     monkeypatch.setattr(sources, "_http_get", fake.http_get)
     monkeypatch.setattr(urllib.request, "urlopen", fake.urlopen)
     monkeypatch.setattr(asr_backends._NO_REDIRECT_OPENER, "open", fake.asr_open)
+    monkeypatch.setattr(spend, "_open", fake.usage_open)
     return fake
 
 

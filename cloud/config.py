@@ -35,6 +35,17 @@
 
 管理后台也只听 127.0.0.1（第 2 步方案 4.2 节），同样没有监听地址这一项。
 
+预算（第 2 步第 8 批，方案第 6 节）另有三项，由 load_budget 读。只认 cloud.json 和默认值，不认命令行和环境变量：
+worker 和管理后台是两个进程，环境变量可能不一样，两边看到的默认上限必须是同一个数。
+
+| 项 | cloud.json | 默认值 |
+|---|---|---|
+| 每月预算上限（美元，模型花费） | budget_usd | 500 |
+| 到上限的百分之多少记一次提醒 | budget_warn_percent | 80 |
+| 转写每分钟的单价（美元）。眼下不用：Spark Cloud 暂不处理需要转写的节目 | asr_usd_per_minute | 0 |
+
+管理员在后台改的上限存在数据库的 server_settings 里，优先于 budget_usd（cloud/public/spend_store.py）。
+
 钥匙只从 worker 自己的环境变量读（SPARK_CLOUD_OPENROUTER_API_KEY、SPARK_CLOUD_ASR_API_KEY，方案 7.2 节），
 不从命令行、cloud.json 读；这里也不读钥匙，由 cloud/processing/policy.py 读和核对。
 
@@ -47,6 +58,7 @@ cloud.json 不放钥匙（方案第 7 节）。文件里出现不认识的项，
 
 from __future__ import annotations
 
+import decimal
 import json
 import os
 import re
@@ -68,7 +80,15 @@ MAX_PRIVATE_MAX_ENTRIES = 10_000_000     # 只挡写错的数
 PRIVATE_FILE_KEYS = ("private_quota_mb", "private_file_mb", "private_max_entries")
 DEFAULT_CONSOLE_PORT = 8781
 CONSOLE_FILE_KEYS = ("console_port",)
-FILE_KEYS = ("domain", "port", "model", "check_interval") + WORKER_FILE_KEYS + PRIVATE_FILE_KEYS + CONSOLE_FILE_KEYS
+MICROS_PER_USD = 1_000_000
+DEFAULT_BUDGET_USD = 500
+MAX_BUDGET_USD = 1_000_000               # 只挡写错的数
+DEFAULT_BUDGET_WARN_PERCENT = 80
+DEFAULT_ASR_USD_PER_MINUTE = 0
+MAX_ASR_USD_PER_MINUTE = 100
+BUDGET_FILE_KEYS = ("budget_usd", "budget_warn_percent", "asr_usd_per_minute")
+FILE_KEYS = (("domain", "port", "model", "check_interval") + WORKER_FILE_KEYS + PRIVATE_FILE_KEYS + CONSOLE_FILE_KEYS
+             + BUDGET_FILE_KEYS)
 
 ENV_DATA_ROOT = "SPARK_CLOUD_DATA"
 ENV_DOMAIN = "SPARK_CLOUD_DOMAIN"
@@ -326,3 +346,60 @@ def load_console(cfg: CloudConfig, args=None, env: Optional[Mapping[str, str]] =
             return ConsoleConfig(port=_port(v, where), sources=sources)
     sources["console_port"] = "default"
     return ConsoleConfig(port=DEFAULT_CONSOLE_PORT, sources=sources)
+
+
+# ---------------------------------------------------------------- 预算的三项（第 2 步第 8 批）
+
+@dataclass(frozen=True)
+class BudgetConfig:
+    budget_micros: int = DEFAULT_BUDGET_USD * MICROS_PER_USD
+    warn_percent: int = DEFAULT_BUDGET_WARN_PERCENT
+    asr_micros_per_minute: int = 0          # 眼下不用（方案 6.6 节）
+    sources: dict = field(default_factory=dict, compare=False)
+
+
+def usd_to_micros(value, where: str, hi: int) -> int:
+    """美元金额换成整数的百万分之一美元。收整数、小数和数字写法的文字；不收 bool、负数、
+    NaN、无穷、超过 hi 美元的、小数超过 6 位的。按十进制换算，不经过浮点相乘。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise ConfigError(f"{where}：要是美元金额（数字），收到 {value!r}")
+    text = str(value).strip()
+    try:
+        d = decimal.Decimal(text)
+    except (decimal.InvalidOperation, ValueError):
+        raise ConfigError(f"{where}：要是美元金额（数字），收到 {value!r}") from None
+    if not d.is_finite() or d < 0 or d > hi:
+        raise ConfigError(f"{where}：要在 0 到 {hi} 美元之间，收到 {value!r}")
+    micros = d * MICROS_PER_USD
+    if micros != micros.to_integral_value():
+        raise ConfigError(f"{where}：小数最多 6 位，收到 {value!r}")
+    return int(micros)
+
+
+def load_budget(data_root: str) -> BudgetConfig:
+    """预算的三项。只读 <数据根目录>/cloud.json，没写的用默认值。"""
+    file = read_file(data_root)
+    sources = {}
+
+    def pick(key, default, convert):
+        v = file.get(key)
+        if v is not None and v != "":
+            sources[key] = "file"
+            return convert(v, f"{FILE_NAME} 的 {key}")
+        sources[key] = "default"
+        return default
+
+    def percent(value, where):
+        n = _int(value, where, "提醒线（百分比）")
+        if not 1 <= n <= 100:
+            raise ConfigError(f"{where}：提醒线要在 1 到 100 之间，收到 {n}")
+        return n
+
+    return BudgetConfig(
+        budget_micros=pick("budget_usd", DEFAULT_BUDGET_USD * MICROS_PER_USD,
+                           lambda v, w: usd_to_micros(v, w, MAX_BUDGET_USD)),
+        warn_percent=pick("budget_warn_percent", DEFAULT_BUDGET_WARN_PERCENT, percent),
+        asr_micros_per_minute=pick("asr_usd_per_minute", 0,
+                                   lambda v, w: usd_to_micros(v, w, MAX_ASR_USD_PER_MINUTE)),
+        sources=sources,
+    )
