@@ -572,6 +572,9 @@ def _site_key(url: str) -> str:
     return (urllib.parse.urlparse(url).hostname or "").lower().removeprefix("www.")
 
 
+_SPONSOR_TITLE_RE = re.compile(r"^\[(?:sponsor|sponsored)\]", re.IGNORECASE)
+
+
 def fetch_rss_playlist(url: str) -> dict:
     """RSS/Atom 订阅源发现：一次性解析出全部条目。"""
     # 自己下载再交给 feedparser 解析，而不是 feedparser.parse(url)——后者没有超时，
@@ -601,6 +604,8 @@ def fetch_rss_playlist(url: str) -> dict:
         if not guid:
             continue
         title = (e.get("title") or f"Untitled-{idx}").strip()
+        if _SPONSOR_TITLE_RE.match(title):
+            continue   # 赞助广告帖（daringfireball 的「[Sponsor] …」）：不算文章
         entry = {
             "index": idx,
             "id": _stable_id(guid),
@@ -947,7 +952,7 @@ def fetch_source_article(entry: dict, cache_dir: str, *, strict_fetch: bool = Fa
     markdown, images = _body_markdown(body, title)
     if source_type in ("rss", "article"):
         paragraphs = _trim_page_chrome(paragraphs, title) or paragraphs
-        markdown = _trim_markdown_chrome(markdown, title)
+        markdown = _trim_markdown_chrome(markdown, title, blog=_markdown_is_web(body))
     images = {k: v for k, v in images.items() if f"]({k})" in markdown}   # 切掉的块里的图不记
     result = {"paragraphs": paragraphs, "markdown": markdown, "images": images,
               "speakers": None, "speaker_mode": None, "lang": lang}
@@ -1004,8 +1009,17 @@ def _body_markdown(body: dict, title: str) -> tuple[str, dict]:
         markdown = "\n\n".join(b for b in clip_compose.markdown_blocks(markdown)
                                 if not re.search(_APPEARED_RE, _block_plain(b), re.IGNORECASE))
     if markdown_lost_text(markdown, body["paragraphs"]):
+        body[_PLAIN_FALLBACK_KEY] = True   # 退回段落文字：<pre> 的内容不再是代码块，调用方不跑博客规则
         return plain_markdown(body["paragraphs"]), {}
     return markdown, images
+
+
+_PLAIN_FALLBACK_KEY = "markdown_from_paragraphs"
+
+
+def _markdown_is_web(body: dict) -> bool:
+    """正文 Markdown 是网页转出来的（不是 PDF 文字，也不是转换丢字后退回的段落文字）：才跑博客杂项规则。"""
+    return "html" in body and not body.get(_PLAIN_FALLBACK_KEY)
 
 
 def plain_markdown(paragraphs: list) -> str:
@@ -1040,30 +1054,72 @@ def _block_plain(block: str) -> str:
     return t
 
 
-def _trim_markdown_chrome(markdown: str, title: str) -> str:
+def _trim_markdown_chrome(markdown: str, title: str, *, blog: bool = True) -> str:
     """_trim_page_chrome 用在 Markdown 上：在各块（clip_compose.markdown_blocks，代码块是一整块）的纯文字上算出去掉哪些，
     再整块去掉。没有字的块（只有图片）和代码块不参与判断（段落函数里也没有它们）；开头去掉的只是重复标题那一块，
-    末尾从订阅框那一块起到结尾都去掉——要去掉的那一截里有代码块就不切（订阅框不会带代码）。"""
+    末尾从订阅框那一块起到结尾都去掉——要去掉的那一截里有代码块就不切（订阅框不会带代码）。
+    blog=False（正文不是网页转来的，如 PDF 文字）：不跑博客杂项规则（_trim_blog_chrome），只去重复标题和订阅框。
+    最后都过一遍格式规整（_fix_heading_links）。"""
     from core import clip_compose
     blocks = clip_compose.markdown_blocks(markdown)
     code = {i for i, b in enumerate(blocks) if clip_compose._is_fence(b.split("\n", 1)[0]) or "\n```" in b}
     proj = [(i, t) for i, t in ((i, _block_plain(b)) for i, b in enumerate(blocks)) if t and i not in code]
     if not proj:
         return markdown
-    kept = _trim_page_chrome(proj, title)
+    kept = _trim_page_chrome(proj, title, blog=blog)
     if not kept:
-        return markdown
-    drop = set()
-    if kept[0][0] != proj[0][0]:
-        drop.add(proj[0][0])
-    if kept[-1][0] != proj[-1][0]:
-        k = next(n for n, (i, _) in enumerate(proj) if i == kept[-1][0])
-        tail = set(range(proj[k + 1][0], len(blocks)))
-        if not tail & code:
-            drop |= tail
-    if not drop:
-        return markdown
-    return "\n\n".join(b for i, b in enumerate(blocks) if i not in drop)
+        return _fix_heading_links(markdown)
+    kept_ids = {i for i, _ in kept}
+    drop = {i for i, _ in proj if i not in kept_ids}
+    last = kept[-1][0]
+    if last != proj[-1][0]:
+        first_cut = next(i for i, _ in proj if i > last)   # 正文最后一段和页脚之间的图留着
+        tail = set(range(first_cut, len(blocks)))
+        if tail & code:
+            drop -= tail          # 要切的一截里有代码块：末尾不切（开头、中间零散的照去）
+        else:
+            drop |= tail          # 末尾切掉的那一截里只有图片的块一起去掉
+    out = "\n\n".join(b for i, b in enumerate(blocks) if i not in drop) if drop else markdown
+    return _fix_heading_links(out)
+
+
+_FN_BACKLINK_RE = re.compile(r"\s*\[(?:↩︎?|↩︎|\^)\]\([^)\s]*#[^)\s]*\)")
+# 小标题整行是链接、网址带 #：链接文字以 # 开头，或者 # 后面那段就是文字本身（「## [First Day](…#first-day)」），才算指向本页
+_ANCHOR_HEADING_RE = re.compile(r"^(#{1,6}) \[(#)?\s*(.+?)\]\([^)\s]*#([^)\s]*)\)\s*$")
+
+
+def _slug(s: str) -> str:
+    return re.sub(r"[\W_]+", "", urllib.parse.unquote(s).replace("**", "")).casefold()
+_BOLD_HEADING_RE = re.compile(r"^(#{1,6}) \*\*(.+?)\*\*\s*$")
+_BOLD_BREAK_HEAD_RE = re.compile(r"^\*\*([^*\n]{1,80}?)\s*\n\*\*(?=\S)")
+
+
+def _fix_heading_links(markdown: str) -> str:
+    """转出来的正文再规整一遍格式（代码块不动）：
+    - 小标题整行是指向本页锚点的链接（「### [#Strap options](…#strap-options)」）：只留文字；
+    - 小标题整行加粗（「### **Sponsors**」）：去掉加粗；
+    - 加粗小标题和正文挤在一段、粗体跨行（「**Blowback  ⏎**For whatever…」）：拆成小标题一段、正文一段；
+    - 脚注末尾跳回正文的「[↩](…#fnref-1)」：存进笔记库以后点了没用，去掉；
+    - 每段末尾多出来的空格（网页的 <br>）去掉。"""
+    from core import clip_compose
+    out = []
+    for b in clip_compose.markdown_blocks(markdown):
+        if clip_compose._is_fence(b.split("\n", 1)[0]) or "\n```" in b:
+            out.append(b)
+            continue
+        b = _FN_BACKLINK_RE.sub("", b)
+        m = _ANCHOR_HEADING_RE.match(b)
+        if m and (m.group(2) or _slug(m.group(3)) == _slug(m.group(4))):
+            b = f"{m.group(1)} {m.group(3).strip()}"
+        m = _BOLD_HEADING_RE.match(b)
+        if m and "**" not in m.group(2):
+            b = f"{m.group(1)} {m.group(2).strip()}"
+        m = _BOLD_BREAK_HEAD_RE.match(b)
+        if m:
+            out.append(f"**{m.group(1).strip()}**")
+            b = b[m.end():]
+        out.append(b.rstrip())
+    return "\n\n".join(x for x in out if x.strip())
 
 
 # 文章页抠出来的正文常带两样不是正文的东西：开头把标题又写一遍；末尾一块「订阅我们的通讯」
@@ -1095,22 +1151,182 @@ def _is_box_heading(text: str) -> bool:
     return bold or shout
 
 
-def _trim_page_chrome(paragraphs: list, title: str) -> list:
+def _trim_page_chrome(paragraphs: list, title: str, *, blog: bool = False) -> list:
     """去掉开头重复的标题、末尾的订阅框。订阅框：末尾几段里第一句带「订阅/退订」字样的那段起，
-    到结尾全是短句，才整块去掉；中间夹着长段落就不动。"""
+    到结尾全是短句，才整块去掉；中间夹着长段落就不动。
+    blog=True（只有 _trim_markdown_chrome 传，网页转出来的 Markdown）：再按博客常见的页面杂项收一遍（_trim_blog_chrome）。
+    段落那条路不传：段落里分不出哪段来自 <pre>，PDF 文字也走这里，读缓存时还会再切一次。"""
     out = list(paragraphs)
     if len(out) > 1 and _same_title(str(out[0][1]), title):
         out = out[1:]
     start = max(0, len(out) - _CHROME_TAIL_SCAN)
     first = next((i for i in range(start, len(out)) if _NEWSLETTER_RE.search(str(out[i][1]).strip())), None)
-    if first is None or not all(len(str(p[1]).strip()) <= _CHROME_LINE_MAX for p in out[first:]):
-        return out
-    # 订阅框自己的小标题在那一句前面（「THE DECODER+」「**AI News Without the Hype – Curated by Humans**」）：
-    # 紧挨着的最多两行、而且确实像小标题的，一起去掉
-    floor = max(start, first - _BOX_HEADING_MAX)
-    while first > floor and _is_box_heading(str(out[first - 1][1])):
-        first -= 1
-    return out[:first] if first > 0 else out
+    if first is not None and all(len(str(p[1]).strip()) <= _CHROME_LINE_MAX for p in out[first:]):
+        # 订阅框自己的小标题在那一句前面（「THE DECODER+」「**AI News Without the Hype – Curated by Humans**」）：
+        # 紧挨着的最多两行、而且确实像小标题的，一起去掉
+        floor = max(start, first - _BOX_HEADING_MAX)
+        while first > floor and _is_box_heading(str(out[first - 1][1])):
+            first -= 1
+        if first > 0:
+            out = out[:first]
+    return _trim_blog_chrome(out, title) if blog else out
+
+
+# ---- 博客页面上的杂项（2026-12-03 按 HN 热门博客 92 个源各抓两篇整理）。只用在网页转出来的 Markdown 上（代码块不参与）。
+# 开头：日期行、站名/作者名、「Posted on …」「by kqr, published …」——只看从第一段起连着的几段，整段短、没有句号；
+# 末尾：从页脚标记那一段起到结尾。标记分两档——
+#   强：「Related posts」「Buy me a coffee?」「Leave a comment」「The post … appeared first on」这类正文里几乎不会整段出现的：
+#       在后 60% 的段落里、切掉的字不超过全篇 65%、那一截里没有超过 1500 字的段；
+#   弱：「Comments」「Related」「Like this:」「About the author」「© 2024 …」这类正文里也会出现的：
+#       只在最后 6 段里（也要在后 40%），后面每段都短（不超过 160 字，链接列表可以长），后面也没有别的小标题；
+# 任何位置：只有「Subscribe now」「Share」「Your browser does not support the video tag.」、内嵌 SVG 源码的那一段。
+_MONTH = (r"(?:january|february|march|april|may|june|july|august|september|october|november|december"
+          r"|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.?")
+_DATE_RE = re.compile(
+    rf"\b(?:{_MONTH}\s+\d{{1,2}}(?:st|nd|rd|th)?,?\s+\d{{4}}|\d{{1,2}}\s+{_MONTH},?\s+\d{{4}}|{_MONTH},?\s+\d{{4}}"
+    r"|\d{4}-\d{2}-\d{2})\b", re.IGNORECASE)
+_META_LINE_RE = re.compile(r"^(?:posted (?:on|by)\b|published\b|by [\w .'-]{1,40},? published\b|tags:|on under$)",
+                           re.IGNORECASE)
+_META_REST_RE = re.compile(r"^(?:at \d{1,2}:\d{2}(?:\s*[ap]m)?)?\s*(?:tags?\b.*)?$", re.IGNORECASE)
+_META_MAX = 80        # 日期行、署名行都短
+_META_REST_WORDS = 3  # 日期之外最多还有这么多个词（「Retro Computing」「/ 230 books」）
+_META_SCAN = 4        # 只在开头这么多段里找
+_FOOTER_STRONG_HEADING_RE = re.compile(
+    r"^(?:related (?:posts|reads|stories\b.*|articles)|you (?:might|may) also (?:like|enjoy)|\d+ comments?"
+    r"|\d+ thoughts on .+|leave a (?:comment|reply)|share this (?:post|article)(?: on.*)?|buy me a coffee\??"
+    r"|upcoming appearances)\s*[:：]?(?:\s*\(permalink\))?$", re.IGNORECASE)
+_FOOTER_STRONG_LINE_RE = re.compile(
+    r"^(?:if you (?:liked|enjoyed) this (?:one|post|article|piece|perspective|talk|essay)\b"
+    r"|if you found this post (?:informative|helpful|useful)\b|reply via\b|for comments,? please send"
+    r"|discuss on bluesky|fork on tangled|the (?:post|article) .{1,300} (?:appeared first on|first appeared on)"
+    r"|this article was adapted from|click on \"view comments\"|thank you for visiting my blog)", re.IGNORECASE)
+_FOOTER_WEAK_RE = re.compile(
+    r"^(?:(?:related|comments?|like this:|about the author|stay in the loop)\s*[:：]?"
+    r"|copyright\s*©.*|©\s*(?:\d{4}|20).*)$", re.IGNORECASE)
+_FOOTER_HEADING_MAX = 80
+_FOOTER_LINE_MAX = 400
+_FOOTER_FROM = 0.4        # 强标记至少在这个位置之后（按段数）
+_FOOTER_SHARE_MAX = 0.65  # 切掉的字不超过全篇的这么多（评论多的博客，评论区能比正文还长）
+_FOOTER_ITEM_MAX = 1500   # 要切的那一截里有比这长的一段：多半是正文，不切
+_FOOTER_WEAK_LAST = 6     # 弱标记只在最后这么多段里认（也要在后 40% 里）
+_FOOTER_WEAK_ITEM_MAX = 160   # 弱标记后面每段都不超过这么长（页脚里都是短行）
+_JUNK_RE = re.compile(
+    r"^(?:your browser does not support the video tag\.?|subscribe now|subscribe|pay what you like|share"
+    r"|<\?xml\b.*|<svg\b.*|<!doctype svg\b.*)$", re.IGNORECASE | re.DOTALL)
+_FOOTNOTE_RE = re.compile(r"^\[\^?\d{1,3}\]:?\s+\S")
+_TAIL_JUNK_RE = re.compile(
+    r"^(?:-{3,}|_{3,}|read more|\(?continue reading.{0,60}\)?|read on website.{0,120})$", re.IGNORECASE)
+_LIST_ITEM_RE = re.compile(r"^(?:[-*+]|\d{1,3}[.)])\s")
+_CJK_RE = re.compile(r"[㐀-鿿豈-﫿぀-ヿ가-힯]")
+
+
+def _plain_line(text) -> str:
+    """一段的纯文字：去掉行首的 # 和整行加粗。"""
+    t = str(text).strip()
+    t = re.sub(r"^#{1,6}\s+", "", t)
+    return t.strip("*").strip()
+
+
+def _words(t: str) -> int:
+    """词数：中日韩文字一个字算一个词（中文句子里没有空格）。"""
+    return len(_CJK_RE.sub(" ", t).split()) + len(_CJK_RE.findall(t))
+
+
+def _is_meta_line(text) -> bool:
+    raw = str(text).strip()
+    t = _plain_line(raw)
+    if not t or _LIST_ITEM_RE.match(raw) or len(t) > _META_MAX or t[-1] in ".!?。！？":
+        return False
+    if _META_LINE_RE.match(t):
+        return True
+    m = _DATE_RE.search(t)
+    if not m:
+        return False
+    rest = (t[:m.start()] + " " + t[m.end():]).strip()
+    rest = _DATE_RE.sub(" ", rest).strip()   # 「December 3, 2026December 3, 2026」那样写两遍的
+    return _META_REST_RE.match(rest) is not None or _words(rest) <= _META_REST_WORDS
+
+
+def _is_name_line(text) -> bool:
+    """站名、作者名那样的一行：很短、没有句号、没有日期，不是列表项。"""
+    raw = str(text).strip()
+    t = _plain_line(raw)
+    return (0 < len(t) <= 40 and _words(t) <= 6 and t[-1] not in ".!?。！？:：" and not _DATE_RE.search(t)
+            and not _LIST_ITEM_RE.match(raw))
+
+
+def _is_strong_mark(text) -> bool:
+    t = _plain_line(text)
+    return bool((len(t) <= _FOOTER_HEADING_MAX and _FOOTER_STRONG_HEADING_RE.match(t))
+                or (len(t) <= _FOOTER_LINE_MAX and _FOOTER_STRONG_LINE_RE.match(t)))
+
+
+def _is_heading_like(text) -> bool:
+    """像小标题：「## …」或整段只有一处加粗（「**Formatting**」）。「**Blog** ⚡ **Home page**」这种页脚链接不算。"""
+    raw = str(text).strip()
+    return bool(re.match(r"^#{1,6}\s", raw) or re.fullmatch(r"\*\*[^*]{1,80}\*\*", raw))
+
+
+def _footer_start(out: list) -> Optional[int]:
+    """页脚从哪一段起：强标记、弱标记各找第一个合格的，取靠前的那个。没有返回 None。"""
+    total = sum(len(str(p[1])) for p in out)
+    lo = max(1, int(len(out) * _FOOTER_FROM))
+    strong = None
+    for i in range(lo, len(out)):
+        if not _is_strong_mark(out[i][1]):
+            continue
+        tail = out[i:]
+        if sum(len(str(p[1])) for p in tail) > total * _FOOTER_SHARE_MAX:
+            continue
+        if any(len(str(p[1])) > _FOOTER_ITEM_MAX for p in tail):
+            continue
+        # 前面紧挨着的强标记（更早那个算下来切得太多才轮到这里）：一起去掉，不留半截
+        while i - 1 >= lo and _is_strong_mark(out[i - 1][1]):
+            i -= 1
+        strong = i
+        break
+    weak = None
+    for i in range(max(1, len(out) - _FOOTER_WEAK_LAST, int(len(out) * (1 - _FOOTER_FROM))), len(out)):
+        t = _plain_line(out[i][1])
+        if len(t) > _FOOTER_HEADING_MAX or not _FOOTER_WEAK_RE.match(t):
+            continue
+        tail = out[i + 1:]
+        if any(len(str(p[1]).strip()) > (_FOOTER_ITEM_MAX if _LIST_ITEM_RE.match(str(p[1]).strip())
+                                           else _FOOTER_WEAK_ITEM_MAX) for p in tail):
+            continue   # 后面有正文那么长的段：标记是正文里的一句（链接列表可以长）
+        if any(_is_heading_like(p[1]) and not _FOOTER_WEAK_RE.match(_plain_line(p[1])) for p in tail):
+            continue   # 后面还有别的小标题：是正文里的一节，不是页脚
+        weak = i
+        break
+    found = [i for i in (strong, weak) if i is not None]
+    return min(found) if found else None
+
+
+def _trim_blog_chrome(paragraphs: list, title: str) -> list:
+    """博客页面上的杂项，规则见上。去完一段都不剩就原样返回。"""
+    out = list(paragraphs)
+    # 开头：日期行（连同它前面紧挨着的站名、作者名）、署名行；去完再看一次重复的标题
+    # 只看从第一段起连着的那几段：中间夹了正文就停（正文里按日期分节的时间线小标题不动）
+    last = -1
+    for i in range(min(_META_SCAN, len(out) - 1)):
+        if _is_meta_line(out[i][1]):
+            last = i
+        elif not _is_name_line(out[i][1]):
+            break
+    if last >= 0:
+        out = out[last + 1:]
+        if len(out) > 1 and _same_title(str(out[0][1]), title):
+            out = out[1:]
+    # 末尾：页脚标记起到结尾；夹在里面的脚注（「[1] …」「[^1]: …」）留着
+    cut = _footer_start(out)
+    if cut:
+        out = out[:cut] + [p for p in out[cut:] if _FOOTNOTE_RE.match(_plain_line(p[1]))]
+    # 任何位置：零散的按钮、占位提示
+    out = [p for p in out if not _JUNK_RE.match(_plain_line(p[1]))] or out
+    # 结尾多出来的分隔线、「Read more」
+    while len(out) > 1 and _TAIL_JUNK_RE.match(_plain_line(out[-1][1])):
+        out = out[:-1]
+    return out or list(paragraphs)
 
 
 # 有的订阅源每篇只给一段节选，长度够得上「有正文」，其实全文在文章页上。WordPress 的节选源最常见：
@@ -1118,7 +1334,7 @@ def _trim_page_chrome(paragraphs: list, title: str) -> list:
 _FEED_EXCERPT_TAIL_RE = re.compile(
     r"^the (post|article|story|entry) .+ (appeared first on|first appeared on) .+$"
     r"|(\[(…|\.\.\.)\]|…|\.\.\.)\s*$"
-    r"|^\s*[\(\[]?(read more|continue reading|read the full (article|story|post))\b.{0,80}$",
+    r"|^\s*[\(\[]{0,2}(read more|continue reading|read the full (article|story|post))\b.{0,80}$",
     re.IGNORECASE | re.DOTALL)
 _FEED_EXCERPT_MAX = 3000    # 比这长的不当节选：全文源里结尾带省略号的文章不少
 _FULL_TEXT_MIN_RATIO = 1.5  # 文章页抠出来的正文至少比节选长这么多倍才换

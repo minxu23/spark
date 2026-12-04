@@ -241,7 +241,7 @@ def test_trim_markdown_chrome_cuts_whole_blocks():
     assert sources._trim_markdown_chrome(md, "The Title") == \
         "Body one is long enough.\n\n![](attachments/0123456789abcdef.png)\n\nBody two."
     keep = "Body.\n\nA long paragraph that mentions our newsletter " + "and keeps going " * 20
-    assert sources._trim_markdown_chrome(keep, "x") == keep
+    assert sources._trim_markdown_chrome(keep, "x") == keep.rstrip(), "段末多出来的空格去掉，正文不动"
 
 
 # ---------------------------------------------------------------- 放弃规则照旧（走新路径）
