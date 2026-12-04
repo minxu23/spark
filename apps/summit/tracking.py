@@ -349,7 +349,9 @@ def first_check_cutoff(sub: dict, entries: list[dict], today: Optional[str] = No
     today = today or time.strftime("%Y%m%d")
     cutoff = min(top[-1]["publish_date"], today)
     kept = {e["id"] for e in top}
-    skip = [e["id"] for e in ranked if e["publish_date"] == cutoff and e["id"] not in kept]
+    # 界线被压到今天（前几篇日期都在将来）时，今天的那些不是被「最新 10 篇」挡掉的，照列，不进 skip
+    skip = [] if cutoff < top[-1]["publish_date"] else \
+        [e["id"] for e in ranked if e["publish_date"] == cutoff and e["id"] not in kept]
     return cutoff, skip[:BACKLOG_SKIP_MAX]
 
 

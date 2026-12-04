@@ -99,3 +99,44 @@ def test_大流量源今天发了15篇_晚些时候再发的同一天文章照�
     later = [{"id": "late", "title": "L", "url": "https://e.com/late", "publish_date": "20261204"}]
     got = {e["id"] for e in tracking.find_new(dict(sub, backlog_cutoff=cut, backlog_skip=skip), later + first)}
     assert got == {f"d{i}" for i in range(10)} | {"late"}
+
+
+def test_前10篇日期都在将来_今天的文章不进跳过名单(tmp_path):
+    sub = _sub(tmp_path)
+    future = [{"id": f"f{i}", "title": "F", "url": f"https://e.com/f{i}", "publish_date": "20990101"} for i in range(10)]
+    today = [{"id": f"t{i}", "title": "T", "url": f"https://e.com/t{i}", "publish_date": "20261204"} for i in range(3)]
+    cut, skip = tracking.first_check_cutoff(sub, future + today, today="20261204")
+    assert cut == "20261204" and skip == []
+    got = {e["id"] for e in tracking.find_new(dict(sub, backlog_cutoff=cut, backlog_skip=skip), future + today)}
+    assert {"t0", "t1", "t2"} <= got
+
+
+def test_界线真的存进订阅列表_用真的订阅存储(tmp_path):
+    """不替换 store.update：_EDITABLE_FIELDS 里少了这两个字段时，订阅列表会静默丢掉它们。"""
+    from core import subscriptions_store as store
+    loc = store.Location(str(tmp_path / "subs.json"), str(tmp_path / "locks"))
+    out = tmp_path / "Spark"
+    out.mkdir()
+    sub = store.add(url="https://e.com/feed", name="某博客", category="", output_dir=str(out),
+                    source_type="rss", kind="track", location=loc)
+    os.makedirs(sub["folder"], exist_ok=True)
+    tracking._list_cache.clear()
+    with mock.patch.object(tracking, "list_entries", return_value={"entries": _same_day(15, "20261201")}):
+        got = tracking.check(sub, fresh=True, subscriptions=loc, manifest_locks_dir=str(tmp_path / "mlocks"))
+    assert got["error"] is None and got["new_count"] == 10
+    saved = store.get(sub["id"], location=loc)
+    assert saved["backlog_cutoff"] == "20261201" and saved["backlog_skip"] == [f"d{i}" for i in range(10, 15)]
+
+
+def test_换源时清空积压界线(monkeypatch):
+    from apps.summit import server
+    from core import subscriptions_store as store
+    sub = store.add(url="https://e.com/old", name="旧源", category="", output_dir="/tmp/_x_unused",
+                    source_type="rss", kind="track")
+    store.update(sub["id"], {"backlog_cutoff": "20261201", "backlog_skip": ["a"]})
+    monkeypatch.setattr(server.pipeline, "fetch_playlist", lambda url, light=True: {"entries": []})
+    monkeypatch.setattr(server, "_guess_source_type", lambda url, result: "rss")
+    r = server.app.test_client().patch(f"/api/subscriptions/{sub['id']}", json={"url": "https://e.com/new"})
+    assert r.status_code == 200
+    saved = store.get(sub["id"])
+    assert saved["url"] == "https://e.com/new" and saved["backlog_cutoff"] == "" and saved["backlog_skip"] == []

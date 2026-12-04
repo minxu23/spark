@@ -319,6 +319,7 @@ def test_接口_问_追问_带标签(lib):
     assert r.status_code == 200
     st = _wait(c, r.get_json()["job_id"])
     assert st["ok"] and st["kind"] == "discuss" and st["result"]["answer"] == "英伟达的算力在涨 [1]。"
+    assert st["result"]["answer_html"].startswith("<p>英伟达的算力在涨"), "讨论的回答也另带排好的 HTML"
     assert st["result"]["sources"][0]["n"] == 1 and set(st["result"]["sources"][0]) >= {"title", "path", "kind", "date", "url"}
     # 追问：历史由客户端带；带标签时只在这个标签里找
     calls.clear()
