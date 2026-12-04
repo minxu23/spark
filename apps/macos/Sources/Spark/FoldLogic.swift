@@ -124,6 +124,7 @@ enum AgentLogic {
         case tags
         case open(String)
         case close
+        case settings      // 没配模型：点了「打开系统设置」，到 AI 默认值那一节
     }
 
     /// 页面用 postMessage 发来的字典 → 消息；认不得的返回 nil
@@ -134,6 +135,7 @@ enum AgentLogic {
         case "rules": return .rules
         case "tags": return .tags
         case "close": return .close
+        case "settings": return .settings
         case "open":
             guard let url = dict["url"] as? String, let path = readerPath(url) else { return nil }
             return .open(path)

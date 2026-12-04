@@ -405,6 +405,43 @@ def describe_where(where: dict) -> str:
     return "；".join(parts) or "全部"
 
 
+def _and(words: list) -> str:
+    """「a」「a和b」「a、b和c」"""
+    return words[0] if len(words) == 1 else "、".join(words[:-1]) + "和" + words[-1]
+
+
+def plain_where(where: dict, matched: int) -> str:
+    """条件和命中篇数写成一句话，给卡片用（describe_where 是工程写法，留给悬停提示）。
+    例：来源名里有「a16z」、标题里有「Investing in」的 16 篇信息文章。手机 OrganizeRules.swift 照抄，
+    用例在 tests/fixtures/organize_plain_cases.json。"""
+    parts = []
+    if "domains" in where:
+        parts.append("来自 " + " 或 ".join(where["domains"]))
+    if "source_contains" in where:
+        parts.append(f"来源名里有「{where['source_contains']}」")
+    if "folder" in where:
+        parts.append(f"在「{where['folder']}」文件夹里")
+    if "title_contains" in where:
+        parts.append(f"标题里有「{where['title_contains']}」")
+    if "has_tag" in where:
+        parts.append(f"带标签「{where['has_tag']}」")
+    if "lacks_tag" in where:
+        parts.append(f"没有标签「{where['lacks_tag']}」")
+    d_from, d_to = where.get("date_from"), where.get("date_to")
+    if d_from and d_to:
+        parts.append(f"{d_from} 到 {d_to} 之间")
+    elif d_from:
+        parts.append(f"{d_from} 以后")
+    elif d_to:
+        parts.append(f"{d_to} 以前")
+    noun = _and([TYPE_TEXT[t] for t in where["types"]]) if where.get("types") else "文章"
+    if not parts:
+        return f"全部 {matched} 篇{noun}"
+    head = "、".join(parts)
+    gap = " " if head[-1].isascii() and head[-1].isalnum() else ""   # 英文、数字和中文之间空一格
+    return f"{head}{gap}的 {matched} 篇{noun}"
+
+
 # ---------------------------------------------------------------- 相近标签
 
 def _squash(s: str) -> str:
@@ -626,7 +663,7 @@ def preview(instr: dict, lib: dict) -> dict:
     a = lib["index"]["aliases"]
     hits = _hits(lib, instr["where"])
     base = {"ok": True, "action": instr["action"], "instruction": instr, "conditions": describe_where(instr["where"]),
-            "matched": len(hits), "examples": [{"title": e["title"], "source": e["source"]} for e in hits[:EXAMPLES]]}
+            "plain": plain_where(instr["where"], len(hits)), "matched": len(hits), "examples": [{"title": e["title"], "source": e["source"]} for e in hits[:EXAMPLES]]}
     if instr["action"] == "query":
         base["items"] = [_pub(e) for e in hits[:QUERY_MAX]]
         return base
@@ -673,7 +710,7 @@ def _preview_rule(instr: dict, lib: dict) -> dict:
         name, where = instr["name"], instr["where"]
     hits = _rule_rows(lib, where)
     out = {"ok": True, "action": instr["action"], "instruction": instr, "name": name, "conditions": describe_where(where),
-           "matched": len(hits), "examples": [{"title": e["title"], "source": e["source"]} for e in hits[:EXAMPLES]],
+           "plain": plain_where(where, len(hits)), "matched": len(hits), "examples": [{"title": e["title"], "source": e["source"]} for e in hits[:EXAMPLES]],
            "items": [_pub(e) for e in hits[:QUERY_MAX]]}
     if instr["action"] == "fold":
         same = next((r for r in rules if r["where"] == where), None)

@@ -18,7 +18,6 @@
   const AGENT_API = BASE + "/api/agent";
   const TYPE_TEXT = { clip: "剪藏", paper: "论文", episode: "播客", talk: "演讲", track: "信息" };
   const ACTION_TEXT = { add_tag: "加标签", remove_tag: "去标签", merge: "合并标签", query: "筛出来看看", fold: "折叠成一组", delete_rule: "删掉规则" };
-  const STATUS_TEXT = { applied: "已执行", undone: "已撤销", dismissed: "不要了" };
   const RULE_ACTION = (a) => a === "fold" || a === "delete_rule";
 
   let name = $("spark-name").textContent;
@@ -37,13 +36,18 @@
     return false;
   }
 
+  // 出错不给看状态码（设计文档 3.7）：连不上、服务没给原因的，换成说清楚下一步的话；服务给了原因的照原样
+  const NET_ERR = "连不上本机服务。窗口底部的状态里可以重新启动。";
+  const GENERIC_ERR = "这一步没做成。再试一次；还不行就重启本机服务。";
   async function call(path, body, method) {
     const opts = body ? { method: method || "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : undefined;
-    const r = await fetch(path, opts);
+    let r;
+    try { r = await fetch(path, opts); } catch (e) { throw new Error(NET_ERR); }
     const d = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(d.error || `请求失败（${r.status}）`);
+    if (!r.ok) throw new Error(d.error || GENERIC_ERR);
     return d;
   }
+  const friendly = (e) => (e && e.message) || GENERIC_ERR;
 
   async function post(path, body) {
     say("");
@@ -111,9 +115,40 @@
     }));
   }
 
+  // 卡片的结果写在卡片自己的按钮行（3.6）：执行、撤销后整段对话会重画，这里按 plan id 记住要补的那句
+  const flash = {};
+  const SHOW_MAX = 6;   // 只看不勾的篇目最多列几篇，其余收进「还有 N 篇」
+
+  function cappedList(items) {
+    if (items.length <= SHOW_MAX) return [itemList(items, false)];
+    return [itemList(items.slice(0, SHOW_MAX), false),
+      el("details", { className: "more" }, el("summary", { className: "hint", textContent: `还有 ${items.length - SHOW_MAX} 篇` }),
+        itemList(items.slice(SHOW_MAX), false))];
+  }
+
+  function describe(pv) {
+    if (pv.action === "merge") {
+      const srcs = pv.srcs.map((s) => `「${s.tag}」${s.count} 篇` + (s.via ? `（现在算在「${s.via}」下）` : "")).join("、");
+      return `${srcs} → 「${pv.dst}」${pv.dst_count} 篇，合并后共 ${pv.total} 篇。合并只记在对照表里，不改原文。`;
+    }
+    if (pv.action === "fold") return `${pv.plain}。以后新进来的也会自动归进这一组。只改列表显示，不改文章。`;
+    if (pv.action === "delete_rule") return `${pv.plain}，现在折叠在这一组里。删掉规则以后，它们在列表里不再折叠。`;
+    if (pv.action === "query") return `${pv.plain}。` + (pv.items.length < pv.matched ? `下面列出前 ${pv.items.length} 篇。` : "");
+    const counts = [pv.items.length && `要改 ${pv.items.length} 篇`, pv.unchanged && `已经是这样 ${pv.unchanged} 篇`,
+      pv.skipped.length && `跳过 ${pv.skipped.length} 篇`].filter(Boolean);
+    return `${pv.plain}。` + (counts.length ? counts.join("，") + "。" : "");
+  }
+
+  // 已执行的卡片上那句话（同手机的写法，见设计文档 3.6 的状态表）
+  function doneText(p, pv) {
+    const n = p.changed != null ? p.changed : pv.items.length;
+    return "✓ " + ({ fold: `已折叠 ${pv.matched} 篇`, delete_rule: "已删掉规则", merge: "已合并",
+      add_tag: `加好了 ${n} 篇`, remove_tag: `去掉了 ${n} 篇的标签` }[pv.action] || "已执行");
+  }
+
   function planCard(p) {
-    const card = el("div", { className: "org-card" });
     const pv = p.preview;
+    const card = el("div", { className: "org-card" + (p.status === "dismissed" ? " dim" : "") });
     if (!pv) {
       card.append(el("p", { className: "hint err", textContent: p.error || "这条没有采用" }));
       if (p.raw) card.append(el("small", { className: "hint", textContent: p.raw }));
@@ -122,74 +157,96 @@
     const head = pv.action === "merge" ? `${ACTION_TEXT.merge}：并到「${pv.dst}」` : pv.action === "query" ? ACTION_TEXT.query
       : RULE_ACTION(pv.action) ? `${ACTION_TEXT[pv.action]}「${pv.name}」` : `${ACTION_TEXT[pv.action]}「${pv.tag}」`;
     card.append(el("h3", { textContent: head }));
-    if (RULE_ACTION(pv.action)) {
-      card.append(el("p", { className: "hint", textContent: `条件：${pv.conditions}。现在命中 ${pv.matched} 篇` +
-        (pv.action === "fold" ? "，以后新进来的命中了也自动归进这一组。只改列表里的显示，不改文章。" : "。删掉以后这些文章在列表里不再折叠。") }));
-      if (pv.exists && p.status === "pending") card.append(el("p", { className: "hint err", textContent: `已经有一条条件一样的规则：「${pv.exists.name}」。` }));
-    } else if (pv.action === "merge") {
-      const srcs = pv.srcs.map((s) => `「${s.tag}」${s.count} 篇` + (s.via ? `（现在算在「${s.via}」下）` : "")).join("、");
-      card.append(el("p", { className: "hint", textContent: `${srcs} → 「${pv.dst}」${pv.dst_count} 篇，合并后共 ${pv.total} 篇。合并只记在对照表里，不改原文。` }));
-    } else {
-      card.append(el("p", { className: "hint", textContent: `条件：${pv.conditions}。命中 ${pv.matched} 篇` +
-        (pv.action === "query" ? (pv.items.length < pv.matched ? `，列出前 ${pv.items.length} 篇。` : "。") :
-          `，要改 ${pv.items.length} 篇，已经是这样 ${pv.unchanged} 篇，跳过 ${pv.skipped.length} 篇。`) }));
+    const desc = el("p", { className: "desc", textContent: describe(pv) });
+    if (pv.conditions) desc.title = `条件：${pv.conditions}`;
+    card.append(desc);
+    if (pv.action === "fold" && pv.exists && p.status === "pending") {
+      card.append(el("p", { className: "hint err", textContent: `已经有一条条件一样的规则：「${pv.exists.name}」。` }));
     }
     if (pv.new_tag) card.append(el("p", { className: "hint", textContent: `「${pv.action === "merge" ? pv.dst : pv.tag}」是新标签。` }));
     const pending = p.status === "pending" || p.status === "undone";
+    const note = el("span", { className: "note", role: "status" });
+    const act = async (path, body) => {
+      try { return await call(API + "/" + path, body); } catch (e) {
+        note.textContent = friendly(e);
+        note.className = "note err";
+        return null;
+      }
+    };
     if (pv.suggest && pv.suggest.length && p.status === "pending") {
       card.append(el("p", { className: "hint" }, "已有相近的标签：", ...pv.suggest.flatMap((s, i) => {
         const b = el("button", { type: "button", className: "link-btn", textContent: `改用「${s.tag}」` });
-        b.addEventListener("click", async () => { const d = await post("use_tag", { chat_id: chatId, plan_id: p.id, tag: s.tag }); if (d) drawChat(d.chat); });
+        b.addEventListener("click", async () => { const d = await act("use_tag", { chat_id: chatId, plan_id: p.id, tag: s.tag }); if (d) drawChat(d.chat, true); });
         return [i ? "；" : "", `${s.tag}（${s.count} 篇）`, b];
       })));
     }
-    const listed = pv.action === "query" || RULE_ACTION(pv.action) ? itemList(pv.items, false) : pv.action === "merge" ? null : itemList(pv.items, pending);
-    if (listed && pv.items.length) card.append(listed);
-    if (pv.skipped && pv.skipped.length) {
-      card.append(el("details", {}, el("summary", { className: "hint", textContent: `跳过的 ${pv.skipped.length} 篇` }), itemList(pv.skipped, false)));
+    // 要勾的（加、去标签还没执行）全列出来逐篇勾；其余最多列 6 篇
+    const checkable = pending && (pv.action === "add_tag" || pv.action === "remove_tag");
+    let boxes = null;
+    if (pv.action !== "merge" && pv.items.length) {
+      if (checkable) { boxes = itemList(pv.items, true); card.append(boxes); } else card.append(...cappedList(pv.items));
     }
+    if (pv.skipped && pv.skipped.length) {
+      card.append(el("details", { className: "more" }, el("summary", { className: "hint", textContent: `跳过的 ${pv.skipped.length} 篇` }), itemList(pv.skipped, false)));
+    }
+
     const row = el("div", { className: "row-btns" });
-    const note = el("span", { className: "hint", role: "status" });
-    if (STATUS_TEXT[p.status]) note.textContent = STATUS_TEXT[p.status] + (p.status === "applied" && p.changed != null && !RULE_ACTION(pv.action) ? `，改了 ${p.changed} 处` : "") + (p.op_missing ? "（操作记录里已经没有这次了，不能撤销）" : "");
+    const btn = (text, cls, fn) => {
+      const b = el("button", { type: "button", className: "btn" + (cls ? " " + cls : ""), textContent: text });
+      b.addEventListener("click", async () => { b.disabled = true; if (!(await fn())) b.disabled = false; });
+      row.append(b);
+      return b;
+    };
+    if (p.status === "applied") {
+      note.textContent = doneText(p, pv) + (p.op_missing ? "。操作记录里已经没有这次了，不能撤销。" : "");
+      note.className = "note done";
+      row.append(note);
+    }
     if (pv.action !== "query" && pending && (pv.action === "merge" || RULE_ACTION(pv.action) || pv.items.length)) {
-      const run = el("button", { type: "button", className: "btn", textContent: "执行" });
-      run.addEventListener("click", async () => {
-        const paths = listed ? [...listed.querySelectorAll("input[type=checkbox]")].filter((b) => b.checked).map((b) => b.dataset.path) : [];
-        if (pv.action !== "merge" && !RULE_ACTION(pv.action) && !paths.length) { note.textContent = "一篇都没勾"; return; }
-        run.disabled = true;
-        const d = await post("apply", { chat_id: chatId, plan_id: p.id, paths });
-        if (!d) { run.disabled = false; return; }
-        drawChat(d.chat);
+      btn("执行", "primary", async () => {
+        const paths = boxes ? [...boxes.querySelectorAll("input[type=checkbox]")].filter((b) => b.checked).map((b) => b.dataset.path) : [];
+        if (boxes && !paths.length) { note.textContent = "一篇都没勾"; note.className = "note err"; return false; }
+        const d = await act("apply", { chat_id: chatId, plan_id: p.id, paths });
+        if (!d) return false;
         const r = d.result;
-        if (r.rule) {
-          say((pv.action === "fold" ? `存好了折叠规则「${pv.name}」。` : `删掉了规则「${pv.name}」。`) + (r.warning || ""), !!r.warning);
-          tellShell({ type: "rules" });
-          return;
-        }
-        say(r.changed.length ? `改好了 ${r.changed.length} 处` + (r.skipped.length ? `，跳过 ${r.skipped.length} 篇` : "") + "。" + (r.warning ? r.warning : "")
-          : "没有要改的：" + (r.skipped.map((s) => s.reason).filter(Boolean)[0] || "已经是这样了"), !r.changed.length || !!r.warning);
-        if (r.changed.length) tellShell({ type: "tags" });
+        const extra = [r.skipped && r.skipped.length ? `跳过 ${r.skipped.length} 篇` : "", r.warning || ""].filter(Boolean).join("。");
+        if (extra) flash[p.id] = { text: extra, err: !!r.warning };
+        if (r.rule) tellShell({ type: "rules" }); else if (r.changed && r.changed.length) tellShell({ type: "tags" });
+        drawChat(d.chat, true);
+        return true;
       });
-      row.append(run);
+    }
+    if (p.status === "applied" && pv.action === "fold" && pv.exists) {
+      const href = `${BASE}/fold/${encodeURIComponent(pv.exists.id)}`;
+      btn("打开这一组", "", async () => { if (!tellShell({ type: "open", url: href })) location.href = href; return false; });
     }
     if (p.status === "pending" && pv.action !== "query") {
-      const no = el("button", { type: "button", className: "btn", textContent: "不要这条" });
-      no.addEventListener("click", async () => { const d = await post("dismiss", { chat_id: chatId, plan_id: p.id }); if (d) drawChat(d.chat); });
-      row.append(no);
+      btn("不要这条", "quiet", async () => {
+        const d = await act("dismiss", { chat_id: chatId, plan_id: p.id });
+        if (d) drawChat(d.chat, true);
+        return !!d;
+      });
     }
     if (p.status === "applied" && !p.op_missing) {
-      const undo = el("button", { type: "button", className: "btn", textContent: "撤销" });
-      undo.addEventListener("click", async () => {
-        undo.disabled = true;
-        const d = await post("undo", { chat_id: chatId, plan_id: p.id });
-        if (!d) { undo.disabled = false; return; }
-        drawChat(d.chat);
-        say(`撤销了 ${d.result.restored.length} 处` + (d.result.skipped.length ? `，${d.result.skipped.length} 处后来又改过、没动` : "") + "。");
+      btn("撤销", "quiet", async () => {
+        const d = await act("undo", { chat_id: chatId, plan_id: p.id });
+        if (!d) return false;
+        const kept = d.result.skipped.length;
+        if (kept) flash[p.id] = { text: `${kept} 处后来又改过，没有撤回`, err: true };
         tellShell({ type: RULE_ACTION(pv.action) ? "rules" : "tags" });
+        drawChat(d.chat, true);
+        return true;
       });
-      row.append(undo);
     }
-    row.append(note);
+    if (p.status === "undone") { note.textContent = "已撤销"; note.className = "note"; }
+    if (p.status === "dismissed") { note.textContent = "不要了"; note.className = "note"; }
+    if (flash[p.id]) {
+      const f = flash[p.id];
+      delete flash[p.id];
+      note.textContent = (note.textContent ? note.textContent + "。" : "") + f.text;
+      if (f.err) note.className = "note err";
+    }
+    if (p.status !== "applied") row.append(note);
     card.append(row);
     return card;
   }
@@ -304,15 +361,39 @@
   });
 
   $("spark-new").addEventListener("click", () => { closeMenus(); drawChat(null); say(""); $("spark-input").focus(); });
+  // 说话失败时在对话末尾加一条系统消息（不存进对话；下次重画就没了）。没配模型给「打开系统设置」，
+  // 模型没回上来、回的格式不对给「再试一次」（输入框里那句还在，原样再发）
+  function sysNote(e) {
+    const msg = friendly(e);
+    const box = el("div", { className: "spark-sys", role: "alert" });
+    if (/没配好模型/.test(msg)) {
+      box.append(el("p", { textContent: `还没设置模型，${name} 没法回答。` }));
+      const b = el("button", { type: "button", className: "btn", textContent: "打开系统设置" });
+      b.addEventListener("click", () => { if (!tellShell({ type: "settings" })) location.href = "/settings#h-ai"; });
+      box.append(b);
+    } else if (/^模型/.test(msg)) {
+      box.append(el("p", { textContent: "这次没听懂，换个说法再试一次。", title: msg }));
+      const b = el("button", { type: "button", className: "btn", textContent: "再试一次" });
+      b.addEventListener("click", () => { box.remove(); $("spark-form").requestSubmit(); });
+      box.append(b);
+    } else {
+      box.append(el("p", { textContent: msg }));
+    }
+    $("spark-log").append(box);
+    $("spark-log").scrollTop = $("spark-log").scrollHeight;
+  }
+
   $("spark-form").addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const text = $("spark-input").value.trim();
     if (!text) return;
+    $("spark-log").querySelectorAll(".spark-sys").forEach((n) => n.remove());
     $("spark-send").disabled = $("spark-input").disabled = true;
     say(`${name} 在想……`);
-    const d = await post("chat", chatId ? { text, chat_id: chatId } : { text });
+    let d = null;
+    try { d = await call(API + "/chat", chatId ? { text, chat_id: chatId } : { text }); } catch (e) { say(""); sysNote(e); }
     $("spark-send").disabled = $("spark-input").disabled = false;
-    if (!d) return;
+    if (!d) { $("spark-input").focus(); return; }
     $("spark-input").value = "";
     say("");
     await loadChats(d.id);

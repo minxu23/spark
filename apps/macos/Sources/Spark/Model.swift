@@ -816,7 +816,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// 页面（sparkAgent 消息）发来的四种消息，外加 Esc 的 close
+    /// 页面（sparkAgent 消息）发来的消息：名字、规则、标签、打开、关闭、打开系统设置
     private func agentMessage(_ body: Any) {
         switch AgentLogic.parse(body) {
         case .name(let name): agentName = name
@@ -826,6 +826,9 @@ final class AppModel: ObservableObject {
             agentVisible = false
             openInReader(path)
         case .close: agentVisible = false
+        case .settings:
+            agentVisible = false
+            openSettings("h-ai")
         case nil: break
         }
     }

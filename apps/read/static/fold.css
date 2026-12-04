@@ -102,6 +102,21 @@ html.spark-page main.spark { max-width: none; padding: 14px 16px 16px; display: 
 .org-card ul.picks li { padding: 2px 0; }
 .org-card ul.picks label { display: flex; gap: .5em; align-items: baseline; }
 .org-card ul.picks small { color: var(--ink-2); margin-left: .4em; }
-.org-card .row-btns { display: flex; gap: 8px; align-items: center; margin-top: .5em; }
+.org-card .row-btns { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: .6em; }
+.org-card .desc { margin: 0 0 .3em; color: var(--ink); font-size: 13.5px; line-height: 1.55; }
+.org-card.dim { opacity: .55; }
+.org-card details.more > summary { cursor: pointer; margin: .2em 0; }
+/* 主按钮实底（执行），次按钮只有字（不要这条、撤销） */
+.btn.primary { color: var(--paper); background: var(--accent); border-color: var(--accent); }
+.btn.primary:hover { filter: brightness(1.08); }
+.btn:disabled { opacity: .5; cursor: default; }
+/* 卡片按钮行里的结果：已执行打勾那句用正文色，出错用红色 */
+.org-card .note { font: 13px/1.4 var(--sans); color: var(--ink-2); }
+.org-card .note.done { color: var(--ink); font-weight: 600; }
+.org-card .note.err { color: #c0392b; font-weight: 400; }
+/* 说话失败的系统消息（不存进对话） */
+.spark-sys { margin: .6em 0; padding: 10px 12px; border-left: 3px solid var(--accent); background: var(--paper-2); border-radius: 0 6px 6px 0; }
+.spark-sys p { margin: 0 0 .5em; }
+.spark-sys .btn { margin-top: 2px; }
 .spark-form { display: flex; gap: 8px; align-items: flex-end; padding-top: 10px; border-top: 1px solid var(--rule); }
 .spark-form textarea { flex: 1; resize: vertical; font: 14.5px/1.5 var(--sans); padding: 8px 10px; border: 1px solid var(--rule); border-radius: 6px; background: var(--paper); color: var(--ink); }

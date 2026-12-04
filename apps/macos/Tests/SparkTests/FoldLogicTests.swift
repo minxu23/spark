@@ -94,6 +94,7 @@ final class AgentLogicTests: XCTestCase {
         XCTAssertEqual(AgentLogic.parse(["type": "rules"]), .rules)
         XCTAssertEqual(AgentLogic.parse(["type": "tags"]), .tags)
         XCTAssertEqual(AgentLogic.parse(["type": "close"]), .close)
+        XCTAssertEqual(AgentLogic.parse(["type": "settings"]), .settings)
         XCTAssertEqual(AgentLogic.parse(["type": "open", "url": "/read/fold/r1"]), .open("/read/fold/r1"))
         XCTAssertEqual(AgentLogic.parse(["type": "open", "url": "/read/f/剪藏/a.md?fold=r1"]), .open("/read/f/剪藏/a.md?fold=r1"))
         XCTAssertNil(AgentLogic.parse(["type": "open", "url": "https://evil.com/read/x"]))

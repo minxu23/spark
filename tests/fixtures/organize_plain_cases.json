@@ -1,0 +1,108 @@
+{
+ "_说明": "plain_where 的用例：Python（core/tag_organize.plain_where）和手机 Swift（OrganizeRules.plainWhere）跑同一批，结果一样。重新生成：SPARK_REGEN_PLAIN_CASES=1",
+ "cases": [
+  {
+   "where": {
+    "source_contains": "a16z",
+    "title_contains": "Investing in",
+    "types": [
+     "track"
+    ]
+   },
+   "matched": 16,
+   "expect": "来源名里有「a16z」、标题里有「Investing in」的 16 篇信息文章"
+  },
+  {
+   "where": {
+    "domains": [
+     "mp.weixin.qq.com"
+    ],
+    "types": [
+     "clip"
+    ]
+   },
+   "matched": 5,
+   "expect": "来自 mp.weixin.qq.com 的 5 篇剪藏"
+  },
+  {
+   "where": {
+    "domains": [
+     "x.com",
+     "twitter.com"
+    ],
+    "lacks_tag": "AI"
+   },
+   "matched": 3,
+   "expect": "来自 x.com 或 twitter.com、没有标签「AI」的 3 篇文章"
+  },
+  {
+   "where": {
+    "types": [
+     "clip",
+     "paper"
+    ],
+    "has_tag": "大模型"
+   },
+   "matched": 12,
+   "expect": "带标签「大模型」的 12 篇剪藏和论文"
+  },
+  {
+   "where": {
+    "types": [
+     "clip",
+     "paper",
+     "track"
+    ]
+   },
+   "matched": 40,
+   "expect": "全部 40 篇剪藏、论文和信息文章"
+  },
+  {
+   "where": {
+    "folder": "剪藏/2026"
+   },
+   "matched": 7,
+   "expect": "在「剪藏/2026」文件夹里的 7 篇文章"
+  },
+  {
+   "where": {
+    "date_from": "2026-11-01",
+    "date_to": "2026-11-30"
+   },
+   "matched": 9,
+   "expect": "2026-11-01 到 2026-11-30 之间的 9 篇文章"
+  },
+  {
+   "where": {
+    "date_from": "2026-11-01",
+    "types": [
+     "episode"
+    ]
+   },
+   "matched": 4,
+   "expect": "2026-11-01 以后的 4 篇播客"
+  },
+  {
+   "where": {
+    "date_to": "2026-10-31",
+    "types": [
+     "talk"
+    ]
+   },
+   "matched": 2,
+   "expect": "2026-10-31 以前的 2 篇演讲"
+  },
+  {
+   "where": {
+    "title_contains": "周报"
+   },
+   "matched": 0,
+   "expect": "标题里有「周报」的 0 篇文章"
+  },
+  {
+   "where": {},
+   "matched": 120,
+   "expect": "全部 120 篇文章"
+  }
+ ]
+}
