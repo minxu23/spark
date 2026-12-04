@@ -126,6 +126,8 @@ struct AgentCard: Identifiable {
     var runError: String?
     /// 执行那一刻的预览：执行以后规则变了（比如删掉了），卡片照旧显示当时的内容
     var frozen: OrganizePreview?
+    /// 卡片第一次生成的说明（删规则：规则删掉以后条件还在这里）
+    var descText: String?
 }
 
 struct AgentMessage: Identifiable {
@@ -426,10 +428,10 @@ struct AgentCardView: View {
             if let plan = card.plan {
                 let pv = card.frozen ?? OrganizePreview.make(plan, store: store)
                 Text(pv.title).font(.system(size: 15, weight: .semibold)).foregroundStyle(p.ink)
-                Text("条件：\(pv.conditions)").font(.system(size: 13.5)).foregroundStyle(p.ink2)
-                Text("命中 \(pv.matched) 篇").font(.system(size: 13.5)).foregroundStyle(p.ink2)
+                Text(card.descText ?? Self.describe(pv, store: store)).font(.system(size: 13.5)).foregroundStyle(p.ink2)
+                    .accessibilityHint("条件：\(pv.conditions)")
                 articles(pv)
-                Text(pv.note).font(.system(size: 12.5)).foregroundStyle(p.ink2)
+                if pv.action != "fold" { Text(pv.note).font(.system(size: 12.5)).foregroundStyle(p.ink2) }   // fold 的说明已含 note
                 actions(pv)
             } else {
                 Text("这条没有采用").font(.system(size: 15, weight: .semibold)).foregroundStyle(p.ink)
@@ -441,6 +443,32 @@ struct AgentCardView: View {
         .background(p.paper2, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(p.rule))
         .opacity(card.dismissed ? 0.55 : 1)
+        .onAppear {
+            if card.descText == nil, let plan = card.plan {
+                let pv = card.frozen ?? OrganizePreview.make(plan, store: store)
+                let t = Self.describe(pv, store: store)
+                chat.update(card.id) { $0.descText = t }
+            }
+        }
+    }
+
+    /// 卡片上的一句话（同 Mac spark.js 的 describe）。删规则的条件取规则里存的；规则已删掉时退回工程写法
+    static func describe(_ pv: OrganizePreview, store: OrganizeStore) -> String {
+        var cond = pv.plan["where"] as? [String: Any] ?? [:]
+        if pv.action == "delete_rule" {
+            guard let r = (pv.plan["rule"] as? String).flatMap(store.rule) else { return "条件：\(pv.conditions)。" }
+            cond = r.whereJSON
+        }
+        let plain = OrganizeRules.plainWhere(cond, matched: pv.matched)
+        switch pv.action {
+        case "fold": return "\(plain)。以后新进来的也会自动归进这一组。只改列表显示，不改文章。"
+        case "delete_rule": return "\(plain)，现在折叠在这一组里。删掉规则以后，它们在列表里不再折叠。"
+        case "query": return "\(plain)。" + (pv.examples.count < pv.matched ? "下面列出前 \(pv.examples.count) 篇。" : "")
+        default:
+            let counts = [(max(0, pv.matched - pv.unchanged), "要改 %d 篇"), (pv.unchanged, "已经是这样 %d 篇")]
+                .filter { $0.0 > 0 }.map { String(format: $0.1, $0.0) }
+            return "\(plain)。" + (counts.isEmpty ? "" : counts.joined(separator: "，") + "。")
+        }
     }
 
     @ViewBuilder
@@ -486,7 +514,10 @@ struct AgentCardView: View {
                 HStack(spacing: 14) {
                     Text(headline(op, pv)).font(.system(size: 13.5, weight: .semibold)).foregroundStyle(p.ink)
                     Spacer(minLength: 0)
-                    if op.undone {
+                    if pv.action == "delete_rule" && op.action == "fold" {
+                        // 删的是本机刚折、还没落定的规则：store 改成撤销那次折叠，这张卡片没有可再点的
+                        EmptyView()
+                    } else if op.undone {
                         Button("执行") {
                             let fresh = OrganizePreview.make(pv.plan, store: store)
                             if let why = fresh.blocked { chat.update(card.id) { $0.runError = why } } else { run(fresh) }
@@ -502,7 +533,9 @@ struct AgentCardView: View {
                     }
                 }
                 .buttonStyle(.plain)
-                if let d = detail(op) { Text(d).font(.system(size: 12.5)).foregroundStyle(p.ink2) }
+                if pv.action == "delete_rule" && op.action == "fold" {
+                    Text("这条规则还没交给 Mac，直接撤回了那次折叠").font(.system(size: 12.5)).foregroundStyle(p.ink2)
+                } else if let d = detail(op) { Text(d).font(.system(size: 12.5)).foregroundStyle(p.ink2) }
                 if let e = card.runError { Text(e).font(.system(size: 12.5)).foregroundStyle(p.danger) }
             }
         } else if card.dismissed {
@@ -523,6 +556,7 @@ struct AgentCardView: View {
 
     /// 卡片按钮行左边那句：状态名照设计文档 3.6 节
     private func headline(_ op: OrganizeOp, _ pv: OrganizePreview) -> String {
+        if pv.action == "delete_rule" && op.action == "fold" { return "✓ 已删掉规则" }
         if op.undone { return "已撤销" }
         let changed = max(0, pv.matched - pv.unchanged)
         if !op.isRule {
@@ -535,9 +569,9 @@ struct AgentCardView: View {
         }
         switch op.action {
         case "fold": return "✓ 已折叠 \(pv.matched) 篇"
-        case "delete_rule": return "✓ 已删掉这条规则"
+        case "delete_rule": return "✓ 已删掉规则"
         case "add_tag": return "✓ 加好了 \(changed) 篇"
-        default: return "✓ 去好了 \(changed) 篇"
+        default: return "✓ 去掉了 \(changed) 篇的标签"
         }
     }
 

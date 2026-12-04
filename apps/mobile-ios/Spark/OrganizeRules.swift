@@ -401,6 +401,35 @@ enum OrganizeRules {
         return parts.isEmpty ? "全部" : parts.joined(separator: "；")
     }
 
+    // MARK: 卡片上的人话条件（core/tag_organize.plain_where，用例 tests/fixtures/organize_plain_cases.json）
+
+    /// 「a」「a和b」「a、b和c」
+    private static func joinAnd(_ words: [String]) -> String {
+        words.count == 1 ? words[0] : words.dropLast().joined(separator: "、") + "和" + words[words.count - 1]
+    }
+
+    /// 条件和命中篇数写成一句话。例：来源名里有「a16z」、标题里有「Investing in」的 16 篇信息文章
+    static func plainWhere(_ where: [String: Any], matched: Int) -> String {
+        var parts: [String] = []
+        if let d = `where`["domains"] as? [String] { parts.append("来自 " + d.joined(separator: " 或 ")) }
+        if let s = `where`["source_contains"] as? String { parts.append("来源名里有「\(s)」") }
+        if let s = `where`["folder"] as? String { parts.append("在「\(s)」文件夹里") }
+        if let s = `where`["title_contains"] as? String { parts.append("标题里有「\(s)」") }
+        if let s = `where`["has_tag"] as? String { parts.append("带标签「\(s)」") }
+        if let s = `where`["lacks_tag"] as? String { parts.append("没有标签「\(s)」") }
+        let from = (`where`["date_from"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let to = (`where`["date_to"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        if let f = from, let t = to { parts.append("\(f) 到 \(t) 之间") }
+        else if let f = from { parts.append("\(f) 以后") }
+        else if let t = to { parts.append("\(t) 以前") }
+        var noun = "文章"
+        if let t = `where`["types"] as? [String], !t.isEmpty { noun = joinAnd(t.compactMap { typeText[$0] }) }
+        if parts.isEmpty { return "全部 \(matched) 篇\(noun)" }
+        let head = parts.joined(separator: "、")
+        let gap = head.last.map { $0.isASCII && ($0.isLetter || $0.isNumber) } == true ? " " : ""   // 英文、数字和中文之间空一格
+        return "\(head)\(gap)的 \(matched) 篇\(noun)"
+    }
+
     // MARK: 改规则文件（纯函数：旧内容 → 新内容）
 
     /// 新的 12 位十六进制 id（规则 id、op_id 共用）
