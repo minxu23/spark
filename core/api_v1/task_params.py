@@ -48,6 +48,12 @@ _PLAIN = {
     "report": {"topic"},
     "image_cleanup": {"action", "key", "scan_id", "certain", "merge"},
     "transcribe": set(),
+    # 智能体整理（core/organize_remote）：plan 由 tag_organize.validate_plan 查，paths 是相对 Spark/ 的路径，
+    # 只用来跟按条件重新筛出的条目对照（不在里面的不动），不当磁盘路径打开
+    "organize_plan": {"op_id", "plan", "said", "paths"},
+    "organize_undo": {"op_id"},
+    "agent_name": {"name"},
+    "fold_digest": {"digest"},
 }
 # 目录参数：换成库内的绝对路径
 _DIRS = {

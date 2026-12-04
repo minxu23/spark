@@ -102,14 +102,31 @@ def check_where(where: dict) -> dict:
     return where
 
 
-def add(name: str, where: dict, root: str = "", now: Optional[float] = None) -> dict:
-    """存一条折叠规则，返回它。条件一模一样的已经有了：抛 RulesError（要改组名先删掉那条）。"""
+def check_rule_id(rule_id) -> str:
+    if not isinstance(rule_id, str) or RULE_ID_RE.fullmatch(rule_id) is None:
+        raise RulesError("规则 id 要是 12 位十六进制（小写）")
+    return rule_id
+
+
+def same_where(where: dict, root: str = "") -> Optional[dict]:
+    """条件一模一样的那条已有规则；没有 None。where 要已经规范化过（core/tag_organize._where）。"""
+    return next((r for r in load(root) if r["where"] == where), None)
+
+
+def add(name: str, where: dict, root: str = "", now: Optional[float] = None, rule_id: Optional[str] = None) -> dict:
+    """存一条折叠规则，返回它。条件一模一样的已经有了：抛 RulesError（要改组名先删掉那条）。
+    rule_id：用指定的 id（手机在本机先存了这条，两边对得上）；要 12 位十六进制，已经有这个 id 的条目（合不合格都算）抛 RulesError。
+    不给就新起一个。"""
     name, where = check_name(name), check_where(where)
-    rule = {"id": uuid.uuid4().hex[:12], "kind": "fold", "name": name, "where": where,
+    if rule_id is not None:
+        check_rule_id(rule_id)
+    rule = {"id": rule_id or uuid.uuid4().hex[:12], "kind": "fold", "name": name, "where": where,
             "created_at": time.time() if now is None else now}
 
     def change(data):
         rules = [r for r in data.get("rules") or [] if isinstance(r, dict)]
+        if rule_id is not None and any(r.get("id") == rule_id for r in rules):
+            raise RulesError("已经有一条同样 id 的规则")
         same = next((r for r in rules if _valid(r) and r["where"] == where), None)
         if same:
             raise RulesError(f"已经有一条条件一样的规则：「{same['name']}」")

@@ -1123,18 +1123,21 @@ def _mark_undone(op_id: str, now: float) -> None:
 
 # ---------------------------------------------------------------- 执行、撤销
 
-def apply_instruction(instr: dict, paths: list, root: str = "", now: Optional[float] = None) -> dict:
+def apply_instruction(instr: dict, paths: list, root: str = "", now: Optional[float] = None,
+                      rule_id: Optional[str] = None, log_id: Optional[str] = None) -> dict:
     """执行一条指令。add_tag、remove_tag：按指令重新筛，只认 paths 里仍然命中、仍然要改的；merge 不看 paths。
+    rule_id：fold 存规则时用这个 id（手机交来的 organize_plan，core/organize_remote），别的动作不看。
+    log_id：这次在操作记录里的 id（32 位十六进制），不给就新起一个。手机交来的先定好、先记下，事后能凭它找回这次。
     返回 {op（操作记录 id，没改动是 ""）, changed: [路径], skipped: [{path, reason}], warning}。"""
     instr = validate_plan(instr)
     if instr["action"] == "query":
         raise OrganizeError("query 只是列出来看，没有可执行的")
     now = time.time() if now is None else now
     if instr["action"] in RULE_ACTIONS:
-        return _apply_rule(instr, root, now)
+        return _apply_rule(instr, root, now, rule_id, log_id)
     lib = _library(root)
     root = lib["root"]
-    op = {"id": uuid.uuid4().hex, "at": now, "action": instr["action"], "instruction": instr, "undone": False}
+    op = {"id": log_id or uuid.uuid4().hex, "at": now, "action": instr["action"], "instruction": instr, "undone": False}
     skipped: list[dict] = []
     if instr["action"] == "merge":
         op.update(_merge_apply(root, instr, lib))
@@ -1183,20 +1186,21 @@ def apply_instruction(instr: dict, paths: list, root: str = "", now: Optional[fl
     return {"op": op["id"], "changed": changed, "skipped": skipped, "warning": warning}
 
 
-def _apply_rule(instr: dict, root: str, now: float) -> dict:
+def _apply_rule(instr: dict, root: str, now: float, rule_id: Optional[str] = None,
+                log_id: Optional[str] = None) -> dict:
     """fold：存一条折叠规则；delete_rule：删掉一条。记进操作记录（撤销就是反过来删、放回去）。
     返回同 apply_instruction，另带 rule（规则 id）。"""
     from core import organize_rules
     try:
         if instr["action"] == "fold":
-            rule = organize_rules.add(instr["name"], instr["where"], root, now)
+            rule = organize_rules.add(instr["name"], instr["where"], root, now, rule_id=rule_id)
         else:
             rule = organize_rules.remove(instr["rule"], root)
             if rule is None:
                 raise OrganizeError("没有这条规则（可能已经删掉了）")
     except organize_rules.RulesError as e:
         raise OrganizeError(str(e)) from None
-    op = {"id": uuid.uuid4().hex, "at": now, "action": instr["action"], "instruction": instr, "undone": False,
+    op = {"id": log_id or uuid.uuid4().hex, "at": now, "action": instr["action"], "instruction": instr, "undone": False,
           "rule": rule, "changes": []}
     warning = ""
     try:

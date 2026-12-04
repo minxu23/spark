@@ -82,6 +82,8 @@ SOURCES = frozenset({
     "paper_ask_save",      # core/paper_read.py 论文追问存进本文（edit）
     "tag_edit",            # core/tags.py 改别名、类别、来源标签（.tags.json，edit）
     "organize_rules",      # core/organize_rules.py 存、删、放回折叠规则（.organize-rules.json，edit）
+    "fold_digest",         # core/fold_digest.py 写折叠组综述（.fold-digests/<id>.json，edit）
+    "agent_profile",       # core/agent_profile.py 改智能体的名字（.agent.json，edit）
     "summit_organize",     # apps/summit/server.py 大会录像按专题整理（移动文件，new）
     "summit_rename",       # apps/summit/server.py 节目按播出日期改名（移动文件，new）
 })

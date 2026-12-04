@@ -37,6 +37,8 @@ EXCLUDE = [
     # 点开头的文件夹（.cache、整理时留的 .organization-backups / .summary-backups……）都不同步；
     # 只匹配文件夹，.manifest.json 这类点开头的文件照常同步
     ".*/",
+    # 例外：折叠组综述（core/fold_digest，Spark/.fold-digests/<规则 id>.json）要到手机，同 core/cable_sync.SYNC_DOT_DIRS
+    f"!/{vault.SPARK_DIRNAME}/.fold-digests/",
     "logs/",
     "*.log",
     ".DS_Store",

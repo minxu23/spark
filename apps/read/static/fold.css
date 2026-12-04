@@ -1,0 +1,62 @@
+/* 折叠组的综述页（/read/fold/<id>）、阅读页顶上的「回到〈组名〉」、和智能体对话的页面（/read/spark）。
+   配色、字体都用 read-prefs.css 的变量，跟阅读页一个样子；这里只管这几页自己的排版。 */
+
+.link-btn { font: inherit; font-size: .92em; color: var(--accent); background: none; border: 0; padding: 0; cursor: pointer; }
+.link-btn:hover { text-decoration: underline; }
+.link-btn:disabled { color: var(--ink-2); cursor: default; text-decoration: none; }
+.hint { color: var(--ink-2); font: 13.5px/1.5 var(--sans); margin: .4em 0; }
+.hint.err, .fold-status.err { color: #c0392b; }
+
+/* 回到〈组名〉 */
+.fold-back { margin: 0 0 1.2em; font: 14px/1.4 var(--sans); }
+.fold-back a { border: 0; }
+
+/* 综述页 */
+.fold-title { margin-bottom: .2em; }
+.fold-meta { margin: 0 0 1.4em; color: var(--ink-2); font: 14px/1.5 var(--sans); }
+.fold-summary p { margin: 0 0 .9em; }
+.fold-status { margin: .6em 0; color: var(--ink-2); font: 14px/1.5 var(--sans); }
+.fold-status:empty { display: none; }
+.fold-status .link-btn { margin-left: .5em; }
+.fold-sign { margin: .2em 0 1.6em; color: var(--ink-2); font: 13.5px/1.5 var(--sans); }
+.fold-unread h2, .fold-list h2 { font-size: 1.1em; padding-top: .8em; margin: 1.2em 0 .5em; }
+.fold-unread ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 8px; }
+.fold-unread li a {
+  display: inline-block; max-width: 22em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: top;
+  padding: 4px 10px; border: 1px solid var(--rule); border-radius: 999px; background: var(--paper-2);
+  font: 13.5px/1.4 var(--sans);
+}
+.fold-unread li a:hover { border-color: var(--accent); }
+.fold-switch { display: flex; gap: 6px; margin: 1.8em 0 .4em; max-width: 220px; }
+.fold-switch .opt { flex: 1; min-height: 32px; }
+.fold-list ul { list-style: none; margin: 0; padding: 0; }
+.fold-list li { padding: .55em 0; border-bottom: 1px solid var(--rule); }
+.fold-list li:last-child { border-bottom: 0; }
+.fold-list .t { display: block; font-weight: 600; border: 0; }
+.fold-list .t.unread::before { content: ""; display: inline-block; width: 7px; height: 7px; margin: 0 .45em .12em 0; border-radius: 50%; background: var(--accent); }
+.fold-list .b { display: block; color: var(--ink-2); font-size: .93em; margin-top: .15em; }
+.fold-list .d { color: var(--ink-2); font: 12.5px/1 var(--sans); margin-left: .6em; font-weight: 400; }
+.fold-list h2 .count { margin-left: .5em; font: 13px/1 var(--sans); color: var(--ink-2); }
+
+/* 和智能体对话（Mac 浮层） */
+html.spark-page main.spark { max-width: none; padding: 14px 16px 16px; display: flex; flex-direction: column; min-height: 100vh; }
+.spark-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding-bottom: 10px; border-bottom: 1px solid var(--rule); }
+.spark-name { margin: 0; flex: 1; font-size: 1.15em; display: flex; align-items: baseline; gap: .6em; }
+.spark-rename { display: flex; gap: 6px; align-items: center; flex-basis: 100%; }
+.spark-rename[hidden] { display: none; }
+.spark-rename input { font: 14px/1.3 var(--sans); padding: 5px 8px; border: 1px solid var(--rule); border-radius: 4px; background: var(--paper); color: var(--ink); width: 12em; }
+.spark-tools { display: flex; gap: 6px; align-items: center; }
+.spark-tools select { font: 13px/1 var(--sans); max-width: 14em; padding: 5px; background: var(--paper); color: var(--ink); border: 1px solid var(--rule); border-radius: 4px; }
+.spark-log { flex: 1; overflow-y: auto; padding: 10px 0; font: 14.5px/1.6 var(--sans); }
+.spark-log .q { margin: .9em 0 .4em auto; max-width: 85%; width: fit-content; padding: 6px 12px; border-radius: 12px; background: var(--chip); }
+.spark-log .a { margin: .4em 0; white-space: pre-wrap; }
+.spark-log .empty { color: var(--ink-2); }
+.org-card { margin: .5em 0 .9em; padding: 10px 12px; border: 1px solid var(--rule); border-radius: 8px; background: var(--paper-2); }
+.org-card h3 { margin: 0 0 .3em; font-size: 1em; }
+.org-card ul.picks { list-style: none; margin: .4em 0; padding: 0; max-height: 14em; overflow-y: auto; }
+.org-card ul.picks li { padding: 2px 0; }
+.org-card ul.picks label { display: flex; gap: .5em; align-items: baseline; }
+.org-card ul.picks small { color: var(--ink-2); margin-left: .4em; }
+.org-card .row-btns { display: flex; gap: 8px; align-items: center; margin-top: .5em; }
+.spark-form { display: flex; gap: 8px; align-items: flex-end; padding-top: 10px; border-top: 1px solid var(--rule); }
+.spark-form textarea { flex: 1; resize: vertical; font: 14.5px/1.5 var(--sans); padding: 8px 10px; border: 1px solid var(--rule); border-radius: 6px; background: var(--paper); color: var(--ink); }

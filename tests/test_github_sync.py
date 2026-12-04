@@ -106,6 +106,18 @@ def test_hidden_folders_skipped_and_removed_if_synced_before(env, monkeypatch):
     assert os.path.exists(os.path.join(v, "Spark", ".organization-backups", "旧.md"))   # 本地不动
 
 
+def test_fold_digests_and_agent_file_synced_other_hidden_folders_not(env):
+    """折叠组综述（Spark/.fold-digests/）是点开头文件夹里唯一要到手机的；.agent.json 是点开头的文件，照常同步。"""
+    v, remote = env
+    _write(os.path.join(v, "Spark", ".fold-digests", "0123456789ab.json"), "{}")
+    _write(os.path.join(v, "Spark", ".agent.json"), "{}")
+    _write(os.path.join(v, "Spark", ".summary-backups", "旧.md"), "备份")
+    github_sync.sync_now()
+    files = _remote_files(remote)
+    assert "Spark/.fold-digests/0123456789ab.json" in files and "Spark/.agent.json" in files
+    assert not any(f.startswith("Spark/.summary-backups/") for f in files)
+
+
 def test_oversized_files_are_skipped(env, monkeypatch):
     v, remote = env
     monkeypatch.setattr(github_sync, "MAX_FILE_BYTES", 10)

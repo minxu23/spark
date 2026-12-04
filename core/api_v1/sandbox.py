@@ -21,6 +21,8 @@ import re
 from core.api_v1.errors import ApiError
 
 _DRIVE = re.compile(r"^[A-Za-z]:")
+# 读接口（dot_file）放行的点开头文件夹：(第一段, 第二段)。写接口一律不放行
+DOT_DIRS_READABLE = {("Spark", ".fold-digests")}
 MAX_PATH_LEN = 1024
 
 
@@ -32,7 +34,8 @@ def check_relative(rel, *, dot_file: bool = False) -> list[str]:
     """只看写法，不碰磁盘。合规返回分好的段，不合规抛 ApiError(400, "bad_path")。
 
     dot_file：放行最后一段（文件名）以点开头，例如 .manifest.json。只给读接口用（/api/v1/sync/file 下载）：
-    数据线同步本来就把这类文件拷给手机（core/cable_sync.sync_files）。"." 和 ".." 照样拒绝；文件夹段照样不许点开头。"""
+    数据线同步本来就把这类文件拷给手机（core/cable_sync.sync_files）。"." 和 ".." 照样拒绝；文件夹段照样不许点开头，
+    只有一个白名单：Spark/.fold-digests/<文件>（折叠组综述，DOT_DIRS_READABLE），也只在 dot_file 时放行。"""
     if not isinstance(rel, str) or not rel:
         raise _bad("路径不能为空")
     if len(rel) > MAX_PATH_LEN:
@@ -51,7 +54,8 @@ def check_relative(rel, *, dot_file: bool = False) -> list[str]:
     for i, p in enumerate(parts):
         if p == "":
             raise _bad("路径里有空段或多余的 /")
-        if p.startswith(".") and not (dot_file and i == len(parts) - 1 and p not in (".", "..")):
+        if p.startswith(".") and not (dot_file and i == len(parts) - 1 and p not in (".", "..")) \
+                and not (dot_file and i == 1 and len(parts) == 3 and (parts[0], p) in DOT_DIRS_READABLE):
             raise _bad("路径里不能有以 . 开头的段（包括 . 和 ..）")
     return parts
 

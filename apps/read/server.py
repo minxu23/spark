@@ -711,7 +711,8 @@ _SETTINGS = (
 
 
 def _page(title: str, crumbs: list[tuple[str, str]], body: str, *, wide: bool = False,
-          actions: str = "", toc: list[dict] | None = None, scripts: tuple[str, ...] = ()) -> str:
+          actions: str = "", toc: list[dict] | None = None, scripts: tuple[str, ...] = (),
+          styles: tuple[str, ...] = ()) -> str:
     sr = request.script_root
     # 手机上面包屑只留「上一级」：最近的一个能点的上级，跳过单集底下的 notes/speech/transcripts
     # 这一层（从单集回到节目，不回到文件夹列表）；首页没有上级，就留当前这一项
@@ -733,7 +734,7 @@ def _page(title: str, crumbs: list[tuple[str, str]], body: str, *, wide: bool = 
 <title>{html.escape("书架 — Spark" if title == "书架" else f"{title} — Spark")}</title>
 <link rel="icon" href="/static/icon.png" />
 <link rel="stylesheet" href="/static/common/read-prefs.css" />
-<link rel="stylesheet" href="{sr}/static/reader.css" />
+<link rel="stylesheet" href="{sr}/static/reader.css" />{"".join(f'<link rel="stylesheet" href="{sr}/static/{c}" />' for c in styles)}
 <script src="/static/common/read-prefs.js"></script>
 <script src="{sr}/static/theme.js"></script>
 </head>
@@ -1610,6 +1611,9 @@ def _file_page(path: str, rel: str):
     title, body, heads = _doc(path)
     wide = 'class="pair"' in body
     actions = _later_button(path) + _actions(rel)
+    back, styles = _fold_back(), ()
+    if back:   # 从折叠组的综述页点进来（?fold=<规则 id>）：正文上面给「回到〈组名〉」
+        styles = ("fold.css",)
     if core_jottings.is_path(_vault_rel(path)):   # 随手记：顶栏多一个「编辑」，改标题和正文
         edit = f"{request.script_root}/jottings/edit?" + urllib.parse.urlencode({"path": rel})
         actions = f'<a class="btn" href="{html.escape(edit)}">编辑</a>' + actions
@@ -1617,11 +1621,12 @@ def _file_page(path: str, rel: str):
         bar, pdf, start = _paper_tabs(path)
         article = _article(path, body).replace("<article ", f'<article data-pane="{start}" ', 1)
         return _page(title or os.path.basename(path)[:-3], _crumbs(rel),
-                     _stub_note(path) + bar + article + pdf + _paper_ask(path) + _related_section(path, rel),
-                     wide=wide, actions=actions, toc=_toc_entries(heads), scripts=("later.js", "paper-read.js", "related.js"))
+                     back + _stub_note(path) + bar + article + pdf + _paper_ask(path) + _related_section(path, rel),
+                     wide=wide, actions=actions, toc=_toc_entries(heads), scripts=("later.js", "paper-read.js", "related.js"),
+                     styles=styles)
     return _page(title or os.path.basename(path)[:-3], _crumbs(rel),
-                 _stub_note(path) + _article(path, body) + _related_section(path, rel), wide=wide, actions=actions,
-                 toc=_toc_entries(heads), scripts=("later.js", "related.js"))
+                 back + _stub_note(path) + _article(path, body) + _related_section(path, rel), wide=wide, actions=actions,
+                 toc=_toc_entries(heads), scripts=("later.js", "related.js"), styles=styles)
 
 
 # ---------------------------------------------------------------- 相关推荐（core/related.py）
@@ -3898,6 +3903,166 @@ def api_tag_organize_clear():
     if not isinstance(data.get("chat_id"), str):
         return jsonify(error="要给 chat_id 或 all"), 400
     return _organize(lambda: {"cleared": int(tag_chats.clear_chat(data["chat_id"]))})
+
+
+# ---------------------------------------------------------------- 折叠组的综述、智能体的名字（core/fold_digest.py、core/agent_profile.py）
+# 方案：docs/方案-Spark智能体与折叠综述.md 第 3 节。页面的脚本在 static/fold.js、static/spark.js（CSP 不许内联脚本）。
+
+def _fold_rule(rule_id: str):
+    """(规则, 错误响应)：id 写法不对 400，没有这条 404。"""
+    from core import fold_digest
+    try:
+        fold_digest.check_rule_id(rule_id)
+    except fold_digest.DigestError as e:
+        return None, (jsonify(error=str(e)), 400)
+    rule = fold_digest.find_rule(rule_id)
+    if rule is None:
+        return None, (jsonify(error="没有这条折叠规则（可能已经删掉了）"), 404)
+    return rule, None
+
+
+def _fold_back() -> str:
+    """阅读页带 ?fold=<规则 id>（从综述页点进来）：正文上面那一行「← 回到〈组名〉」；没带、规则不在了是空的。"""
+    from core import fold_digest
+    rid = request.args.get("fold") or ""
+    try:
+        rule = fold_digest.find_rule(fold_digest.check_rule_id(rid)) if rid else None
+    except fold_digest.DigestError:
+        rule = None
+    if rule is None:
+        return ""
+    href = f"{request.script_root}/fold/{rid}"
+    return f'<p class="fold-back"><a href="{html.escape(href)}">← 回到〈{html.escape(rule["name"])}〉</a></p>'
+
+
+def _fold_payload(rule: dict) -> dict:
+    """GET /api/fold/<id> 的内容：{rule, agent, members, digest 或 null, stale}。
+    members 每篇带 read（读过没有，按阅读记录现算）和 url（阅读页地址，带 ?fold= 回得来）。"""
+    from core import agent_profile, fold_digest, tag_organize
+    members = fold_digest.members(rule["id"])
+    read = {unicodedata.normalize("NFC", p) for p in _read_paths()}
+    spark = core_vault.SPARK_DIRNAME
+    rows = [dict({k: v for k, v in m.items() if k != "files"},
+                 read=any(f"{spark}/{f}" in read for f in m["files"]),   # 一期节目任一文件读过就算（同列表的 read）
+                 url=_url(m["id"]) + "?fold=" + rule["id"]) for m in members]
+    digest = fold_digest.load(rule["id"])
+    return {"rule": {"id": rule["id"], "name": rule["name"], "conditions": tag_organize.describe_where(rule["where"])},
+            "agent": agent_profile.load_name(), "members": rows, "digest": digest,
+            "stale": fold_digest.is_stale(digest, [m["id"] for m in members])}
+
+
+@app.route("/api/fold/<rule_id>")
+def api_fold(rule_id):
+    rule, err = _fold_rule(rule_id)
+    return err or jsonify(_fold_payload(rule))
+
+
+@app.route("/api/fold/<rule_id>/digest", methods=["POST"])
+def api_fold_digest(rule_id):
+    """现在写（或重写）这一组的综述，返回同 GET /api/fold/<id>。走设置里的模型（Ollama 按闸门一次一件）。
+    同一组正在写回 409；没配模型、模型没回上来、回的不对回 400（带原因，页面上显示，可以再试一次）。"""
+    from core import fold_digest
+    rule, err = _fold_rule(rule_id)
+    if err:
+        return err
+    try:
+        fold_digest.generate(rule_id)
+    except fold_digest.DigestBusy as e:
+        return jsonify(error=str(e)), 409
+    except fold_digest.DigestError as e:
+        return jsonify(error=str(e)), 400
+    except OSError as e:
+        return jsonify(error=f"读写文件出错：{e.strerror or e}"), 500
+    return jsonify(_fold_payload(rule))
+
+
+@app.route("/fold/<rule_id>")
+def fold_page(rule_id):
+    """折叠组的综述页（Mac 的阅读栏打开它）。内容由 static/fold.js 取 /api/fold/<id> 后画；没有综述或过期就当场写。"""
+    rule, err = _fold_rule(rule_id)
+    if err:
+        abort(err[1])
+    sr = request.script_root
+    name = html.escape(rule["name"])
+    body = (f'<div class="fold" id="fold" data-api="{html.escape(sr)}/api/fold/{rule_id}">'
+            f'<h1 class="fold-title">{name}</h1>'
+            '<p class="fold-meta" id="fold-meta"></p>'
+            '<section class="fold-digest" aria-label="综述">'
+            '<div class="fold-summary" id="fold-summary"></div>'
+            '<p class="fold-status" id="fold-status" role="status" aria-live="polite"></p>'
+            '<p class="fold-sign" id="fold-sign" hidden><span id="fold-sign-text"></span> '
+            '<button type="button" class="link-btn" id="fold-rewrite">现在重写</button></p>'
+            '</section>'
+            '<section class="fold-unread" id="fold-unread" hidden><h2>还没读的</h2><ul id="fold-unread-list"></ul></section>'
+            '<div class="fold-switch" role="group" aria-label="排列方式">'
+            '<button type="button" class="opt" data-by="theme" aria-pressed="true">按主题</button>'
+            '<button type="button" class="opt" data-by="time" aria-pressed="false">按时间</button></div>'
+            '<div class="fold-list" id="fold-list"></div>'
+            '</div>')
+    return _page(rule["name"], [("书架", _url("")), (rule["name"], "")], body, styles=("fold.css",), scripts=("fold.js",))
+
+
+@app.route("/api/agent", methods=["GET", "PUT"])
+def api_agent():
+    """智能体的名字：GET {name, default, max}；PUT {name} 改名（写 Spark/.agent.json，所有设备共用）。"""
+    from core import agent_profile
+    if request.method == "PUT":
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify(error="要给 name"), 400
+        try:
+            agent_profile.set_name(data.get("name"))
+        except agent_profile.ProfileError as e:
+            return jsonify(error=str(e)), 400
+    return jsonify({"name": agent_profile.load_name(), "default": agent_profile.DEFAULT_NAME,
+                    "max": agent_profile.NAME_MAX})
+
+
+@app.route("/spark")
+def spark_page():
+    """和智能体对话的页面（Mac 的浮层用 WebPane 加载它）。接口是 /api/tags/organize/*（core/tag_organize.py）；
+    显示智能体的名字，能改名；卡片能执行、撤销。没有顶栏，配色、字体跟阅读页一样（read-prefs）。"""
+    from core import agent_profile
+    sr = html.escape(request.script_root)
+    name = html.escape(agent_profile.load_name())
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN" class="reader spark-page">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>{name} — Spark</title>
+<link rel="icon" href="/static/icon.png" />
+<link rel="stylesheet" href="/static/common/read-prefs.css" />
+<link rel="stylesheet" href="{sr}/static/reader.css" />
+<link rel="stylesheet" href="{sr}/static/fold.css" />
+<script src="/static/common/read-prefs.js"></script>
+<script src="{sr}/static/theme.js"></script>
+</head>
+<body>
+<main class="spark" id="spark" data-base="{sr}">
+<header class="spark-head">
+<h1 class="spark-name"><span id="spark-name">{name}</span>
+<button type="button" class="link-btn" id="spark-rename" aria-label="给{name}改名">改名</button></h1>
+<form class="spark-rename" id="spark-rename-form" hidden>
+<input id="spark-name-input" maxlength="{agent_profile.NAME_MAX}" aria-label="新名字" />
+<button type="submit" class="btn">好</button> <button type="button" class="btn" id="spark-rename-cancel">算了</button>
+</form>
+<div class="spark-tools">
+<select id="spark-chats" aria-label="以前的对话" hidden></select>
+<button type="button" class="btn" id="spark-new">新对话</button>
+<button type="button" class="btn" id="spark-clear" hidden>清除这段</button>
+</div>
+</header>
+<div class="spark-log" id="spark-log" aria-live="polite"></div>
+<p class="hint" id="spark-msg" role="status"></p>
+<form class="spark-form" id="spark-form">
+<textarea id="spark-input" rows="2" placeholder="跟 {name} 说要怎么整理，比如：把 a16z 的投资短讯折叠起来" aria-label="跟{name}说"></textarea>
+<button type="submit" class="btn" id="spark-send">发送</button>
+</form>
+</main>
+<script src="{sr}/static/spark.js"></script>
+</body>
+</html>"""
 
 
 if __name__ == "__main__":

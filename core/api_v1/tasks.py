@@ -15,6 +15,11 @@ E3 加的（手机直连服务端）：
 - transcribe：开始一批转写（core/services/transcribe_run.start），落在 transcribe 类；语音识别没配好时回 400 asr_unavailable。
 - GET /transcribe-queue：等转写的条数和总时长。
 新类型的进度放在 MORE_PROGRESS，不进 PROGRESS（D2 的那 4 类单独钉着）。
+
+智能体整理（docs/方案-Spark智能体与折叠综述.md 第 3 节，core/organize_remote）：
+- ORGANIZE_KINDS：organize_plan、organize_undo（手机上执行、撤销的整理指令），agent_name（改智能体的名字）、
+  fold_digest（手机写好的折叠组综述）。提交时就同步执行完，落在注册表的 organize 类，状态已结束，详情的 progress 带结果。
+  内容不对回 400 invalid_request（手机别再交）；写文件出错回 503 store_unavailable（稍后再交）。
 """
 
 from __future__ import annotations
@@ -30,6 +35,7 @@ from core import vault as core_vault
 from core.api_v1 import task_params
 from core.api_v1.errors import ApiError
 from core.errors import ServiceError
+from core import organize_remote
 from core.services import direct, job_control, remote_run, to_response, transcribe_run
 
 # 提交的 kind → (DirectServices 的方法名, 任务落在注册表的哪一类)。手机任务用到的启动类接口都在这里。
@@ -52,6 +58,9 @@ REMOTE_KINDS: dict[str, str] = {
     "image_cleanup": "cleanup",    # 数据清理：扫描、按人的选择清理
 }
 TRANSCRIBE_KIND = "transcribe"     # 开始一批转写（没有字幕的节目）
+
+# 智能体整理：提交即执行完（core/organize_remote.submit），落在注册表的 organize 类
+ORGANIZE_KINDS: tuple[str, ...] = organize_remote.TYPES
 
 # 注册表里的类型 → 查进度的 DirectServices 方法名。没有的类型，详情只给摘要。
 PROGRESS = {
@@ -80,7 +89,7 @@ MORE_PROGRESS: dict[str, tuple[str, tuple[str, ...]]] = {
 
 
 def submit_kinds() -> list[str]:
-    return [*SUBMIT_KINDS, *REMOTE_KINDS, TRANSCRIBE_KIND]
+    return [*SUBMIT_KINDS, *REMOTE_KINDS, TRANSCRIBE_KIND, *ORGANIZE_KINDS]
 
 
 # 服务函数回的状态码 → 统一格式的 code
@@ -167,6 +176,15 @@ def services_call(fn: Callable[[], Any]) -> tuple[int, Any]:
     return core_services.call_direct(lambda _body: fn(), None, body_mode="silent")
 
 
+def _organize_submit(kind: str, params: dict) -> dict:
+    try:
+        return organize_remote.submit(kind, params)
+    except organize_remote.PlanError as e:
+        raise ApiError(400, "invalid_request", _scrub(str(e))) from None
+    except organize_remote.StoreFailed as e:
+        raise ApiError(503, "store_unavailable", _scrub(str(e))) from None
+
+
 def _transcribe_start() -> Any:
     """开始一批转写。语音识别没配好回 400 asr_unavailable（话是识别后端给的那句），别的错误同 _call。"""
     status, body = direct.DIRECT.transcribe_start(None)
@@ -200,7 +218,10 @@ def register(app: Flask) -> None:
         if not isinstance(params, dict):
             raise ApiError(400, "bad_request", "params 应该是 JSON 对象")
         params = task_params.check(kind, params)   # 白名单 + 路径沙箱，先于服务函数
-        if kind in REMOTE_KINDS:
+        if kind in ORGANIZE_KINDS:
+            job_kind = organize_remote.JOB_KIND
+            body = _organize_submit(kind, params)
+        elif kind in REMOTE_KINDS:
             job_kind = remote_run.JOB_KIND
             body = _call("remote_start", REMOTE_KINDS[kind], params)
         elif kind == TRANSCRIBE_KIND:
@@ -212,7 +233,10 @@ def register(app: Flask) -> None:
         job_id = body.get("job_id") if isinstance(body, dict) else None
         if not isinstance(job_id, str) or not job_id:
             raise ApiError(500, "internal_error", "服务端出错")
-        resp = jsonify({"kind": job_kind, "id": job_id})
+        out = {"kind": job_kind, "id": job_id}
+        if kind in ORGANIZE_KINDS:
+            out["result"] = _scrub(body.get("result"))   # 已经执行完：结果直接带回，不用再查详情
+        resp = jsonify(out)
         resp.status_code = 202
         resp.headers["Location"] = f"{request.script_root}/tasks/{job_kind}/{job_id}"
         return resp
@@ -231,7 +255,9 @@ def register(app: Flask) -> None:
         keys: tuple = PROGRESS_KEYS.get(kind, ())
         if not method and kind in MORE_PROGRESS:
             method, keys = MORE_PROGRESS[kind]
-        if method:
+        if kind == organize_remote.JOB_KIND:
+            out["progress"] = organize_remote.progress_of(job)
+        elif method:
             progress = _call(method, job_id)
             out["progress"] = {k: progress[k] for k in keys if isinstance(progress, dict) and k in progress}
         else:

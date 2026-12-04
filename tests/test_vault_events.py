@@ -676,6 +676,18 @@ def _run_organize_rules(env, lib, mp):
     assert len(organize_rules.load()) == 1
 
 
+def _run_fold_digest(env, lib, mp):
+    from core import fold_digest
+    fold_digest.save({"rule_id": "0123456789ab", "rule_name": "组", "members": ["信息/x/a.md"], "summary": ["一段"],
+                      "themes": [], "blurbs": {}, "written_at": 1, "written_by": "mac"})
+    assert fold_digest.load("0123456789ab") is not None
+
+
+def _run_agent_profile(env, lib, mp):
+    from core import agent_profile
+    assert agent_profile.set_name("小星") == "小星"
+
+
 def _run_summit_organize(env, lib, mp):
     import pathlib as _pl
     from apps.summit import server
@@ -732,6 +744,8 @@ DRIVERS = {
     "paper_ask_save": _run_paper_ask_save,
     "tag_edit": _run_tag_edit,
     "organize_rules": _run_organize_rules,
+    "fold_digest": _run_fold_digest,
+    "agent_profile": _run_agent_profile,
     "summit_organize": _run_summit_organize,
     "summit_rename": _run_summit_rename,
 }
@@ -766,6 +780,8 @@ EXPECT = {
     "paper_ask_save": ["edit"],
     "tag_edit": ["edit"],
     "organize_rules": ["edit"],
+    "fold_digest": ["edit"],
+    "agent_profile": ["edit"],
     "summit_organize": ["new"],
     "summit_rename": ["new"],
 }

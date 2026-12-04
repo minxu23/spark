@@ -367,8 +367,15 @@ def deleted_versions(root: str, files: dict) -> dict[str, list[str]]:
 blob_sha = vault_media.blob_sha_file   # 搬到 core/vault_media.py，这里转出
 
 
-def _skip_dir(name: str) -> bool:
-    # 点开头的文件夹（.cache、整理时留的备份）都不同步；.manifest.json 这类点开头的文件照常同步。不分大小写（同 _skip）
+# 点开头、但要同步给手机的文件夹：.fold-digests（Spark/.fold-digests/<规则 id>.json，折叠组综述，core/fold_digest）
+SYNC_DOT_DIRS = {".fold-digests"}
+
+
+def _skip_dir(name: str, parent: str = "") -> bool:
+    # 点开头的文件夹（.cache、整理时留的备份）都不同步；.manifest.json 这类点开头的文件照常同步。不分大小写（同 _skip）。
+    # 例外：parent（相对笔记库的上一级）是 Spark 时，SYNC_DOT_DIRS 里的文件夹照常同步（同 api_v1/sandbox、github_sync）
+    if _fold(name) in SYNC_DOT_DIRS and _fold(parent) == _fold(vault.SPARK_DIRNAME):
+        return False
     return _fold(name) in SKIP_DIRS or name.startswith(".")
 
 
@@ -380,7 +387,8 @@ def sync_files(root: str):
         if not os.path.isdir(base):
             continue
         for dirpath, dirnames, filenames in os.walk(base):
-            dirnames[:] = [d for d in dirnames if not _skip_dir(d)]
+            parent = os.path.relpath(dirpath, root).replace(os.sep, "/")
+            dirnames[:] = [d for d in dirnames if not _skip_dir(d, parent)]
             for name in filenames:
                 if _skip(name):
                     continue
@@ -399,7 +407,8 @@ def is_synced_path(rel: str) -> bool:
     parts = rel.split("/") if isinstance(rel, str) else []
     if len(parts) < 2 or _fold(parts[0]) not in {_fold(d) for d in SYNC_DIRS} or any(not p for p in parts):
         return False
-    return not any(_skip_dir(p) for p in parts[1:-1]) and not _skip(parts[-1]) and parts[-1] not in (".", "..")
+    return not any(_skip_dir(p, "/".join(parts[:i + 1])) for i, p in enumerate(parts[1:-1])) \
+        and not _skip(parts[-1]) and parts[-1] not in (".", "..")
 
 
 def sha_cached(rel: str, src: str, st: os.stat_result, sha_cache: dict) -> str:
