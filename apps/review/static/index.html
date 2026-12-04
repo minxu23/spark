@@ -306,6 +306,12 @@
         <div class="actions" style="margin-top: var(--space-4)"><button type="submit" class="plain" id="orgSend">发送</button><span class="hint" id="orgMsg" role="status" aria-live="polite"></span></div>
       </form>
     </section>
+    <section class="panel" aria-labelledby="h-rules">
+      <h2 id="h-rules">折叠规则</h2>
+      <p class="hint">在上面跟智能体说「把 a16z 那些投资短讯折叠起来」就会存一条。命中的文章在列表里收成一组，以后新进来的也自动归进去；只改显示，不改文章。</p>
+      <ul class="list" id="ruleList"></ul>
+      <p class="empty" id="ruleEmpty" hidden>还没有折叠规则。</p>
+    </section>
     <section class="panel" aria-labelledby="h-alias">
       <h2 id="h-alias">合并关系</h2>
       <ul class="list" id="aliasList"></ul>

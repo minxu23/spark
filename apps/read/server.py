@@ -2081,7 +2081,22 @@ def api_library():
 
 @app.route("/api/items")
 def api_items():
-    """一个书架位置下的文章：latest、clips、reports，或 show=节目文件夹。"""
+    """一个书架位置下的文章：latest、clips、reports，或 show=节目文件夹。
+    命中折叠规则的行带 fold: {id, name}（core/organize_rules.annotate；只加字段，不改顺序，老客户端不认就不管）。"""
+    resp = _api_items()
+    data = resp.get_json(silent=True) if hasattr(resp, "get_json") else None
+    if isinstance(data, dict) and isinstance(data.get("items"), list):
+        from core import organize_rules
+        organize_rules.annotate(data["items"], _vault_root_for_rules())
+        resp.set_data(json.dumps(data, ensure_ascii=False))
+    return resp
+
+
+def _vault_root_for_rules() -> str:
+    return core_vault.vault_root()
+
+
+def _api_items():
     place = request.args.get("place") or "latest"
     read = _read_paths()
     if place in ("clips", "papers"):
@@ -3761,6 +3776,31 @@ def api_tag_fill():
 def api_tag_fill_status(job_id):
     result = core_tags.status(job_id)
     return (jsonify(result), 200) if result else (jsonify(error="找不到补标签任务"), 404)
+
+
+# ---------------------------------------------------------------- 整理规则（core/organize_rules.py：折叠）
+
+@app.route("/api/organize/rules")
+def api_organize_rules():
+    """存下的折叠规则：{rules: [{id, kind, name, where, conditions, created_at}]}。"""
+    from core import organize_rules, tag_organize
+    rules = organize_rules.load()
+    return jsonify({"rules": [dict(r, conditions=tag_organize.describe_where(r["where"])) for r in rules]})
+
+
+@app.route("/api/organize/rules/<rule_id>", methods=["DELETE"])
+def api_organize_rule_delete(rule_id):
+    """直接删掉一条（规则列表上的「删除」）。在对话里说「删掉那条」走 delete_rule 指令，可以撤销。"""
+    from core import organize_rules
+    if not organize_rules.RULE_ID_RE.fullmatch(rule_id or ""):
+        return jsonify({"error": "规则 id 写法不对"}), 400
+    try:
+        gone = organize_rules.remove(rule_id)
+    except organize_rules.RulesError as e:
+        return jsonify({"error": str(e)}), 400
+    if gone is None:
+        return jsonify({"error": "没有这条规则（可能已经删掉了）"}), 404
+    return jsonify({"ok": True, "removed": gone})
 
 
 # ---------------------------------------------------------------- 和智能体一起整理标签（core/tag_organize.py）

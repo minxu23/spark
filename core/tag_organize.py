@@ -56,10 +56,11 @@ class _Skip(Exception):
     pass
 
 
-ACTIONS = ("add_tag", "remove_tag", "merge", "query")
+ACTIONS = ("add_tag", "remove_tag", "merge", "query", "fold", "delete_rule")
+RULE_ACTIONS = ("fold", "delete_rule")   # 存、删长期规则（core/organize_rules），不改文章
 TYPES = ("clip", "paper", "episode", "talk", "track")
 TYPE_TEXT = {"clip": "剪藏", "paper": "论文", "episode": "播客", "talk": "演讲", "track": "信息文章"}
-PLAN_KEYS = ("action", "tag", "where", "src", "dst", "suggest")
+PLAN_KEYS = ("action", "tag", "where", "src", "dst", "suggest", "name", "rule")
 WHERE_KEYS = ("types", "domains", "source_contains", "folder", "has_tag", "lacks_tag",
               "title_contains", "date_from", "date_to")
 MAX_PLANS = 8           # 一轮最多采用几条指令
@@ -179,6 +180,11 @@ def validate_plan(raw) -> dict:
     if not isinstance(sug, list):
         raise OrganizeError("suggest 要是标签列表")
     sug = list(dict.fromkeys(s.strip() for s in sug if isinstance(s, str) and tags._name_ok(s.strip())))[:MODEL_SUGGEST_MAX]
+    if action in RULE_ACTIONS:
+        return _validate_rule_plan(raw, action)
+    for k in ("name", "rule"):
+        if k in raw:
+            raise OrganizeError(f"{action} 不带 {k}")
     if action == "merge":
         for k in ("tag", "where"):
             if raw.get(k) not in (None, "", {}):
@@ -210,6 +216,26 @@ def validate_plan(raw) -> dict:
     out["tag"] = _tag_arg(raw.get("tag"), "tag")
     out["suggest"] = sug
     return out
+
+
+def _validate_rule_plan(raw: dict, action: str) -> dict:
+    """fold：{name, where}，条件只能用列表行上就有的几种（organize_rules.RULE_WHERE_KEYS）；delete_rule：{rule: 规则 id}。"""
+    from core import organize_rules
+    allowed = {"fold": ("action", "name", "where"), "delete_rule": ("action", "rule")}[action]
+    extra = [k for k in raw if k not in allowed and raw.get(k) not in (None, "", [], {})]
+    if extra:
+        raise OrganizeError(f"{action} 不带 {'、'.join(extra)}")
+    if action == "delete_rule":
+        rid = raw.get("rule")
+        if not isinstance(rid, str) or not organize_rules.RULE_ID_RE.fullmatch(rid):
+            raise OrganizeError("delete_rule 要给 rule（规则 id，12 位十六进制）")
+        return {"action": action, "rule": rid}
+    try:
+        name = organize_rules.check_name(raw.get("name"))
+        where = organize_rules.check_where(_where(raw.get("where"), action))
+    except organize_rules.RulesError as e:
+        raise OrganizeError(str(e)) from None
+    return {"action": action, "name": name, "where": where}
 
 
 _FENCE_RE = re.compile(r"```(?:json)?[ \t]*\n(.*)\n[ \t]*```", re.S)
@@ -595,6 +621,8 @@ def preview(instr: dict, lib: dict) -> dict:
     """按指令在本地筛，返回预览（不写）。merge 的 src 不在库里、已经并过了：抛 OrganizeError。"""
     if instr["action"] == "merge":
         return _preview_merge(instr, lib)
+    if instr["action"] in RULE_ACTIONS:
+        return _preview_rule(instr, lib)
     a = lib["index"]["aliases"]
     hits = _hits(lib, instr["where"])
     base = {"ok": True, "action": instr["action"], "instruction": instr, "conditions": describe_where(instr["where"]),
@@ -616,6 +644,42 @@ def preview(instr: dict, lib: dict) -> dict:
     base.update(tag=tag, tag_input=instr["tag"], new_tag=new, items=items, skipped=skipped, unchanged=same,
                 suggest=similar_tags(instr["tag"], lib, instr.get("suggest") or []) if new else [])
     return base
+
+
+def _rule_rows(lib: dict, where: dict) -> list[dict]:
+    """折叠规则命中的条目：按列表行能用的字段判断（organize_rules.row_entry），跟列表里实际归组的结果一致。"""
+    from core import organize_rules
+    out = []
+    for e in lib["entries"]:
+        row = organize_rules.row_entry(e["path"], e["title"], e["source"], e.get("url") or "")
+        if _match(row, where, {}):
+            out.append(e)
+    out.sort(key=lambda e: e["path"])
+    out.sort(key=lambda e: e["date"] or "", reverse=True)
+    return out
+
+
+def _preview_rule(instr: dict, lib: dict) -> dict:
+    """fold：会归进这一组的文章（现在库里的；以后新进来的也自动归进来）。delete_rule：要删的那条规则和它现在管着的文章。
+    要删的规则已经没有了：抛 OrganizeError。"""
+    from core import organize_rules
+    rules = organize_rules.load(lib["root"])
+    if instr["action"] == "delete_rule":
+        rule = next((r for r in rules if r["id"] == instr["rule"]), None)
+        if rule is None:
+            raise OrganizeError("没有这条规则（可能已经删掉了）")
+        name, where = rule["name"], rule["where"]
+    else:
+        name, where = instr["name"], instr["where"]
+    hits = _rule_rows(lib, where)
+    out = {"ok": True, "action": instr["action"], "instruction": instr, "name": name, "conditions": describe_where(where),
+           "matched": len(hits), "examples": [{"title": e["title"], "source": e["source"]} for e in hits[:EXAMPLES]],
+           "items": [_pub(e) for e in hits[:QUERY_MAX]]}
+    if instr["action"] == "fold":
+        same = next((r for r in rules if r["where"] == where), None)
+        if same:
+            out["exists"] = {"id": same["id"], "name": same["name"]}
+    return out
 
 
 def _merge_check(instr: dict, lib: dict) -> tuple[str, list[str]]:
@@ -1066,6 +1130,8 @@ def apply_instruction(instr: dict, paths: list, root: str = "", now: Optional[fl
     if instr["action"] == "query":
         raise OrganizeError("query 只是列出来看，没有可执行的")
     now = time.time() if now is None else now
+    if instr["action"] in RULE_ACTIONS:
+        return _apply_rule(instr, root, now)
     lib = _library(root)
     root = lib["root"]
     op = {"id": uuid.uuid4().hex, "at": now, "action": instr["action"], "instruction": instr, "undone": False}
@@ -1117,6 +1183,30 @@ def apply_instruction(instr: dict, paths: list, root: str = "", now: Optional[fl
     return {"op": op["id"], "changed": changed, "skipped": skipped, "warning": warning}
 
 
+def _apply_rule(instr: dict, root: str, now: float) -> dict:
+    """fold：存一条折叠规则；delete_rule：删掉一条。记进操作记录（撤销就是反过来删、放回去）。
+    返回同 apply_instruction，另带 rule（规则 id）。"""
+    from core import organize_rules
+    try:
+        if instr["action"] == "fold":
+            rule = organize_rules.add(instr["name"], instr["where"], root, now)
+        else:
+            rule = organize_rules.remove(instr["rule"], root)
+            if rule is None:
+                raise OrganizeError("没有这条规则（可能已经删掉了）")
+    except organize_rules.RulesError as e:
+        raise OrganizeError(str(e)) from None
+    op = {"id": uuid.uuid4().hex, "at": now, "action": instr["action"], "instruction": instr, "undone": False,
+          "rule": rule, "changes": []}
+    warning = ""
+    try:
+        _log_op(op)
+    except (tag_chats.StoreError, OSError) as e:
+        warning = f"规则已经{'存' if instr['action'] == 'fold' else '删'}了，但操作记录没记上（{e}），这次不能撤销"
+        op["id"] = ""
+    return {"op": op["id"], "changed": [], "skipped": [], "warning": warning, "rule": rule["id"]}
+
+
 def undo_op(op_id: str, root: str = "", now: Optional[float] = None) -> dict:
     """撤销一次操作：对记录里实际改过的路径做反向动作。返回 {restored: [路径或别名], skipped: [{path, reason}]}。"""
     if not isinstance(op_id, str) or not re.fullmatch(r"[0-9a-f]{32}", op_id):
@@ -1130,6 +1220,20 @@ def undo_op(op_id: str, root: str = "", now: Optional[float] = None) -> dict:
     root = root or vault.vault_root()
     skipped: list[dict] = []
     restored: list[str] = []
+    if op["action"] in RULE_ACTIONS:
+        from core import organize_rules
+        rule = op.get("rule") if isinstance(op.get("rule"), dict) else {}
+        try:
+            if op["action"] == "fold":
+                gone = organize_rules.remove(rule.get("id") or "", root)
+                ok, why = gone is not None, "这条规则已经不在了（后来删掉了）"
+            else:
+                ok, why = organize_rules.restore(rule, root), "放不回去：已经有一条一样的规则"
+        except organize_rules.RulesError as e:
+            raise OrganizeError(str(e)) from None
+        (restored if ok else skipped).append(rule.get("id") if ok else {"path": rule.get("name") or "", "reason": why})
+        _mark_undone(op_id, now)
+        return {"restored": restored, "skipped": skipped}
     if op["action"] == "merge":
         before, after = op.get("aliases_before") or {}, op.get("aliases_after") or {}
         cur = tags.load(root)["aliases"]
@@ -1163,7 +1267,7 @@ PROMPT = """你帮用户整理 Spark 笔记库的标签。笔记库里有剪藏�
 reply 必须有。plans 可以是空列表，最多 8 条，每条是一张独立的指令卡片。
 用户的话说不清要整理什么（比如只说「整理一下」），就在 reply 里问清楚，plans 留空；也可以看下面的已有标签和写法相近的标签，直接提出几条合并建议。
 
-指令有四种：
+指令有六种：
 {"action": "add_tag", "tag": "标签", "where": {条件}, "suggest": ["已有标签"]}
   给筛出来的条目加标签。
 {"action": "remove_tag", "tag": "标签", "where": {条件}}
@@ -1172,12 +1276,18 @@ reply 必须有。plans 可以是空列表，最多 8 条，每条是一张独�
   把 src 里的已有标签都并到 dst，dst 可以是新标签。merge 不带 where。
 {"action": "query", "where": {条件}}
   只把筛出来的条目列给用户看，不改任何东西。回答「有多少篇」「有哪些」这类问题用它。
+{"action": "fold", "name": "组名", "where": {条件}}
+  存一条长期的折叠规则：命中的文章在列表里收成一组，组名就是 name（比如「a16z 投资短讯」），点开才展开；只改显示，不改文章。
+  以后新进来的文章命中了也自动归进这一组。用户说「折叠」「收起来」「归成一组」「这类短讯别占地方」时用它。
+  fold 的条件只能用 types、domains、source_contains、folder、title_contains。
+{"action": "delete_rule", "rule": "规则 id"}
+  删掉下面「已有的规则」里的一条。用户说「不要折叠了」「删掉那条规则」时用它。用户问有哪些规则，就在 reply 里列出来，plans 留空。
 
 where 里的条件可以组合，全部同时满足才算命中。add_tag、remove_tag 至少写一个条件；query 可以不写（表示全部）：
 - types：类型列表，从 clip（剪藏）、paper（论文）、episode（播客）、talk（演讲）、track（信息文章）里选
 - domains：网址域名列表，子域名也算。一个网站有几个域名就都写上，比如 Twitter 写 ["x.com", "twitter.com"]
 - source_contains：来源名里包含的文字
-- folder：文件夹，相对 Spark/，比如 "信息跟进/a16z"
+- folder：文件夹，相对 Spark/，比如 "信息/a16z"
 - has_tag：已经有这个标签
 - lacks_tag：没有这个标签
 - title_contains：标题里包含的文字
@@ -1204,6 +1314,9 @@ where 里的条件可以组合，全部同时满足才算命中。add_tag、remo
 
 文件夹（篇数）：
 {folders}
+
+已有的规则（id、组名、条件，按先后；一篇命中几条时归第一条）：
+{rules}
 
 前面给过的指令和程序按现在重新筛的结果：
 {plans}
@@ -1255,6 +1368,12 @@ def _plan_summary(plan: dict, lib: dict) -> str:
         pv = preview(instr, lib)
     except OrganizeError as e:
         return f"{head} {body}\n   现在重新筛：{e}"
+    if instr["action"] in RULE_ACTIONS:
+        verb = "折叠成一组" if instr["action"] == "fold" else "删掉规则"
+        res = f"{verb}「{pv['name']}」：条件 {pv['conditions']}；现在命中 {pv['matched']} 篇"
+        if pv["examples"]:
+            res += "；例如：" + "；".join(f"《{_one_line(x['title'], 60)}》（{_one_line(x['source'], 30)}）" for x in pv["examples"])
+        return f"{head} {body}\n   {res}"
     if instr["action"] == "merge":
         srcs = "、".join(f"「{s['tag']}」{s['count']} 篇" for s in pv["srcs"])
         res = f"合并：{srcs} → 「{pv['dst']}」{pv['dst_count']} 篇，合并后共 {pv['total']} 篇"
@@ -1283,10 +1402,13 @@ def build_prompt(history: list[dict], plans: list[dict], lib: dict, today: str) 
         if e["folder"]:
             folders[e["folder"]] = folders.get(e["folder"], 0) + 1
     ctx = [f"#{i} {_plan_summary(p, lib)}" for i, p in enumerate(plans[-CONTEXT_PLANS:], 1)]
+    from core import organize_rules
+    rules = "\n".join(f"- {r['id']}「{_one_line(r['name'], 40)}」：{describe_where(r['where'])}"
+                      for r in organize_rules.load(lib["root"])) or "（还没有）"
     talk = "\n".join(f"{'用户' if m['role'] == 'user' else '智能体'}：{m['text']}" for m in history)
     fill = {"{today}": today, "{vocab}": vocab, "{similar}": "、".join(f"{x} / {y}" for x, y in pairs) or "（没有）",
             "{sources}": _counted(sources), "{domains}": _counted(domains), "{folders}": _counted(folders),
-            "{plans}": "\n".join(ctx) or "（还没有）", "{history}": talk}
+            "{plans}": "\n".join(ctx) or "（还没有）", "{history}": talk, "{rules}": rules}
     return re.sub("|".join(re.escape(k) for k in fill), lambda m: fill[m.group(0)], PROMPT)
 
 

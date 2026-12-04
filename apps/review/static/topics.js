@@ -3,6 +3,7 @@
   "use strict";
   const $ = (id) => document.getElementById(id);
   const API = "/read/api/tags";
+  const RULES_API = "/read/api/organize/rules";   // 折叠规则（core/organize_rules）
   const MAX_WORDS = 63, CLOUD_MIN = 3, SIZE_MIN = 13, SIZE_MAX = 34;
   const TYPE_TEXT = { clip: "剪藏", paper: "论文", episode: "播客", talk: "演讲", track: "信息" };
   const TAG_REVIEW_MIN = 3;   // 少于这么多篇不写综述
@@ -184,7 +185,8 @@
   // 对话存在服务端（设置目录）；指令卡片每次都由服务端按存下的指令重新筛好再给，这里只显示、勾选、点按钮
   let chatId = "";
   let chatList = [];
-  const ACTION_TEXT = { add_tag: "加标签", remove_tag: "去标签", merge: "合并标签", query: "筛出来看看" };
+  const ACTION_TEXT = { add_tag: "加标签", remove_tag: "去标签", merge: "合并标签", query: "筛出来看看", fold: "折叠成一组", delete_rule: "删掉规则" };
+  const RULE_ACTION = (a) => a === "fold" || a === "delete_rule";
   const STATUS_TEXT = { applied: "已执行", undone: "已撤销", dismissed: "不要了" };
   const orgSay = (text, err) => { $("orgMsg").textContent = text; $("orgMsg").className = err ? "hint err" : "hint"; };
   const when = (t) => t ? new Date(t * 1000).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
@@ -215,9 +217,14 @@
       if (p.raw) card.append(el("small", { className: "hint", textContent: p.raw }));
       return card;
     }
-    const head = pv.action === "merge" ? `${ACTION_TEXT.merge}：并到「${pv.dst}」` : pv.action === "query" ? ACTION_TEXT.query : `${ACTION_TEXT[pv.action]}「${pv.tag}」`;
+    const head = pv.action === "merge" ? `${ACTION_TEXT.merge}：并到「${pv.dst}」` : pv.action === "query" ? ACTION_TEXT.query
+      : RULE_ACTION(pv.action) ? `${ACTION_TEXT[pv.action]}「${pv.name}」` : `${ACTION_TEXT[pv.action]}「${pv.tag}」`;
     card.append(el("h3", { textContent: head }));
-    if (pv.action === "merge") {
+    if (RULE_ACTION(pv.action)) {
+      card.append(el("p", { className: "hint", textContent: `条件：${pv.conditions}。现在命中 ${pv.matched} 篇` +
+        (pv.action === "fold" ? "，以后新进来的命中了也自动归进这一组。只改列表里的显示，不改文章。" : "。删掉以后这些文章在列表里不再折叠。") }));
+      if (pv.exists) card.append(el("p", { className: "hint err", textContent: `已经有一条条件一样的规则：「${pv.exists.name}」。` }));
+    } else if (pv.action === "merge") {
       const srcs = pv.srcs.map((s) => `「${s.tag}」${s.count} 篇` + (s.via ? `（现在算在「${s.via}」下）` : "")).join("、");
       card.append(el("p", { className: "hint", textContent: `${srcs} → 「${pv.dst}」${pv.dst_count} 篇，合并后共 ${pv.total} 篇。合并只记在对照表里，不改原文。` }));
     } else {
@@ -234,24 +241,25 @@
         return [i ? "；" : "", `${s.tag}（${s.count} 篇）`, b];
       })));
     }
-    const listed = pv.action === "query" ? itemList(pv.items, false) : pv.action === "merge" ? null : itemList(pv.items, pending);
+    const listed = pv.action === "query" || RULE_ACTION(pv.action) ? itemList(pv.items, false) : pv.action === "merge" ? null : itemList(pv.items, pending);
     if (listed && pv.items.length) card.append(listed);
     if (pv.skipped && pv.skipped.length) {
       card.append(el("details", {}, el("summary", { className: "hint", textContent: `跳过的 ${pv.skipped.length} 篇` }), itemList(pv.skipped, false)));
     }
     const row = el("div", { className: "row-btns" });
     const note = el("span", { className: "hint", role: "status" });
-    if (STATUS_TEXT[p.status]) note.textContent = STATUS_TEXT[p.status] + (p.status === "applied" && p.changed != null ? `，改了 ${p.changed} 处` : "") + (p.op_missing ? "（操作记录里已经没有这次了，不能撤销）" : "");
-    if (pv.action !== "query" && pending && (pv.action === "merge" || pv.items.length)) {
+    if (STATUS_TEXT[p.status]) note.textContent = STATUS_TEXT[p.status] + (p.status === "applied" && p.changed != null && !RULE_ACTION(pv.action) ? `，改了 ${p.changed} 处` : "") + (p.op_missing ? "（操作记录里已经没有这次了，不能撤销）" : "");
+    if (pv.action !== "query" && pending && (pv.action === "merge" || RULE_ACTION(pv.action) || pv.items.length)) {
       const run = el("button", { type: "button", className: "plain", textContent: "执行" });
       run.addEventListener("click", async () => {
         const paths = listed ? [...listed.querySelectorAll("input[type=checkbox]")].filter((b) => b.checked).map((b) => b.dataset.path) : [];
-        if (pv.action !== "merge" && !paths.length) { note.textContent = "一篇都没勾"; return; }
+        if (pv.action !== "merge" && !RULE_ACTION(pv.action) && !paths.length) { note.textContent = "一篇都没勾"; return; }
         run.disabled = true;
         const d = await orgPost("apply", { chat_id: chatId, plan_id: p.id, paths });
         if (!d) { run.disabled = false; return; }
         drawChat(d.chat);
         const r = d.result;
+        if (r.rule) { orgSay((pv.action === "fold" ? `存好了折叠规则「${pv.name}」。` : `删掉了规则「${pv.name}」。`) + (r.warning || ""), !!r.warning); await loadRules(); return; }
         orgSay(r.changed.length ? `改好了 ${r.changed.length} 处` + (r.skipped.length ? `，跳过 ${r.skipped.length} 篇` : "") + "。" + (r.warning ? r.warning : "")
           : "没有要改的：" + (r.skipped.map((s) => s.reason).filter(Boolean)[0] || "已经是这样了"), !r.changed.length || !!r.warning);
         await refresh(); if (current) openTag(current, true);
@@ -270,6 +278,7 @@
         const d = await orgPost("undo", { chat_id: chatId, plan_id: p.id });
         if (!d) { undo.disabled = false; return; }
         drawChat(d.chat);
+        if (RULE_ACTION(pv.action)) await loadRules();
         orgSay(`撤销了 ${d.result.restored.length} 处` + (d.result.skipped.length ? `，${d.result.skipped.length} 处后来又改过、没动` : "") + "。");
         await refresh(); if (current) openTag(current, true);
       });
@@ -278,6 +287,30 @@
     row.append(note);
     card.append(row);
     return card;
+  }
+
+  // ---------------------------------------------------------------- 已有的折叠规则（core/organize_rules）
+  async function loadRules() {
+    let rules = [];
+    try {
+      const resp = await fetch(RULES_API);
+      if (!resp.ok) throw new Error(String(resp.status));
+      rules = (await resp.json()).rules || [];
+    } catch (e) { $("ruleList").replaceChildren(); return; }
+    $("ruleEmpty").hidden = rules.length > 0;
+    $("ruleList").replaceChildren(...rules.map((r) => {
+      const del = el("button", { type: "button", className: "link-btn", textContent: "删除" });
+      del.setAttribute("aria-label", `删除折叠规则「${r.name}」`);
+      del.addEventListener("click", async () => {
+        if (!window.confirm(`删掉折叠规则「${r.name}」？这些文章在列表里不再折叠，文章本身不受影响。`)) return;
+        const resp = await fetch(RULES_API + "/" + r.id, { method: "DELETE" });
+        const d = await resp.json().catch(() => ({}));
+        if (!resp.ok) { orgSay(d.error || `删除失败（${resp.status}）`, true); return; }
+        orgSay(`删掉了规则「${r.name}」。`);
+        loadRules();
+      });
+      return el("li", {}, el("span", { textContent: `${r.name}　` }), el("small", { className: "hint", textContent: r.conditions + "　" }), del);
+    }));
   }
 
   function drawChat(chat) {
@@ -344,6 +377,7 @@
       loaded = true;
       try { await refresh(); } catch (e) { loaded = false; $("cloudNote").textContent = `标签拿不到：${e.message}`; $("cloudNote").className = "hint err"; }
       loadChats();
+      loadRules();
     },
   };
 })();

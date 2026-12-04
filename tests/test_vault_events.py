@@ -670,6 +670,12 @@ def _run_tag_edit(env, lib, mp):
     assert tags.load()["aliases"] == {"大语言模型": "大模型"}
 
 
+def _run_organize_rules(env, lib, mp):
+    from core import organize_rules
+    organize_rules.add("实验室博客", {"folder": "信息/x"})
+    assert len(organize_rules.load()) == 1
+
+
 def _run_summit_organize(env, lib, mp):
     import pathlib as _pl
     from apps.summit import server
@@ -725,6 +731,7 @@ DRIVERS = {
     "review_followup": _run_review_followup,
     "paper_ask_save": _run_paper_ask_save,
     "tag_edit": _run_tag_edit,
+    "organize_rules": _run_organize_rules,
     "summit_organize": _run_summit_organize,
     "summit_rename": _run_summit_rename,
 }
@@ -758,6 +765,7 @@ EXPECT = {
     "review_followup": ["edit"],
     "paper_ask_save": ["edit"],
     "tag_edit": ["edit"],
+    "organize_rules": ["edit"],
     "summit_organize": ["new"],
     "summit_rename": ["new"],
 }
