@@ -15,3 +15,15 @@ input { font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-r
 button { font: inherit; padding: 6px 14px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; cursor: pointer; }
 .error { color: var(--bad); }
 .note { color: var(--muted); }
+.nav { display: flex; gap: 12px; }
+a { color: inherit; }
+main { max-width: 1100px; }
+h2 { font-size: 16px; margin-top: 24px; }
+form.stack { display: grid; gap: 10px; max-width: 480px; }
+label.row { display: inline-flex; gap: 6px; align-items: center; }
+select { font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: inherit; }
+table.grid { border-collapse: collapse; width: 100%; font-size: 14px; }
+table.grid th, table.grid td { border-bottom: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
+td.wrap { word-break: break-all; }
+.code { font: 600 20px/1.4 ui-monospace, Menlo, monospace; padding: 8px 12px; border: 1px dashed var(--line); display: inline-block; user-select: all; }
+.ok { color: var(--muted); }

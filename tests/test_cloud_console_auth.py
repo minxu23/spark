@@ -41,7 +41,16 @@ _UNSET = object()
 
 # 路由表：(endpoint, 方法)。新加的路由不在这里，test_路由表_每条都归了类 就失败。
 PUBLIC = {("login_form", "GET"), ("login_submit", "POST"), ("stylesheet", "GET")}
-PROTECTED = {("index", "GET"), ("logout", "POST")}
+PROTECTED = {("index", "GET"), ("logout", "POST"),
+             # 第 7 批的页面（tests/test_cloud_console_pages.py 另有带数据的逐条检查）
+             ("invites_list", "GET"), ("invites_create", "POST"), ("invites_created", "GET"),
+             ("invites_revoke", "POST"),
+             ("accounts_list", "GET"), ("accounts_disable", "POST"), ("accounts_enable", "POST"),
+             ("accounts_revoke_sessions", "POST"),
+             ("subscriptions_list", "GET"), ("subscriptions_add", "POST"), ("subscriptions_remove", "POST"),
+             ("subscriptions_check", "POST"), ("subscriptions_auto_check", "POST"),
+             ("subscriptions_default", "POST"),
+             ("jobs_list", "GET")}
 
 
 @pytest.fixture(autouse=True)

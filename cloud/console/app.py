@@ -1,4 +1,6 @@
-"""管理后台的 Flask 应用（云端第 2 步方案 4.1–4.3 节，第 6 批：登录页、退出、一个空的首页）。
+"""管理后台的 Flask 应用（云端第 2 步方案 4.1–4.3 节。第 6 批：登录页、退出、首页；
+第 7 批：邀请码、账号、公共订阅、任务四个页面，路由在各自的模块里：invites.py、accounts.py、
+subscriptions.py、jobs.py，这里统一挂上）。
 
 create_app(data_root) 做出应用。每个请求按这个顺序检查（before_request）：
 1. Host 必须是回环的写法（guard.host_ok），不对回 400，不看路径。挡 DNS 重绑定。
@@ -29,10 +31,15 @@ from flask import Flask, current_app, g, make_response, redirect, render_templat
 from werkzeug.exceptions import HTTPException
 
 from cloud.accounts import passwords
+from cloud.accounts.common import now
 from cloud.accounts.ratelimit import RETRY_MESSAGE
 from cloud.api.guard import AuthGate, SourceLimiter
-from cloud.console import auth, guard
-from cloud.db.connection import connect, db_path
+from cloud.console import accounts as accounts_pages
+from cloud.console import auth, guard, web
+from cloud.console import invites as invites_pages
+from cloud.console import jobs as jobs_pages
+from cloud.console import subscriptions as subscriptions_pages
+from cloud.public import admin_requests
 
 MAX_BODY_BYTES = 16 * 1024
 MAX_EMAIL = 254
@@ -59,11 +66,7 @@ def _printable(text: str) -> str:
     return "".join(c if c.isprintable() else f"\\x{ord(c):02x}" for c in text)
 
 
-def db() -> sqlite3.Connection:
-    conn = g.get("conn")
-    if conn is None:
-        conn = g.conn = connect(db_path(current_app.config["SPARK_DATA_ROOT"]))
-    return conn
+db = web.db
 
 
 def _plain(status: int, text: str):
@@ -101,10 +104,12 @@ def create_app(data_root: str, *, limiter: SourceLimiter | None = None, gate: Au
         SESSION_COOKIE_NAME="spark_console_flask_unused",   # 不用 Flask 自带的 session；名字跟我们的错开
     )
     app.jinja_env.autoescape = True
+    web.install_filters(app)
     app.url_map.merge_slashes = False
     app.extensions["spark_console_limiter"] = limiter or SourceLimiter(
         max_attempts=LOGIN_MAX_ATTEMPTS, window=LOGIN_WINDOW_SECONDS)
     app.extensions["spark_console_gate"] = gate or AuthGate()
+    app.extensions["spark_console_codes"] = invites_pages.OneTimeCodes()
     with open(STYLESHEET, "rb") as f:
         css_bytes = f.read()
 
@@ -184,7 +189,17 @@ def create_app(data_root: str, *, limiter: SourceLimiter | None = None, gate: Au
         return resp
 
     def index():
-        return render_template("index.html", **_common())
+        conn = db()
+        counts = {
+            "unused_invites": conn.execute("SELECT COUNT(*) FROM invites WHERE used_at IS NULL"
+                                           " AND revoked_at IS NULL AND expires_at > ?", (now(),)).fetchone()[0],
+            "accounts": conn.execute("SELECT COUNT(*) FROM accounts").fetchone()[0],
+            "subs": conn.execute("SELECT COUNT(*) FROM public_catalog WHERE status = 'active'").fetchone()[0],
+            "open_requests": admin_requests.open_count(conn),
+            "failed_jobs": conn.execute("SELECT COUNT(*) FROM jobs WHERE status IN ('failed', 'interrupted')"
+                                        ).fetchone()[0],
+        }
+        return render_template("index.html", **_common(), counts=counts, beat=jobs_pages.heartbeat(conn))
 
     def login_form():
         if g.admin is not None:
@@ -248,6 +263,8 @@ def create_app(data_root: str, *, limiter: SourceLimiter | None = None, gate: Au
         ("/logout", "logout", logout, ["POST"]),
         ("/static/console.css", "stylesheet", stylesheet, ["GET"]),
     ]
+    for module in (invites_pages, accounts_pages, subscriptions_pages, jobs_pages):
+        rules += module.ROUTES
     for rule, endpoint, view, methods in rules:
         app.add_url_rule(rule, endpoint, view, methods=methods, provide_automatic_options=False)
     return app

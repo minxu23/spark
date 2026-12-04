@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% block title %}公共订阅 · Spark Cloud 管理后台{% endblock %}
+{% macro sub_form(action, sub_id, label, value="") -%}
+<form method="post" action="{{ action }}" class="inline">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="sub_id" value="{{ sub_id }}">
+  {% if value %}<input type="hidden" name="value" value="{{ value }}">{% endif %}
+  <button type="submit">{{ label }}</button>
+</form>
+{%- endmacro %}
+{% block main %}
+<h1>公共订阅</h1>
+{% include "_messages.html" %}
+<h2>新增</h2>
+<form method="post" action="/subscriptions/add" class="stack">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label>链接 <input type="url" name="url" value="{{ form.url }}" required maxlength="{{ max_url }}"></label>
+  <label>种类
+    <select name="kind">
+      <option value="podcast"{% if form.kind == "podcast" %} selected{% endif %}>播客</option>
+      <option value="track"{% if form.kind in ("track", "info") %} selected{% endif %}>信息</option>
+    </select>
+  </label>
+  <label>名字（可空，空着由 worker 去取） <input type="text" name="name" value="{{ form.name }}" maxlength="{{ max_name }}"></label>
+  <button type="submit">提交</button>
+</form>
+<p class="note">新增、拿掉、立刻检查、自动检查开关都交给 worker 执行，这里只排队。默认关注只改数据库，立刻生效，只对以后注册的人生效。</p>
+
+<h2>在用</h2>
+{% if active %}
+<table class="grid">
+  <tr><th>名字</th><th>种类</th><th>关注</th><th>默认</th><th>自动检查</th><th>上次检查</th><th>最近结果</th><th></th></tr>
+  {% for s in active %}
+  <tr>
+    <td>{{ s.name or s.sub_id }}{% if s.queued %}<br><span class="note">已排队：{{ s.queued | join("、") }}</span>{% endif %}</td>
+    <td>{{ {"podcast": "播客", "track": "信息"}.get(s.kind, s.kind) }}</td>
+    <td>{{ s.followers }}</td>
+    <td>{{ "是" if s.is_default else "否" }}</td>
+    <td>{{ "—" if s.auto_check is none else ("开" if s.auto_check else "暂停") }}</td>
+    <td>{{ s.last_at | when }}</td>
+    <td>{{ s.last_status or "—" }}{% if s.last_error %}<br><span class="note">{{ s.last_error | scrub }}</span>{% endif %}</td>
+    <td>
+      {{ sub_form("/subscriptions/default", s.sub_id, "取消默认" if s.is_default else "设成默认", "off" if s.is_default else "on") }}
+      {% if s.auto_check == false %}{{ sub_form("/subscriptions/auto-check", s.sub_id, "恢复自动检查", "on") }}{% else %}{{ sub_form("/subscriptions/auto-check", s.sub_id, "暂停自动检查", "off") }}{% endif %}
+      {{ sub_form("/subscriptions/check", s.sub_id, "立刻检查") }}
+      {{ sub_form("/subscriptions/remove", s.sub_id, "拿掉") }}
+    </td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p class="note">还没有公共订阅。</p>
+{% endif %}
+
+{% if removed %}
+<h2>已拿掉</h2>
+<table class="grid">
+  <tr><th>名字</th><th>种类</th><th>关注（还看得到旧内容）</th><th>默认</th><th></th></tr>
+  {% for s in removed %}
+  <tr>
+    <td>{{ s.name or s.sub_id }}</td>
+    <td>{{ {"podcast": "播客", "track": "信息"}.get(s.kind, s.kind) }}</td>
+    <td>{{ s.followers }}</td>
+    <td>{{ "是" if s.is_default else "否" }}</td>
+    <td>{% if s.is_default %}{{ sub_form("/subscriptions/default", s.sub_id, "取消默认", "off") }}{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% endif %}
+
+<h2>最近的管理请求</h2>
+{% if requests %}
+<table class="grid">
+  <tr><th>提交</th><th>种类</th><th>对象</th><th>状态</th><th>完成</th><th>结果</th></tr>
+  {% for r in requests %}
+  <tr>
+    <td>{{ r.requested_at | when }}</td>
+    <td>{{ r.action }}{% if r.extra %}（{{ r.extra }}）{% endif %}</td>
+    <td class="wrap">{{ r.target }}</td>
+    <td>{{ {"pending": "已排队", "running": "执行中", "done": "完成", "failed": "失败"}.get(r.status, r.status) }}</td>
+    <td>{{ r.finished_at | when }}</td>
+    <td class="wrap">{{ r.result | scrub }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p class="note">还没有管理请求。</p>
+{% endif %}
+{% endblock %}

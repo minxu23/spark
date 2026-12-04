@@ -11,6 +11,13 @@
 <header class="top">
   <span class="brand">Spark Cloud 管理后台</span>
   {% if admin_email %}
+  <nav class="nav">
+    <a href="/">首页</a>
+    <a href="/invites">邀请码</a>
+    <a href="/accounts">账号</a>
+    <a href="/subscriptions">公共订阅</a>
+    <a href="/jobs">任务</a>
+  </nav>
   <span class="who">{{ admin_email }}</span>
   <form method="post" action="/logout" class="inline">
     <input type="hidden" name="csrf" value="{{ csrf }}">

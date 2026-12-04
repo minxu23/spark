@@ -96,16 +96,28 @@ def _row(r: sqlite3.Row) -> dict:
 
 
 def submit(conn: sqlite3.Connection, action: str, payload: dict, requested_by: str,
-           now: Optional[int] = None) -> str:
-    """写一条 pending 的请求，返回 id。requested_by 是管理员的账号 id（调用方已核对过身份）。"""
+           now: Optional[int] = None, *, in_transaction: bool = False) -> str:
+    """写一条 pending 的请求，返回 id。requested_by 是管理员的账号 id（调用方已核对过身份）。
+
+    in_transaction=True：在调用方已开的写事务里写，不自己开事务（管理后台把请求和审计放进同一个事务）。
+    不写时自己开事务，行为同以前。"""
     clean = normalize(action, payload)
     body = json.dumps(clean, ensure_ascii=False, sort_keys=True)
     if len(body.encode("utf-8")) > MAX_PAYLOAD_BYTES:
         raise RequestError("请求内容太大")
     req_id = uuid.uuid4().hex
-    with transaction(conn):
+
+    def work():
         conn.execute("INSERT INTO admin_requests (id, action, payload, status, requested_by, requested_at)"
                      " VALUES (?, ?, ?, 'pending', ?, ?)", (req_id, action, body, requested_by, _now(now)))
+
+    if in_transaction:
+        if not conn.in_transaction:
+            raise RuntimeError("in_transaction=True 时要在写事务里调")
+        work()
+    else:
+        with transaction(conn):
+            work()
     return req_id
 
 

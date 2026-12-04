@@ -1,0 +1,6 @@
+<h2>worker 心跳</h2>
+<table class="grid">
+  <tr><th>上一次醒来</th><td>{{ beat.heartbeat | when }}</td></tr>
+  <tr><th>上一轮开始</th><td>{{ beat.round_started | when }}</td></tr>
+  <tr><th>上一轮结束</th><td>{{ beat.round_finished | when }}</td></tr>
+</table>

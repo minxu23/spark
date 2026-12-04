@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}邀请码 · Spark Cloud 管理后台{% endblock %}
+{% block main %}
+<h1>邀请码</h1>
+{% if shown %}
+<p>给 <strong>{{ email }}</strong> 的邀请码（{{ expires_at | when }} 前有效）：</p>
+<p class="code">{{ invite_code }}</p>
+<p class="note">这个码只显示这一次。离开或刷新这一页后就看不到了。库里只存它的哈希。</p>
+{% else %}
+<p class="note">这个邀请码已经显示过，或已经过了显示时限，不再显示。没抄下来的话，请作废它，再发一个。</p>
+{% endif %}
+<p><a href="/invites">回邀请码列表</a></p>
+{% endblock %}

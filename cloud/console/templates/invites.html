@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}邀请码 · Spark Cloud 管理后台{% endblock %}
+{% block main %}
+<h1>邀请码</h1>
+{% include "_messages.html" %}
+<h2>发邀请码</h2>
+<form method="post" action="/invites/create" class="stack">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label>邮箱 <input type="email" name="email" value="{{ email }}" required maxlength="254"></label>
+  <label>有效天数（1 到 {{ max_days }}） <input type="number" name="days" value="{{ days }}" min="1" max="{{ max_days }}" required></label>
+  <button type="submit">发邀请码</button>
+</form>
+<p class="note">邀请码只在下一页显示一次。请当场抄下，交给对方。</p>
+<h2>列表</h2>
+{% if invites %}
+<table class="grid">
+  <tr><th>邮箱</th><th>状态</th><th>发放</th><th>到期</th><th></th></tr>
+  {% for i in invites %}
+  <tr>
+    <td>{{ i.email }}</td>
+    <td>{{ {"unused": "没用过", "used": "已用", "revoked": "已作废", "expired": "已过期"}.get(i.status, i.status) }}</td>
+    <td>{{ i.created_at | when }}</td>
+    <td>{{ i.expires_at | when }}</td>
+    <td>{% if i.status == "unused" %}
+      <form method="post" action="/invites/revoke" class="inline">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="invite_id" value="{{ i.id }}">
+        <button type="submit">作废</button>
+      </form>{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p class="note">还没有邀请码。</p>
+{% endif %}
+{% endblock %}

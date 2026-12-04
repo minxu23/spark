@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}任务 · Spark Cloud 管理后台{% endblock %}
+{% macro job_table(rows) -%}
+<table class="grid">
+  <tr><th>开始</th><th>订阅</th><th>触发</th><th>状态</th><th>新内容</th><th>处理</th><th>失败</th><th>等补取</th><th>原因</th></tr>
+  {% for j in rows %}
+  <tr>
+    <td>{{ j.started_at | when }}</td>
+    <td>{{ j.sub_name or j.sub_id }}</td>
+    <td>{{ "定时" if j.trigger == "schedule" else "管理员" }}</td>
+    <td>{{ j.status }}</td>
+    <td>{{ j.found }}</td>
+    <td>{{ j.processed }}</td>
+    <td>{{ j.failed }}</td>
+    <td>{{ j.pending_fetch }}</td>
+    <td class="wrap">{{ j.error | scrub }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{%- endmacro %}
+{% block main %}
+<h1>任务</h1>
+{% include "_heartbeat.html" %}
+
+<h2>失败的</h2>
+{% if failed %}{{ job_table(failed) }}{% else %}<p class="note">没有。</p>{% endif %}
+
+<h2>等补取的</h2>
+{% if waiting %}{{ job_table(waiting) }}{% else %}<p class="note">没有。</p>{% endif %}
+
+<h2>最近的任务</h2>
+<form method="get" action="/jobs" class="inline">
+  <label class="row">按状态筛
+    <select name="status">
+      <option value=""{% if not status %} selected{% endif %}>全部</option>
+      {% for s in statuses %}<option value="{{ s }}"{% if s == status %} selected{% endif %}>{{ s }}</option>{% endfor %}
+    </select>
+  </label>
+  <button type="submit">筛</button>
+</form>
+{% if jobs %}{{ job_table(jobs) }}{% else %}<p class="note">没有任务。</p>{% endif %}
+{% endblock %}

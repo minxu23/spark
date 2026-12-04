@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}账号 · Spark Cloud 管理后台{% endblock %}
+{% macro acct_form(action, account_id, label) -%}
+<form method="post" action="{{ action }}" class="inline">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="account_id" value="{{ account_id }}">
+  <button type="submit">{{ label }}</button>
+</form>
+{%- endmacro %}
+{% block main %}
+<h1>账号</h1>
+{% include "_messages.html" %}
+<table class="grid">
+  <tr><th>邮箱</th><th>角色</th><th>状态</th><th>注册</th><th>私有库文件数</th><th>私有库大小</th><th></th></tr>
+  {% for a in accounts %}
+  <tr>
+    <td>{{ a.email }}</td>
+    <td>{{ "管理员" if a.role == "admin" else "用户" }}</td>
+    <td>{{ "在用" if a.status == "active" else "已停用" }}</td>
+    <td>{{ a.created_at | when }}</td>
+    <td>{{ "—" if a.files is none else a.files }}</td>
+    <td>{{ "—" if a.bytes is none else (a.bytes | size) }}</td>
+    <td>{% if a.id != me %}
+      {% if a.role == "user" %}{% if a.status == "active" %}{{ acct_form("/accounts/disable", a.id, "停用") }}{% else %}{{ acct_form("/accounts/enable", a.id, "恢复") }}{% endif %}{% else %}<span class="note">停用、恢复用主机命令</span>{% endif %}
+      {{ acct_form("/accounts/revoke-sessions", a.id, "作废全部会话") }}
+    {% else %}<span class="note">（你自己）</span>{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table>
+<p class="note">停用时这个账号的全部会话一起作废；恢复后旧会话不会复活，要重新登录。私有库里的文件不动。</p>
+<p class="note">改角色、重设密码只能在主机上用命令（没有发件服务）。后台不显示也不接收密码，也不显示私有文件的名字。</p>
+{% endblock %}
