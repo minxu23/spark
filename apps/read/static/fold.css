@@ -115,6 +115,11 @@ html.spark-page main.spark { max-width: none; padding: 14px 16px 16px; display: 
 .org-card .note.done { color: var(--ink); font-weight: 600; }
 .org-card .note.err { color: #c0392b; font-weight: 400; }
 /* 说话失败的系统消息（不存进对话） */
+/* 等模型回复的那一行（停下在最右边） */
+.spark-wait { display: flex; align-items: center; gap: 10px; margin: .4em 0; font: 13.5px/1.4 var(--sans); color: var(--ink-2); }
+.spark-wait .secs { font-variant-numeric: tabular-nums; }
+.spark-wait .btn { margin-left: auto; }
+.spark-log .q .tag { margin-left: .6em; font-size: 12px; color: var(--ink-2); }
 .spark-sys { margin: .6em 0; padding: 10px 12px; border-left: 3px solid var(--accent); background: var(--paper-2); border-radius: 0 6px 6px 0; }
 .spark-sys p { margin: 0 0 .5em; }
 .spark-sys .btn { margin-top: 2px; }

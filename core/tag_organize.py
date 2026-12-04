@@ -36,6 +36,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
 import unicodedata
 import uuid
@@ -1473,6 +1474,32 @@ def default_ask() -> Optional[Ask]:
 
 # ---------------------------------------------------------------- 对话（接口用）
 
+# 「停下」（设计文档 3.5）：页面发话时带一个 turn（每句话一个），点了停下就把它记在这里。
+# 模型后来才回的那一轮不记进对话。停下前模型已经回来、这一轮已经记下的，照常保留。
+TURN_RE = re.compile(r"[A-Za-z0-9-]{8,64}")
+STOP_KEEP_SECONDS = 600      # 记着的停下最多留多久（模型最长等 180 秒，留够余量）
+_stopped: dict = {}
+_stopped_lock = threading.Lock()
+
+
+def stop_turn(turn: str, now: Optional[float] = None) -> bool:
+    """记下「这一轮不要了」。turn 写法不对返回 False。"""
+    if not isinstance(turn, str) or not TURN_RE.fullmatch(turn):
+        return False
+    now = time.time() if now is None else now
+    with _stopped_lock:
+        for k in [k for k, t in _stopped.items() if now - t > STOP_KEEP_SECONDS]:
+            del _stopped[k]
+        _stopped[turn] = now
+    return True
+
+
+def _take_stopped(turn: Optional[str]) -> bool:
+    if not turn:
+        return False
+    with _stopped_lock:
+        return _stopped.pop(turn, None) is not None
+
 def _err(e: Exception) -> OrganizeError:
     return e if isinstance(e, OrganizeError) else OrganizeError(str(e))
 
@@ -1483,9 +1510,10 @@ def _all_plans(chat: dict) -> list[dict]:
 
 
 def chat(text: str, chat_id: Optional[str] = None, root: str = "", ask: Optional[Ask] = None,
-         now: Optional[float] = None) -> dict:
+         now: Optional[float] = None, turn: Optional[str] = None) -> dict:
     """用户说一句：带上这段对话的历史和前面指令的摘要问模型，记下这一轮，返回整段对话（plan 按现在重新筛过）。
-    模型没回上来、回的不是约定的 JSON：抛 OrganizeError，这一轮不记。"""
+    模型没回上来、回的不是约定的 JSON：抛 OrganizeError，这一轮不记。
+    turn：页面给这句话的编号；等模型时用户点了「停下」（stop_turn），模型回来后这一轮不记，抛 OrganizeError。"""
     if not isinstance(text, str) or not text.strip():
         raise OrganizeError("先说点什么")
     text = text.strip()
@@ -1510,6 +1538,8 @@ def chat(text: str, chat_id: Optional[str] = None, root: str = "", ask: Optional
         raise
     except Exception as e:  # noqa: BLE001
         raise OrganizeError(f"模型没回上来：{e}") from e
+    if _take_stopped(turn):
+        raise OrganizeError("已停下，这一轮没有记下")
     reply, raw_plans, dropped = parse_reply(answer)
     stored = []
     for p in raw_plans:

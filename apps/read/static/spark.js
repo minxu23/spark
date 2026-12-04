@@ -39,10 +39,11 @@
   // 出错不给看状态码（设计文档 3.7）：连不上、服务没给原因的，换成说清楚下一步的话；服务给了原因的照原样
   const NET_ERR = "连不上本机服务。窗口底部的状态里可以重新启动。";
   const GENERIC_ERR = "这一步没做成。再试一次；还不行就重启本机服务。";
-  async function call(path, body, method) {
-    const opts = body ? { method: method || "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : undefined;
+  async function call(path, body, method, signal) {
+    const opts = body ? { method: method || "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {};
+    if (signal) opts.signal = signal;
     let r;
-    try { r = await fetch(path, opts); } catch (e) { throw new Error(NET_ERR); }
+    try { r = await fetch(path, opts); } catch (e) { if (e.name === "AbortError") throw e; throw new Error(NET_ERR); }
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.error || GENERIC_ERR);
     return d;
@@ -371,8 +372,15 @@
       const b = el("button", { type: "button", className: "btn", textContent: "打开系统设置" });
       b.addEventListener("click", () => { if (!tellShell({ type: "settings" })) location.href = "/settings#h-ai"; });
       box.append(b);
+    } else if (/正在跑别的任务/.test(msg)) {
+      box.append(el("p", { textContent: "模型正在做别的任务（比如转写），做完再试。", title: msg }));
+      const b = el("button", { type: "button", className: "btn", textContent: "再试一次" });
+      b.addEventListener("click", () => { box.remove(); $("spark-form").requestSubmit(); });
+      box.append(b);
     } else if (/^模型/.test(msg)) {
-      box.append(el("p", { textContent: "这次没听懂，换个说法再试一次。", title: msg }));
+      // 调模型本身出错（模型没回上来）和回的格式不对分开说；前一句跟手机 AgentChat.swift 一样
+      const failed = /^模型没回上来/.test(msg);
+      box.append(el("p", { textContent: failed ? "模型这次没有正常回复，稍后再试一次。" : "这次没听懂，换个说法再试一次。", title: msg }));
       const b = el("button", { type: "button", className: "btn", textContent: "再试一次" });
       b.addEventListener("click", () => { box.remove(); $("spark-form").requestSubmit(); });
       box.append(b);
@@ -383,20 +391,56 @@
     $("spark-log").scrollTop = $("spark-log").scrollHeight;
   }
 
+  // 等待（设计文档 3.5）：发出去的那句马上出现在对话里，下面一行「Spark 在想… 8 秒 停下」；
+  // 过了 15 秒加一句「还在等模型回复」。停下：不等这一轮（服务端记下 turn，模型后来回的不记），那句标「已停下」，
+  // 原话放回输入框。失败：那句拿掉，原话放回输入框，末尾加系统消息。
+  const SLOW_SECONDS = 15;
+  const newTurn = () => (window.crypto && crypto.randomUUID ? crypto.randomUUID() : "t-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 10));
+
   $("spark-form").addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const text = $("spark-input").value.trim();
     if (!text) return;
-    $("spark-log").querySelectorAll(".spark-sys").forEach((n) => n.remove());
-    $("spark-send").disabled = $("spark-input").disabled = true;
-    say(`${name} 在想……`);
-    let d = null;
-    try { d = await call(API + "/chat", chatId ? { text, chat_id: chatId } : { text }); } catch (e) { say(""); sysNote(e); }
-    $("spark-send").disabled = $("spark-input").disabled = false;
-    if (!d) { $("spark-input").focus(); return; }
+    const log = $("spark-log");
+    log.querySelectorAll(".spark-sys").forEach((n) => n.remove());
+    if (!chatId) log.replaceChildren();   // 新对话：先拿掉说明和建议句
+    const turn = newTurn();
+    const ctl = new AbortController();
+    const mine = el("p", { className: "q", textContent: text });
+    const secs = el("span", { className: "secs", textContent: "0 秒" });
+    const slow = el("span", { className: "slow" });
+    const stop = el("button", { type: "button", className: "btn quiet", textContent: "停下" });
+    const wait = el("div", { className: "spark-wait", role: "status" }, el("span", { textContent: `${name} 在想…` }), secs, slow, stop);
+    log.append(mine, wait);
+    log.scrollTop = log.scrollHeight;
     $("spark-input").value = "";
+    $("spark-send").disabled = $("spark-input").disabled = true;
     say("");
-    await loadChats(d.id);
+    const started = Date.now();
+    const tick = setInterval(() => {
+      const n = Math.floor((Date.now() - started) / 1000);
+      secs.textContent = `${n} 秒`;
+      if (n >= SLOW_SECONDS && !slow.textContent) slow.textContent = "还在等模型回复";
+    }, 1000);
+    let stopped = false;
+    stop.addEventListener("click", () => {
+      stopped = true;
+      ctl.abort();
+      call(API + "/stop", { turn }).catch(() => {});
+    });
+    let d = null, err = null;
+    try { d = await call(API + "/chat", chatId ? { text, chat_id: chatId, turn } : { text, turn }, "POST", ctl.signal); } catch (e) { err = e; }
+    clearInterval(tick);
+    wait.remove();
+    $("spark-send").disabled = $("spark-input").disabled = false;
+    if (d) {
+      await loadChats(d.id);
+    } else {
+      $("spark-input").value = text;
+      if (stopped) mine.append(el("span", { className: "tag", textContent: "已停下" }));
+      else { mine.remove(); sysNote(err); }
+      if (!chatId && !log.children.length) drawChat(null);
+    }
     $("spark-input").focus();
   });
   $("spark-input").addEventListener("keydown", (ev) => {

@@ -597,6 +597,42 @@ def _tags_of(path):
     return clips._tags(clips.frontmatter(read_bytes(path).decode()).get("tags"))
 
 
+def test_停下以后迟到的一轮不记(lib, monkeypatch):
+    """等模型时点了「停下」：模型后来回来，这一轮不记进对话；没停下的照常记。"""
+    from core import tag_chats
+    turn = "t-0123456789"
+
+    class StopWhileAsking(FakeAsk):
+        def __call__(self, prompt, max_tokens=0, timeout=0):
+            assert org.stop_turn(turn)   # 模型还没回来时用户点了停下
+            return super().__call__(prompt, max_tokens, timeout)
+
+    ask = StopWhileAsking({"reply": "好的", "plans": []})
+    with pytest.raises(org.OrganizeError, match="已停下"):
+        org.chat("看看哪些没有标签", ask=ask, turn=turn)
+    assert tag_chats.list_chats() == []
+    # 记过的停下用掉就没了：同一个 turn 再发一次照常记
+    view = org.chat("看看哪些没有标签", ask=FakeAsk({"reply": "好的", "plans": []}), turn=turn)
+    assert [m["role"] for m in view["messages"]] == ["user", "assistant"]
+
+
+def test_停下的写法和过期():
+    assert not org.stop_turn("短") and not org.stop_turn("a/../b-123456") and not org.stop_turn(None)
+    assert org.stop_turn("t-aaaaaaaaaa", now=1000)
+    assert org.stop_turn("t-bbbbbbbbbb", now=1000 + org.STOP_KEEP_SECONDS + 1)   # 记新的时清掉过期的
+    assert "t-aaaaaaaaaa" not in org._stopped and org._take_stopped("t-bbbbbbbbbb")
+
+
+def test_接口_停下(lib):
+    from apps.read import server
+    c = server.app.test_client()
+    assert c.post("/api/tags/organize/stop", json={"turn": "t-cccccccccc"}).get_json() == {"stopped": True}
+    assert c.post("/api/tags/organize/stop", json={"turn": "x"}).status_code == 400
+    assert c.post("/api/tags/organize/stop", json={}).status_code == 400
+    assert c.post("/api/tags/organize/chat", json={"text": "hi", "turn": 5}).status_code == 400
+    org._take_stopped("t-cccccccccc")
+
+
 @pytest.fixture
 def phone(lib, tmp_path, monkeypatch):
     from core import remote_tasks as rt

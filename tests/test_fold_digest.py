@@ -3,6 +3,7 @@
 样例库的副本当笔记库，模型换成假的，不联网；设置目录由 conftest 指到临时目录。"""
 
 import json
+import re
 import os
 import shutil
 import sys
@@ -313,6 +314,8 @@ def test_接口_名字_对话页(client, lib):
     assert 'id="spark-close"' in page and 'aria-label="关闭"' in page
     # 顶栏：名字是菜单按钮（里面改名…），以前的对话是菜单（不再是下拉框），「清除这段」不单放在顶栏
     assert 'id="spark-name-btn"' in page and 'aria-haspopup="menu"' in page and "改名…" in page
+    btn = re.search(r'<button[^>]*id="spark-name-btn"[^>]*>', page).group(0)
+    assert 'aria-haspopup="menu"' in btn and 'aria-expanded="false"' in btn and 'aria-controls="spark-name-menu"' in btn
     assert 'id="spark-hist-menu"' in page and "<select" not in page and 'id="spark-clear"' not in page
     assert ">保存<" in page and ">取消<" in page and "算了" not in page
     assert client.put("/api/agent", json={"name": "x"}, headers={"Origin": "https://evil.example"}).status_code == 403

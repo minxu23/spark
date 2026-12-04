@@ -3844,12 +3844,22 @@ def api_tag_organize_chat_view(chat_id):
 
 @app.route("/api/tags/organize/chat", methods=["POST"])
 def api_tag_organize_chat():
-    """{text, chat_id?}：说一句（没有 chat_id 就新开一段），返回整段对话。"""
+    """{text, chat_id?, turn?}：说一句（没有 chat_id 就新开一段），返回整段对话。turn 见 /api/tags/organize/stop。"""
     from core import tag_organize
     data = _organize_body("text")
-    if data is None or not isinstance(data.get("chat_id") or "", str):
+    if data is None or not isinstance(data.get("chat_id") or "", str) or not isinstance(data.get("turn") or "", str):
         return jsonify(error="要给 text"), 400
-    return _organize(tag_organize.chat, data["text"], data.get("chat_id") or None)
+    return _organize(lambda: tag_organize.chat(data["text"], data.get("chat_id") or None, turn=data.get("turn") or None))
+
+
+@app.route("/api/tags/organize/stop", methods=["POST"])
+def api_tag_organize_stop():
+    """{turn}：用户点了「停下」。模型后来才回的那一轮不记进对话（core/tag_organize.stop_turn）。"""
+    from core import tag_organize
+    data = _organize_body("turn")
+    if data is None or not tag_organize.stop_turn(data["turn"]):
+        return jsonify(error="要给 turn"), 400
+    return jsonify(stopped=True)
 
 
 @app.route("/api/tags/organize/apply", methods=["POST"])
