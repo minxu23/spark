@@ -1,0 +1,73 @@
+# Spark Cloud 的管理后台进程（云端第 2 步方案 4.2 节，第 9 批）。
+# 放到 /etc/systemd/system/spark-console.service。只听 127.0.0.1:8781（端口来自 cloud.json 的 console_port，
+# 默认 8781；cloud/console/server.py 没有改监听地址的选项）。
+# 外面连不到：Caddyfile 里没有任何通向它的规则，防火墙也不开这个端口。管理员经 SSH 隧道访问（README 4.3 节）。
+# 这个进程不需要钥匙：没有 EnvironmentFile，不读取钥匙的那个文件。
+# 不设个人版的三个目录变量：云端不读个人版的目录和设置。
+# 加固项照 spark-api.service 写；两个文件的加固项由 tests/test_cloud_deploy_files.py 核对一致。
+
+[Unit]
+Description=Spark Cloud console (127.0.0.1:8781, via SSH tunnel only)
+Documentation=file:/opt/spark/app/cloud/deploy/README.md
+After=network.target
+# 数据盘没挂上就不起，免得在系统盘的空目录里新建一个库
+RequiresMountsFor=/mnt/spark
+AssertPathIsMountPoint=/mnt/spark
+StartLimitIntervalSec=10min
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=spark
+Group=spark
+WorkingDirectory=/opt/spark/app
+Environment=SPARK_CLOUD_DATA=/mnt/spark
+Environment=TZ=Europe/London
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/spark/app/venv/bin/python /opt/spark/app/bin/spark-cloud console
+Restart=on-failure
+RestartSec=5
+# 2 是配置写错（cloud/__main__.py 的 EXIT_USAGE），重启也好不了。
+# 回滚到没有 console 子命令的旧发布时 argparse 也以 2 退出，不会一直重启。
+RestartPreventExitStatus=2
+TimeoutStopSec=30
+UMask=0077
+# 线程数上限（含主线程）。werkzeug 的线程服务器每个连接一个线程，慢客户端多了线程会越堆越多。
+# 256：平时同时在处理的请求不过几十个，留出几倍余量；到了上限新连接起不了线程，socketserver 记一行错并关掉
+# 这个连接，进程照常（未在主机上验证）。管理后台照同一个值写（两个单元的加固项由测试核对一致）。
+TasksMax=256
+
+# 加固（照 spark-api.service）
+NoNewPrivileges=yes
+ProtectSystem=strict
+# 要写库：会话、审计、管理请求、预算上限都在 /mnt/spark/db 里
+ReadWritePaths=/mnt/spark
+PrivateTmp=yes
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+# 自己一个 PID 命名空间：看不到 worker 进程，读不到它 /proc/<pid>/environ 里的钥匙
+# （都是 spark 用户，ProtectProc=invisible 挡不住同一用户）。要 systemd 257 以上。
+PrivatePIDs=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# 管理后台不联网：只接隧道转进来的本机连接。加公共订阅要探链接，交给 worker（方案 4.5 节）
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

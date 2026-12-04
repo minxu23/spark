@@ -29,6 +29,10 @@ RestartSec=5
 RestartPreventExitStatus=2
 TimeoutStopSec=30
 UMask=0077
+# 线程数上限（含主线程）。werkzeug 的线程服务器每个连接一个线程，慢客户端多了线程会越堆越多。
+# 256：平时同时在处理的请求不过几十个，留出几倍余量；到了上限新连接起不了线程，socketserver 记一行错并关掉
+# 这个连接，进程照常（未在主机上验证）。管理后台照同一个值写（两个单元的加固项由测试核对一致）。
+TasksMax=256
 
 # 加固（方案 9.2 节第 18 步）
 NoNewPrivileges=yes

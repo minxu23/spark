@@ -65,10 +65,12 @@ def db() -> sqlite3.Connection:
 def create_app(data_root: str, domain: str, *, source_limiter: guard.SourceLimiter | None = None,
                auth_gate: guard.AuthGate | None = None,
                private_limits: private_files.Limits | None = None,
-               private_write_gate: guard.AuthGate | None = None) -> Flask:
+               private_write_gate: guard.AuthGate | None = None,
+               private_read_gate: guard.AuthGate | None = None) -> Flask:
     """data_root：数据根目录（库已经建好、迁移已经跑过）。domain：对外域名。
     private_limits：私有区的总量上限、单个文件上限、条目数上限（cloud/config.load_private 换算来的）；
-    不给用默认的 2048 MB、8 MB、50000 个。private_write_gate：PUT /private/file 的并发闸门（测试用；默认同时 4 个）。"""
+    不给用默认的 2048 MB、8 MB、50000 个。private_write_gate：PUT /private/file 写盘的并发闸门（测试用；默认同时 4 个）。
+    private_read_gate：PUT /private/file 读请求体的并发闸门（测试用；默认同时 8 个）。"""
     if not data_root or not domain:
         raise ValueError("要给数据根目录和对外域名")
     app = Flask(__name__, static_folder=None)
@@ -89,6 +91,8 @@ def create_app(data_root: str, domain: str, *, source_limiter: guard.SourceLimit
     app.extensions["spark_private_caches"] = private_files.CacheRegistry()   # 一个账号一份（方案 5.2 节第 4 条）
     app.extensions["spark_private_ensured"] = set()                          # 本进程里已经建过库骨架的账号
     app.extensions["spark_private_write_gate"] = private_write_gate or guard.AuthGate(guard.MAX_PRIVATE_WRITES_IN_FLIGHT)
+    app.extensions["spark_private_read_gate"] = (private_read_gate
+                                                 or guard.AuthGate(guard.MAX_PRIVATE_BODY_READS_IN_FLIGHT))
 
     @app.before_request
     def _check():

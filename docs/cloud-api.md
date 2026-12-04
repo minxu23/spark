@@ -114,7 +114,7 @@
 
 - 路径必须在 `Spark/<七个顶层目录之一>/` 下，只收 `.md`，每一段按 UTF-8 不超过 200 字节。缺的子文件夹自动建。
 - `Spark/` 往下最多 12 层文件夹（含七个顶层目录那一层），超了回 400 `too_deep`，什么都不建。删除也按这条查。
-- 同时在处理的 `PUT /private/file` 最多 4 个（每个最多 8 MB 进内存），多的马上回 503 `busy`，带 `Retry-After: 2`，不排队。
+- `PUT /private/file` 先读请求体、后写盘。同时在读请求体的最多 8 个（每个最多 8 MB 进内存），读完才进写盘的闸门，同时在写盘的最多 4 个。哪一道满了都马上回 503 `busy`，带 `Retry-After: 2`，不排队。
 - 正文要是 UTF-8，单个文件不超过 8 MB（`private_file_mb`）。
 - 跟已有的兄弟名字只差大小写或只差 NFC/NFD 的，回 409 `name_conflict`（拉到 Mac 会撞名）。
 - 必须带条件，二者只能带一个：新建带 `If-None-Match: *`；覆盖带 `If-Match: <现有文件的 sha>`（可以带双引号，不收 `W/`、`*`、多个值）。都不带回 428 `precondition_required`；写法不对回 400 `bad_precondition`。
@@ -177,7 +177,7 @@
 | 428 | `precondition_required` | 私有区写、删没带条件 |
 | 429 | `rate_limited` | 限速，带 `Retry-After`（秒） |
 | 500 | `internal_error` | 服务端出错 |
-| 503 | `busy` | 同时在算密码哈希的请求满了，或同时在写的私有文件满了，或数据库忙，或私有库的锁 10 秒内拿不到，带 `Retry-After`（私有库的锁拿不到时可能不带） |
+| 503 | `busy` | 同时在算密码哈希的请求满了，或同时在传、在写的私有文件满了，或数据库忙，或私有库的锁 10 秒内拿不到，带 `Retry-After`（私有库的锁拿不到时可能不带） |
 | 503 | `public_unavailable`、`subscriptions_unavailable` | 公共库还没建，或订阅列表读不出来（`/catalog`、`/latest`、`PUT /follows/…` 也会回后者） |
 | 503 | `private_unavailable` | `users/` 不在，私有库建不了 |
 

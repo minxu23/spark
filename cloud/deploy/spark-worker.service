@@ -79,6 +79,9 @@ SystemCallFilter=@system-service
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 
 # 地址限制：抓订阅、下音频、调模型和转写都要连公网，所以不能 IPAddressDeny=any。
+# 第 2 步方案 8.1 第 6 条的结论就是这一段（管理员在后台填的链接由 worker 去抓）。下面只挡内网、本机和保留网段，
+# 公网的 IPv4、IPv6 都放行：公共订阅、OpenRouter 的模型接口和查用量的 https://openrouter.ai/api/v1/key
+# （第 2 步第 8 批）都走公网地址，域名经 127.0.0.53 解析。链接在联网前还要过 cloud/worker/urlguard.py。
 # 只挡这些（连接和收包都挡，按 IP 判断，域名解析成什么都一样挡；子进程 ffmpeg、yt-dlp 同样受限）：
 #   169.254.0.0/16  链路本地，含元数据服务器 169.254.169.254
 #   10.0.0.0/8 172.16.0.0/12 192.168.0.0/16  内网（默认 VPC 的子网都在 10.0.0.0/8 里）

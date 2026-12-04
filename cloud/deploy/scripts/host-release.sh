@@ -10,14 +10,18 @@
 #       建这个发布自己的虚拟环境，装依赖。已经装过就跳过。还不切换，正在跑的服务不受影响。
 #   spark-release switch <提交号前12位>|--previous [--after-snapshot] [--apply]
 #       停 worker（当前这一条做完才退）→ app.prev 指向现在的发布 → app 指向目标发布 →
-#       装 fetch-secrets、backup-db、spark-release、五个 systemd 单元、Caddyfile（内容变了才装）→
+#       装 fetch-secrets、backup-db、spark-release、六个 systemd 单元、Caddyfile（内容变了才装）→
 #       数据根目录建好了就起服务，没建就停在这里，打印 admin init 的命令。
+#       管理后台（spark-console）跟 worker 一起停；起服务时最后起它（它起不来，worker 也已经起来了，脚本仍报错）。
+#       目标发布里没有 spark-console.service（第 2 步第 9 批以前的发布）：停掉并 disable 它，单元文件留着不删。
+#       有单元被 mask 了（systemctl mask，/etc/systemd/system/<单元> 是指向 /dev/null 的链接）：
+#       停下报错，什么都不停、不装（装单元会悄悄盖掉 mask）。
 #       目标就是现在的发布时：不动链接，只把文件装齐、把服务起来（第一次 admin init 之后用）。
 #       数据库迁移：目标发布多了迁移文件 → 要 --after-snapshot（release.sh 先停服务、打快照再传它）；
 #       目标发布少了迁移文件（库已经被新代码迁过）→ 拒绝：旧代码遇到更新的库起不来。
 #       只有两条路：恢复升级前的数据库导出（或数据盘快照），或者留在新代码上（README「回滚」）。
 #   spark-release stop [--apply]
-#       先导出一次数据库（backup-db），再停 worker 和接口进程（打快照之前用）。导出失败就不停服务。
+#       先导出一次数据库（backup-db），再停 worker、接口进程和管理后台（打快照之前用）。导出失败就不停服务。
 #
 # 默认只预览，打印将要执行的命令；加 --apply 才执行。不删除任何发布目录。
 
@@ -31,7 +35,9 @@ RELEASES="$BASE/releases"
 APP="$BASE/app"
 DATA="/mnt/spark"
 PY="/opt/python3.15/bin/python3.15"
-UNITS="spark-api.service spark-worker.service spark-secrets.service spark-db-backup.service spark-db-backup.timer"
+UNITS="spark-api.service spark-worker.service spark-console.service spark-secrets.service spark-db-backup.service spark-db-backup.timer"
+# 第 2 步第 9 批才有的单元。回滚到更早的发布时，发布里没有它：不装，停掉并 disable
+OPTIONAL_UNITS="spark-console.service"
 MARKER=".spark-installed"
 
 die() {
@@ -171,6 +177,21 @@ install_if_changed() {
 	return 0
 }
 
+# 停管理后台。单元还没装过（第一次装第 9 批以后的发布）时跳过：systemctl stop 不认识的单元会报错
+CONSOLE_UNIT_FILE=/etc/systemd/system/spark-console.service
+stop_console() {
+	if [ "$APPLY" != 1 ] || [ -f "$CONSOLE_UNIT_FILE" ]; then
+		run systemctl stop spark-console.service
+	else
+		say "管理后台的单元还没装过，不用停"
+	fi
+}
+
+is_optional_unit() {
+	case " $OPTIONAL_UNITS " in *" $1 "*) return 0 ;; esac
+	return 1
+}
+
 domain_from_caddy_dropin() {
 	local f=/etc/systemd/system/caddy.service.d/spark.conf
 	[ -f "$f" ] || return 0
@@ -245,12 +266,33 @@ cmd_switch() {
 		say "（apply 时比较两个发布的 cloud/db/migrations/：少了就拒绝；多了要 --after-snapshot）"
 	fi
 
+	step "核对单元没有被 mask"
+	if [ "$APPLY" = 1 ]; then
+		local mu mstate masked=""
+		for mu in $UNITS; do
+			mstate="$(systemctl is-enabled "$mu" 2>/dev/null || true)"
+			if [ "$mstate" = masked ] || [ "$mstate" = masked-runtime ] || [ -L "/etc/systemd/system/$mu" ]; then
+				masked="$masked $mu"
+			fi
+		done
+		if [ -n "$masked" ]; then
+			say "这些单元被 mask 了：${masked# }。装单元会悄悄盖掉 mask，所以这次什么都不停、不装。"
+			say "是有意停用的，就先确认原因；要恢复就 sudo systemctl unmask <单元>，再跑一次。"
+			die "有单元被 mask，拒绝切换"
+		fi
+		say "没有"
+	else
+		say "（apply 时：systemctl is-enabled 每个单元，是 masked 就停下，什么都不停、不装）"
+	fi
+
 	step "停 worker（当前这一条做完才退，最长 10 分钟）"
 	if [ "$APPLY" = 1 ] && [ -x "$APP/venv/bin/python" ] && [ -f "$DATA/cloud.json" ]; then
 		say "最近的任务："
 		admin job list --limit 5 || true
 	fi
 	run systemctl stop spark-worker.service
+	# 管理后台也写库（会话、审计、管理请求）：切换期间不让它跑
+	stop_console
 
 	if [ "$current" != "$target" ]; then
 		step "改链接"
@@ -269,15 +311,24 @@ cmd_switch() {
 	install_if_changed "$src/fetch-secrets" "$BASE/bin/fetch-secrets" 0755 || say "没变：fetch-secrets"
 	install_if_changed "$src/backup-db" "$BASE/bin/backup-db" 0755 || say "没变：backup-db"
 	install_if_changed "$src/scripts/host-release.sh" "$BASE/bin/spark-release" 0755 || say "没变：spark-release"
-	local units_changed=0 u
+	local units_changed=0 u console=1 present_units=""
 	for u in $UNITS; do
+		if [ "$APPLY" = 1 ] && [ ! -f "$src/$u" ] && is_optional_unit "$u"; then
+			say "这个发布里没有 ${u}（第 2 步第 9 批以前的发布）：不装，停掉并 disable"
+			[ "$u" != spark-console.service ] || console=0
+			continue
+		fi
+		present_units="$present_units $u"
 		if install_if_changed "$src/$u" "/etc/systemd/system/$u" 0644; then units_changed=1; else say "没变：$u"; fi
 	done
+	if [ "$console" = 0 ] && [ -f "$CONSOLE_UNIT_FILE" ]; then
+		run systemctl disable spark-console.service
+	fi
 	if [ "$units_changed" = 1 ]; then
 		run systemctl daemon-reload
 	fi
 	local unit_paths=()
-	for u in $UNITS; do unit_paths+=("/etc/systemd/system/$u"); done
+	for u in $present_units; do unit_paths+=("/etc/systemd/system/$u"); done
 	run systemd-analyze verify "${unit_paths[@]}"
 
 	local caddy_changed=0 domain
@@ -321,6 +372,11 @@ cmd_switch() {
 	else
 		run systemctl start caddy.service
 	fi
+	# 管理后台最后起：它起不来时 set -e 让脚本停下报错，但 worker、接口、Caddy 已经起来了
+	if [ "$console" = 1 ]; then
+		run systemctl enable spark-console.service
+		run systemctl restart spark-console.service
+	fi
 
 	step "核对"
 	if [ "$APPLY" = 1 ]; then
@@ -336,10 +392,15 @@ cmd_switch() {
 		[ "$ok" = 1 ] || die "接口进程 10 次都没回 health。看 journalctl -u spark-api -n 50"
 		systemctl is-active spark-worker.service >/dev/null ||
 			die "worker 没起来。看 journalctl -u spark-secrets -u spark-worker -n 50"
+		if [ "$console" = 1 ]; then
+			# 只看进程在不在：管理后台只听 127.0.0.1，经隧道才能打开页面
+			systemctl is-active spark-console.service >/dev/null ||
+				die "管理后台没起来。看 journalctl -u spark-console -n 50"
+		fi
 		[ ! -e /run/spark/secrets.env ] || say "警告：/run/spark/secrets.env 还在（worker 起来后应该删掉）。人工核对"
 		say "现在：$(readlink "$APP")；上一个：$(readlink "$BASE/app.prev" 2>/dev/null || echo 无)"
 	else
-		say "将核对：本机 http://127.0.0.1:8780/api/v1/health 回 200，worker 在跑，/run/spark/secrets.env 已删"
+		say "将核对：本机 http://127.0.0.1:8780/api/v1/health 回 200，worker 和管理后台在跑，/run/spark/secrets.env 已删"
 	fi
 	finish
 }
@@ -354,7 +415,7 @@ cmd_stop() {
 		shift
 	done
 	need_root
-	step "先导出一次数据库（backup-db），再停 worker 和接口进程（打快照之前）"
+	step "先导出一次数据库（backup-db），再停 worker、接口进程和管理后台（打快照之前）"
 	if [ "$APPLY" != 1 ] || [ -f "$DATA/cloud.json" ]; then
 		# oneshot：导出做完（或失败）才返回。失败时 set -e 让脚本停在这里，服务不停
 		run systemctl start spark-db-backup.service
@@ -366,6 +427,7 @@ cmd_stop() {
 	fi
 	run systemctl stop spark-worker.service
 	run systemctl stop spark-api.service
+	stop_console
 	run sync
 	finish
 }

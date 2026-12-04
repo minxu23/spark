@@ -427,6 +427,8 @@ elif is_("compute", "ssh"):
         print("installed=" + ("yes" if h.get("installed") else "no"))
         print("host=" + ("ready" if h.get("ready", True) else "fresh"))
         print("current=" + (("releases/" + h["current"]) if h.get("current") else ""))
+        if "releaser" in h:
+            print("releaser=" + h["releaser"])
     elif "spark-release install" in cmd:
         h["installed"] = True
     elif "spark-release switch" in cmd:
@@ -1352,3 +1354,140 @@ def test_switch_新迁移_带after_snapshot_照常切换(tmp_path):
     assert os.readlink(base / "app") == "releases/" + "b" * 12
     assert os.readlink(base / "app.prev") == "releases/" + "a" * 12
     assert "警告：这次带新的数据库迁移" in r.stdout
+
+
+# ---------------------------------------------------------------- 管理后台单元跟着切换走（第 2 步第 9 批）
+
+def test_host_release_preview_switch_handles_console(tmp_path):
+    env, log, _, _ = _fake_env(tmp_path)
+    r = _run("host-release.sh", ["switch", "0123456789ab"], env)
+    assert r.returncode == 0, r.stderr
+    lines = [line for line in r.stdout.splitlines() if line.startswith("将执行：")]
+    stop_worker = lines.index("将执行：systemctl stop spark-worker.service")
+    assert lines[stop_worker + 1] == "将执行：systemctl stop spark-console.service"
+    assert "将执行：systemctl enable spark-console.service" in lines
+    assert "将执行：systemctl restart spark-console.service" in lines
+    verify = [line for line in lines if "systemd-analyze verify" in line][0]
+    assert "/etc/systemd/system/spark-console.service" in verify
+    # 管理后台最后起：它起不来时 worker、接口、Caddy 已经起来了
+    start_worker = lines.index("将执行：systemctl start spark-worker.service")
+    restart_api = lines.index("将执行：systemctl restart spark-api.service")
+    caddy = max(i for i, line in enumerate(lines) if "caddy.service" in line and "enable" not in line)
+    enable_console = lines.index("将执行：systemctl enable spark-console.service")
+    restart_console = lines.index("将执行：systemctl restart spark-console.service")
+    assert restart_api < start_worker < caddy < enable_console < restart_console
+    assert restart_console == max(i for i, line in enumerate(lines) if line.startswith("将执行：systemctl "))
+    assert "apply 时：systemctl is-enabled" in r.stdout
+
+
+def _masked_systemctl(bindir, masked_unit):
+    """systemctl 的替身：记下参数；is-enabled <masked_unit> 回 masked（退出码 1，跟真的一样）。"""
+    (bindir / "systemctl").write_text(
+        '#!/bin/sh\nprintf \'%s\\n\' "$(basename "$0") $*" >> "$FAKE_LOG"\n'
+        f'if [ "$1" = is-enabled ] && [ "$2" = "{masked_unit}" ]; then echo masked; exit 1; fi\nexit 0\n',
+        encoding="utf-8")
+
+
+@pytest.mark.parametrize("unit", ["spark-console.service", "spark-worker.service"])
+def test_switch_有单元被mask_停下_不停不装(tmp_path, unit):
+    script, env, base, log = _fake_host(tmp_path)
+    _release_with_units(base, "b" * 12, with_console=True)
+    _masked_systemctl(pathlib.Path(env["PATH"].split(":")[0]), unit)
+    r = subprocess.run([_bash(), str(script), "switch", "b" * 12, "--after-snapshot", "--apply"], env=env,
+                       capture_output=True, text=True, timeout=60, cwd=env["HOME"])
+    assert r.returncode != 0, r.stdout + r.stderr
+    assert "被 mask" in r.stdout + r.stderr and unit in r.stdout
+    calls = _calls(log)
+    assert all(c.startswith("systemctl is-enabled ") for c in calls), calls
+    assert not any(c.startswith(("install ", "systemd-analyze")) for c in calls)
+    # 链接也没动
+    assert os.readlink(base / "app") == "releases/" + "a" * 12
+
+
+def test_switch_单元文件是链接也算mask(tmp_path):
+    script, env, base, log = _fake_host(tmp_path)
+    _release_with_units(base, "b" * 12, with_console=True)
+    (tmp_path / "host" / "etc" / "systemd" / "system" / "spark-api.service").symlink_to("/dev/null")
+    r = subprocess.run([_bash(), str(script), "switch", "b" * 12, "--after-snapshot", "--apply"], env=env,
+                       capture_output=True, text=True, timeout=60, cwd=env["HOME"])
+    assert r.returncode != 0
+    assert "spark-api.service" in r.stdout
+    assert not any(c.startswith(("install ", "systemctl stop")) for c in _calls(log))
+
+
+def test_release_reruns_switch_when_host_release_script_changed(tmp_path):
+    """第 2 步第 9 批：主机上的 spark-release 是旧的，切换完对同一个发布再跑一次（新单元才装得上）。"""
+    import hashlib
+    repo, _, sha = _mini_repo(tmp_path)
+    short = sha[:12]
+    env, log, state = _real_tools_env(tmp_path)
+    env["SPARK_RELEASE_DIR"] = str(tmp_path / "rel")
+    state.write_text(json.dumps({"host": {"ready": True, "installed": True, "current": short, "releaser": "0" * 64}}))
+    r = _release(tmp_path, repo, env, "--apply", "HEAD")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _ssh_commands(log)[1:] == [f"sudo /opt/spark/bin/spark-release switch {short} --apply"] * 2
+    assert "再跑一次切换" in r.stdout
+    # 主机上已经是这个版本：不再切
+    same = hashlib.sha256((repo / "cloud/deploy/scripts/host-release.sh").read_bytes()).hexdigest()
+    st = json.loads(state.read_text())
+    st["host"]["releaser"] = same
+    state.write_text(json.dumps(st))
+    log.write_text("")
+    r = _release(tmp_path, repo, env, "--apply", "HEAD")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert _ssh_commands(log)[1:] == [f"sudo /opt/spark/bin/spark-release switch {short} --apply"]
+    assert "一样，不用再切换" in r.stdout
+
+
+def test_host_release_preview_stop_also_stops_console(tmp_path):
+    env, log, _, _ = _fake_env(tmp_path)
+    r = _run("host-release.sh", ["stop"], env)
+    assert r.returncode == 0, r.stderr
+    lines = [line for line in r.stdout.splitlines() if line.startswith("将执行：")]
+    assert lines[:4] == ["将执行：systemctl start spark-db-backup.service", "将执行：systemctl stop spark-worker.service",
+                         "将执行：systemctl stop spark-api.service", "将执行：systemctl stop spark-console.service"]
+
+
+def _release_with_units(base, rel, with_console: bool):
+    d = base / "releases" / rel / "cloud" / "deploy"
+    (d / "scripts").mkdir(parents=True, exist_ok=True)
+    for name in ("fetch-secrets", "backup-db", "Caddyfile", "scripts/host-release.sh"):
+        (d / name).write_text("# x\n", encoding="utf-8")
+    for u in DEPLOY.iterdir():
+        if u.suffix in (".service", ".timer") and (with_console or u.name != "spark-console.service"):
+            (d / u.name).write_text("# x\n", encoding="utf-8")
+
+
+def test_switch_到没有管理后台单元的旧发布_停掉并disable(tmp_path):
+    script, env, base, log = _fake_host(tmp_path)
+    _release_with_units(base, "b" * 12, with_console=False)
+    units_dir = tmp_path / "host" / "etc" / "systemd" / "system"
+    (units_dir / "spark-console.service").write_text("# 新版本装过\n", encoding="utf-8")
+    r = subprocess.run([_bash(), str(script), "switch", "b" * 12, "--after-snapshot", "--apply"], env=env,
+                       capture_output=True, text=True, timeout=60, cwd=env["HOME"])
+    assert r.returncode == 0, r.stdout + r.stderr
+    calls = _calls(log)
+    assert "systemctl stop spark-console.service" in calls
+    assert "systemctl disable spark-console.service" in calls
+    assert not any("enable spark-console" in c or "restart spark-console" in c for c in calls)
+    assert not any(c.startswith("install ") and "spark-console.service" in c for c in calls)
+    verify = [c for c in calls if c.startswith("systemd-analyze verify")]
+    assert verify and "spark-console.service" not in verify[0] and "spark-api.service" in verify[0]
+    assert "这个发布里没有 spark-console.service" in r.stdout
+    # 单元文件留着，不删
+    assert (units_dir / "spark-console.service").exists()
+
+
+def test_switch_第一次装管理后台单元_不先停(tmp_path):
+    script, env, base, log = _fake_host(tmp_path)
+    _release_with_units(base, "b" * 12, with_console=True)
+    r = subprocess.run([_bash(), str(script), "switch", "b" * 12, "--after-snapshot", "--apply"], env=env,
+                       capture_output=True, text=True, timeout=60, cwd=env["HOME"])
+    assert r.returncode == 0, r.stdout + r.stderr
+    calls = _calls(log)
+    # 主机上还没有这个单元：systemctl stop 不认识的单元会报错，所以不调
+    assert "systemctl stop spark-console.service" not in calls
+    assert "管理后台的单元还没装过" in r.stdout
+    assert any(c.startswith("install ") and c.endswith("/systemd/system/spark-console.service") for c in calls)
+    verify = [c for c in calls if c.startswith("systemd-analyze verify")]
+    assert verify and "spark-console.service" in verify[0]

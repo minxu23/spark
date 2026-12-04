@@ -12,8 +12,11 @@
 #   5. 在主机上装这个发布（解包、建虚拟环境、装依赖）。还不切换，正在跑的服务不受影响。
 #      主机上核对包的 SHA-256 跟这里算的一样。
 #   6. 切换（加 --no-switch 就停在第 5 步）：
-#      - 这个发布有新的数据库迁移：主机上先导出一次数据库（backup-db），再停两个服务，打一个数据盘快照 spark-data-before-<提交号前12位>，再切换。
+#      - 这个发布有新的数据库迁移：主机上先导出一次数据库（backup-db），再停三个服务（worker、接口、管理后台），打一个数据盘快照 spark-data-before-<提交号前12位>，再切换。
 #      - 没有新迁移：直接切换（主机上先停 worker，当前这一条做完才退）。
+#   7. 主机上的 /opt/spark/bin/spark-release 跟这个发布里的 host-release.sh 不一样（第 2 步第 9 批）：
+#      第 6 步是旧的 spark-release 跑的，它会顺手装上新版本，但它不认识新加的单元（比如 spark-console）。
+#      这时对同一个发布再跑一次切换：目标就是现在的发布，只装文件、起服务，不改链接、不碰迁移。
 #
 # 不删除任何云资源。快照已有同名的就不再打。
 
@@ -76,6 +79,13 @@ sha256_of() {
 		shasum -a 256 -- "$1" | cut -d ' ' -f 1
 	fi
 }
+sha256_stdin() {
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum | cut -d ' ' -f 1
+	else
+		shasum -a 256 | cut -d ' ' -f 1
+	fi
+}
 if [ "$APPLY" = 1 ]; then
 	PKG_SHA="$(sha256_of "$PKG")"
 	[ "$PKG_SHA" = "$(cut -d ' ' -f 1 <"$PKG.sha256")" ] || die "$PKG 跟它的 .sha256 对不上。挪走这两个文件再跑"
@@ -88,13 +98,15 @@ fi
 step "2. 看主机上的情况"
 PROBE="if [ -f /opt/spark/releases/${SHORT}/.spark-installed ]; then echo installed=yes; else echo installed=no; fi; \
 if [ -x /opt/spark/bin/spark-release ]; then echo host=ready; else echo host=fresh; fi; \
-echo current=\$(readlink /opt/spark/app 2>/dev/null || true)"
+echo current=\$(readlink /opt/spark/app 2>/dev/null || true); \
+echo releaser=\$(sha256sum /opt/spark/bin/spark-release 2>/dev/null | cut -d ' ' -f 1)"
 if [ "$APPLY" = 1 ]; then
 	host_query "$PROBE"
 	INSTALLED="$(printf '%s\n' "$HOST_OUT" | sed -n 's/^installed=//p' | tail -n 1)"
 	HOST_STATE="$(printf '%s\n' "$HOST_OUT" | sed -n 's/^host=//p' | tail -n 1)"
 	CURRENT="$(printf '%s\n' "$HOST_OUT" | sed -n 's/^current=//p' | tail -n 1)"
 	CURRENT="${CURRENT#releases/}"
+	HOST_RELEASER="$(printf '%s\n' "$HOST_OUT" | sed -n 's/^releaser=//p' | tail -n 1)"
 	[ -n "$INSTALLED" ] && [ -n "$HOST_STATE" ] || die "看不懂主机的回答"
 	re='^[0-9a-f]{12}$'
 	[ -z "$CURRENT" ] || [[ $CURRENT =~ $re ]] || die "主机上 /opt/spark/app 指向的不是一个发布目录：$CURRENT"
@@ -105,6 +117,7 @@ else
 	INSTALLED="no"
 	HOST_STATE="ready"
 	CURRENT="<主机上现在的发布>"
+	HOST_RELEASER=""
 fi
 
 # ------------------------------------------------------------------ 3. 上传
@@ -183,8 +196,8 @@ if [ "$NEW_MIGRATIONS" = yes ] || [ "$APPLY" != 1 ]; then
 	[ "$APPLY" = 1 ] || say "有新迁移时："
 	say "警告：这次带新的数据库迁移。切过去以后旧代码起不来（库的版本比它认得的新）。要回滚只能恢复"
 	say "      下面这次导出或快照，或者留在新代码上。不要手删 schema_migrations 的行来降级。"
-	say "主机上先导出一次数据库，再停两个服务："
-	host_run "导出并停两个服务" "sudo /opt/spark/bin/spark-release stop --apply"
+	say "主机上先导出一次数据库，再停三个服务（worker、接口、管理后台）："
+	host_run "导出并停三个服务" "sudo /opt/spark/bin/spark-release stop --apply"
 	snap_names=""
 	if [ "$APPLY" = 1 ]; then
 		gq compute snapshots list --format='value(name)'
@@ -204,6 +217,24 @@ fi
 if [ "$NEW_MIGRATIONS" != yes ]; then
 	[ "$APPLY" = 1 ] || say "没有新迁移时："
 	host_run "切换" "sudo /opt/spark/bin/spark-release switch ${SHORT} --apply"
+fi
+
+# ------------------------------------------------------------------ 7. spark-release 换了版本就再切一次
+step "7. 核对主机上的 spark-release 是不是这个发布里的版本"
+if [ "$APPLY" = 1 ]; then
+	LOCAL_RELEASER="$(git -C "$REPO" show "${SHA}:cloud/deploy/scripts/host-release.sh" 2>/dev/null | sha256_stdin || true)"
+	if [ -z "$HOST_RELEASER" ] || [ -z "$LOCAL_RELEASER" ]; then
+		say "判断不了（主机上没有 spark-release 的指纹，或这个提交里没有 host-release.sh），不再切换"
+	elif [ "$HOST_RELEASER" = "$LOCAL_RELEASER" ]; then
+		say "一样，不用再切换"
+	else
+		say "刚才的切换是旧版本的 spark-release 跑的，它已经换成了这个发布里的版本。"
+		say "再跑一次切换（只装文件、起服务），新加的单元（比如管理后台 spark-console）才会装上并起来："
+		host_run "再切换一次" "sudo /opt/spark/bin/spark-release switch ${SHORT} --apply"
+	fi
+else
+	say "（apply 时：第 2 步查到的主机 spark-release 跟这个发布里的 host-release.sh 不一样，就再跑一次："
+	say "  sudo /opt/spark/bin/spark-release switch ${SHORT} --apply）"
 fi
 
 if [ "$APPLY" = 1 ]; then

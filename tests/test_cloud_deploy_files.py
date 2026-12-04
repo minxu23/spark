@@ -7,6 +7,9 @@
 - 环境变量名跟 cloud/config.py、cloud/processing/policy.py 一致。
 - Caddy：只转 /api/v1/* 到 127.0.0.1:8780，其余 404；请求体上限跟接口进程一样；HSTS；日志删请求头。
 - 防火墙、快照计划、worker 的地址限制、部署脚本：见 test_cloud_deploy_scripts.py。
+- 第 2 步第 9 批：管理后台单元（没有钥匙文件、IPAddressDeny=any、不设个人版目录变量、加固项跟接口单元一样）；
+  Caddyfile 里没有通向管理后台的规则；PUT /api/v1/private/file 的请求体上限跟 cloud.json 的 private_file_mb
+  默认值一致，两段上限的匹配条件互斥；整个仓库（tests/ 除外）里没有像钥匙的串，云端代码和文档里没有真实的项目 id。
 - 数据库导出用在线备份；在临时目录里实跑一次。
 - make-release.sh：在临时目录里打一次包，包里没有 .git、测试、.claude、node_modules。
 
@@ -35,6 +38,7 @@ from cloud.processing import policy  # noqa: E402
 DEPLOY = ROOT / "cloud" / "deploy"
 API_UNIT = DEPLOY / "spark-api.service"
 WORKER_UNIT = DEPLOY / "spark-worker.service"
+CONSOLE_UNIT = DEPLOY / "spark-console.service"
 BACKUP_UNIT = DEPLOY / "spark-db-backup.service"
 BACKUP_TIMER = DEPLOY / "spark-db-backup.timer"
 CADDYFILE = DEPLOY / "Caddyfile"
@@ -45,7 +49,7 @@ README = DEPLOY / "README.md"
 SCRIPTS = (FETCH, BACKUP, MAKE_RELEASE)
 
 EXPECTED_FILES = {"__init__.py", "README.md", "Caddyfile", "fetch-secrets", "backup-db", "make-release.sh",
-                  "spark-api.service", "spark-worker.service", "spark-secrets.service", "spark-db-backup.service",
+                  "spark-api.service", "spark-worker.service", "spark-console.service", "spark-secrets.service", "spark-db-backup.service",
                   "spark-db-backup.timer", "spark-cloud.env.example", "common.sh", "cloud-setup.sh", "release.sh",
                   "rollback.sh", "console-tunnel.sh", "status.sh", "host-install.sh", "host-release.sh", "gcp.sh",
                   "ssh-tunnel.sh"}
@@ -120,6 +124,49 @@ def test_no_key_like_strings(path):
             continue    # 路径
         if re.search(r"[0-9]", tok) and re.search(r"[a-z]", tok) and re.search(r"[A-Z]", tok):
             pytest.fail(f"{path.name} 里有像 base64 钥匙的长串：{tok[:8]}…")
+
+
+def _tracked_text_files(*pathspec: str) -> list[pathlib.Path]:
+    r = subprocess.run(["git", "-C", str(ROOT), "-c", "core.quotepath=off", "ls-files", "-z", "--", *pathspec],
+                       capture_output=True, timeout=60)
+    if r.returncode != 0:
+        pytest.skip("不在 git 仓库里")
+    out = []
+    for name in r.stdout.decode("utf-8").split("\0"):
+        p = ROOT / name
+        if name and p.is_file() and not p.is_symlink():
+            out.append(p)
+    return out
+
+
+def test_repo_has_no_key_like_strings():
+    """第 2 步第 9 批验收：整个仓库搜不到钥匙、令牌。只用精确的模式（KEY_PATTERNS），免得误报。
+    tests/ 除外：测试里有故意放的假钥匙（暗号），用来证明它们不出现在输出里。"""
+    bad = []
+    for p in _tracked_text_files("."):
+        rel = p.relative_to(ROOT).as_posix()
+        if rel.startswith("tests/"):
+            continue
+        try:
+            text = p.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue    # 图片、字体这类二进制文件
+        for pat in KEY_PATTERNS:
+            if pat.search(text):
+                bad.append(f"{rel}（{pat.pattern[:16]}）")
+    assert not bad, f"像钥匙的串：{bad}"
+
+
+def test_cloud_code_and_docs_have_no_project_id():
+    """云端代码和云端文档里的项目 id 只能是占位符（<项目id>、$SPARK_PROJECT 这类）。"""
+    spec = ["cloud", "docs/cloud-api.md", ":(glob)docs/云端*"]
+    for p in _tracked_text_files(*spec):
+        text = p.read_text(encoding="utf-8", errors="replace")
+        for m in re.finditer(r"projects/([^/\s\"'`)]+)", text):
+            assert m.group(1).startswith(("<", "$", "{")), f"{p.name}：projects/{m.group(1)}"
+        for m in re.finditer(r"--project[= ]([^\s\\`]+)", text):
+            val = m.group(1).strip("\"'")
+            assert val.startswith(("<", "$", "{")) or val == "debian-cloud", f"{p.name}：--project={val}"
 
 
 @pytest.mark.parametrize("path", _files(), ids=lambda p: p.name)
@@ -388,7 +435,7 @@ HARDENING = {   # 方案 9.2 节第 18 步
 }
 
 
-@pytest.mark.parametrize("path", (API_UNIT, WORKER_UNIT), ids=lambda p: p.name)
+@pytest.mark.parametrize("path", (API_UNIT, WORKER_UNIT, CONSOLE_UNIT), ids=lambda p: p.name)
 def test_service_units_common(path):
     u = parse_unit(path)
     assert set(u) == {"Unit", "Service", "Install"}
@@ -409,7 +456,7 @@ def test_service_units_common(path):
     assert one(u, "Install", "WantedBy") == "multi-user.target"
 
 
-@pytest.mark.parametrize("path", (API_UNIT, WORKER_UNIT, BACKUP_UNIT), ids=lambda p: p.name)
+@pytest.mark.parametrize("path", (API_UNIT, WORKER_UNIT, CONSOLE_UNIT, BACKUP_UNIT), ids=lambda p: p.name)
 def test_units_do_not_set_personal_paths(path):
     text = _text(path)
     for name in ("SPARK_HOME", "SPARK_VAULT", "SPARK_SETTINGS_FILE"):
@@ -428,6 +475,40 @@ def test_api_unit_has_no_secrets():
     assert one(u, "Service", "IPAddressAllow") == "localhost"
     # 两个进程同是 spark 用户：接口进程要有自己的 PID 命名空间，读不到 worker 的 /proc/<pid>/environ
     assert one(u, "Service", "PrivatePIDs") == "yes"
+
+
+# 接口单元里跟进程本身有关、管理后台可以不一样的键；其余的键（加固项、重启策略、挂载条件）两个单元要一样
+_API_ONLY_KEYS = {("Unit", "Description"), ("Service", "ExecStart")}
+
+
+def _unit_pairs(unit: dict) -> set:
+    return {(sec, k, v) for sec, items in unit.items() for k, v in items if (sec, k) not in _API_ONLY_KEYS}
+
+
+def test_console_unit_like_api_without_secrets():
+    """第 2 步方案 7.2 节第 9 批的验收：没有钥匙文件，IPAddressDeny=any，没有 SPARK_HOME 这几个环境变量。"""
+    u = parse_unit(CONSOLE_UNIT)
+    text = _text(CONSOLE_UNIT)
+    # 没有钥匙文件，也不取钥匙
+    assert not values(u, "Service", "EnvironmentFile")
+    assert not values(u, "Service", "ExecStartPre")
+    assert not values(u, "Unit", "Requires")
+    code = "\n".join(f"{k}={v}" for items in u.values() for k, v in items)
+    for word in ("secrets", "fetch-secrets", "OPENROUTER", "API_KEY", "keys.env"):
+        assert word not in code, word
+    # 不联网，只跟本机说话
+    assert one(u, "Service", "IPAddressDeny") == "any"
+    assert one(u, "Service", "IPAddressAllow") == "localhost"
+    assert one(u, "Service", "PrivatePIDs") == "yes"
+    # 不设个人版的三个目录变量；端口也不经环境变量给（只认 cloud.json 或默认 8781）
+    for name in ("SPARK_HOME", "SPARK_VAULT", "SPARK_SETTINGS_FILE"):
+        assert name not in text, name
+    assert set(env_of(u)) == {config.ENV_DATA_ROOT, "TZ", "PYTHONUNBUFFERED", "PYTHONDONTWRITEBYTECODE"}
+    assert one(u, "Service", "ExecStart") == "/opt/spark/app/venv/bin/python /opt/spark/app/bin/spark-cloud console"
+    assert not values(u, "Service", "ExecStartPost") and not values(u, "Service", "ExecStopPost")
+    # 加固项照 spark-api.service：除了说明和启动命令，两个单元逐项一样
+    api, console = _unit_pairs(parse_unit(API_UNIT)), _unit_pairs(u)
+    assert api == console, {"只在接口单元里": sorted(api - console), "只在管理后台单元里": sorted(console - api)}
 
 
 def test_worker_unit_reads_secrets_only_via_fetch():
@@ -491,25 +572,133 @@ def _caddy_code() -> str:
     return "\n".join(line for line in _text(CADDYFILE).splitlines() if not line.strip().startswith("#"))
 
 
+def _handle_block(code: str, matcher: str) -> str:
+    m = re.search(rf"^\thandle {re.escape(matcher)} \{{\n(.*?)^\t\}}", code, re.M | re.S)
+    assert m, f"没有 handle {matcher}"
+    return m.group(1)
+
+
 def test_caddy_only_proxies_api_v1():
     code = _caddy_code()
     proxies = re.findall(r"reverse_proxy\s+(\S+)", code)
-    assert proxies == [f"127.0.0.1:{config.DEFAULT_PORT}"]
+    assert proxies == [f"127.0.0.1:{config.DEFAULT_PORT}"] * 2
     handles = re.findall(r"^\s*handle(?:\s+([^\s{]+))?\s*\{", code, re.M)
-    assert handles == ["/api/v1/*", ""], handles
-    # reverse_proxy 在 /api/v1/* 那一块里；兜底那一块回 404
-    api_block = code.split("handle /api/v1/*", 1)[1].split("\n\thandle {", 1)[0]
-    assert "reverse_proxy" in api_block
+    assert handles == ["@private_put", "@api_other", ""], handles
+    # 两段 reverse_proxy 各在一个 handle 里；@api_other 只管 /api/v1/*；兜底那一块回 404
+    for name in ("@private_put", "@api_other"):
+        assert "reverse_proxy" in _handle_block(code, name)
+    other = [line.strip() for line in _matcher_body(code, "@api_other").splitlines() if line.strip()]
+    assert other == ["path /api/v1/*", "not {", *PRIVATE_PUT_LINES, "}"], other
     tail = code.split("\n\thandle {", 1)[1]
     assert re.match(r"\s*respond 404\s*\}", tail)
     for word in ("file_server", "php_fastcgi", "redir", "rewrite", "route", "import"):
         assert not re.search(rf"^\s*{word}\b", code, re.M), word
 
 
+_SIZE_UNITS = {"KiB": 1024, "MiB": 1024 * 1024}
+
+
+def _body_limits(code: str) -> dict:
+    """{匹配器名: 字节数}。request_body 必须都带命名匹配器，大小只认 KiB、MiB（跟接口进程按 1024 算一致）。"""
+    out = {}
+    blocks = re.findall(r"^\s*request_body\b([^{\n]*)\{([^}]*)\}", code, re.M)
+    for matcher, body in blocks:
+        matcher = matcher.strip()
+        assert re.fullmatch(r"@[a-z_]+", matcher), f"request_body 要带命名匹配器：{matcher!r}"
+        m = re.fullmatch(r"\s*max_size\s+(\d+)(KiB|MiB)\s*", body)
+        assert m, f"request_body {matcher} 里只写 max_size <数>KiB|MiB：{body!r}"
+        assert matcher not in out, matcher
+        out[matcher] = int(m.group(1)) * _SIZE_UNITS[m.group(2)]
+    return out
+
+
+def _matcher_body(code: str, name: str) -> str:
+    m = re.search(rf"^\s*{re.escape(name)}\s*\{{\n(.*?)^\t\}}", code, re.M | re.S)
+    assert m, f"没有匹配器 {name}"
+    return m.group(1)
+
+
+PRIVATE_PUT_LINES = ["method PUT", "path /api/v1/private/file"]
+
+
 def test_caddy_body_limit_matches_api():
     from cloud.api import app as api_app
-    m = re.search(r"max_size\s+(\d+)KiB", _caddy_code())
-    assert m and int(m.group(1)) * 1024 == api_app.MAX_BODY_BYTES
+    from cloud.private import files as private_files
+    code = _caddy_code()
+    limits = _body_limits(code)
+    assert set(limits) == {"@private_put", "@not_private_put"}, limits
+    # 其余路径：跟接口进程的 MAX_BODY_BYTES 一样
+    assert limits["@not_private_put"] == api_app.MAX_BODY_BYTES
+    # 私有区写文件：跟 cloud.json 的 private_file_mb 默认值一样（接口进程按 file_mb × 1024 × 1024 限）
+    assert limits["@private_put"] == config.DEFAULT_PRIVATE_FILE_MB * private_files.MB
+    assert private_files.Limits().file_max_bytes == limits["@private_put"]
+    # 两个匹配器互斥：一个是「PUT 且路径是 /api/v1/private/file」，另一个是它的 not。
+    # 两段都套上时 Caddy 生效的是小的那个，8 MiB 就白放了
+    put = [line.strip() for line in _matcher_body(code, "@private_put").splitlines() if line.strip()]
+    assert put == PRIVATE_PUT_LINES, put
+    neg = [line.strip() for line in _matcher_body(code, "@not_private_put").splitlines() if line.strip()]
+    assert neg == ["not {", *PRIVATE_PUT_LINES, "}"], neg
+    # 不在 handle 里另设上限，也没有不带匹配器的 request_body
+    assert len(re.findall(r"^\s*request_body\b", code, re.M)) == 2
+
+
+def test_caddy_buffers_bodies_except_private_put():
+    """第 2 步第 9 批审查：别的 /api/v1/* 由 Caddy 收完请求体再转（慢慢发占不住接口进程的线程）；
+    私有区写文件不缓冲（缓冲 8 MiB 占 Caddy 内存）。缓冲的大小跟 64 KiB 上限一样。"""
+    from cloud.api import app as api_app
+    code = _caddy_code()
+    other = _handle_block(code, "@api_other")
+    m = re.findall(r"^\s*request_buffers\s+(\d+)(KiB|MiB)\s*$", other, re.M)
+    assert len(m) == 1, other
+    assert int(m[0][0]) * _SIZE_UNITS[m[0][1]] == api_app.MAX_BODY_BYTES
+    assert "request_buffers" not in _handle_block(code, "@private_put")
+    assert len(re.findall(r"^\s*request_buffers\b", code, re.M)) == 1
+    for word in ("response_buffers", "flush_interval"):
+        assert word not in code, word
+    # 两个 handle 的匹配条件互斥：@private_put 是「PUT 且路径对」，@api_other 带着它的 not
+    put = [line.strip() for line in _matcher_body(code, "@private_put").splitlines() if line.strip()]
+    assert put == PRIVATE_PUT_LINES
+
+
+def test_api_and_console_units_cap_threads():
+    for path in (API_UNIT, CONSOLE_UNIT):
+        n = int(one(parse_unit(path), "Service", "TasksMax"))
+        assert 64 <= n <= 1024, (path.name, n)
+
+
+def test_caddy_private_put_path_is_the_api_route():
+    """Caddy 放大上限的那条路径，就是接口进程里放大上限的那个端点（cloud/api/app.py 的 PRIVATE_PUT_ENDPOINT）。"""
+    from cloud.api import app as api_app
+    app = api_app.create_app("/nonexistent", "spark.example.com")
+    rules = [r for r in app.url_map.iter_rules() if r.endpoint == api_app.PRIVATE_PUT_ENDPOINT]
+    assert len(rules) == 1
+    assert rules[0].rule == PRIVATE_PUT_LINES[1].split(" ", 1)[1]
+    assert set(rules[0].methods) - {"HEAD", "OPTIONS"} == {"PUT"}
+
+
+def test_caddy_read_body_long_enough_for_private_file():
+    """read_body 是整个站点的时限：8 MiB 在 0.6 Mbit/s 上行也要传得完（理由写在 Caddyfile 的注释里）。"""
+    m = re.search(r"^\s*read_body\s+(\d+)(s|m)\s*$", _caddy_code(), re.M)
+    assert m
+    seconds = int(m.group(1)) * (60 if m.group(2) == "m" else 1)
+    need = config.DEFAULT_PRIVATE_FILE_MB * 8 / 0.6      # 兆比特 ÷ 每秒兆比特
+    assert need <= seconds <= 300, seconds
+    # write 的时限从读完请求头算起，含读请求体的时间：要比 read_body 长，不然大文件写进去了、回应发不出去
+    w = re.search(r"^\s*write\s+(\d+)(s|m)\s*$", _caddy_code(), re.M)
+    assert w
+    assert int(w.group(1)) * (60 if w.group(2) == "m" else 1) >= seconds + 15
+
+
+def test_caddy_has_no_route_to_console():
+    """第 2 步方案 4.2 节：管理后台不经 Caddy。Caddyfile 里（含注释）不出现它的端口，也不转给 8780 以外的地方。"""
+    text = _text(CADDYFILE)
+    assert str(config.DEFAULT_CONSOLE_PORT) not in text
+    code = _caddy_code()
+    assert set(re.findall(r"reverse_proxy\s+(\S+)", code)) == {f"127.0.0.1:{config.DEFAULT_PORT}"}
+    for word in ("console", "login", "admin", "/spend"):
+        assert not re.search(rf"^\s*(handle|handle_path|route|reverse_proxy|@\w+)\b[^\n]*{word}", code, re.M | re.I), word
+    # 端口写法（:8781、8781）在任何地方都不行；以后要对外开得另过安全审查（方案 8.2 第 4 条）
+    assert not re.search(r"(?<!\d)87(8[1-9]|9\d)(?!\d)", code)
 
 
 def test_caddy_hsts_logs_and_admin():

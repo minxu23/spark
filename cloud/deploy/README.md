@@ -32,9 +32,10 @@
 | `backup-db` | 主机 `/opt/spark/bin/` | 用 SQLite 在线备份导出数据库 |
 | `spark-api.service` | 主机 `/etc/systemd/system/` | 接口进程，只听 `127.0.0.1:8780`，不往外连 |
 | `spark-worker.service` | 主机 `/etc/systemd/system/` | 处理进程。连不了元数据服务器和内网 |
+| `spark-console.service` | 主机 `/etc/systemd/system/` | 管理后台，只听 `127.0.0.1:8781`，不往外连，经隧道访问（第 2 步） |
 | `spark-secrets.service` | 主机 `/etc/systemd/system/` | 给处理进程取钥匙（每次起 worker 前跑一遍） |
 | `spark-db-backup.service`、`.timer` | 主机 `/etc/systemd/system/` | 每天 02:15（伦敦）导出数据库 |
-| `Caddyfile` | 主机 `/etc/caddy/Caddyfile` | 只把 `/api/v1/*` 转给接口进程，其余 404 |
+| `Caddyfile` | 主机 `/etc/caddy/Caddyfile` | 只把 `/api/v1/*` 转给接口进程，其余 404。没有通向管理后台的规则 |
 
 主机上的目录：
 
@@ -100,7 +101,7 @@
 
 ### 1.5 钥匙
 
-- OpenRouter 的钥匙：只给服务器用的那一把，带小额度。
+- OpenRouter 的钥匙：只给服务器用的那一把，在 OpenRouter 后台给它设硬额度（credit limit）。理由见第 4.3 节「预算」。
 - 转写 API 的钥匙。眼下 Spark Cloud 不转写，这把钥匙不会被用到；但 `fetch-secrets` 仍要求它有值，先放一个占位值（只能用下面这些字符）。
 
 钥匙从项目负责人那里当面拿，或者由他本人在第 3.3 步自己放。钥匙只能有字母、数字和 `. _ ~ + / = -`。
@@ -238,7 +239,7 @@ sudo bash ~/spark-deploy/host-install.sh --domain <你的域名> \
 cloud/deploy/scripts/gcp/release.sh --apply HEAD
 ```
 
-这次它在主机上装发布（解包、建虚拟环境、装依赖），再切换：放好 `fetch-secrets`、`backup-db`、五个 systemd 单元和 Caddyfile。数据根目录还没建，所以服务先不起。它打印第 3.7 步的命令。
+这次它在主机上装发布（解包、建虚拟环境、装依赖），再切换：放好 `fetch-secrets`、`backup-db`、六个 systemd 单元和 Caddyfile。数据根目录还没建，所以服务先不起。它打印第 3.7 步的命令。
 
 不用 gcp/release.sh 时（比如换了云）：把 `make-release.sh` 打的包传到主机，在主机上跑 `sudo spark-release install <提交号前12位> --sha256 <包的SHA-256> --from <目录> --apply`，再跑 `sudo spark-release switch <提交号前12位> --apply`。
 
@@ -261,7 +262,7 @@ spark_admin() { (cd / && sudo -u spark /opt/spark/app/venv/bin/python /opt/spark
 
 ### 3.8 起服务
 
-回到开发机，再跑一次 `gcp/release.sh --apply HEAD`。这次它起服务，并在主机上核对：本机 `http://127.0.0.1:8780/api/v1/health` 回 200，worker 在跑，钥匙文件 `/run/spark/secrets.env` 已删。最后从你的电脑访问 `https://<你的域名>/api/v1/health`。
+回到开发机，再跑一次 `gcp/release.sh --apply HEAD`。这次它起服务，并在主机上核对：本机 `http://127.0.0.1:8780/api/v1/health` 回 200，worker 和管理后台在跑，钥匙文件 `/run/spark/secrets.env` 已删。最后从你的电脑访问 `https://<你的域名>/api/v1/health`。
 
 证书第一次申请要一两分钟。访问失败就等一会儿，再跑 `gcp/status.sh --apply`。
 
@@ -320,6 +321,20 @@ cloud/deploy/scripts/gcp/cloud-setup.sh --monitoring --apply
 
 照第 4.5 节做一遍。
 
+### 3.13 【管理员本人】建第一个管理员、登录管理后台
+
+管理员账号只能在主机上用命令建，管理后台里没有建管理员、改角色、重设密码的功能（第 2 步方案 4.3 节）。
+
+1. 在主机上建账号（`spark_admin` 见第 3.7 步）。命令会问两次密码，不回显，不进命令历史：
+
+   ```bash
+   spark_admin account add '<你的邮箱>' --role admin
+   spark_admin account list
+   ```
+
+   已经用邀请码注册过的账号，也可以改成管理员：`spark_admin account set-role '<你的邮箱>' admin`。改角色会作废这个账号的全部会话（手机、电脑上要重新登录）。
+2. 在你的电脑上开隧道，用单独的浏览器配置打开管理后台，用这个账号登录。步骤见第 4.3 节。
+
 ## 4. 日常
 
 ### 4.1 上线新版本
@@ -334,11 +349,36 @@ cloud/deploy/scripts/gcp/release.sh --apply HEAD
 1. 打包（包已经有就不重打）。
 2. 主机上没有这个发布就上传、装好。还不切换，正在跑的服务不受影响。
 3. 比较主机上现在的发布和新发布的 `cloud/db/migrations/`：
-   - 有新迁移：先提醒你回滚的限制（见第 4.2 节），然后在主机上先导出一次数据库（backup-db；导出失败就不往下做），再停两个服务，打一个数据盘快照 `spark-data-before-<提交号前12位>`（已有同名的就不再打），最后切换。接口大约停 1 分钟。
+   - 有新迁移：先提醒你回滚的限制（见第 4.2 节），然后在主机上先导出一次数据库（backup-db；导出失败就不往下做），再停三个服务（worker、接口、管理后台），打一个数据盘快照 `spark-data-before-<提交号前12位>`（已有同名的就不再打），最后切换。接口大约停 1 分钟。
    - 没有新迁移：直接切换。
-4. 切换时先停 worker：当前这一条做完才退，最长 10 分钟。然后改链接、重装脚本和单元（内容变了才装）、重启服务、核对。
+4. 切换时先核对单元没有被 mask（`systemctl mask` 过的单元会被装单元悄悄盖掉，所以碰到就停下报错，什么都不停、不装；是有意停用的先弄清原因，要恢复就 `sudo systemctl unmask <单元>` 再跑）。然后停 worker（当前这一条做完才退，最长 10 分钟）和管理后台，改链接、重装脚本和单元（内容变了才装）、重启服务、核对。管理后台最后起：它起不来时脚本报错，但 worker、接口、Caddy 已经起来了。
+5. 主机上原来的 `spark-release` 跟这个发布里的不一样时（第 4 步装上了新的），对同一个发布自动再切换一次：只装文件、起服务。不这样的话，旧版本的 `spark-release` 不认识新加的单元，装不上。
 
 只想先装好、晚点再切：加 `--no-switch`。
+
+**第一次升到第 2 步第 9 批（有管理后台单元的版本）**：主机上的 `spark-release` 还是旧的，它不认识 `spark-console.service`。
+
+- 用 `gcp/release.sh`：上面第 5 条会自动再切换一次。看输出里有「再跑一次切换」。
+- 不用 `gcp/release.sh`（自己在主机上切）：切完对同一个发布再跑一次 `sudo /opt/spark/bin/spark-release switch <提交号前12位> --apply`。
+- 两种都要核对：`systemctl is-active spark-console` 是 `active`，`systemctl is-enabled spark-console` 是 `enabled`。
+
+升级前先核对三件事：
+
+1. **有没有新迁移**：release.sh 会自动比较，有就先导出、停服务、打快照（上面第 3 条）。警告：带迁移的版本上线以后，回滚只能靠这次的导出或快照（第 4.2 节）。比如迁移 0004（第 2 步第 8 批，费用统计）以后，第 8 批以前的代码打不开新库。
+2. **有没有新的配置项**：`cloud.json` 的新项都有默认值，不写也能起。要改默认值才写进去。第 2 步加的项：
+
+   | 项 | 默认 | 哪一批加的 | 说明 |
+   |---|---|---|---|
+   | `private_quota_mb` | 2048 | 第 2 步第 2 批 | 每个账号私有区的总量（MB） |
+   | `private_file_mb` | 8 | 第 2 步第 2 批 | 私有区单个文件的上限（MB）。调大时 Caddyfile 也要改，见第 5 节 |
+   | `private_max_entries` | 50000 | 第 2 步第 4 批 | 每个账号私有区的条目数（文件加文件夹，含回收区） |
+   | `console_port` | 8781 | 第 2 步第 6 批 | 管理后台的端口。改了以后隧道脚本的远端端口（`scripts/common.sh` 的 `CONSOLE_PORT`）也要改；不建议改 |
+   | `budget_usd` | 500 | 第 2 步第 8 批 | 每月模型花费的上限（美元）。后台改的值优先 |
+   | `budget_warn_percent` | 80 | 第 2 步第 8 批 | 到上限的百分之多少在后台提醒一次 |
+   | `asr_usd_per_minute` | 0 | 第 2 步第 8 批 | 转写单价。眼下不用（Spark Cloud 暂不转写） |
+
+   `admin init` 不写这些项。改 `cloud.json` 以后重启用到它的进程：`budget_*` 不用重启（worker 每次处理前重读）；`private_*` 要重启 `spark-api`；`console_port` 要重启 `spark-console`。
+3. **单元文件或 Caddyfile 变没变**：`spark-release switch` 自动装，变了才装，装完 `systemd-analyze verify` 和 `caddy validate`（见第 6 节）。
 
 自己在主机上切换带迁移的版本时，同样先导出、再停服务、再打快照：`sudo spark-release stop --apply` 会先跑一次 backup-db（或者确认当天的导出已经在 `/mnt/spark/db/backup/` 里），然后在开发机上打快照，最后 `sudo spark-release switch <发布> --after-snapshot --apply`。
 
@@ -362,19 +402,25 @@ cloud/deploy/scripts/gcp/rollback.sh --apply <提交号前12位>     # 切到更
 - 数据库升到新的迁移版本以后，旧代码起不来，会报「库的版本比代码认得的新」。`spark-release` 发现目标发布比现在的少了迁移文件，也会直接拒绝切换。
 - 所以只有两条路：**恢复升级前的数据库导出**（或数据盘快照），再切回旧发布；或者**留在新代码上**，修好问题再上线。
 - 警告：不要用手删 `schema_migrations` 行的办法降级。旧代码不认会话种类，会把管理后台的会话当成接口令牌放行。
-- 还有一处：`cloud.json` 遇到不认识的项会报错。新版本加过配置项、又写进了 `cloud.json`，回滚到旧代码时也会起不来。回滚前先核对 `cloud.json` 里有没有旧代码不认识的项。
+- 还有一处：`cloud.json` 遇到不认识的项会报错。新版本加过配置项、又写进了 `cloud.json`，回滚到旧代码时也会起不来：服务以退出码 2 停下，不再自动重启，日志里是「不认识的项」。回滚前先核对 `cloud.json`（`sudo -u spark cat /mnt/spark/cloud.json`，里面没有钥匙），把目标版本不认识的项删掉：
+  - 回滚到第 2 步第 8 批以前：删 `budget_usd`、`budget_warn_percent`、`asr_usd_per_minute`。
+  - 回滚到第 2 步第 6 批以前：再删 `console_port`。
+  - 回滚到第 2 步第 4 批以前：再删 `private_max_entries`。
+  - 回滚到第 2 步第 2 批以前：再删 `private_quota_mb`、`private_file_mb`。
+  - 恢复数据盘快照时，`cloud.json` 跟着退回快照那一刻，一般不用改；只恢复数据库导出时，`cloud.json` 还是新的，要照上面删。
 
 恢复升级前的数据库导出（只退数据库，文件不退）：
 
-1. 在主机上停服务：`sudo systemctl stop spark-worker spark-api spark-db-backup.timer`。
+1. 在主机上停服务：`sudo systemctl stop spark-worker spark-api spark-console spark-db-backup.timer`。
 2. 找到上线前那次导出：`sudo ls -lt /mnt/spark/db/backup | head`（release.sh 在停服务前刚导出过一份）。
 3. 把现在的库挪开（不删）：`sudo -u spark mv /mnt/spark/db/spark.sqlite3 /mnt/spark/db/spark.sqlite3.after-<提交号前12位>`；同目录下的 `-wal`、`-shm` 文件一起挪开。
 4. 拷回导出：`sudo -u spark cp /mnt/spark/db/backup/<导出文件> /mnt/spark/db/spark.sqlite3`。
-5. 切回旧发布：`sudo /opt/spark/bin/spark-release switch <旧发布> --apply`。再 `sudo systemctl start spark-db-backup.timer`。
+5. 照上面核对 `cloud.json`，删掉旧代码不认识的项。
+6. 切回旧发布：`sudo /opt/spark/bin/spark-release switch <旧发布> --apply`。再 `sudo systemctl start spark-db-backup.timer`。旧发布里没有 `spark-console.service` 时，spark-release 会停掉并 disable 管理后台（单元文件留着）。警告：切回旧发布时，`/opt/spark/bin/spark-release` 也换成了旧版本，它不认识管理后台；以后再切回新版本：用 `gcp/release.sh` 会自动再切换一次；自己在主机上切，就照第 4.1 节「第一次升到第 2 步第 9 批」再跑一次 switch，管理后台才会装上并起来。
 
 恢复数据盘快照（数据库和笔记库一起退到上线前那一刻）。这要卸盘、换盘，不写进脚本，你手动做：
 
-1. 在主机上停服务：`sudo systemctl stop spark-worker spark-api spark-db-backup.timer`，再 `sudo umount /mnt/spark`。
+1. 在主机上停服务：`sudo systemctl stop spark-worker spark-api spark-console spark-db-backup.timer`，再 `sudo umount /mnt/spark`。
 2. 在开发机上卸下数据盘：`gcloud --project=<项目id> compute instances detach-disk spark-server --zone=europe-west2-a --disk=spark-data`。
 3. 从上线前打的快照建新盘：`gcloud --project=<项目id> compute disks create spark-data-restored --zone=europe-west2-a --source-snapshot=spark-data-before-<提交号前12位> --type=pd-balanced`。
 4. 挂上去：`gcloud --project=<项目id> compute instances attach-disk spark-server --zone=europe-west2-a --disk=spark-data-restored --device-name=spark-data`。设备名不变，文件系统的 UUID 跟快照一样，`/etc/fstab` 不用改。
@@ -384,18 +430,35 @@ cloud/deploy/scripts/gcp/rollback.sh --apply <提交号前12位>     # 切到更
 
 ### 4.3 管理后台（第 2 步才有）
 
-管理后台只听主机的 `127.0.0.1:8781`，不对外开端口。用隧道访问，两种都行：
+管理后台是单独的进程 `spark-console`，只听主机的 `127.0.0.1:8781`。Caddyfile 里没有通向它的规则，防火墙也不开这个端口，从外网连不到。你要先开隧道，再登录：隧道和登录是两道。
+
+**开隧道**（在你自己的电脑上，仓库根目录）。两种都行，先不加 `--apply` 看一遍命令：
 
 ```bash
-# Google Cloud：经 IAP（主机的 22 端口只对 IAP 开）
+# Google Cloud：经 IAP（主机的 22 端口只对 IAP 开）。要 gcloud 已登录，有第 1.1 节的 IAP 和 OS Login 权限
 cloud/deploy/scripts/gcp/console-tunnel.sh --apply                      # 本机 127.0.0.1:8781
 cloud/deploy/scripts/gcp/console-tunnel.sh --apply --local-port 18781   # 8781 被占了就换一个
 
-# 普通 ssh -L（主机的 22 端口对你开着时；跟厂商无关）
+# 普通 ssh -L（主机的 22 端口对你开着时；跟厂商无关）。主机也可以写在配置文件的 SPARK_SSH_TARGET 里
 cloud/deploy/scripts/ssh-tunnel.sh --apply --target <用户名>@<主机地址>
 ```
 
-隧道开着时命令不退出。浏览器打开 `http://127.0.0.1:8781/`，用完按 Ctrl-C。隧道只绑你本机的回环地址，同一网络里的别人连不上。普通 ssh 第一次连会问主机指纹，要跟主机上 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` 的输出核对。
+隧道开着时命令不退出。用完回到这个终端按 Ctrl-C。隧道只绑你本机的回环地址，同一网络里的别人连不上。普通 ssh 第一次连会问主机指纹，要跟主机上 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` 的输出核对。
+
+**用单独的浏览器配置打开。** 警告：浏览器的 Cookie 按主机名分，不按端口分。`127.0.0.1` 上别的端口的服务（本机开发用的服务、个人版 Spark 这类）能收到管理后台的登录 Cookie；`HttpOnly` 只挡页面里的脚本，挡不住请求头。所以：
+
+1. 在浏览器里新建一个配置（Chrome、Edge 叫「个人资料」，Firefox 叫「配置文件」），只用来开管理后台。不装扩展，不登录浏览器账号。
+2. 在这个配置里打开 `http://127.0.0.1:8781/`（换了本地端口就用你换的那个）。
+3. 这个配置里不打开别的 `127.0.0.1`、`localhost` 页面。
+4. 用完点「退出」，再关掉隧道。会话 30 分钟不用就失效，最长 12 小时。
+
+用 `127.0.0.1` 打开，不要用局域网 IP 或别的名字：管理后台只认 `127.0.0.1`、`localhost`、`[::1]` 这几种写法的 Host。
+
+**Cookie 的现状（核对过 `cloud/console/guard.py`）**：会话 Cookie 叫 `spark_console`，登录页另有一个只给 `/login` 的 `spark_console_login`。属性都是 `HttpOnly`、`SameSite=Strict`、写明 `Path`。经隧道走的是 http，所以不加 `Secure`。没有用 `__Host-` 前缀：这个前缀要求带 `Secure`，浏览器在 http 的 `127.0.0.1` 上收不收带 `Secure` 的 Cookie 各家不同（Safari 未验证），用了可能整个登录不上；而且它也不按端口隔离。别的端口的页面不能替你提交表单：非 GET 请求要带跟本页一样的 Origin（含端口）和 CSRF 令牌。
+
+**登录**：用第 3.13 步建的管理员账号。不是管理员、已停用、密码不对、邮箱不存在，都回同一句话。
+
+**预算**：后台的费用页显示本月模型花费和上限，改上限也在这里。警告：worker 向 OpenRouter 查用量一直失败时，预算闸门按本月最后一次成功查到的值判断；本月一次都没查到就照常处理（第 2 步方案 6.4 节「已知取舍」）。这时只有 OpenRouter 后台给钥匙设的硬额度兜底，所以服务器用的那把钥匙一定要设硬额度（第 1.5 节、第 6 节）。后台告警条变红（24 小时没查到用量）时先查 `journalctl -u spark-worker`。
 
 ### 4.4 看状态和日志
 
@@ -405,15 +468,16 @@ cloud/deploy/scripts/ssh-tunnel.sh --apply --target <用户名>@<主机地址>
 cloud/deploy/scripts/gcp/status.sh --apply
 ```
 
-它看主机状态、固定 IP、两条密钥有没有值、主机上的当前和上一个发布、四个服务的状态、数据盘用量、最近一次数据库导出、健康检查。
+它看主机状态、固定 IP、两条密钥有没有值、主机上的当前和上一个发布、五个服务的状态、数据盘用量、最近一次数据库导出、健康检查。
 
 主机上：
 
 ```bash
-systemctl status spark-api spark-worker caddy --no-pager
+systemctl status spark-api spark-worker spark-console caddy --no-pager
 sudo journalctl -u spark-worker --since today --no-pager
 sudo journalctl -u spark-secrets -n 20 --no-pager      # worker 起不来时先看这个
 sudo journalctl -u spark-api -n 50 --no-pager
+sudo journalctl -u spark-console -n 50 --no-pager      # 管理后台（日志里没有 Cookie 和网址参数）
 sudo journalctl -u caddy -n 50 --no-pager              # 证书
 sudo tail -n 20 /var/log/caddy/spark-access.log        # 访问日志（不记请求头和查询串）
 spark_admin job list
@@ -477,6 +541,8 @@ gcloud --project=<项目id> compute disks delete spark-restore-test --zone=europ
 
 - **对公网只开 443。** 22 只对 IAP 开，其余入站一律拒。80 不开：证书走 TLS-ALPN 验证。
 - **接口进程**只听 `127.0.0.1:8780`，`IPAddressDeny=any`，只能跟本机说话。它有自己的 PID 命名空间，读不到 worker 的环境变量。
+- **管理后台**只听 `127.0.0.1:8781`，加固项跟接口进程一样：`IPAddressDeny=any`、自己的 PID 命名空间、没有钥匙文件。Caddyfile 里没有通向它的规则（测试核对），只能经 SSH 隧道访问。worker 的地址限制也挡着 127.0.0.1，worker 连不到它。
+- **请求体上限**：Caddy 对 `PUT /api/v1/private/file` 放到 8 MiB，其余一律 64 KiB；接口进程自己再按同样的数限一遍。8 MiB 跟 `cloud.json` 的 `private_file_mb` 默认值 8 对齐（测试核对）。调小 `private_file_mb` 不用改 Caddyfile；调大要改仓库里的 Caddyfile 再发版本，不要直接改主机上的 `/etc/caddy/Caddyfile`（下次切换会被盖掉）。除私有区写文件以外，`/api/v1/*` 的请求体由 Caddy 先收完再转给接口进程（`request_buffers 64KiB`），慢慢发请求体占不住接口进程的线程；私有区写文件不缓冲，接口进程同时最多 8 个在读请求体、读完才进写盘的闸门（同时最多 4 个）。接口进程和管理后台的单元都设了 `TasksMax=256`，线程越堆越多时到这里为止。Caddy 读请求体的时限是 120 秒（8 MiB 在 0.6 Mbit/s 上行也传得完），写回应的时限是 150 秒（含读请求体的时间，所以要更长）。这两个时限对所有路径都生效。
 - **处理进程（worker）连不了元数据服务器和内网。** 它要抓订阅链接，链接可能被人指到云主机的内网地址，比如元数据服务器 169.254.169.254（能拿到服务账号的令牌）。worker 单元用 `IPAddressDeny` 挡住这些网段：链路本地 169.254.0.0/16、内网 10.0.0.0/8、172.16.0.0/12、192.168.0.0/16、100.64.0.0/10、本机 127.0.0.0/8 和 0.0.0.0/8、IPv6 的 ::1、fc00::/7、fe80::/10。公网照常放行。按 IP 判断：域名解析成什么都一样挡，ffmpeg、yt-dlp 这些子进程也挡。
 - **worker 只放行两个本机地址**：127.0.0.53（systemd-resolved）和 127.0.0.2（预留给以后的本机转写服务，暂未启用；启用后听 `127.0.0.2:<转写端口>`）。`IPAddressAllow` 只认地址不认端口，放行 127.0.0.1 就等于放行接口进程和管理后台，所以转写服务单独用 127.0.0.2。
 - **DNS**：GCE 默认的 DNS 就是 169.254.169.254，已经被挡。所以 worker 看到的 `/etc/resolv.conf` 换成 systemd-resolved 的那份（`nameserver 127.0.0.53`）；systemd-resolved 不受限制，替它去问上游。
@@ -486,15 +552,28 @@ gcloud --project=<项目id> compute disks delete spark-restore-test --zone=europ
 
 ## 6. 要在主机上核对的（都还没有验证）
 
-- `systemd-analyze verify` 五个单元文件不报错（`spark-release switch` 会跑）。
-- `caddy validate` 通过（`spark-release switch` 用 caddy 用户跑）。Debian 13 的 caddy 版本支持 Caddyfile 里的每一条写法（要 2.6 以上）。
+这一节也是第 2 步第 10 批和上线时要跑的清单。语法检查只在主机上做：开发机上不装 caddy，测试里只做静态核对。
+
+- `systemd-analyze verify` 六个单元文件不报错（`spark-release switch` 会跑）。
+- `caddy validate` 通过（`spark-release switch` 用 caddy 用户跑）。Debian 13 的 caddy 版本支持 Caddyfile 里的每一条写法（要 2.6 以上；`request_body` 带命名匹配器、`not` 块）。
+- 私有区的请求体上限生效：登录后 `PUT /api/v1/private/file` 传一个 7 MiB 的 `.md` 成功，9 MiB 的回 413；别的路径（比如 `POST /api/v1/auth/login`）超过 64 KiB 回 413。超限时 Caddy 回什么状态码跟 caddy 版本有关（413 或 502，未验证），记下实际结果；不能是 2xx。
+- 管理后台在加固下能起来：`systemctl is-active spark-console` 是 active，`sudo ss -tlnp | grep 8781` 只有 `127.0.0.1:8781`。
+- 外网连不到管理后台：从你的电脑访问 `https://<你的域名>/` 和 `https://<你的域名>/login` 都回 404。
+- 隧道能用：开 `gcp/console-tunnel.sh --apply`，在单独的浏览器配置里打开 `http://127.0.0.1:8781/` 能看到登录页，用第 3.13 步的账号能登录。
+- 慢网络传大文件：用 `curl --limit-rate 80k` 登录后 PUT 一个 7 MiB 的 `.md`（要传 90 秒左右），回 2xx，不是连接被断开。核对 `read_body 120s`、`write 150s` 生效。
+- Safari 经 `http://127.0.0.1` 能不能登录（Cookie 不带 `Secure`，应该能）。
+- 第一次升到第 9 批以后：`spark-console` 是 active 和 enabled（release.sh 会自动再切换一次）。
+- `TasksMax=256` 到上限时接口进程不退出，只是新连接被关掉（未验证）：可以临时把单元的 TasksMax 调小，用 `curl` 并发连几十个慢连接看日志。
+- `request_buffers` 生效：对 `POST /api/v1/auth/login` 用 `curl --limit-rate 1` 慢慢发请求体，接口进程的日志里在请求体发完以前没有这一行请求。
+- 回滚到没有 `spark-console.service` 的发布：spark-release 停掉并 disable 管理后台，别的服务照常起。
+- **【管理员本人】** OpenRouter 后台里，服务器用的那把钥匙设了硬额度（credit limit），数额不高于 `budget_usd`。预算闸门在查用量一直失败时会放行，只有这个硬额度兜底（第 4.3 节「预算」）。
 - `spark-secrets.service` 在它的加固项下能跑 gcloud，也能读 `/etc/spark/keys.env`：`sudo systemctl start spark-secrets`，看 `journalctl -u spark-secrets`，`sudo stat -c '%U:%G %a' /run/spark/secrets.env` 是 `root:root 600`，再 `sudo rm -f /run/spark/secrets.env`。
 - worker 自动重启（`Restart=on-failure`）时会再拉起一次 `spark-secrets`：`sudo systemctl kill -s KILL spark-worker`，看 `journalctl -u spark-secrets` 多了一次运行。
 - worker 的地址限制生效：`sudo systemd-run --pty -p IPAddressDeny=169.254.0.0/16 -p IPAddressAllow=127.0.0.53/32 curl -m 5 http://169.254.169.254/` 要失败；或者看 worker 抓到内网地址的条目报连接错误。
 - worker 能解析域名：`sudo journalctl -u spark-worker` 里没有解析失败。`/run/systemd/resolve/stub-resolv.conf` 存在。
 - systemd-resolved 装上以后主机自己的 DNS 正常（`resolvectl status`，`getent hosts metadata.google.internal`）。
-- `systemctl --version` 是 257 以上：接口单元的 `PrivatePIDs=yes` 要它。
-- 两个服务在加固下能起来：Python 3.15、ffmpeg、yt-dlp 不被 `SystemCallFilter=@system-service` 挡住。
+- `systemctl --version` 是 257 以上：接口单元和管理后台单元的 `PrivatePIDs=yes` 要它。
+- 三个服务在加固下能起来：Python 3.15、ffmpeg、yt-dlp 不被 `SystemCallFilter=@system-service` 挡住。
 - 访问日志里没有请求头，网址里没有查询串。`https://<你的域名>/` 回 404，`/api/v1/health` 回 200，有 HSTS 头，没有 `Server: Caddy`。
 - `ss -ulpn` 里 Caddy 没有听 UDP 443。
 - gcp/cloud-setup.sh 用到的 gcloud 输出格式（防火墙规则的 describe、资源策略列表）跟脚本的预期一致。不一致时脚本只报警告，不改资源。
@@ -506,7 +585,7 @@ gcloud --project=<项目id> compute disks delete spark-restore-test --zone=europ
 1. **开计费**：在统一付费的 Google Cloud 账号下建一个项目，开通计费。把项目 id 告诉管理员（项目 id 不是秘密，但不写进仓库）。
 2. **买域名**：买域名，定一个子域名，告诉管理员。DNS 的 A 记录由管理员加；他没有 DNS 的权限，就由你照他给的 IP 加。
 3. **给管理员授权**：在项目的 IAM 里给管理员的 Google 账号第 1.1 节列的角色。管理员换人时，收回旧账号的这些角色。
-4. **钥匙**：在 OpenRouter 建一把只给服务器用的钥匙，设一个小额度；准备转写 API 的钥匙。当面交给管理员，或者你本人照第 3.3 步放。不要经过聊天、邮件或仓库。
+4. **钥匙**：在 OpenRouter 建一把只给服务器用的钥匙，在 OpenRouter 后台给它设硬额度（不高于每月预算 `budget_usd`，默认 500 美元）；准备转写 API 的钥匙。当面交给管理员，或者你本人照第 3.3 步放。不要经过聊天、邮件或仓库。
 5. **定主机规格**：e2-standard-2、没有显卡（2026-12-03 已定不用显卡，`SPARK_ACCELERATOR` 留空）。
 6. **定告警邮箱**：存活检查失败时发给谁。
 7. **核对异地备份的范围**：快照存在 `eu` 多地区（欧盟境内，由 Google 定具体地区）。确认可以接受。

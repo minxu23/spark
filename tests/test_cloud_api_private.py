@@ -472,6 +472,69 @@ def test_写的并发闸门_默认4个():
     assert app.extensions["spark_private_write_gate"].limit == 4
 
 
+def test_读请求体的闸门_默认8个():
+    from cloud.api import guard
+    app = api_app.create_app("/nonexistent", DOMAIN)
+    assert guard.MAX_PRIVATE_BODY_READS_IN_FLIGHT == 8
+    assert app.extensions["spark_private_read_gate"].limit == 8
+
+
+def test_读请求体的闸门_满了503_写闸门不动(tmp_path):
+    """第 2 步第 9 批：慢慢传的客户端只占读的位置。读的位置满了回 503，写盘的位置一个都没被占。"""
+    from cloud.api import guard
+    data = make_data_root(tmp_path, [(EMAIL_A, "user")])
+    read_gate, write_gate = guard.AuthGate(1), guard.AuthGate(1)
+    c = Client(api_app.create_app(str(data), DOMAIN, private_write_gate=write_gate, private_read_gate=read_gate))
+    ta = c.token(EMAIL_A)
+    assert read_gate.try_enter()                # 占住唯一的读位置（当作有人在慢慢传）
+    r = c.put(ta, NOTE, "x")
+    assert r.status_code == 503 and _err(r) == "busy" and r.headers["Retry-After"] == "2"
+    assert c.tree(ta)["files"] == []
+    assert write_gate.try_enter()               # 写的位置还空着
+    write_gate.leave()
+    read_gate.leave()
+    assert c.put(ta, NOTE, "x").status_code == 201
+    # 两道闸门都放回了位置（出错也放回：413 过大、412 条件不对）
+    r = c.put(ta, "Spark/笔记/大.md", b"a" * (8 * MB + 1))
+    assert r.status_code == 413
+    assert c.put(ta, NOTE, "y").status_code == 412
+    assert read_gate.try_enter() and write_gate.try_enter()
+    read_gate.leave()
+    write_gate.leave()
+
+
+class _RecordingGate:
+    def __init__(self, name, events, check=None):
+        self.name, self.events, self.check, self.limit = name, events, check, 1
+
+    def try_enter(self):
+        if self.check:
+            self.check()
+        self.events.append(f"{self.name}+")
+        return True
+
+    def leave(self):
+        self.events.append(f"{self.name}-")
+
+
+def test_读完请求体才进写闸门(tmp_path):
+    data = make_data_root(tmp_path, [(EMAIL_A, "user")])
+    events = []
+
+    def body_already_read():
+        # 进写闸门的时候，请求体已经读完了：流里读不出东西
+        assert request.stream.read(1) == b""
+        events.append("body-done")
+
+    read_gate = _RecordingGate("read", events)
+    write_gate = _RecordingGate("write", events, check=body_already_read)
+    c = Client(api_app.create_app(str(data), DOMAIN, private_write_gate=write_gate, private_read_gate=read_gate))
+    ta = c.token(EMAIL_A)
+    assert c.put(ta, NOTE, "正文" * 1000).status_code == 201
+    assert events == ["read+", "read-", "body-done", "write+", "write-"]
+    assert c.get(ta, NOTE).get_data(as_text=True) == "正文" * 1000
+
+
 # ---------------------------------------------------------------- 请求体上限
 
 def test_PUT私有文件_收得下8MB_多一个字节413(world):

@@ -5,8 +5,12 @@
 # （/etc/systemd/system/caddy.service.d/spark.conf，见 README.md）。没给就解析失败，Caddy 不起。
 #
 # 做的事：
-# - 只把 /api/v1/* 转到 127.0.0.1:8780，其余路径一律 404。
+# - 只把 /api/v1/* 转到 127.0.0.1:8780，其余路径一律 404。分两个 handle（第 2 步第 9 批）：
+#   私有区写文件不缓冲请求体；别的 /api/v1/* 由 Caddy 收完请求体再转（request_buffers），慢慢发也占不住接口进程的线程。
+# - 管理后台（spark-console）不经 Caddy：这里没有任何通向它的规则，也不写它的端口（第 2 步方案 4.2 节，测试核对）。
 # - 请求体上限 64 KiB（跟 cloud/api/app.py 的 MAX_BODY_BYTES 一样，测试核对）。
+#   只有 PUT /api/v1/private/file（私有区写文件）放大到 8 MiB，跟 cloud.json 的 private_file_mb 默认值 8 一样
+#   （接口进程按 private_file_mb × 1024 × 1024 字节限，测试核对）。见下面 request_body 那两段的注释。
 # - HSTS。不回 Server 头。
 # - 访问日志不记请求头、响应头，网址里的查询串换成「?…」。
 # - 证书走 Let's Encrypt。防火墙只开 443，所以关掉 HTTP 验证，只走 TLS-ALPN 验证。
@@ -22,8 +26,15 @@
 		protocols h1 h2
 		timeouts {
 			read_header 10s
-			read_body 15s
-			write 60s
+			# 读完整个请求（含请求体）的时限。原来是 15 秒；私有区一个文件最大 8 MiB，15 秒要 4.5 Mbit/s 以上的上行。
+			# 120 秒：8 MiB 在 0.6 Mbit/s 上行（手机网络差的时候）也传得完；1 Mbit/s 大约 67 秒。
+			# 这是整个站点的设置，Caddy 不能按路径分。代价：别的路径慢慢发请求体也能占住连接 120 秒，
+			# 但它们的请求体最多 64 KiB，接口进程那边还有 30 秒的读超时（每次读之间）。
+			read_body 120s
+			# 写回应的时限。HTTP/1.1 从读完请求头算起，HTTP/2 从这个请求开始算起，读请求体的时间也算在里面。
+			# 所以要比 read_body 长：原来的 60 秒会让传了 60 秒以上的大文件写进去了、回应却发不出去
+			# （客户端以为失败，带 If-None-Match 重传又得到 412）。150 秒 = read_body 120 秒 + 30 秒处理和回应。
+			write 150s
 			idle 2m
 		}
 	}
@@ -36,8 +47,31 @@
 		}
 	}
 
-	request_body {
+	# 请求体上限。两段的匹配条件互斥，每个请求只套一段：
+	# 两段都套上时 Caddy 会把两个上限叠起来，生效的是小的那个（8 MiB 就白放了）。
+	@private_put {
+		method PUT
+		path /api/v1/private/file
+	}
+	@not_private_put {
+		not {
+			method PUT
+			path /api/v1/private/file
+		}
+	}
+	request_body @not_private_put {
 		max_size 64KiB
+	}
+	# 私有区写文件。8MiB 要跟 cloud.json 的 private_file_mb 一起改（默认 8，单位是 MiB）：
+	# - 调小 private_file_mb：这里不用改，接口进程自己会回 413。
+	# - 调大 private_file_mb：这里也要改大，改仓库里的这个文件，再发一个版本。
+	#   不要直接改主机上的 /etc/caddy/Caddyfile：下一次 spark-release switch 会用发布里的文件盖掉。
+	# 登没登录 Caddy 不知道，接口进程先查令牌、再放大上限；没登录的仍按 64 KiB 收。
+	# 这条路径的请求体不在 Caddy 里缓冲（下面 @private_put 那个 handle 不写 request_buffers）：
+	# 缓冲 8 MiB 要占 Caddy 的内存，没登录的人也能让它占。慢慢传的只能占接口进程的读位置
+	# （cloud/api/private.py：同时最多 8 个在读请求体，读完才进写盘的闸门，写盘同时最多 4 个）。
+	request_body @private_put {
+		max_size 8MiB
 	}
 
 	header {
@@ -45,11 +79,34 @@
 		-Server
 	}
 
-	handle /api/v1/* {
+	# 转给接口进程的两段。匹配条件互斥（@api_other 自己就排除了私有区写文件），跟 handle 的先后无关：
+	# Caddy 会按路径匹配器的长短给同名指令重排，用命名匹配器、条件互斥就不怕重排。
+	@api_other {
+		path /api/v1/*
+		not {
+			method PUT
+			path /api/v1/private/file
+		}
+	}
+
+	# 私有区写文件：不缓冲，边收边转（理由见上面 request_body @private_put 的注释）。
+	handle @private_put {
 		reverse_proxy 127.0.0.1:8780 {
 			# 只给后端真实的来源地址，不转客户端自己带的 X-Forwarded-For
 			header_up X-Forwarded-For {remote_host}
 			# Host 只留域名，不带端口（接口进程只认域名本身）
+			header_up Host {host}
+		}
+	}
+
+	# 别的 /api/v1/*：Caddy 先把请求体（最多 64 KiB，跟上面的上限一样）收完，再转给接口进程。
+	# 不缓冲的话，没登录的人对 POST /api/v1/auth/login 每 25 秒发 1 个字节，能占住接口进程的一个线程
+	# 120 秒（接口进程每次读的 30 秒超时触发不了）；HTTP/2 一条连接还能开多个流。
+	# 缓冲以后慢的只占 Caddy 的连接，每个最多 64 KiB 内存。改上限时两处一起改。
+	handle @api_other {
+		reverse_proxy 127.0.0.1:8780 {
+			request_buffers 64KiB
+			header_up X-Forwarded-For {remote_host}
 			header_up Host {host}
 		}
 	}

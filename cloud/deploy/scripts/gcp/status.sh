@@ -6,7 +6,7 @@
 # 跟别的脚本一样，不加 --apply 只打印要跑的查询命令。加了才去查：
 #   - 主机的运行状态、固定 IP
 #   - 两条密钥有没有可用的版本（只看有没有，不读值）
-#   - 主机上：现在和上一个发布、四个服务的状态、数据盘用量、最近的数据库导出
+#   - 主机上：现在和上一个发布、五个服务的状态、数据盘用量、最近的数据库导出
 #   - 从这里访问 https://<域名>/api/v1/health
 
 set -euo pipefail
@@ -65,7 +65,7 @@ for s in $SECRET_NAMES; do
 done
 
 step "主机上的服务"
-REMOTE='echo "现在：$(readlink /opt/spark/app 2>/dev/null || echo 无)"; echo "上一个：$(readlink /opt/spark/app.prev 2>/dev/null || echo 无)"; for u in spark-api spark-worker caddy spark-db-backup.timer; do echo "${u}：$(systemctl is-active "$u" 2>/dev/null || true)"; done; df -h /mnt/spark | tail -n 1; echo "最近的导出：$(sudo -n ls -1t /mnt/spark/db/backup 2>/dev/null | head -n 1)"'
+REMOTE='echo "现在：$(readlink /opt/spark/app 2>/dev/null || echo 无)"; echo "上一个：$(readlink /opt/spark/app.prev 2>/dev/null || echo 无)"; for u in spark-api spark-worker spark-console caddy spark-db-backup.timer; do echo "${u}：$(systemctl is-active "$u" 2>/dev/null || true)"; done; df -h /mnt/spark | tail -n 1; echo "最近的导出：$(sudo -n ls -1t /mnt/spark/db/backup 2>/dev/null | head -n 1)"'
 if [ "$APPLY" = 1 ]; then
 	host_query "$REMOTE"
 	printf '%s\n' "$HOST_OUT"

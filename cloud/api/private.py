@@ -17,8 +17,10 @@
 路径放在网址参数里，访问日志不记网址参数，所以私有文件名不进日志。错误消息里不带路径。
 
 请求体上限：只有 PUT /private/file 放大到单个文件的上限（app.py 按接口设），别的接口仍是 64 KB。
-并发闸门：同时在处理的 PUT /private/file 最多 guard.MAX_PRIVATE_WRITES_IN_FLIGHT（4）个，多的马上回 503，
-不排队（每个请求最多 8 MB 进内存）。闸门在读请求体之前。
+并发闸门（第 2 步第 9 批改）：PUT /private/file 先读请求体、后写盘，两道闸门都是拿不到马上回 503，不排队。
+- 读请求体：同时最多 guard.MAX_PRIVATE_BODY_READS_IN_FLIGHT（8）个，控内存（每个最多 8 MB）。读完就放回。
+- 写盘：读完请求体才进，同时最多 guard.MAX_PRIVATE_WRITES_IN_FLIGHT（4）个。
+  慢慢传的客户端只占读的位置，占不住写的位置（Caddy 对这条路径不缓冲请求体，见 cloud/deploy/Caddyfile）。
 """
 
 from __future__ import annotations
@@ -139,11 +141,17 @@ def put_file():
     rel = _path_arg()
     if_match = _if_match()
     if_none_match = _if_none_match()
+    read_gate = current_app.extensions["spark_private_read_gate"]
+    if not read_gate.try_enter():
+        raise ApiError(503, "busy", "同时在传的文件太多，请稍后再试", {"Retry-After": "2"})
+    try:
+        data = request.get_data(cache=False, parse_form_data=False)
+    finally:
+        read_gate.leave()
     gate = current_app.extensions["spark_private_write_gate"]
     if not gate.try_enter():
         raise ApiError(503, "busy", "同时在写的文件太多，请稍后再试", {"Retry-After": "2"})
     try:
-        data = request.get_data(cache=False, parse_form_data=False)
         pv, cache = private_root()
         out = files.write(pv, cache, rel, data, if_match=if_match, if_none_match=if_none_match, limits=limits())
     finally:
