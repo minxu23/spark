@@ -129,10 +129,13 @@ struct AgentCard: Identifiable {
 }
 
 struct AgentMessage: Identifiable {
+    enum Notice { case noModel, retry }
     let id = UUID()
     let user: Bool
     let text: String
     var cards: [AgentCard] = []
+    /// 系统消息（不是模型回的，也不进提示词）：没配模型带「打开设置」，没听懂带「再试一次」
+    var notice: Notice?
 }
 
 @MainActor
@@ -141,15 +144,30 @@ final class AgentChat {
     static let shared = AgentChat()
     var messages: [AgentMessage] = []
     var thinking = false
-    var error: String?
+    /// 这一轮是被「停下」中止的
+    var stopped = false
+    /// 这一轮发出去的时间（等待状态显示已等的秒数）
+    var askedAt = Date()
     private var task: Task<Void, Never>?
+    private struct NoModel: Error {}
 
     func send(_ text: String, store: OrganizeStore) {
         let said = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !said.isEmpty, !thinking else { return }
         messages.append(AgentMessage(user: true, text: said))
-        error = nil
+        stopped = false
         thinking = true
+        askedAt = .now
+        task = Task { await ask(said, store: store) }
+    }
+
+    /// 「再试一次」：去掉那条提示，用同一句话重发（用户那句话还在对话里，不重复添加）
+    func retry(store: OrganizeStore) {
+        guard !thinking, messages.last?.notice == .retry, let said = messages.last(where: \.user)?.text else { return }
+        messages.removeLast()
+        stopped = false
+        thinking = true
+        askedAt = .now
         task = Task { await ask(said, store: store) }
     }
 
@@ -157,20 +175,28 @@ final class AgentChat {
 
     private func ask(_ said: String, store: OrganizeStore) async {
         defer { thinking = false }
-        let history = messages.map { (user: $0.user, text: $0.text) }
+        let history = messages.filter { $0.notice == nil }.map { (user: $0.user, text: $0.text) }
         let earlier = messages.flatMap(\.cards).compactMap { c -> String? in
             guard let p = c.plan else { return nil }
             let state = c.opID.flatMap { store.op($0) }.map { $0.undone ? "[已撤销]" : "[已执行]" } ?? (c.dismissed ? "[用户不要这条]" : "[还没执行]")
             return "\(state) \(OrganizeOp.json(p))"
         }
         let prompt = AgentPrompt.build(name: store.agentName, store: store, history: history, plans: earlier)
+        let text: String
         do {
-            let text: String
-            #if DEBUG
-            if Fixture.isOn { text = FixtureAgent.reply(said) } else { text = try await Self.complete(prompt) }
-            #else
-            text = try await Self.complete(prompt)
-            #endif
+            text = try await Self.reply(prompt, said: said)
+        } catch is CancellationError {
+            stopped = true
+            return
+        } catch is NoModel {
+            messages.append(AgentMessage(user: false, text: "还没设置模型，\(store.agentName) 没法回答。", notice: .noModel))
+            return
+        } catch {
+            // 不给用户看状态码和接口原文
+            messages.append(AgentMessage(user: false, text: "模型这次没有正常回复，稍后再试一次。", notice: .retry))
+            return
+        }
+        do {
             let r = try OrganizePlan.parse(text)
             var cards = r.plans.map { raw -> AgentCard in
                 do { return AgentCard(plan: try OrganizePlan.validate(raw)) } catch let e as OrganizeRules.Failure {
@@ -179,17 +205,19 @@ final class AgentChat {
             }
             if r.dropped > 0 { cards.append(AgentCard(plan: nil, error: "还有 \(r.dropped) 条超出了一次 \(OrganizePlan.maxPlans) 条的上限，没有采用")) }
             messages.append(AgentMessage(user: false, text: r.reply, cards: cards))
-        } catch is CancellationError {
-            error = "停下了"
-        } catch let e as OrganizeRules.Failure {
-            error = e.message
         } catch {
-            self.error = error.localizedDescription
+            messages.append(AgentMessage(user: false, text: "这次没听懂，换个说法再试一次。", notice: .retry))
         }
     }
 
-    private static func complete(_ prompt: String) async throws -> String {
-        guard let cfg = LLM.Config.load() else { throw OrganizeRules.Failure(message: "还没设好模型：在「设置」的模型设置里填好再试") }
+    private static func reply(_ prompt: String, said: String) async throws -> String {
+        #if DEBUG
+        if Fixture.isOn {
+            if said.lowercased().contains("nomodel") { throw NoModel() }
+            return FixtureAgent.reply(said)
+        }
+        #endif
+        guard let cfg = LLM.Config.load() else { throw NoModel() }
         return try await LLM.complete(prompt, config: cfg, maxTokens: 4000, timeout: 180)
     }
 
@@ -207,6 +235,9 @@ enum FixtureAgent {
     static func reply(_ said: String) -> String {
         let plans: [[String: Any]]
         let reply: String
+        if said.lowercased().contains("bad") {
+            return "不是 JSON 的乱码"   // 模拟「模型回的格式不对」
+        }
         if said.contains("折叠") || said.contains("收起") || said.lowercased().contains("fold") {
             reply = "好，把 Example Lab Blog 的文章收成一组。"
             plans = [["action": "fold", "name": "Example Lab 实验笔记", "where": ["folder": "信息跟进/Example Lab Blog"]]]
@@ -234,6 +265,8 @@ struct AgentChatView: View {
     @State private var renaming = false
     @State private var newName = ""
     @State private var renameError: String?
+    @State private var showSettings = false
+    @State private var openRule: String?
     @FocusState private var focused: Bool
     private var store: OrganizeStore { .shared }
 
@@ -251,16 +284,22 @@ struct AgentChatView: View {
                         .listRowBackground(Color.clear).listRowSeparator(.hidden)
                 }
                 if chat.thinking {
-                    HStack(spacing: 8) {
-                        ProgressView()
-                        Text("\(store.agentName) 在想…").foregroundStyle(p.ink2)
-                        Button("停下") { chat.stop() }.foregroundStyle(p.accent).buttonStyle(.plain)
+                    TimelineView(.periodic(from: chat.askedAt, by: 1)) { ctx in
+                        let secs = max(0, Int(ctx.date.timeIntervalSince(chat.askedAt)))
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                Text("\(store.agentName) 在想…  \(secs) 秒").foregroundStyle(p.ink2)
+                                Button("停下") { chat.stop() }.foregroundStyle(p.accent).buttonStyle(.plain)
+                            }
+                            if secs > 15 { Text("还在等模型回复").font(.system(size: 12.5)).foregroundStyle(p.ink2) }
+                        }
                     }
                     .font(.system(size: 14)).id("thinking")
                     .listRowBackground(Color.clear).listRowSeparator(.hidden)
                 }
-                if let e = chat.error {
-                    Text(e).font(.system(size: 14)).foregroundStyle(p.danger)
+                if chat.stopped && !chat.thinking {
+                    Text("已停下").font(.system(size: 13)).foregroundStyle(p.ink2)
                         .listRowBackground(Color.clear).listRowSeparator(.hidden)
                 }
             }
@@ -277,7 +316,7 @@ struct AgentChatView: View {
         .task { if !store.loaded { await store.reload(vault) } else { store.settle(); store.readFiles() } }
         .alert("给智能体改名", isPresented: $renaming) {
             TextField("名字", text: $newName)
-            Button("改") {
+            Button("保存") {
                 Task {
                     do { try await store.rename(newName); renameError = nil } catch let e as OrganizeRules.Failure { renameError = e.message }
                     catch { renameError = error.localizedDescription }
@@ -287,6 +326,8 @@ struct AgentChatView: View {
         } message: {
             Text("1–\(OrganizeStore.nameMax) 个字。所有设备共用一个名字。")
         }
+        .sheet(isPresented: $showSettings) { ModelSettingsView() }
+        .navigationDestination(item: $openRule) { FoldDigestView(ruleID: $0) }
     }
 
     private var nameRow: some View {
@@ -338,10 +379,26 @@ struct AgentChatView: View {
                     .padding(.horizontal, 12).padding(.vertical, 8)
                     .background(p.chip, in: RoundedRectangle(cornerRadius: 14))
             }
+        } else if let notice = m.notice {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(m.text).font(.system(size: 14)).lineSpacing(3).foregroundStyle(p.ink2)
+                switch notice {
+                case .noModel:
+                    Button("打开设置") { showSettings = true }
+                        .font(.system(size: 14, weight: .semibold)).foregroundStyle(p.accent).buttonStyle(.plain)
+                case .retry:
+                    if m.id == chat.messages.last?.id {
+                        Button("再试一次") { chat.retry(store: store) }
+                            .font(.system(size: 14, weight: .semibold)).foregroundStyle(p.accent).buttonStyle(.plain)
+                    }
+                }
+            }
+            .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+            .background(p.paper2, in: RoundedRectangle(cornerRadius: 12))
         } else {
             VStack(alignment: .leading, spacing: 10) {
                 if !m.text.isEmpty { Text(m.text).font(.system(size: 15)).lineSpacing(3).foregroundStyle(p.ink) }
-                ForEach(m.cards) { c in AgentCardView(card: c, said: lastUserText(before: m)) }
+                ForEach(m.cards) { c in AgentCardView(card: c, said: lastUserText(before: m)) { openRule = $0 } }
             }
         }
     }
@@ -355,9 +412,14 @@ struct AgentChatView: View {
 struct AgentCardView: View {
     let card: AgentCard
     let said: String
+    /// 点「打开这一组」：推出这条规则的综述页
+    let openGroup: (String) -> Void
     @Environment(\.palette) private var p
+    @State private var expanded = false
     private var store: OrganizeStore { .shared }
     private var chat: AgentChat { .shared }
+    /// 没展开时最多列几篇（加标签、去标签除外：要逐篇看，全部列出）
+    static let shownMax = 6
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -366,16 +428,7 @@ struct AgentCardView: View {
                 Text(pv.title).font(.system(size: 15, weight: .semibold)).foregroundStyle(p.ink)
                 Text("条件：\(pv.conditions)").font(.system(size: 13.5)).foregroundStyle(p.ink2)
                 Text("命中 \(pv.matched) 篇").font(.system(size: 13.5)).foregroundStyle(p.ink2)
-                if !pv.examples.isEmpty {
-                    VStack(alignment: .leading, spacing: 3) {
-                        ForEach(pv.examples) { m in
-                            Text("· \(Markdown.latinQuotes(m.title))").font(.system(size: 13.5)).foregroundStyle(p.ink).lineLimit(1)
-                        }
-                        if pv.matched > pv.examples.count {
-                            Text("还有 \(pv.matched - pv.examples.count) 篇").font(.system(size: 12.5)).foregroundStyle(p.ink2)
-                        }
-                    }
-                }
+                articles(pv)
                 Text(pv.note).font(.system(size: 12.5)).foregroundStyle(p.ink2)
                 actions(pv)
             } else {
@@ -391,36 +444,76 @@ struct AgentCardView: View {
     }
 
     @ViewBuilder
-    private func actions(_ pv: OrganizePreview) -> some View {
-        if let opID = card.opID, let op = store.op(opID) {
-            HStack(spacing: 14) {
-                Text(status(op)).font(.system(size: 13)).foregroundStyle(p.ink2)
-                Spacer(minLength: 0)
-                if !op.undone {
-                    Button("撤销") { Task { await store.undo(op.id) } }
-                        .font(.system(size: 14, weight: .medium)).foregroundStyle(p.accent).buttonStyle(.plain)
+    private func articles(_ pv: OrganizePreview) -> some View {
+        if !pv.examples.isEmpty {
+            let isTag = pv.action == "add_tag" || pv.action == "remove_tag"
+            let shown = isTag || expanded ? pv.examples : Array(pv.examples.prefix(Self.shownMax))
+            let rest = pv.matched - shown.count
+            VStack(alignment: .leading, spacing: 3) {
+                ForEach(shown) { m in
+                    Text("· \(Markdown.latinQuotes(m.title))").font(.system(size: 13.5)).foregroundStyle(p.ink).lineLimit(1)
+                }
+                if rest > 0 && pv.examples.count > shown.count {
+                    Button("还有 \(rest) 篇 ˅") { expanded = true }
+                        .font(.system(size: 12.5)).foregroundStyle(p.accent).buttonStyle(.plain)
+                } else if rest > 0 {
+                    Text("其余 \(rest) 篇没有列出").font(.system(size: 12.5)).foregroundStyle(p.ink2)
+                } else if expanded && !isTag && pv.examples.count > Self.shownMax {
+                    Button("收起 ˄") { expanded = false }
+                        .font(.system(size: 12.5)).foregroundStyle(p.accent).buttonStyle(.plain)
                 }
             }
+        }
+    }
+
+    private func run(_ pv: OrganizePreview) {
+        Task {
+            do {
+                let op = try await store.execute(pv.plan, said: said, preview: pv)
+                chat.update(card.id) { $0.opID = op.id; $0.runError = nil; $0.frozen = pv }
+            } catch let e as OrganizeRules.Failure {
+                chat.update(card.id) { $0.runError = e.message }
+            } catch {
+                chat.update(card.id) { $0.runError = error.localizedDescription }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func actions(_ pv: OrganizePreview) -> some View {
+        if let opID = card.opID, let op = store.op(opID) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 14) {
+                    Text(headline(op, pv)).font(.system(size: 13.5, weight: .semibold)).foregroundStyle(p.ink)
+                    Spacer(minLength: 0)
+                    if op.undone {
+                        Button("执行") {
+                            let fresh = OrganizePreview.make(pv.plan, store: store)
+                            if let why = fresh.blocked { chat.update(card.id) { $0.runError = why } } else { run(fresh) }
+                        }
+                        .font(.system(size: 14, weight: .semibold)).foregroundStyle(p.accent)
+                    } else {
+                        if op.action == "fold", let rid = op.ruleID, store.rule(rid) != nil {
+                            Button("打开这一组") { openGroup(rid) }
+                                .font(.system(size: 14, weight: .medium)).foregroundStyle(p.accent)
+                        }
+                        Button("撤销") { Task { await store.undo(op.id) } }
+                            .font(.system(size: 14, weight: .medium)).foregroundStyle(p.accent)
+                    }
+                }
+                .buttonStyle(.plain)
+                if let d = detail(op) { Text(d).font(.system(size: 12.5)).foregroundStyle(p.ink2) }
+                if let e = card.runError { Text(e).font(.system(size: 12.5)).foregroundStyle(p.danger) }
+            }
         } else if card.dismissed {
-            Text("不要这条了").font(.system(size: 13)).foregroundStyle(p.ink2)
+            Text("不要了").font(.system(size: 13)).foregroundStyle(p.ink2)
         } else if pv.action != "query" {
             if let why = pv.blocked { Text(why).font(.system(size: 13)).foregroundStyle(p.danger) }
             if let e = card.runError { Text(e).font(.system(size: 13)).foregroundStyle(p.danger) }
             HStack(spacing: 18) {
-                Button("执行") {
-                    Task {
-                        do {
-                            let op = try await store.execute(pv.plan, said: said, preview: pv)
-                            chat.update(card.id) { $0.opID = op.id; $0.runError = nil; $0.frozen = pv }
-                        } catch let e as OrganizeRules.Failure {
-                            chat.update(card.id) { $0.runError = e.message }
-                        } catch {
-                            chat.update(card.id) { $0.runError = error.localizedDescription }
-                        }
-                    }
-                }
-                .font(.system(size: 14, weight: .semibold)).foregroundStyle(pv.executable ? p.accent : p.ink2)
-                .disabled(!pv.executable)
+                Button("执行") { run(pv) }
+                    .font(.system(size: 14, weight: .semibold)).foregroundStyle(pv.executable ? p.accent : p.ink2)
+                    .disabled(!pv.executable)
                 Button("不要这条") { chat.update(card.id) { $0.dismissed = true } }
                     .font(.system(size: 14)).foregroundStyle(p.ink2)
             }
@@ -428,20 +521,39 @@ struct AgentCardView: View {
         }
     }
 
-    private func status(_ op: OrganizeOp) -> String {
+    /// 卡片按钮行左边那句：状态名照设计文档 3.6 节
+    private func headline(_ op: OrganizeOp, _ pv: OrganizePreview) -> String {
+        if op.undone { return "已撤销" }
+        let changed = max(0, pv.matched - pv.unchanged)
+        if !op.isRule {
+            switch store.delivery(op.queueID) {
+            case .waiting: return "待交给 Mac，交了才改文章"
+            case .sent: break
+            case .localOnly, .failed: return "没改文章"
+            }
+            if op.rejected != nil { return "没改文章" }
+        }
+        switch op.action {
+        case "fold": return "✓ 已折叠 \(pv.matched) 篇"
+        case "delete_rule": return "✓ 已删掉这条规则"
+        case "add_tag": return "✓ 加好了 \(changed) 篇"
+        default: return "✓ 去好了 \(changed) 篇"
+        }
+    }
+
+    /// 状态名下面的补充说明（规则交给 Mac 的进度、Mac 没收的原因）；没有要说的返回 nil
+    private func detail(_ op: OrganizeOp) -> String? {
         let undoing = op.undone
-        let head = undoing ? "已撤销" : op.isRule ? "已在手机上生效" : "已执行"
         if op.localOnly {
-            return op.isRule ? "\(head)（解除了配对，没交给 Mac，只在这台手机上）" : "\(head)：解除了配对，没交给 Mac，文章没改"
+            return op.isRule ? "解除了配对，没交给 Mac，只在这台手机上" : "解除了配对，没交给 Mac，文章没改"
         }
         if let why = op.rejected, !undoing { return "Mac 没收：\(why)。列表以电脑上的规则为准" }
         if op.noop, !undoing { return op.action == "fold" ? "Mac 上已经有条件一样的规则，用那一条" : "Mac 上已经没有这条规则了" }
-        let d = store.delivery(undoing ? (op.undoQueueID ?? op.queueID) : op.queueID)
-        switch d {
-        case .localOnly: return op.isRule ? "\(head)（没跟电脑配对，只在这台手机上）" : head
-        case .waiting: return "\(head)，待交给 Mac"
-        case .sent: return "\(head)，已交给 Mac"
-        case .failed(let why): return "\(head)，Mac 没收：\(why)"
+        switch store.delivery(undoing ? (op.undoQueueID ?? op.queueID) : op.queueID) {
+        case .localOnly: return op.isRule ? "没跟电脑配对，只在这台手机上" : nil
+        case .waiting: return undoing ? "撤销待交给 Mac" : op.isRule ? "规则待交给 Mac" : nil
+        case .sent: return op.isRule || undoing ? "已交给 Mac" : nil
+        case .failed(let why): return "Mac 没收：\(why)"
         }
     }
 }

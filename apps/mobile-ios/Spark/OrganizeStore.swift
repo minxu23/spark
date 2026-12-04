@@ -378,6 +378,8 @@ struct OrganizePreview {
     var changePaths: [String] = []
     /// 同电脑 tag_organize.PATHS_MAX
     static let pathsMax = 20000
+    /// 折叠、删规则、只看：卡片最多带这么多篇的标题（界面先列 6 篇，其余点开）；加标签、去标签全部带上
+    static let listMax = 200
 
     var executable: Bool { action != "query" && blocked == nil }
 
@@ -401,7 +403,7 @@ struct OrganizePreview {
             }
             return OrganizePreview(plan: plan, action: action, title: action == "fold" ? "折叠成一组「\(name)」" : "删掉折叠规则「\(name)」",
                                    conditions: OrganizeRules.describe(cond), matched: hits.count, unchanged: 0,
-                                   examples: Array(hits.prefix(3)),
+                                   examples: Array(hits.prefix(OrganizePreview.listMax)),
                                    note: action == "fold" ? "只改列表显示，不改文章。以后新进来的也自动归进这一组。" : "这一组的文章回到列表里，一篇篇显示。",
                                    blocked: blocked)
         default:
@@ -416,7 +418,7 @@ struct OrganizePreview {
             let note = action == "query" ? "只列出来，不改任何东西。"
                 : "交给 Mac 改文章的标签，Mac 改完同步回来。\(unchanged > 0 ? "其中 \(unchanged) 篇已经是这样，不用改。" : "")"
             return OrganizePreview(plan: plan, action: action, title: title, conditions: OrganizeRules.describe(w), matched: hits.count,
-                                   unchanged: unchanged, examples: Array(hits.prefix(action == "query" ? 20 : 3)), note: note,
+                                   unchanged: unchanged, examples: action == "query" ? Array(hits.prefix(OrganizePreview.listMax)) : hits, note: note,
                                    blocked: action != "query" && hits.count == unchanged ? "没有要改的文章" : nil,
                                    changePaths: action == "add_tag" ? hits.filter { !$0.full.tags.contains(want) }.map(\.rel)
                                        : action == "remove_tag" ? hits.filter { $0.full.tags.contains(want) }.map(\.rel) : [])
