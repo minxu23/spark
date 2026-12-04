@@ -41,7 +41,7 @@
 /* 和智能体对话（Mac 浮层） */
 html.spark-page main.spark { max-width: none; padding: 14px 16px 16px; display: flex; flex-direction: column; min-height: 100vh; }
 .spark-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding-bottom: 10px; border-bottom: 1px solid var(--rule); }
-.spark-name { margin: 0; flex: 1; font-size: 1.15em; display: flex; align-items: baseline; gap: .6em; }
+.spark-name { margin: 0; flex: 1; font-size: 1.15em; font-weight: 600; display: flex; align-items: baseline; gap: .6em; }
 .spark-rename { display: flex; gap: 6px; align-items: center; flex-basis: 100%; }
 .spark-rename[hidden] { display: none; }
 .spark-rename input { font: 14px/1.3 var(--sans); padding: 5px 8px; border: 1px solid var(--rule); border-radius: 4px; background: var(--paper); color: var(--ink); width: 12em; }

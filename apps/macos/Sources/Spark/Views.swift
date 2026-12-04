@@ -274,6 +274,12 @@ private struct ItemList: View {
     /// 筛选里的「星标」：只看加了星标的剪藏（同手机书架的「星标」分类）
     static let starTag = "\u{1}starred"
     private var starCount: Int { model.items.filter { $0.starred == true }.count }
+    /// 标签筛选按钮上的字：跟菜单里选中的那一项一样（「全部 72」「星标 3」「AI工具 5」）
+    private var clipTagTitle: String {
+        guard let t = clipTag else { return "全部 \(model.items.count)" }
+        if t == Self.starTag { return "星标 \(starCount)" }
+        return "\(t) \(clipTags.first { $0.0 == t }?.1 ?? 0)"
+    }
     /// 标签按篇数从多到少
     private var clipTags: [(String, Int)] {
         var count: [String: Int] = [:]
@@ -371,12 +377,18 @@ private struct ItemList: View {
     private var clipBar: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Picker("标签", selection: $clipTag) {
-                    Text("全部 \(model.items.count)").tag(String?.none)
-                    if starCount > 0 { Text("星标 \(starCount)").tag(String?.some(Self.starTag)) }
-                    ForEach(clipTags, id: \.0) { t, n in Text("\(t) \(n)").tag(String?.some(t)) }
+                // 用菜单按钮（同右边的排序）：弹出式 Picker 在这里量不出宽度，「全部 72」只剩一个箭头
+                Menu {
+                    Picker("标签", selection: $clipTag) {
+                        Text("全部 \(model.items.count)").tag(String?.none)
+                        if starCount > 0 { Text("星标 \(starCount)").tag(String?.some(Self.starTag)) }
+                        ForEach(clipTags, id: \.0) { t, n in Text("\(t) \(n)").tag(String?.some(t)) }
+                    }
+                    .pickerStyle(.inline).labelsHidden()
+                } label: {
+                    Label(clipTagTitle, systemImage: "tag")
                 }
-                .labelsHidden().fixedSize()
+                .menuStyle(.borderlessButton).fixedSize()
                 .help("按标签筛")
                 Spacer()
                 Menu {

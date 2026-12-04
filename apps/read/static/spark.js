@@ -111,7 +111,7 @@
     if (RULE_ACTION(pv.action)) {
       card.append(el("p", { className: "hint", textContent: `条件：${pv.conditions}。现在命中 ${pv.matched} 篇` +
         (pv.action === "fold" ? "，以后新进来的命中了也自动归进这一组。只改列表里的显示，不改文章。" : "。删掉以后这些文章在列表里不再折叠。") }));
-      if (pv.exists) card.append(el("p", { className: "hint err", textContent: `已经有一条条件一样的规则：「${pv.exists.name}」。` }));
+      if (pv.exists && p.status === "pending") card.append(el("p", { className: "hint err", textContent: `已经有一条条件一样的规则：「${pv.exists.name}」。` }));
     } else if (pv.action === "merge") {
       const srcs = pv.srcs.map((s) => `「${s.tag}」${s.count} 篇` + (s.via ? `（现在算在「${s.via}」下）` : "")).join("、");
       card.append(el("p", { className: "hint", textContent: `${srcs} → 「${pv.dst}」${pv.dst_count} 篇，合并后共 ${pv.total} 篇。合并只记在对照表里，不改原文。` }));
@@ -221,7 +221,8 @@
     $("spark-chats").replaceChildren(el("option", { value: "", textContent: "以前的对话" }),
       ...chatList.map((c) => el("option", { value: c.id, textContent: `${when(c.updated_at)}　${c.title || "（空）"}` })));
     $("spark-chats").hidden = chatList.length === 0;
-    const id = openId === undefined ? (chatList[0] && chatList[0].id) : openId;
+    // 不指定时打开一段新对话（浮层是随手说一句的地方）；以前的对话在下拉框里选
+    const id = openId === undefined ? chatId : openId;
     if (!id) { drawChat(null); return; }
     try { drawChat(await call(`${API}/chats/${id}`)); } catch (e) { say(e.message, true); drawChat(null); }
   }
@@ -259,5 +260,6 @@
     },
   };
   showName(name);
+  drawChat(null);
   loadChats();
 })();

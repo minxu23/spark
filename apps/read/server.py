@@ -4042,8 +4042,8 @@ def spark_page():
 <body>
 <main class="spark" id="spark" data-base="{sr}">
 <header class="spark-head">
-<h1 class="spark-name"><span id="spark-name">{name}</span>
-<button type="button" class="link-btn" id="spark-rename" aria-label="给{name}改名">改名</button></h1>
+<div class="spark-name" role="heading" aria-level="1"><span id="spark-name">{name}</span>
+<button type="button" class="link-btn" id="spark-rename" aria-label="给{name}改名">改名</button></div>
 <form class="spark-rename" id="spark-rename-form" hidden>
 <input id="spark-name-input" maxlength="{agent_profile.NAME_MAX}" aria-label="新名字" />
 <button type="submit" class="btn">好</button> <button type="button" class="btn" id="spark-rename-cancel">算了</button>
