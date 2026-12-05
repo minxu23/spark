@@ -197,7 +197,7 @@ DISKS = [
 DIRS = ["Spark", "Spark/", "Spark/Dwarkesh", "Spark/硅谷101", "Spark/信息跟进", "Spark/信息跟进/AI", "Spark/信息跟进/简报", "Spark/信息跟进/a/b",
         "Spark/剪藏", "Spark/论文", "Spark/笔记", "Spark/会议", "Spark/会议/X", "Spark/会议/X/notes", "Spark/播客", "Spark/播客/Y",
         "Spark/播客/.hidden", "Spark/信息", "Spark/信息/Z", "Spark/信息/简报", "Spark/.x", "Spark/Dwarkesh/notes", "output", "output/复盘", "Other/x",
-        "Spark/剪藏/sub", "Spark/简报"]
+        "Spark/剪藏/sub", "Spark/简报", "Spark/保险箱"]
 
 
 def _old_shelf(d):
@@ -299,15 +299,13 @@ def test_读树里的布局(swift, tmp_path):
             for rel in c["rels"]:
                 (spark / rel).mkdir(parents=True, exist_ok=True)
             subs = [{"name": n, "folder": f} for n, f in c["subs"]]
-            # 「保险箱」是第 2 步只在电脑上加的保留名，手机 PathRules 第 4 步再加（docs/方案-保险箱.md §9）；加上之后去掉这个过滤
-            want = sorted(n for n in layout.taken_names(str(spark), subs) if n != layout.VAULT_DIRNAME)
-            assert [n for n in got["taken"] if n != layout.VAULT_DIRNAME] == want, c
+            assert got["taken"] == sorted(layout.taken_names(str(spark), subs)), c
 
 
 def test_书架认文件夹_老布局跟以前一样(swift):
     got = dict(zip(DIRS, swift["shelf"]))
     for d in DIRS:
-        if d in ("Spark", "Spark/", "Spark/会议", "Spark/播客", "Spark/信息", "Spark/.x"):
+        if d in ("Spark", "Spark/", "Spark/会议", "Spark/播客", "Spark/信息", "Spark/.x", "Spark/保险箱"):
             continue    # 新保留名、容器、点开头的：以前会当成节目，现在不是（下面单独核对）
         if d.startswith(("Spark/会议/", "Spark/播客/", "Spark/信息/")):
             continue
@@ -319,7 +317,7 @@ def test_书架认文件夹_新布局(swift):
     assert got["Spark/会议/X"] == "summit" and got["Spark/播客/Y"] == "series" and got["Spark/信息/Z"] == "track"
     assert got["Spark/信息/简报"] == "track" and got["Spark/信息跟进/简报"] == "track"   # 简报是信息目录下的一个「订阅」，书架照旧列
     for d in ("Spark/会议", "Spark/播客", "Spark/信息", "Spark/信息跟进", "Spark/会议/X/notes", "Spark/播客/.hidden", "Spark/.x", "Spark", "Spark/",
-              "output", "Other/x", "Spark/剪藏", "Spark/论文", "Spark/笔记"):
+              "output", "Other/x", "Spark/剪藏", "Spark/论文", "Spark/笔记", "Spark/保险箱"):
         assert got[d] is None, d
 
 
