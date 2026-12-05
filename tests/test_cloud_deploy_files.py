@@ -52,7 +52,8 @@ EXPECTED_FILES = {"__init__.py", "README.md", "Caddyfile", "fetch-secrets", "bac
                   "spark-api.service", "spark-worker.service", "spark-console.service", "spark-secrets.service", "spark-db-backup.service",
                   "spark-db-backup.timer", "spark-cloud.env.example", "common.sh", "cloud-setup.sh", "release.sh",
                   "rollback.sh", "console-tunnel.sh", "status.sh", "host-install.sh", "host-release.sh", "gcp.sh",
-                  "ssh-tunnel.sh", "spark-mailer.service", "spark-mailer-secrets.service", "ops-agent.yaml", "mailer.conf.example"}
+                  "ssh-tunnel.sh", "spark-mailer.service", "spark-mailer-secrets.service", "ops-agent.yaml", "mailer.conf.example",
+                  "first-deploy.sh"}
 
 
 def _files():
@@ -101,6 +102,9 @@ ALLOWED_DOMAIN_SUFFIXES = (
     "iam.gserviceaccount.com",  # 服务账号的固定后缀
     "smtp.sendgrid.net",       # 默认发信服务 SendGrid 的 SMTP 服务器（官方文档 2026-12-05 核对过）
     "dl.google.com",           # Ops Agent 的官方安装脚本（README 照官方文档写）
+    "docs.cloud.google.com",  # Google 官方配置文档
+    "console.cloud.google.com",  # first-deploy.sh 向导打开的控制台页面（Logs Explorer、Marketplace）
+    "app.sendgrid.com",        # first-deploy.sh 向导打开的 SendGrid 后台
 )
 
 
@@ -965,8 +969,10 @@ def test_caddy_has_no_new_route_for_mail():
 def test_ops_agent_config_collects_journald():
     text = _text(DEPLOY / "ops-agent.yaml")
     code = "\n".join(x for x in text.splitlines() if not x.lstrip().startswith("#"))
-    assert "type: systemd_journald" in code and "type: include_logs" in code and "exclude_logs" not in code
+    assert "type: systemd_journald" in code and "type: exclude_logs" in code and "include_logs" not in code
     assert 'jsonPayload._SYSTEMD_UNIT =~ "^spark-"' in code
+    assert 'NOT (jsonPayload._SYSTEMD_UNIT =~ "^spark-")' in code
+    assert "default_pipeline:\n        receivers: []" in code
     assert "/etc/google-cloud-ops-agent/config.yaml" in text
 
 

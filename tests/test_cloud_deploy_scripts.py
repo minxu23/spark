@@ -1625,3 +1625,439 @@ def test_cloud_setup_alert_filter_is_anchored_and_unit_limited():
     assert not body_re.search("[2026-12-05 10:00:00] 订阅 SPARK_ALERT kind=budget_pause")
     # 过滤条件里不再有全文搜索
     assert 'AND "SPARK_ALERT kind="' not in text
+
+
+# ---------------------------------------------------------------- 首次部署向导 first-deploy.sh（静态核对，不跑它）
+# 它会开浏览器、等人输入：测试只读文本，只跑 --help 和 bash -n。
+
+WIZARD = SCRIPTS_DIR / "gcp" / "first-deploy.sh"
+WIZARD_MARK = "# STAGES: author this section."
+
+
+def _wizard_stage_code() -> str:
+    """STAGES 标记以下的代码，去掉注释行。"""
+    text = _text(WIZARD)
+    assert WIZARD_MARK in text
+    body = text.split(WIZARD_MARK, 1)[1]
+    return "\n".join(ln for ln in body.splitlines() if not ln.strip().startswith("#"))
+
+
+def test_wizard_exists_executable_bash_syntax():
+    assert WIZARD.is_file()
+    assert os.stat(WIZARD).st_mode & 0o100
+    assert _text(WIZARD).splitlines()[0] == "#!/usr/bin/env bash"
+    r = subprocess.run([_bash(), "-n", str(WIZARD)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+
+def test_wizard_library_unchanged_from_template():
+    """STAGES 标记以上的库代码跟模板一样（模板在本机 ~/.claude/skills/wizard/，没有就跳过）。"""
+    tpl = pathlib.Path.home() / ".claude" / "skills" / "wizard" / "template.sh"
+    if not tpl.is_file():
+        pytest.skip("本机没有 wizard 模板")
+    mine = _text(WIZARD).split(WIZARD_MARK, 1)[0]
+    theirs = _text(tpl).split(WIZARD_MARK, 1)[0]
+    assert mine == theirs
+
+
+def test_wizard_total_stages_matches_stage_count():
+    code = _wizard_stage_code()
+    total = re.search(r"^TOTAL_STAGES=(\d+)$", code, re.M)
+    assert total
+    calls = re.findall(r'^stage "[^"]+"$', code, re.M)
+    assert int(total.group(1)) == len(calls) == 16
+    # 16 个 stage 函数 st01 … st16 都有，也都被主流程调到
+    for n in range(1, 17):
+        assert re.search(rf"^st{n:02d}\(\) \{{$", code, re.M), n
+    assert '"st$(printf \'%02d\' "$n")"' in code
+
+
+def test_wizard_secrets_only_via_secret_manager_stdin():
+    code = _wizard_stage_code()
+    # 钥匙只能这样放：printf 管道 + versions add + --data-file=-
+    for m in re.finditer(r"--data-file=?(\S*)", code):
+        assert m.group(1) == "-", m.group(0)
+    adds = re.findall(r"^\s*printf '%s' (\S+) \| gcloud --project=\"\$P\" secrets versions add (\S+) --data-file=- \|\| rc=\$\?$",
+                      code, re.M)
+    assert len(adds) == 6
+    assert {a[1] for a in adds} == {"spark-openrouter-key", "spark-asr-key", "spark-smtp-password"}
+    assert "versions access" not in code
+    assert "write_env" not in code and "set_secret" not in code and "set_var" not in code
+    for bad in ("keys.env", "mailer.env", "SPARK_CLOUD_OPENROUTER_API_KEY", "SPARK_CLOUD_SMTP_PASSWORD",
+                "SPARK_CLOUD_ASR_API_KEY", "gh secret"):
+        assert bad not in code, bad
+    # 钥匙变量不在命令行参数里：只出现在 printf 的参数（内建命令）、read_key/ask_secret 和 unset 里
+    for var in ("OPENROUTER_KEY", "SMTP_KEY"):
+        for ln in code.splitlines():
+            if var not in ln:
+                continue
+            ok = (ln.strip().startswith(("read_key ", "unset ", "printf '%s' \"$" + var)) or
+                  ln.strip().startswith(("OPENROUTER_KEY=", "SMTP_KEY=", "trap ")))
+            assert ok, ln
+
+
+def test_wizard_secret_variables_are_unset_after_use():
+    code = _wizard_stage_code()
+    lines = code.splitlines()
+    for var in ("OPENROUTER_KEY", "SMTP_KEY"):
+        reads = [i for i, ln in enumerate(lines) if ln.strip().startswith(f"read_key {var} ")]
+        assert reads, var
+        for i in reads:
+            # 读到以后，同一段里先交给 printf 管道，紧接着 unset
+            seg = "\n".join(lines[i:i + 4])
+            assert f'printf \'%s\' "${var}" |' in seg and f"unset {var}" in seg, seg
+    assert re.search(r"^trap 'unset OPENROUTER_KEY SMTP_KEY' EXIT$", code, re.M)
+    # 读钥匙的函数：读完核对不过也 unset
+    assert 'unset "$var"' in code
+    # 钥匙变量从来不被 echo、say、step、note、warn 打印
+    for ln in code.splitlines():
+        if re.search(r"\$\{?(OPENROUTER_KEY|SMTP_KEY)\b", ln):
+            assert not re.match(r"\s*(echo|say|step|note|warn|printf '%s\\n'|fail_stage)\b", ln), ln
+
+
+def test_wizard_has_no_delete_commands():
+    code = _wizard_stage_code()
+    for verb in ("instances delete", "disks delete", "firewall-rules delete", "addresses delete", "secrets delete",
+                 "versions destroy", "versions disable", "resource-policies delete", "snapshots delete",
+                 "service-accounts delete", "channels delete", "policies delete", "uptime delete", "detach-disk",
+                 "remove-iam-policy-binding", "rm -rf", "rm -r "):
+        assert verb not in code, verb
+    for ln in code.splitlines():
+        if "gcloud" in ln:
+            assert not re.search(r"\b(delete|destroy|disable|remove\S*)\b", ln), ln
+
+
+def test_wizard_does_not_source_config_or_eval():
+    code = _wizard_stage_code()
+    for ln in code.splitlines():
+        s = ln.strip()
+        assert not re.match(r"(source|\.)\s", s), ln
+        assert not re.search(r"\beval\b", s), ln
+    # 配置文件按行读：用 cfg_read / cfg_write，不 sed -i 原文件
+    assert "cfg_read()" in code and "cfg_write()" in code
+    assert "sed -i" not in code
+
+
+def test_wizard_config_and_state_stay_outside_repo():
+    code = _wizard_stage_code()
+    assert 'STATE_FILE="$CONFIG.wizard.state"' in code
+    assert 'CONFIG="${SPARK_DEPLOY_CONFIG:-$HOME/.config/spark-cloud/spark-cloud.env}"' in code
+    assert "ENV_FILE=/dev/null" in code          # 不让 ask_secret 去读当前目录里的 .env
+    assert "--is-inside-work-tree" in code       # 配置文件在 git 仓库里就停
+    # 状态文件只存这几个键，没有钥匙
+    keys = set(re.findall(r"\bstate_set ([A-Z0-9_]+)\b", code))
+    assert keys <= {"REF", "DONE", "SKIPPED", "IP", "PYTHON_SHA256", "MODEL", "ADMIN_EMAIL", "TARGET"}, keys
+
+
+def test_wizard_every_gcloud_call_names_the_project():
+    for ln in _wizard_stage_code().splitlines():
+        if re.search(r"\bgcloud\s+(compute|services|iam|projects|secrets|monitoring|config)\b", ln):
+            pytest.fail(f"gcloud 没带 --project：{ln}")
+        for m in re.finditer(r"\bgcloud\s+--project=(\S+)", ln):
+            assert m.group(1).strip("\"'").startswith("$P"), ln
+    assert "gcloud config set" not in _text(WIZARD)
+
+
+def test_wizard_apply_always_after_confirm():
+    code = _wizard_stage_code()
+    lines = code.splitlines()
+    for i, ln in enumerate(lines):
+        if "status.sh" in ln:
+            continue    # status.sh 是只读的，--apply 只是让它真的去查
+        if re.search(r"--apply\b", ln) and re.match(r"\s*call", ln):
+            window = "\n".join(lines[max(0, i - 6):i])
+            assert re.search(r"confirm \"", window), f"--apply 前面没有 confirm：{ln}"
+    # 退出码 3 当作警告，不当成失败
+    assert '[ "$rc" -eq 3 ]' in code
+
+
+def test_wizard_release_uses_fixed_ref_and_resume():
+    code = _wizard_stage_code()
+    assert 'DEFAULT_REF="cloud-v0.1.1"' in code
+    assert code.count('"$GCP_DIR/release.sh" "${SUB_CFG[@]}" --apply "$REF"') >= 3   # 第 8、10、12 步
+    assert "--from" in code and "--ref" in code
+    # 首次安装的参数从 gcp.sh 读，不在向导里再写一遍
+    assert "gcp_const DATA_DEV DATA_DEVICE" in code and "gcp_const GCE_DNS_IP GCE_DNS" in code
+    assert "/dev/disk/by-id" not in code and "169.254" not in code
+
+
+def test_wizard_no_real_domains_project_ids_or_emails():
+    text = _text(WIZARD)
+    email = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+    assert not email.findall(text)
+    assert PROJECT not in text and DOMAIN not in text
+    for m in re.finditer(r"--project[= ]([^\s\;)]+)", text):
+        assert m.group(1).strip("\"'").startswith("$"), m.group(0)
+    # 真实域名的核对由 test_cloud_deploy_files.py::test_no_real_domains 做（扫 cloud/deploy/ 下所有文件）
+    from tests.test_cloud_deploy_files import HOSTNAME, TLDS, _allowed_domain
+    bad = [m.group(1) for m in HOSTNAME.finditer(text)
+           if m.group(2).lower() in TLDS and not _allowed_domain(m.group(1))]
+    assert not bad, bad
+
+
+def test_wizard_ssh_commands_quote_only_checked_values():
+    """拼进主机命令的值都先核对过格式（邮箱、域名、模型名、发件人名字、SHA-256），不含引号。"""
+    code = _wizard_stage_code()
+    for name in ("RE_DOMAIN", "RE_EMAIL", "RE_MODEL", "RE_FROM_NAME", "RE_SHA256", "RE_KEY"):
+        m = re.search(rf"^{name}='(.+)'$", code, re.M)
+        assert m, name
+        assert "'" not in m.group(1) and '"' not in m.group(1) and "\\" not in m.group(1).replace("\\.", ""), name
+    # 主机上的管理命令一律用 spark 用户、数据根目录 /mnt/spark，在 / 下跑
+    assert 'ADMIN_CMD="cd / && sudo -u spark /opt/spark/app/venv/bin/python /opt/spark/app/bin/spark-cloud admin --data-root /mnt/spark"' in code
+    assert "--max-items 5" in code and "--asr" not in code
+    # 第 13 步的密码在主机的 tty 上输入：用 -t，向导不经手
+    assert 'host_ssh_tty "$ADMIN_CMD account add' in code and "--role admin" in code
+    # 第 15 步 mailer.conf 里没有密码
+    mailer = re.search(r"remote=\"printf .+mailer\.conf\"$", code, re.M)
+    assert mailer and "PASSWORD" not in mailer.group(0)
+
+
+def test_wizard_help_runs_without_side_effects(tmp_path):
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)}
+    r = subprocess.run([_bash(), str(WIZARD), "--help"], capture_output=True, text=True, env=env, cwd=ROOT, timeout=30)
+    assert r.returncode == 0, r.stderr
+    assert "--from" in r.stdout and "--ref" in r.stdout
+    assert not (tmp_path / ".config").exists()
+    r = subprocess.run([_bash(), str(WIZARD), "--from", "99"], capture_output=True, text=True, env=env, cwd=ROOT,
+                       timeout=30)
+    assert r.returncode == 1
+    assert not (tmp_path / ".config").exists()
+
+
+@pytest.mark.skipif(shutil.which("shellcheck") is None, reason="没有 shellcheck")
+def test_wizard_shellcheck():
+    # SC2154/SC2034：变量在函数里赋值、在别的函数里用；库代码里有些变量只在库里用
+    r = subprocess.run(["shellcheck", "-s", "bash", "-S", "warning", "-e", "SC2154,SC2034,SC2119,SC2120", str(WIZARD)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout
+
+
+def test_wizard_release_command_check_matches_release_output(tmp_path):
+    """第 8 步核对 release.sh 打印的首次安装命令：取到的那一行就是向导自己拼的前缀（scp 那行不能混进来）。"""
+    repo, _, _ = _mini_repo(tmp_path)
+    env, _, state = _real_tools_env(tmp_path)
+    env["SPARK_RELEASE_DIR"] = str(tmp_path / "rel")
+    state.write_text(json.dumps({"host": {"ready": False}}))
+    r = _release(tmp_path, repo, env, "--apply", "HEAD")
+    assert r.returncode == 0, r.stderr
+    code = _wizard_stage_code()
+    m = re.search(r"grep (-F '[^']+') \"\$RELEASE_OUT\" \| head -n 1 \| sed '([^']+)'", code)
+    assert m, "找不到第 8 步取命令的那行"
+    pattern = m.group(1)[4:-1]
+    lines = [ln for ln in r.stdout.splitlines() if pattern in ln]
+    assert len(lines) == 1, lines
+    printed = re.sub(r" --python-sha256.*$", "", lines[0].lstrip())
+    consts = _text(GCP_LIB)
+    dev = re.search(r'^DATA_DEVICE="(.*?)"', consts, re.M).group(1)
+    dns = re.search(r'^GCE_DNS="(.*?)"', consts, re.M).group(1)
+    assert printed == f"sudo bash ~/spark-deploy/host-install.sh --domain {DOMAIN} --data-device {dev} --upstream-dns {dns}"
+
+
+def _wizard_harness(tmp_path, body, *, config=None, env_extra=None):
+    """加载向导的步骤函数，用假服务验证行为，不执行主流程。"""
+    script = tmp_path / "wizard-harness.sh"
+    prefix = _text(WIZARD).split("# ── 主流程", 1)[0]
+    script.write_text(prefix + '\n}\nrun_wizard "$@"\n' + body, encoding="utf-8")
+    env = dict(os.environ, HOME=str(tmp_path), SPARK_NO_BROWSER="1")
+    env.update(env_extra or {})
+    args = [_bash(), str(script)]
+    if config:
+        args += ["--config", str(config)]
+    return subprocess.run(args, input="", capture_output=True, text=True, env=env, cwd=ROOT, timeout=15)
+
+
+def _wizard_config(tmp_path, name="deploy.env"):
+    config = tmp_path / name
+    config.write_text(
+        f"SPARK_PROJECT={PROJECT}\nSPARK_REGION=europe-west2\nSPARK_ZONE=europe-west2-a\n"
+        f"SPARK_DOMAIN={DOMAIN}\nSPARK_ALERT_EMAIL={EMAIL}\n", encoding="utf-8")
+    return config
+
+
+def test_wizard_resume_state_isolated_by_config(tmp_path):
+    first = _wizard_config(tmp_path, "first.env")
+    second = _wizard_config(tmp_path, "second.env")
+    r = _wizard_harness(tmp_path, 'state_set DONE 8\n', config=first)
+    assert r.returncode == 0, r.stderr
+    r = _wizard_harness(tmp_path, 'test -z "$(state_get DONE)"\n', config=second)
+    assert r.returncode == 0, r.stderr
+    state = pathlib.Path(str(first) + ".wizard.state")
+    assert state.stat().st_mode & 0o777 == 0o600
+
+
+def test_wizard_resume_rejects_changed_project_before_remote_call(tmp_path):
+    config = _wizard_config(tmp_path)
+    r = _wizard_harness(tmp_path, 'load_cfg\n', config=config)
+    assert r.returncode == 0, r.stderr
+    config.write_text(config.read_text().replace(PROJECT, "other-project-4821"))
+    r = _wizard_harness(tmp_path, 'load_cfg\nprintf UNREACHABLE\n', config=config)
+    assert r.returncode == 1
+    assert "项目、可用区或域名已改变" in r.stdout
+    assert "UNREACHABLE" not in r.stdout
+
+
+def test_wizard_rejects_state_symlink_without_overwriting_target(tmp_path):
+    config = _wizard_config(tmp_path)
+    target = tmp_path / "preserve.txt"
+    target.write_text("keep")
+    pathlib.Path(str(config) + ".wizard.state").symlink_to(target)
+    r = _wizard_harness(tmp_path, 'state_set DONE 8\n', config=config)
+    assert r.returncode == 1
+    assert target.read_text() == "keep"
+
+
+@pytest.mark.parametrize("account,accepted", [
+    ("ops@example.test  admin active", True),
+    ("ops@example.test  user active", False),
+    ("ops@example.test  admin disabled", False),
+    ("prefixops@example.test  admin active", False),
+])
+def test_wizard_admin_requires_exact_active_admin(tmp_path, account, accepted):
+    config = _wizard_config(tmp_path)
+    # prefix 匹配不应跳过创建；假 ssh 明确拒绝创建，以免误报成功。
+    body = '''
+ask_val() { printf -v "$1" '%s' 'ops@example.test'; }
+host_ssh() { printf '%s\\n' "$FAKE_ACCOUNT"; }
+host_ssh_tty() { return 23; }
+pause() { :; }
+CUR_STAGE=13
+st13
+'''
+    r = _wizard_harness(tmp_path, body, config=config, env_extra={"FAKE_ACCOUNT": account})
+    assert (r.returncode == 0) is accepted, r.stdout + r.stderr
+
+
+def test_wizard_query_failure_cannot_create_secret(tmp_path):
+    body = '''
+gcloud() { return 17; }
+if secret_has_value spark-openrouter-key; then :; else printf WOULD_CREATE; fi
+'''
+    r = _wizard_harness(tmp_path, body)
+    assert r.returncode == 1
+    assert "WOULD_CREATE" not in r.stdout
+
+
+def test_wizard_secret_not_inherited_by_child_process(tmp_path):
+    body = '''
+read_key OPENROUTER_KEY "test" <<< "$FAKE_SECRET"
+/usr/bin/env | /usr/bin/grep '^OPENROUTER_KEY=' && exit 44
+unset OPENROUTER_KEY
+'''
+    # 仅合成字符串；检查继承来的 export 属性被移除。
+    r = _wizard_harness(tmp_path, body, env_extra={
+        "OPENROUTER_KEY": "synthetic-inherited-value", "FAKE_SECRET": "synthetic-test-value"})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "synthetic-test-value" not in r.stdout + r.stderr
+
+
+def test_wizard_backtrack_failure_resumes_failed_step(tmp_path):
+    config = _wizard_config(tmp_path)
+    state = pathlib.Path(str(config) + ".wizard.state")
+    state.write_text("DONE=12\n")
+    text = _text(WIZARD)
+    before, after = text.split("# ── 主流程", 1)
+    injected = '''
+banner() { :; }
+finish() { :; }
+confirm() { return 0; }
+verify_deploy_version() { :; }  # 这里只测试进度回退，版本一致性另有回归。
+st08() { mark_done uploaded; }
+st09() { fail_stage synthetic_failure; }
+'''
+    script = tmp_path / "resume.sh"
+    script.write_text(before + injected + "\n# ── 主流程" + after)
+    env = dict(os.environ, HOME=str(tmp_path), SPARK_NO_BROWSER="1")
+    r = subprocess.run([_bash(), str(script), "--config", str(config), "--from", "8"],
+                       capture_output=True, text=True, cwd=ROOT, env=env, timeout=15)
+    assert r.returncode == 1
+    assert "DONE=8\n" in state.read_text()
+    # 默认续跑必须进入失败的第9步，而不是原先记录的第13步。
+    script.write_text(before + injected + "\n# ── 主流程" + after)
+    r = subprocess.run([_bash(), str(script), "--config", str(config)],
+                       capture_output=True, text=True, cwd=ROOT, env=env, timeout=15)
+    assert r.returncode == 1
+    assert "第 9 步" in r.stdout and "synthetic_failure" in r.stdout
+
+
+def test_wizard_new_version_cannot_resume_mid_deployment(tmp_path):
+    env = dict(os.environ, HOME=str(tmp_path), SPARK_NO_BROWSER="1")
+    r = subprocess.run([_bash(), str(WIZARD), "--from", "8", "--ref", "HEAD"],
+                       capture_output=True, text=True, cwd=ROOT, env=env, timeout=15)
+    assert r.returncode == 1
+    assert "指定 --ref 时请从第 1 步开始" in r.stdout
+
+
+def test_wizard_interrupted_ref_change_keeps_previous_pin_and_progress(tmp_path):
+    config = _wizard_config(tmp_path)
+    state = pathlib.Path(str(config) + '.wizard.state')
+    pinned = 'a' * 40
+    state.write_text(f'DONE=8\nREF={pinned}\n')
+    prefix = _text(WIZARD).split('# ── 主流程', 1)[0]
+    script = tmp_path / 'interrupted.sh'
+    script.write_text(prefix + '\n}\nrun_wizard "$@"\nexit 130\n')
+    env = dict(os.environ, HOME=str(tmp_path), SPARK_NO_BROWSER='1')
+    result = subprocess.run([_bash(), str(script), '--config', str(config), '--ref', 'HEAD'],
+                            env=env, cwd=ROOT, capture_output=True, text=True, timeout=15)
+    assert result.returncode == 130
+    assert state.read_text() == f'DONE=8\nREF={pinned}\n'
+
+
+@pytest.mark.parametrize('stage', [7, 13])
+def test_wizard_declined_first_secret_or_admin_creation_writes_nothing(tmp_path, stage):
+    config = _wizard_config(tmp_path)
+    marker = tmp_path / 'changed'
+    body = '''
+confirm() { return 1; }
+pause() { :; }
+open_url() { :; }
+secret_has_value() { return 1; }
+read_key() { printf -v "$1" '%s' synthetic-key; }
+gcloud() { printf changed >> "$CHANGE_LOG"; }
+ask_val() { printf -v "$1" '%s' ops@example.test; }
+host_ssh() { :; }
+host_ssh_tty() { printf changed >> "$CHANGE_LOG"; }
+CUR_STAGE="$TEST_STAGE"
+"st$(printf '%02d' "$TEST_STAGE")"
+'''
+    result = _wizard_harness(tmp_path, body, config=config,
+                             env_extra={'CHANGE_LOG': str(marker), 'TEST_STAGE': str(stage)})
+    assert result.returncode == 1
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize('mismatch', [False, True])
+def test_wizard_refuses_changed_deployment_scripts(tmp_path, mismatch):
+    repo = tmp_path / 'version-repo'
+    path = repo / 'cloud' / 'deploy' / 'README.md'
+    path.parent.mkdir(parents=True)
+    path.write_text('pinned scripts\n')
+    for args in [['init', '-q'], ['add', '.'], ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Test', '-c',
+                 'user.email=test@example.invalid', 'commit', '-qm', 'fixture']]:
+        subprocess.run(['git', *args], cwd=repo, check=True, capture_output=True)
+    pinned = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip()
+    if mismatch:
+        path.write_text('other deployment version\n')
+    result = _wizard_harness(tmp_path, 'cd "$VERSION_REPO"\nREF="$VERSION_REF"\nverify_deploy_version\nprintf VERIFIED\n',
+                             env_extra={'VERSION_REPO': str(repo), 'VERSION_REF': pinned})
+    assert (result.returncode == 0) is not mismatch
+    assert ('VERIFIED' in result.stdout) is not mismatch
+    if mismatch:
+        assert '本地 cloud/deploy 与固定版本不一致' in result.stdout
+
+
+def test_wizard_declined_asr_placeholder_preserves_existing_router_key(tmp_path):
+    config = _wizard_config(tmp_path)
+    marker = tmp_path / 'changed'
+    body = '''
+confirm() { return 1; }
+pause() { :; }
+open_url() { :; }
+secret_has_value() { [ "$1" = spark-openrouter-key ]; }
+gcloud() { printf changed >> "$CHANGE_LOG"; }
+CUR_STAGE=7
+st07
+'''
+    result = _wizard_harness(tmp_path, body, config=config, env_extra={'CHANGE_LOG': str(marker)})
+    assert result.returncode == 1
+    assert not marker.exists()
+    assert '你选了不写入占位值' in result.stdout

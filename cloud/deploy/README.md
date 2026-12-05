@@ -18,6 +18,7 @@
 |---|---|---|
 | `spark-cloud.env.example` | 开发机 | 配置文件的样子。抄一份到仓库外面再填 |
 | `scripts/gcp/cloud-setup.sh` | 开发机 | 建 Google Cloud 资源：API、服务账号、固定 IP、防火墙、数据盘、主机、空密钥、快照计划、存活检查 |
+| `scripts/gcp/first-deploy.sh` | 开发机 | 首次部署向导：按第 3 节的顺序，一步一步带你做完。可用 `--from <步号>` 接着做，`--ref <提交或标签>` 改要上线的版本（默认 `cloud-v0.1.1`） |
 | `scripts/gcp/release.sh` | 开发机 | 打包、经 IAP 上传、在主机上装好、切换到一个发布 |
 | `scripts/gcp/rollback.sh` | 开发机 | 切回上一个（或指定的）发布 |
 | `scripts/gcp/console-tunnel.sh` | 开发机 | 经 IAP 打开管理后台的隧道（本机 127.0.0.1:8781） |
@@ -69,6 +70,8 @@
 - Project IAM Admin（`roles/resourcemanager.projectIamAdmin`）：给 `spark-vm` 写日志、写监控指标的权限。
 - Secret Manager Admin（`roles/secretmanager.admin`）：建密钥、放钥匙。
 - Monitoring Editor（`roles/monitoring.editor`）：存活检查和告警。
+- Logs Configuration Writer（`roles/logging.configWriter`）：建立心跳日志指标。
+- Logs Viewer（`roles/logging.viewer`）：在 Logs Explorer 核对日志。
 - Service Usage Admin（`roles/serviceusage.serviceUsageAdmin`）：开 API。
 - IAP-secured Tunnel User（`roles/iap.tunnelResourceAccessor`）：经 IAP 连主机。
 - Compute OS Admin Login（`roles/compute.osAdminLogin`）：登上主机并用 sudo。
@@ -127,6 +130,22 @@
 - **退出码**：0 是做完了；1 是出错停下；3 是做完了但有警告（比如已有同名资源但设置不同，脚本不改它），要你人工核对。
 
 ## 3. 首次部署（按顺序）
+
+也可以在仓库根目录运行首次部署向导：
+
+```bash
+cloud/deploy/scripts/gcp/first-deploy.sh
+# 中断后接着做，例如从第 9 步开始：
+cloud/deploy/scripts/gcp/first-deploy.sh --from 9
+# 用另一份配置部署：
+cloud/deploy/scripts/gcp/first-deploy.sh --config /仓库外的目录/spark-cloud.env
+```
+
+向导有 16 步。每次更改云资源或主机前会要求确认。SendGrid 可跳过。首次运行默认部署 `cloud-v0.1.1`；第 1 步把版本解析为固定提交，续跑仍部署同一提交。要换版本，使用 `--ref <标签或提交>` 并从第 1 步开始。第 2 步起，向导会核对本地 `cloud/deploy/` 与固定提交一致；续跑前切换过版本或修改过部署脚本时，必须先恢复匹配版本，避免混用脚本。其他目录的改动不受影响。
+
+向导把非敏感的进度写在配置文件旁的 `<配置文件>.wizard.state`，权限为 0600。钥匙只通过隐藏输入送入 Secret Manager，不写入进度文件。每份配置的进度独立；部署后不能用同一份配置切换项目、可用区或域名。请为另一个部署另建配置。`--from` 跳过之前的步骤，不代表向导验证过它们。不要并行运行同一份配置的向导。
+
+向导会在 DNS、告警和发信认证处停下等你操作。主机编译 Python 需要 20–40 分钟。安装后仍须执行第 6 节核对清单，并做恢复演练。手工部署照下面的步骤。
 
 下面的命令都在仓库根目录跑。每一步先不加 `--apply` 看一遍。
 
@@ -340,13 +359,17 @@ cloud/deploy/scripts/gcp/cloud-setup.sh --monitoring --apply
 ```bash
 curl -sSO https://dl.google.com/cloudagents/add-google-cloud-ops-agent-repo.sh
 less add-google-cloud-ops-agent-repo.sh        # 先看一遍
+# 首次安装先禁止代理按默认配置启动；已有代理时保留配置并人工合并。
+sudo systemctl mask google-cloud-ops-agent.service google-cloud-ops-agent-fluent-bit.service google-cloud-ops-agent-opentelemetry-collector.service
 sudo bash add-google-cloud-ops-agent-repo.sh --also-install
+# 临时屏蔽可能使安装器的启动步骤报错。先核对软件包已装好，再继续。
 sudo install -o root -g root -m 0644 /opt/spark/app/cloud/deploy/ops-agent.yaml /etc/google-cloud-ops-agent/config.yaml
+sudo systemctl unmask google-cloud-ops-agent.service google-cloud-ops-agent-fluent-bit.service google-cloud-ops-agent-opentelemetry-collector.service
 sudo systemctl restart google-cloud-ops-agent"*"
 sudo systemctl status google-cloud-ops-agent"*" --no-pager
 ```
 
-`ops-agent.yaml` 用 `include_logs` 只收 journald 里 `jsonPayload._SYSTEMD_UNIT =~ "^spark-"` 的日志，sshd、sudo 这些不送出主机。主机的服务账号 `spark-vm` 已有写日志的权限（第 3.1 步）。
+`ops-agent.yaml` 用 `exclude_logs` 排除不匹配 `jsonPayload._SYSTEMD_UNIT =~ "^spark-"` 的 journald 日志，并关闭默认 syslog 管线。sshd、sudo 这些不送出主机。配置方式已按 [Google 官方文档](https://docs.cloud.google.com/stackdriver/docs/solutions/agents/ops-agent/configuration) 核对；主机上的字段名仍待核对。主机的服务账号 `spark-vm` 已有写日志的权限（第 3.1 步）。
 
 装好以后发一行测试告警，核对整条链路（日志进了 Cloud Logging、告警策略匹配上、邮件发到）：
 
@@ -361,7 +384,7 @@ sudo systemd-run --unit=spark-alert-test --wait /bin/echo 'SPARK_ALERT kind=disk
 1. 点开上面那条测试日志（或 worker 的任何一行日志），看 JSON：正文字段是不是 `jsonPayload.MESSAGE`，单元字段是不是 `jsonPayload._SYSTEMD_UNIT`。在 Logs Explorer 的查询框里试：`jsonPayload._SYSTEMD_UNIT = "spark-worker.service"` 要能搜到 worker 的日志。
 2. worker 起来一小时内，搜 `jsonPayload.MESSAGE = "SPARK_HEARTBEAT worker"` 要看到心跳行（每小时一行）。
 3. 字段名不对：同时改 `cloud/deploy/ops-agent.yaml` 和 `cloud/deploy/scripts/gcp/cloud-setup.sh` 里的 `ALERT_FILTER`、`HEARTBEAT_FILTER`，重新放配置、重启 Ops Agent；告警策略已经建过的，在控制台里把过滤条件改成同样的（脚本遇到同名的会跳过，不会改它）。
-4. Ops Agent 不认 `include_logs`（未验证，见 `ops-agent.yaml` 里的说明）：`systemctl status google-cloud-ops-agent"*"` 会报配置错。
+4. `systemctl status google-cloud-ops-agent"*"` 不应报配置错；使用支持 `systemd_journald` 和 `exclude_logs` 的 Ops Agent。不要删除过滤器来绕过错误。
 
 核对完以后才算启用：字段名对了，心跳在 Logs Explorer 里每小时有一行，`spark-worker-heartbeat-missing` 才不会误报；之后停掉 Ops Agent 2 小时多，应收到缺失告警邮件，可以拿它测一次。
 
@@ -722,7 +745,7 @@ gcloud --project=<项目id> compute disks delete spark-restore-test --zone=europ
 - worker 的环境里没有 SMTP 密码：`sudo cat /proc/$(systemctl show -p MainPID --value spark-worker)/environ | tr '\0' '\n' | cut -d= -f1` 里没有 `SPARK_CLOUD_SMTP_PASSWORD`（只看变量名，不看值）。
 - mailer 的地址限制生效：`sudo systemd-run --pty -p IPAddressDeny=169.254.0.0/16 curl -m 5 http://169.254.169.254/` 要失败（同 worker 那一条）；mailer 照常连得上 587 或 465。
 - SendGrid 的 SMTP 在 GCE 上 587 端口能连通（GCE 只挡 25；未验证）。
-- Ops Agent 收得到 journald：第 3.11 节的测试告警在 Logs Explorer 里搜得到；字段名 `jsonPayload._SYSTEMD_UNIT`、`jsonPayload.MESSAGE` 核对过，worker 的心跳每小时一行。`ops-agent.yaml` 的 `include_logs`、字段名、`spark-alert-lines` 的过滤条件、日志指标和缺失告警的 gcloud 参数都未验证。
+- Ops Agent 收得到 journald：第 3.11 节的测试告警在 Logs Explorer 里搜得到；字段名 `jsonPayload._SYSTEMD_UNIT`、`jsonPayload.MESSAGE` 核对过，worker 的心跳每小时一行。`ops-agent.yaml` 的实机字段名、`spark-alert-lines` 的过滤条件、日志指标和缺失告警的 gcloud 参数都未验证。
 - 伪造不了告警：访问一次 `https://<域名>/SPARK_ALERT%20kind=budget_pause`，不会收到告警邮件（接口进程的单元对不上过滤条件）。
 - `/etc/spark/mailer.conf` 是 root 所有、spark 用户写不了：`sudo -u spark sh -c 'echo x >> /etc/spark/mailer.conf'` 要失败。
 - 日志告警策略 `spark-alert-lines` 建得出来（`notificationRateLimit` 3600 秒、`autoClose` 86400 秒，gcloud 和 API 接不接受未验证）。

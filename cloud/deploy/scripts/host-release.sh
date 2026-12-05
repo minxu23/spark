@@ -323,7 +323,11 @@ cmd_switch() {
 		say "最近的任务："
 		admin job list --limit 5 || true
 	fi
-	run systemctl stop spark-worker.service
+	if [ "$APPLY" != 1 ] || [ -f /etc/systemd/system/spark-worker.service ]; then
+		run systemctl stop spark-worker.service
+	else
+		say "worker 的单元还没装过，不用停"
+	fi
 	# 管理后台也写库（会话、审计、管理请求）：切换期间不让它跑
 	stop_console
 	# 发信进程也写库（验证码的散列）
