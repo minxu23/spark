@@ -234,6 +234,8 @@ struct Episode: Identifiable, Hashable {
     private(set) var tldr: String
     /// 文件头里的 tags（剪藏写法的信息文章；还没过别名）。没有文件头的是空的，标签照旧查 .tags.json
     private(set) var headerTags: [String] = []
+    /// 付费文章：文件头 paid: true（只有前半篇）；只有信息文章会是真，折叠规则的 paid 条件认它
+    private(set) var paid = false
     let body: String
     let guests: [String]
     let notePath: String?
@@ -292,11 +294,12 @@ struct Episode: Identifiable, Hashable {
             || (kind == .series && !ManifestJSON.present(entry["source_type"]) && duration > 0 && duration <= EpisodeRunner.shortSeconds)
     }
 
-    /// 剪藏写法的信息文章：文件头里有的 title、tldr、tags 盖掉处理记录里的（电脑 clips.load_clips 同样文件头优先）
+    /// 剪藏写法的信息文章：文件头里有的 title、tldr、tags 盖掉处理记录里的；paid 只看文件头（电脑 clips.load_clips 同样文件头优先）
     mutating func useFront(_ f: [String: String]) {
         if let t = f["title"]?.trimmingCharacters(in: .whitespaces), !t.isEmpty { title = t }
         if let t = f["tldr"]?.trimmingCharacters(in: .whitespaces), !t.isEmpty { tldr = t }
         if let t = f["tags"] { headerTags = Clips.tags(t) }
+        paid = f["paid"] == "true"
     }
 
     var durationLabel: String {

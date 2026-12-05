@@ -330,6 +330,7 @@ struct OrganizeMember: Identifiable {
             let item = TagItem(ref: d.path, type: type, paths: [path], headerTags: meta?.tags ?? [], title: title, source: full.source)
             full.tags = tags.tags(of: item)
             full.date = meta.map { $0.clipped.isEmpty ? $0.published : $0.clipped } ?? dash(d.date)
+            full.paid = (meta?.paid ?? false) && type == "track"
             out.append(OrganizeMember(item: .doc(d), rel: path, row: row, full: full, title: title, tldr: meta?.tldr ?? d.tldr))
         }
         // 类型分法同电脑 tag_organize._entries（OrganizeOps.entryType）：随手记、报告、简报不是条目，type 空着
@@ -343,11 +344,12 @@ struct OrganizeMember: Identifiable {
                 guard !paths.isEmpty else { continue }
                 let main = OrganizeOps.mainFile(paths)
                 let type = OrganizeOps.entryType(category: e.kind.rawValue, brief: false)
-                let row = OrganizeRules.rowEntry(path: main, title: e.title, source: "", url: e.url)
+                let row = OrganizeRules.rowEntry(path: main, title: e.title, source: "", url: e.url, paid: e.paid)
                 var full = OrganizeRules.Entry(path: main, title: e.title, source: e.showName, host: cleanHost(e.url), type: type)
                 full.tags = tags.tags(of: TagItem(ref: e.id, type: type, paths: paths, headerTags: e.headerTags, title: e.title,
                                                   source: e.showName, date: dash(e.date), categories: e.categories))
                 full.date = dash(e.date)
+                full.paid = e.paid && type == "track"
                 out.append(OrganizeMember(item: .episode(e), rel: main, row: row, full: full, title: e.title, tldr: e.tldr))
             }
             for d in s.docs {
