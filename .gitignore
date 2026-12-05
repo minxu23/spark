@@ -23,3 +23,6 @@ web/dist/
 
 # Spark Cloud 管理员的部署配置（项目 id、域名、告警邮箱），只放在管理员本机，样例见 cloud/deploy/spark-cloud.env.example
 spark-cloud.env
+
+# 临时工作区、备份、交接存档一律放这里（2026-12-05 用户定）
+/temp/
