@@ -1343,6 +1343,7 @@ def run_batch(
     cookies: Optional["pipeline.CookieSource"] = None,
     manifest_locks_dir: Optional[str] = None,
     max_name_bytes: Optional[int] = None,
+    after_sub: Optional[Callable[..., object]] = None,
 ) -> dict:
     """selections: [(订阅, [要处理的条目 id])]。逐条处理，最后出一份本批简报
     （brief_model 非空时简报单独用这个模型）。
@@ -1357,7 +1358,9 @@ def run_batch(
     allow_asr、asr_config、cookies、manifest_locks_dir：交给 list_entries、_adopt_moved、process_item（见 process_item）。
     都不传时调用写法跟以前一样（个人版的调用方都不传）。给了 cookies 时结果多一项 pending_fetch：
     被 YouTube 拦了、记成「等补取」的条目，不算失败。
-    max_name_bytes：交给 process_item（新笔记文件名的字节上限，云端传）；不传时跟以前一样。"""
+    max_name_bytes：交给 process_item（新笔记文件名的字节上限，云端传）；不传时跟以前一样。
+    after_sub(sub, new_count, llm=, stop_flag=, log=)：一个订阅的条目处理完、这一批给它写入了新文章（new_count>0）时调一次
+    （个人版传 core/series_fold.after_batch：认出定期发布的系列并折叠）。点了停止、断网跳出时不调；它出错只记一行，不算失败。"""
     item_kw = pipeline._given(asr_config=asr_config, cookies=cookies, manifest_locks_dir=manifest_locks_dir,
                               max_name_bytes=max_name_bytes)
     if allow_asr:
@@ -1424,6 +1427,7 @@ def run_batch(
             renamed = (_adopt_moved(sub["folder"], list(by_id.values())) if manifest_locks_dir is None
                        else _adopt_moved(sub["folder"], list(by_id.values()), manifest_locks_dir))
             tags = folder_tags(sub["folder"])   # 给模型看的已有标签：每个订阅算一次
+            sub_done = len(done_items)
             # 补抓全文的名额按订阅分：一个订阅这一批最多去文章页补抓 SUMMARY_FULLTEXT_PER_BATCH 篇（按处理的先后）
             with sources.fulltext_batch():
                 for eid in ids:
@@ -1477,6 +1481,12 @@ def run_batch(
                         failed.append({"sub_name": name, "id": eid, "title": entry.get("title"), "error": res["error"]})
                         report(log=f"  ⚠️ {res['error']}")
                         fail_streak()
+            if after_sub and len(done_items) > sub_done and not stopped():
+                try:
+                    after_sub(sub, len(done_items) - sub_done, llm=llm, stop_flag=stop_flag,
+                              log=lambda m: report(log=m))
+                except Exception as e:  # noqa: BLE001
+                    report(log=f"  ⚠️ 认系列出错：{e}")
     except _NetDown:
         was_stopped = True
         network_down = True

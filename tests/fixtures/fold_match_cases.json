@@ -1065,6 +1065,66 @@
     "date": ""
    },
    "expect": true
+  },
+  {
+   "name": "自动折叠的条件：订阅文件夹里",
+   "where": {
+    "types": [
+     "track"
+    ],
+    "folder": "信息/simon",
+    "title_contains": "Weekly Notes"
+   },
+   "entry": {
+    "path": "信息/simon/x.md",
+    "title": "Weekly Notes 3",
+    "source": "simon",
+    "host": "",
+    "type": "track",
+    "tags": [],
+    "date": ""
+   },
+   "expect": true
+  },
+  {
+   "name": "自动折叠的条件：名字更长的订阅不算",
+   "where": {
+    "types": [
+     "track"
+    ],
+    "folder": "信息/simon",
+    "title_contains": "Weekly Notes"
+   },
+   "entry": {
+    "path": "信息/simonwillison.net/x.md",
+    "title": "Weekly Notes on life",
+    "source": "simonwillison.net",
+    "host": "",
+    "type": "track",
+    "tags": [],
+    "date": ""
+   },
+   "expect": false
+  },
+  {
+   "name": "自动折叠的条件：剪藏不算",
+   "where": {
+    "types": [
+     "track"
+    ],
+    "folder": "信息/simon",
+    "title_contains": "Weekly Notes"
+   },
+   "entry": {
+    "path": "信息/simon/y.md",
+    "title": "Weekly Notes 4",
+    "source": "simon",
+    "host": "",
+    "type": "clip",
+    "tags": [],
+    "date": ""
+   },
+   "expect": false
   }
  ],
  "plan": [

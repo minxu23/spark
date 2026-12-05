@@ -241,6 +241,8 @@ def test_路由_信息批量_后台线程用的参数(env, monkeypatch):
     target(*args)
     assert seen["brief_model"] == "m2" and seen["summary_length"] == "long" and seen["max_chars"] == 123
     assert seen["brief_limit"] == 7 and seen["make_brief"] is True and seen["output_dir"] == os.path.realpath(env.root)
+    from core import series_fold
+    assert seen["after_sub"] is series_fold.after_batch   # 写入新文章后认系列、自动折叠
     assert [(s["id"], ids) for s, ids in seen["selections"]] == [(a["id"], ["e1"])]
     job = summit_server.TRACK_JOBS[job_id]
     assert job["done"] is True and job["result"] == {"processed": 1} and summit_server.ACTIVE_OUTPUT_DIRS == {}

@@ -35,6 +35,7 @@ from . import recording_grouping, recording_organizer
 from . import recording_batch, session_types
 from . import output_plan
 from . import transcribe_batch
+from core import series_fold
 from core import sources as core_sources
 from core import layout
 from core import vault as core_vault
@@ -2007,6 +2008,7 @@ class _SubscriptionHost:
                         brief_model=(options["overall_model"] or "").strip(),
                         make_brief=options["brief"], brief_limit=MAX_TRACK_ITEMS_PER_JOB, stop_flag=stop_flag,
                         progress_cb=progress, pause_flag=pause_flag, pause_closed_cb=pause_closed,
+                        after_sub=series_fold.after_batch,   # 写入新文章后认定期发布的系列、自动折叠（在闸门里）
                     )
                 handle.edit(lambda rec: rec.update(result=result))
             except Exception as e:  # noqa: BLE001

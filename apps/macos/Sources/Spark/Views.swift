@@ -316,6 +316,7 @@ private struct ItemList: View {
             .background(Button("") { searching = true }.keyboardShortcut("f", modifiers: [.command, .shift]).hidden())
 
             if clipMode, !model.items.isEmpty { clipBar }
+            SeriesFoldBanner(model: model)   // 自动折叠了定期发布的系列：一行提示，能撤销（core/series_fold.py）
             if !model.homeURL.isEmpty, model.search.isEmpty {
                 Button { model.openHome() } label: {
                     Label(feedArticles ? "订阅总览" : "节目总结", systemImage: "text.book.closed").frame(maxWidth: .infinity, alignment: .leading)

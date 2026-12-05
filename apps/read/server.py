@@ -4029,6 +4029,46 @@ def fold_page(rule_id):
     return _page(rule["name"], [("书架", _url("")), (rule["name"], "")], body, styles=("fold.css",), scripts=("fold.js",))
 
 
+# ---------------------------------------------------------------- 订阅里定期发布的系列自动折叠（core/series_fold.py）
+# Mac 列表顶上那一行（SeriesFoldBanner.swift）：自动建了规则的「撤销」、只建议的「折叠」、两种都能关掉。
+
+@app.route("/api/series-fold")
+def api_series_fold():
+    """{notices: [{id, kind: created|suggested, folder, sub_name, name, count, rule_id, first, text, action}]}，新的在前。"""
+    from core import series_fold
+    try:
+        return jsonify({"notices": series_fold.notices(_vault_root_for_rules())})
+    except (OSError, series_fold.SeriesError):
+        return jsonify({"notices": []})
+
+
+@app.route("/api/series-fold/<action>", methods=["POST"])
+def api_series_fold_action(action):
+    """POST {id}：undo（删掉自动建的规则，同样的条件以后不再自动建）、accept（按建议建规则）、dismiss（关掉提示）。
+    返回 {ok, notices}；没有这条、规则建不成回 400 带原因。"""
+    from core import series_fold
+    data = request.get_json(silent=True)
+    nid = data.get("id") if isinstance(data, dict) else None
+    if action not in ("undo", "accept", "dismiss") or not isinstance(nid, str) or not re.fullmatch(r"[0-9a-f]{12}", nid):
+        return jsonify(error="要给提示的 id"), 400
+    root = _vault_root_for_rules()
+    try:
+        if action == "undo":
+            series_fold.undo(nid, root)
+        elif action == "accept":
+            series_fold.accept(nid, root)
+        else:
+            series_fold.dismiss(nid)
+    except series_fold.SeriesError as e:
+        return jsonify(error=str(e)), 400
+    except OSError as e:
+        return jsonify(error=f"读写文件出错：{e.strerror or e}"), 500
+    try:
+        return jsonify({"ok": True, "notices": series_fold.notices(root)})
+    except (OSError, series_fold.SeriesError) as e:
+        return jsonify(ok=True, notices=[], error=f"已改好，提示没取到：{e}")
+
+
 @app.route("/api/agent", methods=["GET", "PUT"])
 def api_agent():
     """智能体的名字：GET {name, default, max}；PUT {name} 改名（写 Spark/.agent.json，所有设备共用）。"""
