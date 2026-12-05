@@ -361,10 +361,23 @@ def _no_real_vault(tmp_path, monkeypatch):
 @pytest.fixture(autouse=True)
 def _short_article_rule_off(monkeypatch):
     from apps.summit import tracking
+    from core import clip_compose
     monkeypatch.setattr(tracking, "SHORT_ARTICLE_CHARS", 0)
+    monkeypatch.setattr(clip_compose, "SHORT_ARTICLE_CHARS", 0)   # 信息文章的 needs_summary 认的那份（2026-12-05 起）
 
 
 @pytest.fixture
 def short_articles(monkeypatch):
     from apps.summit import tracking
+    from core import clip_compose
     monkeypatch.setattr(tracking, "SHORT_ARTICLE_CHARS", tracking.SHORT_ARTICLE_CHARS_DEFAULT)
+    monkeypatch.setattr(clip_compose, "SHORT_ARTICLE_CHARS", tracking.SHORT_ARTICLE_CHARS_DEFAULT)
+
+
+# ---- 剪藏、信息文章正文太短不写摘要（core/clip_compose.SUMMARY_MIN_CHARS，2026-12-05 加的）----
+# 同上：以前的测试拿几十个字的假正文走「写摘要」「补摘要」「重写摘要」那条路，这里默认把字数下限关掉（订阅源预告照认）；
+# 要测它的测试（tests/test_summary_skip.py）用自己的 summary_rule 夹具设回 300。
+@pytest.fixture(autouse=True)
+def _summary_min_chars_off(monkeypatch):
+    from core import clip_compose
+    monkeypatch.setattr(clip_compose, "SUMMARY_MIN_CHARS", 0)

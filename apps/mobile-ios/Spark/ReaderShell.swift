@@ -595,7 +595,7 @@ struct ReaderShell: View {
 
     /// 「更多」里除了删除还有没有别的
     private var hasMoreItems: Bool {
-        showLater || features.rename || (current != nil && !isMath) || features.resummarize || (features.translate && canTranslate) || features.followUp
+        showLater || features.rename || (current != nil && !isMath) || (features.resummarize && canResummarize) || (features.translate && canTranslate) || features.followUp
             || features.paperAsk || input.pdfURL != nil || canShare
     }
 
@@ -645,7 +645,7 @@ struct ReaderShell: View {
             if current != nil && !isMath {
                 Button("怎么划重点、批注", systemImage: "highlighter") { markTip = true }
             }
-            if features.resummarize {
+            if features.resummarize && canResummarize {
                 Button(summarizing ? "正在写摘要…" : "重写摘要", systemImage: "text.badge.star") { Task { await resummarize() } }
                     .disabled(summarizing || jobs.config == nil)
             }
@@ -884,6 +884,13 @@ struct ReaderShell: View {
         return ClipTranslate.needed(PathRules.isPaper(path) ? PaperRead.beforeFollowUp(body) : body)
     }
 
+    /// 能重写摘要：正文不是太短、也不只是订阅源预告（Clips.summarySkip，同电脑 clip_compose.summary_skip）
+    private var canResummarize: Bool {
+        guard let path, let text = vault.localText(path) else { return true }
+        let body = Self.translatable(text, paper: PathRules.isPaper(path)) ?? text
+        return Clips.summarySkip(body, paper: PathRules.isPaper(path), feed: PathRules.isFeedArticle(path)) == nil
+    }
+
     /// 要翻译的那段正文：「## 正文」到「[阅读原文]」之前；论文还要到存进来的「## 追问」之前（同电脑 clip_compose.body_of）
     private static func translatable(_ text: String, paper: Bool) -> String? {
         guard var body = RX.first(#"(?s)\n## 正文\n(.*)"#, text) else { return nil }
@@ -924,6 +931,7 @@ struct ReaderShell: View {
         // 正文：「## 正文」到「[阅读原文]」之前，论文还要到「## 追问」之前（同电脑 clip_compose.body_of）；
         // 文末的读后感、以前的划线、批注定义不当正文，定档的字数跟电脑一样
         let body = Self.translatable(text, paper: PathRules.isPaper(path)) ?? text
+        if let skip = Clips.summarySkip(body, paper: PathRules.isPaper(path), feed: PathRules.isFeedArticle(path)) { note = skip; return }
         let article = Clipper.Article(url: meta.url, title: meta.title, source: meta.source, published: meta.published, markdown: body, images: [:])
         // 参考这篇所在文件夹里已经用过的标签（论文看论文的，同电脑 clip_capture）
         // 信息文章看剪藏的加上它所在订阅里的（ClipProcessor.clipMetas）

@@ -164,6 +164,7 @@ enum Clips {
     标题：{title}
 
     请用中文输出，严格按以下格式（不要输出多余的开场白或解释）：
+    写法：每一条直接说内容本身。不要写「作者认为」「文章指出」「文中提到」「这篇文章」「本文」这类引导语和转述套话，也不要写「未核实」之类的编者按；需要区分观点和事实时，再写明是谁的观点。数据、案例、人名、公司名、产品名保留英文原名。
 
     TLDR: <一句话核心结论，不超过40字，不要markdown>
     TAGS: <2 到 4 个主题标签，用中文逗号分隔，每个 2 到 8 个字，用具体的领域、技术或公司名（比如 具身智能、AI芯片、OpenAI），不要用「科技」「行业动态」这类泛词>
@@ -188,13 +189,14 @@ enum Clips {
     标题：{title}
 
     请用中文输出，严格按以下格式（不要输出多余的开场白或解释）：
+    写法：每一条直接说内容本身。不要写「作者认为」「文章指出」「文中提到」「这篇文章」「本文」这类引导语和转述套话，也不要写「未核实」之类的编者按；需要区分观点和事实时，再写明是谁的观点。数据、案例、人名、公司名、产品名保留英文原名。
 
     TLDR: <一句话核心结论，不超过40字，不要markdown>
     TAGS: <2 到 4 个主题标签，用中文逗号分隔，每个 2 到 8 个字，用具体的领域、技术或公司名（比如 具身智能、AI芯片、OpenAI），不要用「科技」「行业动态」这类泛词>
     ### 这篇在讲什么
     <一两段话：背景，以及要解决的问题>
     ### 核心观点或方法
-    <一两段话：作者的主要观点或做法，可以用「- 」列几条>
+    <一两段话：主要观点或做法，可以用「- 」列几条>
     ### 关键数据和例子
     <一两段话：重要的数字、案例或产品名（如有，保留英文原名）>
     ### 局限与争议
@@ -290,6 +292,75 @@ enum Clips {
     static func deepTier(chars: Int) -> (String, String) {
         for (most, points, segments) in deepTiers where most == 0 || chars <= most { return (points, segments) }
         return (deepTiers[deepTiers.count - 1].1, deepTiers[deepTiers.count - 1].2)
+    }
+
+    /// 不写摘要的两种（电脑 clip_compose.summary_skip，2026-12-05 用户定；剪藏和信息文章的三档，论文不管）：
+    /// 正文太短（定档字数 levelChars 不到 summaryMinChars；正文里有图片的不按字数算）；信息文章的正文只是订阅源的预告
+    /// （末行「Continue reading on … »」这类；以省略号收尾那一种只对外文文章算）。
+    /// 抓取不写、「重写摘要」不做，阅读页「更多」里不给「重写摘要」
+    static let summaryMinChars = 300
+    static let shortSkip = "正文太短，不写摘要"
+    static let teaserSkip = "正文只是订阅源的预告，不写摘要"
+    /// 订阅源节选的末行（电脑 sources._FEED_EXCERPT_TAIL_RE，IGNORECASE | DOTALL 写成 (?is)）；全文比 feedExcerptMax 长的不当节选
+    static let feedExcerptTail = #"(?is)^the (post|article|story|entry) .+ (appeared first on|first appeared on) .+$|(\[(…|\.\.\.)\]|…|\.\.\.)\s*$|^\s*[\(\[]{0,2}(read more|continue reading|read the full (article|story|post))\b.{0,80}$"#
+    static let feedExcerptMax = 3000
+    /// Markdown 图片（电脑 clip_compose.IMAGE_RE）
+    static let imagePattern = #"!\[[^\]]*\]\([^)]*\)"#
+    /// 中文正文末尾的省略号（连同空白）：去掉以后再认预告（电脑 clip_compose.ELLIPSIS_TAIL）
+    static let ellipsisTail = #"(?:\[(?:…|\.\.\.)\]|[….\s])+$"#
+
+    /// 预告认法用的段落（电脑 clip_compose.teaser_paragraphs）：有外文段的先去掉译文，按空行分段，链接只留文字，
+    /// 去掉两头空白和整段加粗的星号
+    static func teaserParagraphs(_ text: String) -> [String] {
+        let foreign = hasForeignParagraph(text)
+        let t = foreign ? text.replacingOccurrences(of: translationQuote, with: "", options: .regularExpression) : text
+        var out: [String] = t.components(separatedBy: "\n\n").compactMap { raw in
+            let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: #"\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "*")).trimmingCharacters(in: .whitespacesAndNewlines)
+            return s.isEmpty ? nil : s
+        }
+        // 没有外文段的（中文文章）：最后一段末尾的省略号不算预告的末行
+        if !foreign, let last = out.last { out[out.count - 1] = last.replacingOccurrences(of: ellipsisTail, with: "", options: .regularExpression) }
+        return out
+    }
+
+    /// 订阅源给的节选（电脑 sources._is_feed_excerpt 不带 HTML 的那一半）：段落加起来不超过 feedExcerptMax，最后一段像节选的末行
+    static func feedExcerpt(_ paragraphs: [String]) -> Bool {
+        guard let last = paragraphs.last, paragraphs.reduce(0, { $0 + $1.unicodeScalars.count }) <= feedExcerptMax else { return false }
+        return last.range(of: feedExcerptTail, options: .regularExpression) != nil
+    }
+
+    /// 不写摘要的原因（shortSkip、teaserSkip），要写返回 nil（电脑 clip_compose.summary_skip）。
+    /// markdown：正文；paper：论文不管；feed：信息文章才认订阅源预告
+    static func summarySkip(_ markdown: String, paper: Bool = false, feed: Bool = false) -> String? {
+        if paper { return nil }
+        var t = markdown.replacingOccurrences(of: #"!\[[^\]]*\]\([^)]*\)"#, with: "", options: .regularExpression)
+        t = t.replacingOccurrences(of: #"\n{3,}"#, with: "\n\n", options: .regularExpression)
+        if markdown.range(of: imagePattern, options: .regularExpression) == nil && levelChars(t) < summaryMinChars { return shortSkip }
+        if feed && feedExcerpt(teaserParagraphs(t).filter { !$0.isEmpty }) { return teaserSkip }
+        return nil
+    }
+
+    static let titleFromBodyMax = 40
+
+    /// 不写摘要时给猜的、占位的标题换一个（电脑 clip_compose.title_from_body）：正文第一段有字的，去掉 Markdown，
+    /// 截到第一句之前，最多 titleFromBodyMax 字（按码点）；一段字都没有返回空串。不调模型
+    static func titleFromBody(_ markdown: String) -> String {
+        for block in markdown.components(separatedBy: "\n\n") {
+            var t = block.replacingOccurrences(of: imagePattern, with: "", options: .regularExpression)
+            t = t.replacingOccurrences(of: #"\[([^\]]*)\]\([^)]*\)"#, with: "$1", options: .regularExpression)
+            t = t.replacingOccurrences(of: #"[*_`#>]"#, with: "", options: .regularExpression)
+            t = t.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
+            t = String(t.drop { $0 == "-" || $0 == " " }).trimmingCharacters(in: .whitespacesAndNewlines)
+            if let r = t.range(of: #"[。！？!?]|\.(?=\s|$)"#, options: .regularExpression) {
+                t = String(t[..<r.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if !t.isEmpty {
+                return String(String.UnicodeScalarView(t.unicodeScalars.prefix(titleFromBodyMax))).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        return ""
     }
 
     /// 论文不看长短都用这一份：导读加分节摘要，参考文献不送给模型（电脑 clip_compose.PAPER_PROMPT）
@@ -588,16 +659,24 @@ final class ClipProcessor {
                 folder: String = Clips.folder) async -> Clips.Summary? {
         var summary: Clips.Summary?
         if let config {
-            say("正在写摘要：\(a.title.prefix(20))")
-            let used = Array(Set(clipMetas(vault, folder: folder).flatMap(\.tags))).sorted()
+            // 正文太短、只是订阅源预告：不写摘要，只翻译（同电脑 clip_capture._process）；纯图片的文章看图写，不按字数算
+            let skip = a.imagesOnly == true ? nil
+                : Clips.summarySkip(a.markdown, paper: folder == PathRules.paperFolder, feed: !PathRules.clipFolders.contains(folder))
+            if let skip { notes.append("《\(a.title)》\(skip)") } else { say("正在写摘要：\(a.title.prefix(20))") }
+            // 不写摘要、标题是猜的或占位（网址凑的）：用正文第一句当标题，不调模型（同电脑 clip_capture._process）
+            if skip != nil, a.titleGuessed == true || a.title == LaterRule.stubTitle(a.url) {
+                let t = Clips.titleFromBody(a.markdown)
+                if !t.isEmpty { a.title = t }
+            }
+            let used = skip != nil ? [] : Array(Set(clipMetas(vault, folder: folder).flatMap(\.tags))).sorted()
             let shots = a.imagesOnly == true && dir != nil ? Self.shots(a, dir: dir!) : []
             var why = ""
-            for _ in 0..<2 where summary == nil {     // 模型偶尔不按格式写或者超时，再试一次
+            for _ in 0..<(skip == nil ? 2 : 0) where summary == nil {     // 模型偶尔不按格式写或者超时，再试一次
                 do { summary = try await Clips.summarize(a, images: shots, existingTags: used, config: config, paper: folder == PathRules.paperFolder,
                                                           askMeta: folder == PathRules.paperFolder) }
                 catch { why = error.localizedDescription }
             }
-            if summary == nil { notes.append("《\(a.title)》的摘要没写成（\(why)），正文已经存了，打开文章点「更多」里的「重写摘要」再试") }
+            if summary == nil && skip == nil { notes.append("《\(a.title)》的摘要没写成（\(why)），正文已经存了，打开文章点「更多」里的「重写摘要」再试") }
             if let t = summary?.title, !t.isEmpty, a.titleGuessed == true { a.title = t }
             // 论文缺发表时间、作者时模型顺带取到的（只补缺的，已有的不动；电脑 clip_capture._process）
             if folder == PathRules.paperFolder, let sm = summary {

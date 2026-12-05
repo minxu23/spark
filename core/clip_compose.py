@@ -153,6 +153,7 @@ SUMMARY_PROMPT = '''你是资讯编辑。下面是我收藏的一篇文章的正
 标题：{title}
 
 请用中文输出，严格按以下格式（不要输出多余的开场白或解释）：
+写法：每一条直接说内容本身。不要写「作者认为」「文章指出」「文中提到」「这篇文章」「本文」这类引导语和转述套话，也不要写「未核实」之类的编者按；需要区分观点和事实时，再写明是谁的观点。数据、案例、人名、公司名、产品名保留英文原名。
 
 TLDR: <一句话核心结论，不超过40字，不要markdown>
 TAGS: <2 到 4 个主题标签，用中文逗号分隔，每个 2 到 8 个字，用具体的领域、技术或公司名（比如 具身智能、AI芯片、OpenAI），不要用「科技」「行业动态」这类泛词>
@@ -174,13 +175,14 @@ GUIDE_PROMPT = '''你是资讯编辑。下面是我收藏的一篇长文章的�
 标题：{title}
 
 请用中文输出，严格按以下格式（不要输出多余的开场白或解释）：
+写法：每一条直接说内容本身。不要写「作者认为」「文章指出」「文中提到」「这篇文章」「本文」这类引导语和转述套话，也不要写「未核实」之类的编者按；需要区分观点和事实时，再写明是谁的观点。数据、案例、人名、公司名、产品名保留英文原名。
 
 TLDR: <一句话核心结论，不超过40字，不要markdown>
 TAGS: <2 到 4 个主题标签，用中文逗号分隔，每个 2 到 8 个字，用具体的领域、技术或公司名（比如 具身智能、AI芯片、OpenAI），不要用「科技」「行业动态」这类泛词>
 ### 这篇在讲什么
 <一两段话：背景，以及要解决的问题>
 ### 核心观点或方法
-<一两段话：作者的主要观点或做法，可以用「- 」列几条>
+<一两段话：主要观点或做法，可以用「- 」列几条>
 ### 关键数据和例子
 <一两段话：重要的数字、案例或产品名（如有，保留英文原名）>
 ### 局限与争议
@@ -339,6 +341,99 @@ def deep_tier(chars: int) -> tuple[str, str]:
         if not most or chars <= most:
             return points, segments
     return DEEP_TIERS[-1][1], DEEP_TIERS[-1][2]
+
+
+# 不写摘要的两种（2026-12-05 用户定，剪藏和信息文章的三档；论文不管）：
+# - 正文太短：定档字数（level_chars，去掉图片和译文）不到 SUMMARY_MIN_CHARS；正文里有图片的不按字数算（字少图多的图文帖照旧写）；
+# - 信息文章的正文只是订阅源的预告（sources._is_feed_excerpt 的认法，末行「Continue reading on … »」「Read more」这类；
+#   以省略号收尾那一种只对外文文章算，中文公众号以「……」结尾的不算）。
+# 剪藏抓取（clip_capture._process）、信息订阅抓取（apps/summit/tracking）都不写，「补摘要」「重写摘要」不做，界面不提示。
+# 手机 Clips.summaryMinChars、summarySkip 同一规则
+SUMMARY_MIN_CHARS = 300
+SHORT_SKIP = "正文太短，不写摘要"
+TEASER_SKIP = "正文只是订阅源的预告，不写摘要"
+IMAGE_RE = r"!\[[^\]]*\]\([^)]*\)"   # Markdown 图片（同 _summary_text 去掉的那种；手机 Clips.imagePattern）
+# 中文正文末尾的省略号（连同空白）去掉以后再认预告：省略号那一支只对外文文章算（手机 Clips.ellipsisTail）
+ELLIPSIS_TAIL = r"(?:\[(?:…|\.\.\.)\]|[….\s])+$"
+
+
+def teaser_paragraphs(text: str) -> list[str]:
+    """预告认法用的段落：有外文段的先去掉译文（不然最后一段是「> 继续阅读…」的译文），按空行分段，
+    链接只留文字（长网址会超出 _FEED_EXCERPT_TAIL_RE 的 80 字），去掉两头空白和整段加粗的星号。
+    没有外文段的（中文文章）最后一段末尾的省略号去掉（ELLIPSIS_TAIL）。手机 Clips.teaserParagraphs 同一规则。"""
+    foreign = has_foreign_paragraph(text)
+    if foreign:
+        text = without_translation(text)
+    out = []
+    for b in text.split("\n\n"):
+        t = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", b.strip()).strip("*").strip()
+        if t:
+            out.append(t)
+    if out and not foreign:
+        out[-1] = re.sub(ELLIPSIS_TAIL, "", out[-1])
+    return out
+
+
+def summary_skip(markdown: str, paper: bool = False, feed: bool = False) -> str:
+    """不写摘要的原因（SHORT_SKIP、TEASER_SKIP），要写返回空串。markdown：正文（body_of 的结果或抓到的正文）。
+    paper：论文不管（用 PAPER_PROMPT，不在三档里）。feed：信息文章才认订阅源预告（剪藏里以「……」结尾的中文短文不误认）。
+    正文里有图片的不按字数算（字少图多：小红书、公众号图文帖照旧写摘要）。"""
+    if paper:
+        return ""
+    text = _summary_text({"markdown": markdown})
+    if not re.search(IMAGE_RE, markdown) and level_chars(text) < SUMMARY_MIN_CHARS:
+        return SHORT_SKIP
+    if feed:
+        from core import sources   # 用到时再导入：它连着 bs4、feedparser
+        if sources._is_feed_excerpt([(0.0, t) for t in teaser_paragraphs(text) if t]):
+            return TEASER_SKIP
+    return ""
+
+
+TITLE_FROM_BODY_MAX = 40
+
+
+def title_from_body(markdown: str) -> str:
+    """不写摘要时给猜的、占位的标题换一个：正文第一段有字的，去掉 Markdown（图片、链接地址、*_`#> 这些符号、行首的「- 」），
+    截到第一句（中文句号问号叹号、英文问号叹号，或后面跟空白、在结尾的英文句点）之前，最多 TITLE_FROM_BODY_MAX 字（按码点）。
+    一段字都没有返回空串。不调模型。手机 Clips.titleFromBody 同一规则。"""
+    for block in markdown.split("\n\n"):
+        t = re.sub(IMAGE_RE, "", block)
+        t = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", t)
+        t = re.sub(r"[*_`#>]", "", t)
+        t = re.sub(r"\s+", " ", t).strip().lstrip("- ").strip()
+        m = re.search(r"[。！？!?]|\.(?=\s|$)", t)
+        if m:
+            t = t[:m.start()].strip()
+        if t:
+            return t[:TITLE_FROM_BODY_MAX].strip()
+    return ""
+
+
+# 信息订阅里很短的文章（2026-12-04 用户定，apps/summit/tracking 收的时候不调模型写摘要）：判断从 tracking 挪到这里，
+# 信息文章的 needs_summary 也认它（core 不 import apps）。字数按去掉图片、链接地址、排版符号后的字算，
+# 中日韩文字一个字顶 SHORT_CJK_WEIGHT 个字母。tracking.SHORT_ARTICLE_CHARS 是 tracking 自己那份（测试会单独改）
+SHORT_ARTICLE_CHARS = 800
+SHORT_CJK_WEIGHT = 2.7
+SHORT_CJK_RE = re.compile(r"[\u3400-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]")
+
+
+def short_plain_text(markdown: str) -> str:
+    t = re.sub(r"```.*?```", " ", markdown, flags=re.DOTALL)        # 代码不算字
+    t = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", t)                    # 图片
+    t = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", t)                  # 链接只留文字
+    t = re.sub(r"(?m)^>\s?", "", t)
+    return re.sub(r"[\s*_#>`|~\-]+", "", t)
+
+
+def is_short_article(markdown: str, limit: Optional[float] = None) -> bool:
+    """原文（还没有译文）很短：中日韩文字按 SHORT_CJK_WEIGHT 折算后不到 limit（不给用 SHORT_ARTICLE_CHARS）。
+    没有字的不算短（另有抓不到正文的处理）。"""
+    t = short_plain_text(markdown or "")
+    if not t:
+        return False
+    cjk = len(SHORT_CJK_RE.findall(t))
+    return (len(t) - cjk) + cjk * SHORT_CJK_WEIGHT < (SHORT_ARTICLE_CHARS if limit is None else limit)
 
 
 def _prompt_text(article: dict, paper: bool) -> str:
@@ -755,8 +850,21 @@ def untranslated(body: str) -> int:
     return n
 
 
-def needs_summary(text: str) -> bool:
+def lacks_summary(text: str) -> bool:
+    """文件里还没有「## 摘要」一节（只看结构，不管正文长短）。"""
     return "\n## 摘要\n" not in text
+
+
+def needs_summary(text: str, paper: bool = False, feed: bool = False) -> bool:
+    """该补摘要：还没有「## 摘要」，正文也不是太短或订阅源预告（summary_skip）。
+    信息文章（feed）还要不是订阅抓取时有意不写摘要的短文（is_short_article，按去掉译文后的原文算）。
+    翻译的判断另看 wants_translation，不受它影响。"""
+    if not lacks_summary(text):
+        return False
+    body = body_of(text, paper)
+    if summary_skip(body, paper=paper, feed=feed):
+        return False
+    return not (feed and is_short_article(without_translation(body) if has_foreign_paragraph(body) else body))
 
 
 def wants_translation(text: str, heading: str = BODY_HEADING, paper: bool = False) -> bool:

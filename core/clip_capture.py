@@ -490,7 +490,7 @@ def _refetch_run(job_id, rel, article, root, force=False, force_shorter=False):
         notes = []
         # 只换正文时摘要是用户这篇原来的：已经有了就不重写（要重写用「重写摘要」）
         summary = _process(job_id, article, root, notes, folder,
-                           summarize=not body_only or clip_compose.needs_summary(old))
+                           summarize=not body_only or clip_compose.lacks_summary(old))
         _update(job_id, phase='正在保存')
         with clips.DOC_LOCK:   # 重读到写回之间不让别的写（手机交来的存、阅读页的划线）插进来
             latest = _read(full)   # 抓取、写摘要的时候文件可能被改过：在最新的这份上接笔记和标记
@@ -515,7 +515,7 @@ def _refetch_run(job_id, rel, article, root, force=False, force_shorter=False):
                 if _new_carried_section(latest, new):
                     _update(job_id, done=True, error=CARRIED_ERROR, phase='没覆盖')
                     return
-                summary = summary if clip_compose.needs_summary(latest) else None
+                summary = summary if clip_compose.lacks_summary(latest) else None
             else:
                 fm = clips.frontmatter(latest)
                 clipped = doctime.parse(fm.get('clipped_at')) or doctime.parse(fm.get('clipped')) or doctime.now()
@@ -578,27 +578,28 @@ def _with_new_body(latest, fetched, translated, paper, summary):
     # 旧正文里的划线只在新正文里找（摘要、文末这些不动的地方不往里划）；已经跟着段落接上的只补批注号，不重复
     body, missed = annotations.carry_summary_marks(clip_compose.body_of(latest, paper), '\n\n'.join(out))
     new = clip_compose.replacing_body(latest, body, paper)
-    if summary and clip_compose.needs_summary(new):
+    if summary and clip_compose.lacks_summary(new):
         new = clip_compose.with_summary(new, summary)
     return annotations.with_carried(new, missed)   # 找不到的放进「以前的划线」（读后感、批注脚注前面），批注号跟着
 
 
 # ---------------------------------------------------------------- 已存的剪藏补摘要、补翻译
 
-def fill_parts(text, paper=False):
+def fill_parts(text, paper=False, feed=False):
     """补摘要、补翻译各要不要做：返回 ""、"summary"、"translate"、"both"。Mac App 按它给菜单项起名
     （「补摘要」「翻译成中文」「补摘要和翻译」）。占位剪藏（正文还没抓到）不算：先补抓正文，补摘要会把那句说明当正文。
-    paper：论文（末尾的「## 追问」不算正文）"""
+    paper：论文（末尾的「## 追问」不算正文）。feed：信息文章（正文只是订阅源预告的不算缺摘要）。
+    正文太短、只是订阅源预告的不算缺摘要（clip_compose.needs_summary），只会是 "" 或 "translate"；翻译照旧看 wants_translation"""
     from core import annotations
     if annotations.is_stub(text):
         return ""
-    summary = clip_compose.needs_summary(text)
+    summary = clip_compose.needs_summary(text, paper=paper, feed=feed)
     translate = clip_compose.wants_translation(text, paper=paper)
     return "both" if summary and translate else "summary" if summary else "translate" if translate else ""
 
 
-def needs_fill(text, paper=False):
-    return bool(fill_parts(text, paper))
+def needs_fill(text, paper=False, feed=False):
+    return bool(fill_parts(text, paper, feed))
 
 
 # 复盘那边（apps/review/server.py：生成复盘、讨论、论文的追问）在跑的任务数。spark.py 启动时接上；core 不 import apps，免得循环导入
@@ -639,6 +640,10 @@ def start_fill(raw):
         raise remote_tasks.TaskError('正文还没抓到的剪藏先补抓正文，再写摘要')
     if mode == 'resummarize' and any(_old_feed(p, t) for p, t in texts.items()):
         raise remote_tasks.TaskError('旧写法的信息文章（「小结」「原文」）还不能重写摘要，只能补翻译')
+    if mode == 'resummarize':
+        skips = {_summary_skip(p, t) for p, t in texts.items()}
+        if '' not in skips:   # 每篇都不该写摘要：不占模型，直接说明（Mac「重写摘要」点了走这里）
+            raise remote_tasks.TaskError('、'.join(sorted(skips)))
     if _ask() is None:
         raise remote_tasks.TaskError('没配好模型，去设置里填好再补')
     if ollama_backend() and review_jobs():
@@ -671,7 +676,10 @@ def _fill_one(job_id, rel, mode, root, ask, label):
         return _fill_old_feed(job_id, full, ask, label)
     paper = clips.is_paper_path(rel)   # 论文：末尾存进来的「## 追问」不当正文，翻译写回时留着
     summary = None
-    if mode == 'resummarize' or clip_compose.needs_summary(text):
+    wanted = mode == 'resummarize' or clip_compose.lacks_summary(text)
+    # 正文太短、只是订阅源预告：补摘要、重写摘要都不做，说明写进提示；翻译照旧
+    note_skip = _summary_skip(rel, text) if wanted else ''
+    if wanted and not note_skip:
         _update(job_id, phase=f'{label}正在写摘要')
         used = _used_tags(root, clips.article_folder(rel))
         # 重写摘要：剪藏和信息文章按正文长短定的档位提一档（简短→标准，标准→详细）；补缺的摘要照抓取时的档
@@ -700,7 +708,13 @@ def _fill_one(job_id, rel, mode, root, ask, label):
         atomic.write_text(full, latest)
     if summary and clips.is_feed_article(rel):
         feed_ledger.patch_file(full, summary=summary)   # 处理记录里存的摘要跟上（简报、复盘、手机书架在读）
-    return note
+    return '；'.join(x for x in (note_skip, note) if x)
+
+
+def _summary_skip(rel, text):
+    """这篇不写摘要的原因（clip_compose.summary_skip），要写返回空串。论文不管；信息文章才认订阅源预告。"""
+    paper = clips.is_paper_path(rel)
+    return clip_compose.summary_skip(clip_compose.body_of(text, paper), paper=paper, feed=clips.is_feed_article(rel))
 
 
 def _fill_old_feed(job_id, full, ask, label):
@@ -856,6 +870,18 @@ def _process(job_id, article, root, notes, folder=clips.CLIPS_DIR, summarize=Tru
     clips.record_image_sources(root, article['images'])
 
     summary = None
+    if summarize and not article['imagesOnly']:   # 纯图片的文章看图写摘要，不按字数算
+        skip = clip_compose.summary_skip(article['markdown'], paper=folder == clips.PAPERS_DIR,
+                                         feed=folder not in clips.CLIP_DIRS)
+        if skip:   # 正文太短、只是订阅源预告：不写摘要，只翻译
+            notes.append(skip)
+            summarize = False
+            # 标题是猜的或占位（网址凑的）：没有模型起的标题了，用正文第一句（不调模型）
+            if article['titleGuessed'] or article['title'] == clip_compose.stub_title(article.get('url') or ''):
+                title = clip_compose.title_from_body(article['markdown'])
+                if title:
+                    article['title'] = title
+                    _update(job_id, title=title)
     ask = _ask()
     if ask is None:
         notes.append('没配好模型，没写摘要' if summarize else '没配好模型，新段落没翻译')

@@ -973,7 +973,10 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
         # 旧写法、转不成剪藏写法（CRLF、认不出的小节、核对没过）：文件一字不动，不调模型，这一条算失败
         return record(False, OLD_UNCONVERTIBLE, None, None)
     # 重做已有的一条、文件里原来有摘要的：照旧调模型，不把以前写好的摘要换成第一段
-    short = text_source and not (old and clips.frontmatter(old).get("tldr")) and is_short_article(article["markdown"])
+    short = text_source and (
+        (not (old and clips.frontmatter(old).get("tldr")) and is_short_article(article["markdown"]))
+        # 正文太短（不到 clip_compose.SUMMARY_MIN_CHARS，有图片的不算）、只是订阅源预告：同剪藏，不写摘要（2026-12-05）
+        or bool(clip_compose.summary_skip(article["markdown"], feed=True)))
     if short:
         summary = shown = None   # 很短的文章不调模型写摘要（2026-12-04 用户定）：翻译做完后取第一段当一句话概括
     elif text_source:
@@ -1063,29 +1066,18 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
 
 
 # 很短的文章（2026-12-04 用户定）：不调模型写摘要、不打标签，一句话概括取正文第一段（外文取它的中文译文）。
-# 字数按去掉图片、链接地址、排版符号后的字算，中日韩文字一个字顶 SHORT_CJK_WEIGHT 个字母
-SHORT_ARTICLE_CHARS_DEFAULT = 800
+# 字数的算法挪到了 core/clip_compose.is_short_article（信息文章的 needs_summary 也认它）；这里留 tracking 自己的门槛，测试会单独改
+SHORT_ARTICLE_CHARS_DEFAULT = clip_compose.SHORT_ARTICLE_CHARS
 SHORT_ARTICLE_CHARS = SHORT_ARTICLE_CHARS_DEFAULT
-SHORT_CJK_WEIGHT = 2.7
+SHORT_CJK_WEIGHT = clip_compose.SHORT_CJK_WEIGHT
 SHORT_TLDR_MAX = 120
-_CJK_CHAR_RE = re.compile(r"[\u3400-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]")
-
-
-def _plain_text(markdown: str) -> str:
-    t = re.sub(r"```.*?```", " ", markdown, flags=re.DOTALL)        # 代码不算字
-    t = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", t)                    # 图片
-    t = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", t)                  # 链接只留文字
-    t = re.sub(r"(?m)^>\s?", "", t)
-    return re.sub(r"[\s*_#>`|~\-]+", "", t)
+_CJK_CHAR_RE = clip_compose.SHORT_CJK_RE
+_plain_text = clip_compose.short_plain_text
 
 
 def is_short_article(markdown: str) -> bool:
     """原文（还没有译文）很短：中日韩文字按 SHORT_CJK_WEIGHT 折算后不到 SHORT_ARTICLE_CHARS。没有字的不算短（另有抓不到正文的处理）。"""
-    t = _plain_text(markdown or "")
-    if not t:
-        return False
-    cjk = len(_CJK_CHAR_RE.findall(t))
-    return (len(t) - cjk) + cjk * SHORT_CJK_WEIGHT < SHORT_ARTICLE_CHARS
+    return clip_compose.is_short_article(markdown, SHORT_ARTICLE_CHARS)
 
 
 _ABBREV_RE = re.compile(r"(?:\b(?:e\.g|i\.e|etc|vs|mr|mrs|ms|dr|prof|inc|ltd|no|fig|st)|\b[A-Za-z])$", re.IGNORECASE)
