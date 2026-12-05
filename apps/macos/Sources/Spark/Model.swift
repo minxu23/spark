@@ -361,8 +361,13 @@ final class AppModel: ObservableObject {
 
     /// 工具栏按钮上的智能体名字（/read/api/agent），默认 Spark
     @Published var agentName = AgentLogic.defaultName
-    @Published var agentVisible = false
+    /// 收起时把键盘焦点交回工具栏的智能体按钮（设计文档 3.2）
+    @Published var agentVisible = false {
+        didSet { if oldValue && !agentVisible { returnFocusToAgentButton() } }
+    }
     private var agentPaneStore: WebPane?
+    /// 浮层所在的窗口：收起后网页已经不在窗口里，要靠这个找回工具栏
+    private weak var agentWindow: NSWindow?
     /// 阅读栏里正打开的折叠页（rule id）；选中的是折叠行时有值
     @Published var pickedFold: String?
     /// 在阅读栏打开文章时附带的查询串（?fold=<id>），让阅读页顶上有「回到〈组名〉」
@@ -804,9 +809,21 @@ final class AppModel: ObservableObject {
     /// 浮层出现后：网页成为第一响应者，光标放进输入框（改名进行中时不动）
     func focusAgent() {
         let pane = agentPane
-        DispatchQueue.main.async {
+        DispatchQueue.main.async { [weak self] in
+            self?.agentWindow = pane.webView.window
             pane.webView.window?.makeFirstResponder(pane.webView)
             pane.webView.evaluateJavaScript("window.SparkAgent && SparkAgent.focus && SparkAgent.focus()")
+        }
+    }
+
+    /// 工具栏里标题是智能体名字的那一项（SwiftUI 的 Label 标题就是 NSToolbarItem.label）成为第一响应者。
+    /// 系统设置里「键盘导航」打开时，按钮上会出现焦点环；没打开时按钮不接焦点，这一步不起作用，⌘J 照常能用
+    private func returnFocusToAgentButton() {
+        let name = agentName
+        DispatchQueue.main.async { [weak self] in
+            guard let window = self?.agentWindow ?? NSApp.keyWindow,
+                  let view = window.toolbar?.items.first(where: { $0.label == name })?.view else { return }
+            window.makeFirstResponder(view)
         }
     }
 
