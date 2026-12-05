@@ -38,6 +38,7 @@ struct SidebarView: View {
                 Label("最新", systemImage: "tray").tag(Place.latest)
                 Label("稍后再读", systemImage: "clock").badge(model.laterCount).tag(Place.later)
                 Label("星标", systemImage: "star").tag(Place.starred)
+                Label("保险箱", systemImage: "lock").tag(Place.vault)
             }
 
             Section {

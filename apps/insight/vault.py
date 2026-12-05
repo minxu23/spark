@@ -28,6 +28,7 @@ if _SPARK_ROOT not in _sys.path:
     _sys.path.insert(0, _SPARK_ROOT)
 
 from core import atomic  # noqa: E402
+from core import layout as core_layout  # noqa: E402
 from core import output_layout  # noqa: E402
 from core import paths as core_paths  # noqa: E402
 from core import track_translate  # noqa: E402
@@ -204,7 +205,9 @@ def scan(root: str, *, use_cache: bool = True) -> list[dict]:
     notes: list[dict] = []
 
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in EXCLUDE_DIRS and not d.startswith(".")]
+        # 保险箱（Spark/保险箱/）不读（docs/方案-保险箱.md §6）
+        dirnames[:] = [d for d in dirnames if d not in EXCLUDE_DIRS and not d.startswith(".")
+                       and not core_layout.in_vault_dir(os.path.join(dirpath, d))]
         for fname in filenames:
             if not fname.lower().endswith(".md") or fname in EXCLUDE_NAMES:
                 continue
@@ -267,6 +270,8 @@ def read_note(root: str, rel: str, *, max_chars: Optional[int] = None) -> str:
     # 之类的非笔记文件——笔记只可能是这几种文本格式。
     if not full.lower().endswith(NOTE_TEXT_EXTS):
         raise ValueError(f"只能读取笔记文件（{' '.join(NOTE_TEXT_EXTS)}）：{rel}")
+    if core_layout.in_vault_dir(full):
+        raise ValueError(f"保险箱里的不读：{rel}")
     with open(full, "r", encoding="utf-8", errors="replace") as f:
         text = f.read()
     # 信息文章带译文的（core/track_translate.py）：检索、打分、写报告都只读原文，跟没译以前读到的一样，

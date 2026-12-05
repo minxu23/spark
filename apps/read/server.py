@@ -134,6 +134,8 @@ def _resolve(rel: str) -> str | None:
         base, parts = _reports_root(), parts[1:]
     if any(p.startswith(".") for p in parts):
         return None
+    if base == _root() and parts and core_layout.is_vault_rel(parts[0]):
+        return None   # 保险箱（Spark/保险箱/）不走普通的阅读、高亮、删除，只走 /vault/ 和 /api/vault/
     root = os.path.realpath(base)
     try:
         path = os.path.realpath(os.path.join(root, *parts))
@@ -799,7 +801,8 @@ def _count_md(path: str) -> tuple[int, float]:
             return hit[1]
     n, latest = 0, 0.0
     for dirpath, dirnames, filenames in os.walk(path):
-        dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+        dirnames[:] = [d for d in dirnames if not d.startswith(".")
+                       and not core_layout.in_vault_dir(os.path.join(dirpath, d))]   # 保险箱不数
         for f in filenames:
             if f.endswith(".md") and not f.startswith("."):
                 n += 1
@@ -2169,7 +2172,8 @@ def _search_files():
         tops.append(_reports_root())
     for top in tops:
         for folder, dirs, names in os.walk(top):
-            dirs[:] = [d for d in dirs if not d.startswith(".")]
+            dirs[:] = [d for d in dirs if not d.startswith(".")
+                       and not core_layout.in_vault_dir(os.path.join(folder, d))]   # 保险箱不搜
             for name in names:
                 if name.endswith(".md") and not name.startswith("."):
                     full = os.path.join(folder, name)
@@ -4142,6 +4146,246 @@ def spark_page():
 <script src="{sr}/static/spark.js"></script>
 </body>
 </html>"""
+
+
+# ---------------------------------------------------------------- 保险箱（core/vault_safe；接口见 docs/方案-保险箱.md §11）
+# 密码只走 POST 的 JSON，不进地址；回包、日志里没有密码和密钥。保险箱的回包一律带 Cache-Control: no-store。
+# 锁着时只回「已锁」（423），不给标题。
+
+def _vault_safe():
+    from core import vault_safe
+    return vault_safe
+
+
+def _no_store(resp):
+    resp.headers["Cache-Control"] = "no-store"
+    resp.headers["Pragma"] = "no-cache"
+    return resp
+
+
+def _vault_json(payload: dict, status: int = 200):
+    return _no_store(app.make_response((jsonify(payload), status)))
+
+
+def _vault_call(fn):
+    """调保险箱的一个动作：(结果, None) 或 (None, 错误回包)。给人看的错误原样回；cryptography 没装回固定文案。"""
+    try:
+        vs = _vault_safe()
+    except ImportError:
+        return None, _vault_json({"error": "这台电脑缺保险箱要用的加密库（cryptography），先装好再用"}, 500)
+    try:
+        return fn(vs), None
+    except vs.VaultUserError as e:
+        return None, _vault_json({"error": e.message, **e.extra}, e.status)
+    except ImportError:   # vault_box 是用到时才导入的
+        return None, _vault_json({"error": "这台电脑缺保险箱要用的加密库（cryptography），先装好再用"}, 500)
+    except OSError as e:   # 不带路径和异常原文
+        return None, _vault_json({"error": f"读写笔记库出错：{e.strerror or type(e).__name__}"}, 500)
+    except Exception as e:  # noqa: BLE001
+        return None, _vault_json({"error": f"保险箱出错了：{type(e).__name__}"}, 500)
+
+
+def _vault_body() -> dict:
+    data = request.get_json(silent=True)
+    return data if isinstance(data, dict) else {}
+
+
+@app.route("/api/vault/status")
+def api_vault_status():
+    """{exists, locked, count, idle_lock_seconds, locks_in?, retry_after?}。不算一次保险箱操作。"""
+    out, err = _vault_call(lambda vs: vs.SESSION.status(core_vault.vault_root()))
+    return err or _vault_json(out)
+
+
+@app.route("/api/vault/create", methods=["POST"])
+def api_vault_create():
+    data = _vault_body()
+    _out, err = _vault_call(lambda vs: vs.SESSION.create(core_vault.vault_root(), data.get("password")))
+    if err:
+        return err
+    _changed("edit", "vault")   # .vault.json 要同步
+    return _vault_json({"ok": True, "locked": False})
+
+
+@app.route("/api/vault/unlock", methods=["POST"])
+def api_vault_unlock():
+    data = _vault_body()
+    _out, err = _vault_call(lambda vs: vs.SESSION.unlock(core_vault.vault_root(), data.get("password")))
+    return err or _vault_json({"ok": True, "locked": False})
+
+
+@app.route("/api/vault/lock", methods=["POST"])
+def api_vault_lock():
+    _out, err = _vault_call(lambda vs: vs.SESSION.lock())
+    return err or _vault_json({"ok": True, "locked": True})
+
+
+@app.route("/api/vault/password", methods=["POST"])
+def api_vault_password():
+    data = _vault_body()
+    _out, err = _vault_call(lambda vs: vs.SESSION.change_password(core_vault.vault_root(), data.get("old"),
+                                                                  data.get("new")))
+    if err:
+        return err
+    _changed("edit", "vault")
+    return _vault_json({"ok": True})
+
+
+@app.route("/api/vault/items")
+def api_vault_items():
+    """解锁后：{items: [{id, title, date, source, kind, path, url, added_at, size, page}]}；锁着回 423「保险箱已锁，先解锁」。"""
+    root = core_vault.vault_root()
+
+    def run(vs):
+        with vs.SESSION.using(root) as key:
+            return vs.list_items(root, key)
+    items, err = _vault_call(run)
+    if err:
+        return err
+    for it in items:
+        it["page"] = f"{request.script_root}/vault/{it['id']}/"
+    return _vault_json({"items": items})
+
+
+@app.route("/api/vault/item")
+def api_vault_item():
+    """一篇：{id, title, date, source, kind, path, url, added_at, markdown, attachments: [文件名]}。"""
+    root = core_vault.vault_root()
+    fid = request.args.get("id") or ""
+
+    def run(vs):
+        with vs.SESSION.using(root) as key:
+            item = vs.read_item(root, key, fid)
+        meta = {k: item.get(k) or "" for k in ("title", "date", "source", "kind", "path", "url", "added_at")}
+        return {"id": fid, **meta, "markdown": vs.markdown_of(item),
+                "attachments": [f["path"].rsplit("/", 1)[-1] for f in item["files"][1:]]}
+    out, err = _vault_call(run)
+    return err or _vault_json(out)
+
+
+@app.route("/api/vault/put", methods=["POST"])
+def api_vault_put():
+    """放进：{path（相对 Spark/，同 /api/delete）} → {ok, id, title, warnings}。"""
+    root = core_vault.vault_root()
+    rel = _vault_body().get("path")
+    full = _resolve(rel) if isinstance(rel, str) else None
+    if not full or not full.endswith(".md") or not os.path.isfile(full):
+        return _vault_json({"error": "找不到这篇文章"}, 404)
+
+    def run(vs):
+        with vs.SESSION.using(root) as key, remote_tasks.vault_kinds() as kinds:
+            out = vs.put_in(root, key, _vault_rel(full))
+        return out, kinds
+    res, err = _vault_call(run)
+    if err:
+        return err
+    out, kinds = res
+    remote_tasks.notify_written("vault_put", set(kinds) | {"new"})   # 原文移走（remove），密文是新文件
+    return _vault_json({"ok": True, **out})
+
+
+@app.route("/api/vault/take", methods=["POST"])
+def api_vault_take():
+    """取出：{id} → {ok, path（相对笔记库）, title, url（阅读页）, warnings}。"""
+    root = core_vault.vault_root()
+    fid = str(_vault_body().get("id") or "")
+
+    def run(vs):
+        with vs.SESSION.using(root) as key, remote_tasks.vault_kinds() as kinds:
+            out = vs.take_out(root, key, fid)
+        return out, kinds
+    res, err = _vault_call(run)
+    if err:
+        return err
+    out, kinds = res
+    remote_tasks.notify_written("vault_take", set(kinds) | {"new"})
+    full = os.path.join(core_vault.vault_root(), *out["path"].split("/"))
+    return _vault_json({"ok": True, **out, "url": _link(full)})
+
+
+@app.route("/api/vault/delete", methods=["POST"])
+def api_vault_delete():
+    """删掉保险箱里的一篇（密文移进废纸篓）：{id}。要先解锁。"""
+    root = core_vault.vault_root()
+    fid = str(_vault_body().get("id") or "")
+
+    def run(vs):
+        with vs.SESSION.using(root) as key, remote_tasks.vault_kinds() as kinds:
+            vs.delete(root, key, fid)
+        return kinds
+    kinds, err = _vault_call(run)
+    if err:
+        return err
+    remote_tasks.notify_written("vault_delete", kinds)
+    return _vault_json({"ok": True})
+
+
+@app.route("/api/vault/model", methods=["POST"])
+def api_vault_model():
+    """「重写摘要」「翻译成中文」：{id, action: resummarize | translate, confirm: true} → 任务（查 /api/clips/<任务 id>）。
+    没带 confirm: true 回 400 和 need_confirm，不发给模型。"""
+    root = core_vault.vault_root()
+    data = _vault_body()
+    out, err = _vault_call(lambda vs: vs.start_model(root, str(data.get("id") or ""), data.get("action"),
+                                                     data.get("confirm")))
+    return err or _vault_json(out, 202)
+
+
+_VAULT_ID_RE = re.compile(r"[0-9a-f]{16}")
+
+
+@app.route("/vault/<fid>")
+def vault_page_noslash(fid: str):
+    return _no_store(redirect(f"{request.script_root}/vault/{fid}/"))
+
+
+@app.route("/vault/<fid>/")
+def vault_page(fid: str):
+    """保险箱里一篇的阅读页：解密后按普通文章排（不能划线、批注、删除），no-store。锁着只说「已锁」。"""
+    root = core_vault.vault_root()
+    if not _VAULT_ID_RE.fullmatch(fid):
+        abort(404)
+
+    def run(vs):
+        with vs.SESSION.using(root) as key:
+            return vs.read_item(root, key, fid), vs
+    res, err = _vault_call(run)
+    crumbs = [("书架", _url("")), ("保险箱", "")]
+    if err:
+        msg = (err.get_json() or {}).get("error") or "打不开"
+        body = f'<h1>保险箱</h1><p class="hint">{html.escape(msg)}</p>'
+        return _no_store(app.make_response((_page("保险箱", crumbs, body), err.status_code)))
+    item, vs = res
+    text = vs.markdown_of(item)
+    here = os.path.join(core_vault.vault_root(), *item["path"].split("/")[:-1])
+    title, out, heads = _render(text, here, bilingual=None)
+    article = (f'<article class="doc" data-path="" data-mtime="" data-api="{request.script_root}/api" '
+               f'data-excerptable="false" data-notes="false" data-article="false" data-vault="{fid}">{out}</article>')
+    page = _page(title or item.get("title") or "保险箱", crumbs, article, wide='class="pair"' in out,
+                 toc=_toc_entries(heads))
+    return _no_store(app.make_response(page))
+
+
+@app.route("/vault/<fid>/attachments/<name>")
+def vault_attachment(fid: str, name: str):
+    """阅读页里的图片：从包里取（原图已经移进了废纸篓），no-store。"""
+    import io
+    import mimetypes
+    root = core_vault.vault_root()
+    if not _VAULT_ID_RE.fullmatch(fid):
+        abort(404)
+
+    def run(vs):
+        with vs.SESSION.using(root) as key:
+            return vs.attachment(vs.read_item(root, key, fid), name)
+    hit, err = _vault_call(run)
+    if err:
+        return err
+    if hit is None:
+        abort(404)
+    path, data = hit
+    mime = mimetypes.guess_type(path)[0] or "application/octet-stream"
+    return _no_store(send_file(io.BytesIO(data), mimetype=mime, max_age=0))
 
 
 if __name__ == "__main__":

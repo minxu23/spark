@@ -45,8 +45,10 @@ def test_常量跟各模块一致():
     assert layout.MANIFEST_NAME == os.path.basename(manifest.path("/x"))
     from core import output_layout
     assert set(layout.OTHER_TOP_DIRS) == ({d.rsplit("/", 1)[-1] for d in clips.CLIP_DIRS} | {jottings.DIRNAME}
-                                          | {output_layout.REPORTS_DIR})
-    assert set(layout.RESERVED_NAMES) == {"会议", "播客", "信息", "信息跟进", "剪藏", "论文", "笔记", "简报", "报告"}
+                                          | {output_layout.REPORTS_DIR} | {layout.VAULT_DIRNAME})
+    from core import vault_box
+    assert layout.VAULT_DIRNAME == vault_box.VAULT_DIR[1] and vault_box.VAULT_DIR[0] == layout.SPARK_DIRNAME
+    assert set(layout.RESERVED_NAMES) == {"会议", "播客", "信息", "信息跟进", "剪藏", "论文", "笔记", "简报", "报告", "保险箱"}
     # 老名字的常量值不变（第 2 批的调用方还按它拼路径）
     assert store.TRACK_DIRNAME == catalog.TRACK_DIRNAME == "信息跟进"
     assert clips.FEED_DIR == track_translate.TRACK_DIR == "Spark/信息跟进"

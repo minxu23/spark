@@ -377,7 +377,8 @@ def _scope(tag: str, root: str) -> tuple[Optional[set], list[dict]]:
 
 def _rows(root: str, paths: Optional[set] = None) -> dict[str, dict]:
     try:
-        return {d["path"]: d for d in search_index.get_index(vault=root).doc_rows(paths)}
+        return {d["path"]: d for d in search_index.get_index(vault=root).doc_rows(paths)
+                if not layout.is_vault_path(d["path"])}   # 保险箱不读
     except search_index.IndexUnavailable as e:
         raise review.ReviewError(f"全文索引还没建好，稍后再试（{e}）") from e
 
@@ -393,6 +394,7 @@ def gather(terms: list[str], tag: str = "", root: str = "", dates: Optional[tupl
             kinds=[k for k in search_index.KINDS if k not in SKIP_KINDS], mode="any")
     except search_index.IndexUnavailable as e:
         raise review.ReviewError(f"全文索引还没建好，稍后再试（{e}）") from e
+    rows = [r for r in rows if not layout.is_vault_path(r["path"])]   # 保险箱不读（索引本来就不收，这里再挡一道）
     docs = _rows(root, {r["path"] for r in rows}) if rows else {}
     order: list[str] = []
     grouped: dict[str, list[dict]] = {}

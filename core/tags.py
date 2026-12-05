@@ -416,8 +416,10 @@ def _public(it: dict) -> dict:
 
 def all_items(root: str = "", index: Optional[dict] = None) -> list[dict]:
     """全部类型的条目：{path（相对 Spark/）, title, date, type（clip/paper/episode/talk/track）, summary, source, tags}。"""
+    from core import layout
     root = root or vault.vault_root()
-    return [_public(it) for it in _collect(root, index or load(root))]
+    # 保险箱（Spark/保险箱/）不当条目：相关推荐、标签云、补标签都从这里取（docs/方案-保险箱.md §6）
+    return [_public(it) for it in _collect(root, index or load(root)) if not layout.is_vault_rel(it["path"])]
 
 
 def doc_tags(rel: str, root: str = "", index: Optional[dict] = None) -> list[str]:

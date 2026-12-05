@@ -44,7 +44,7 @@ from datetime import date, datetime
 from typing import Optional
 from urllib.parse import urlsplit
 
-from core import clips, tag_chats, tags, vault
+from core import clips, layout, tag_chats, tags, vault
 
 Ask = tags.Ask
 
@@ -329,7 +329,8 @@ def _entries(root: str, index: dict) -> list[dict]:
                     "source": it["source"], "url": url, "host": _host(url), "folder": g["folder"][len(sp):],
                     "tags": it["tags"], "store": store, "own": own, "src_tags": src_tags,
                     "cats": list(it.get("_cats") or []), "paths": paths})
-    return out
+    # 保险箱（Spark/保险箱/）不当条目：标签整理、折叠、折叠综述（core/fold_digest.members）都从这里取
+    return [e for e in out if not layout.is_vault_rel(e["path"])]
 
 
 def _library(root: str = "") -> dict:

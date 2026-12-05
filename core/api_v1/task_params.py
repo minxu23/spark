@@ -54,6 +54,11 @@ _PLAIN = {
     "organize_undo": {"op_id"},
     "agent_name": {"name"},
     "fold_digest": {"digest"},
+    # 保险箱（core/vault_remote）：密文、明文包、保险箱头都是内容不是路径；rel、item.path 由 vault_remote 自己按相对路径查
+    "vault_put": {"op_id", "file_id", "rel", "blob", "hashes", "vault_sha256"},
+    "vault_take": {"op_id", "file_id", "item", "enc_sha256"},
+    "vault_init": {"op_id", "vault_json"},
+    "vault_rekey": {"op_id", "old_sha256", "vault_json"},
 }
 # 目录参数：换成库内的绝对路径
 _DIRS = {

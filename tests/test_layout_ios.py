@@ -299,7 +299,9 @@ def test_读树里的布局(swift, tmp_path):
             for rel in c["rels"]:
                 (spark / rel).mkdir(parents=True, exist_ok=True)
             subs = [{"name": n, "folder": f} for n, f in c["subs"]]
-            assert got["taken"] == sorted(layout.taken_names(str(spark), subs)), c
+            # 「保险箱」是第 2 步只在电脑上加的保留名，手机 PathRules 第 4 步再加（docs/方案-保险箱.md §9）；加上之后去掉这个过滤
+            want = sorted(n for n in layout.taken_names(str(spark), subs) if n != layout.VAULT_DIRNAME)
+            assert [n for n in got["taken"] if n != layout.VAULT_DIRNAME] == want, c
 
 
 def test_书架认文件夹_老布局跟以前一样(swift):

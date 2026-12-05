@@ -708,6 +708,55 @@ def _run_summit_rename(env, lib, mp):
     assert r.status_code == 200, r.get_json()
 
 
+VAULT_PW = "保险箱密码 pw"
+VAULT_CLIP = "Spark/剪藏/20261109_v.md"
+
+
+def _vault_setup(lib, mp):
+    """保险箱用的假环境：废纸篓、弱 KDF、新的解锁状态、一篇剪藏、客户端。"""
+    from core import remote_tasks, vault_safe
+    from werkzeug.test import Client
+    import spark
+    mp.setattr(remote_tasks, "trash_dir", lambda: os.path.join(os.path.dirname(lib), "trash"))
+    mp.setattr(vault_safe, "TEST_KDF_ITERATIONS", 1000)
+    mp.setattr(vault_safe, "SESSION", vault_safe.Session())
+    _write(lib, VAULT_CLIP, '---\ntitle: "保险"\n---\n\n# 保险\n\n正文\n')
+    return Client(spark.application)
+
+
+def _prepare_vault_created(lib, mp):
+    c = _vault_setup(lib, mp)
+    assert c.post("/read/api/vault/create", json={"password": VAULT_PW}).status_code == 200
+    return c
+
+
+def _prepare_vault_put(lib, mp):
+    c = _prepare_vault_created(lib, mp)
+    r = c.post("/read/api/vault/put", json={"path": VAULT_CLIP[len("Spark/"):]})
+    assert r.status_code == 200, r.get_json()
+    return c, r.get_json()["id"]
+
+
+def _run_vault(env, lib, mp):
+    c = _vault_setup(lib, mp)
+    assert c.post("/read/api/vault/create", json={"password": VAULT_PW}).status_code == 200
+
+
+def _run_vault_put(c, lib, mp):
+    r = c.post("/read/api/vault/put", json={"path": VAULT_CLIP[len("Spark/"):]})
+    assert r.status_code == 200, r.get_json()
+
+
+def _run_vault_take(prep, lib, mp):
+    c, fid = prep
+    assert c.post("/read/api/vault/take", json={"id": fid}).status_code == 200
+
+
+def _run_vault_delete(prep, lib, mp):
+    c, fid = prep
+    assert c.post("/read/api/vault/delete", json={"id": fid}).status_code == 200
+
+
 def _run_legacy(env, lib, mp):
     from core import github_sync
     github_sync.after_task()
@@ -748,13 +797,16 @@ DRIVERS = {
     "agent_profile": _run_agent_profile,
     "summit_organize": _run_summit_organize,
     "summit_rename": _run_summit_rename,
+    "vault": _run_vault, "vault_put": _run_vault_put, "vault_take": _run_vault_take,
+    "vault_delete": _run_vault_delete,
 }
 
 
 PREPARE = {"clip_refetch": _prepare_stub, "clip_fill": _prepare_clip,   # 驱动前先在记录之外做的准备
            "remote_delete": _prepare_review, "review_followup": _prepare_review,
            "remote_images": _prepare_article, "reader_edit": _prepare_article, "reader_excerpt": _prepare_article,
-           "reader_delete": _prepare_article, "paper_ask_save": _prepare_paper}
+           "reader_delete": _prepare_article, "paper_ask_save": _prepare_paper,
+           "vault_put": _prepare_vault_created, "vault_take": _prepare_vault_put, "vault_delete": _prepare_vault_put}
 
 # 每个来源这次驱动该发的 (kind, ...)。C7a 时全是 new；C7b 按 kind 规则改的写在注释里
 EXPECT = {
@@ -784,6 +836,10 @@ EXPECT = {
     "agent_profile": ["edit"],
     "summit_organize": ["new"],
     "summit_rename": ["new"],
+    "vault": ["edit"],                    # .vault.json 新建（要同步，不补标签）
+    "vault_put": ["new", "remove"],       # 密文是新文件；原文移走
+    "vault_take": ["edit", "new"],        # 原文写回；密文移走
+    "vault_delete": ["remove"],
 }
 
 

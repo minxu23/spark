@@ -68,8 +68,10 @@ final class WebPane: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDel
     private var watches: [NSKeyValueObservation] = []
     private var saveTargets: [ObjectIdentifier: URL] = [:]
 
-    init(configuration: WKWebViewConfiguration? = nil) {
+    /// ephemeral：不落盘的数据存储（保险箱阅读页用，打开过的明文不进磁盘缓存，docs/方案-保险箱.md §8.6）
+    init(configuration: WKWebViewConfiguration? = nil, ephemeral: Bool = false) {
         let config = configuration ?? WKWebViewConfiguration()
+        if ephemeral { config.websiteDataStore = .nonPersistent() }
         watchesMarks = configuration == nil
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
         if configuration == nil {

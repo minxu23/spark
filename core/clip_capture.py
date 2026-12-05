@@ -11,7 +11,7 @@ import unicodedata
 import uuid
 from datetime import datetime
 
-from core import clip_compose, clips, doctime, jobs, remote_tasks, vault, vault_events
+from core import clip_compose, clips, doctime, jobs, layout, remote_tasks, vault, vault_events
 
 _LOCK = threading.RLock()
 _JOBS = {}
@@ -629,8 +629,8 @@ def start_fill(raw):
     mode = raw.get('mode', 'fill') if isinstance(raw, dict) else ''
     if not isinstance(paths, list) or not paths or len(paths) > 200 or mode not in ('fill', 'resummarize'):
         raise remote_tasks.TaskError('要补的文章不对')
-    if not all(isinstance(p, str) and clips.is_article_path(p) for p in paths):
-        raise remote_tasks.TaskError('只能补文章（剪藏、论文、信息）')
+    if not all(isinstance(p, str) and clips.is_article_path(p) and not layout.is_vault_path(p) for p in paths):
+        raise remote_tasks.TaskError('只能补文章（剪藏、论文、信息）')   # 保险箱里的不批量补（docs/方案-保险箱.md §6）
     root = vault.vault_root()
     if not all(os.path.isfile(os.path.join(root, *p.split('/'))) for p in paths):
         raise remote_tasks.TaskError('找不到这篇文章')

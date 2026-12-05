@@ -57,7 +57,8 @@ def build(root: str = "") -> dict:
     """从笔记库现算一份（不写文件）。条目来自 core.tags.all_items，正文是条目主文件去掉文件头。"""
     from core import tags   # tags.update 会叫 refresh_async，这里晚一点 import，免得互相 import
     root = root or vault.vault_root()
-    items = tags.all_items(root)
+    from core import layout
+    items = [it for it in tags.all_items(root) if not layout.is_vault_rel(it["path"])]   # 保险箱不读
     for it in items:
         it["body"] = _body(root, it["path"])
     found = related.related_map(items)
@@ -137,8 +138,11 @@ def stamp(root: str) -> tuple:
     from core import tags
     spark = vault.spark_dir(root)
     rows = []
+    from core import layout
     for dirpath, dirnames, filenames in os.walk(spark):
-        dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+        # 点开头的不进；保险箱（Spark/保险箱/）不进（docs/方案-保险箱.md §6）
+        dirnames[:] = [d for d in dirnames if not d.startswith(".")
+                       and not (dirpath == spark and layout.is_vault_rel(d))]
         for name in filenames:
             if not (name == ".manifest.json" or (name.endswith(".md") and not name.startswith("."))):
                 continue

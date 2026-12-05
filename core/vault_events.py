@@ -86,6 +86,12 @@ SOURCES = frozenset({
     "agent_profile",       # core/agent_profile.py 改智能体的名字（.agent.json，edit）
     "summit_organize",     # apps/summit/server.py 大会录像按专题整理（移动文件，new）
     "summit_rename",       # apps/summit/server.py 节目按播出日期改名（移动文件，new）
+    # 保险箱（core/vault_safe；Mac 的 /read/api/vault/* 和手机的 /api/v1/tasks vault_*，core/vault_remote）：
+    # 订阅方只拿到 kinds、sources，补标签、推荐重算按 tags.all_items、related_store.build 走，两处都跳过 Spark/保险箱/
+    "vault",               # 建保险箱、改密码（.vault.json，edit）
+    "vault_put",           # 放进：密文是新文件（new），原文移走（remove），附件移走（edit）
+    "vault_take",          # 取出：原文写回（new），密文移走（edit）
+    "vault_delete",        # 删掉保险箱里的一篇（密文移进废纸篓，remove）
 })
 
 WINDOW = 0.2            # 合并窗口（秒）

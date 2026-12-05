@@ -101,6 +101,12 @@ KINDS = ("剪藏", "论文", "随手记", "复盘", "总览页", "单集小结",
 _EPISODE_DIRS = {"notes": "单集小结", "speech": "整理稿", "transcripts": "文字记录", "topics": "专题"}
 
 
+def in_vault_box(rel: str) -> bool:
+    """rel（相对笔记库）在保险箱 Spark/保险箱/ 里：不进索引（docs/方案-保险箱.md §6）。"""
+    from core import layout
+    return layout.is_vault_path(rel)
+
+
 def is_source_copy(rel: str) -> bool:
     """报告文件夹里的来源材料副本（新布局 Spark/报告/洞察分析/<文件夹>/<子文件夹>/…）：不进检索
     （docs/output目录整理方案.md §6 第 1 条）。报告自己在文件夹第一层；老布局 output/ 照旧全进。"""
@@ -468,7 +474,8 @@ def walk_markdown(vault: str, subdirs: Iterable[str] = SUBDIRS) -> Iterable[tupl
                         continue
                     try:
                         if e.is_dir(follow_symlinks=False):
-                            stack.append((e.path, f"{rel}/{e.name}"))
+                            if not in_vault_box(f"{rel}/{e.name}"):
+                                stack.append((e.path, f"{rel}/{e.name}"))
                         elif e.name.endswith(".md") and not is_source_copy(f"{rel}/{e.name}"):
                             yield f"{rel}/{e.name}", e.path, e.stat()
                     except OSError:
@@ -500,6 +507,8 @@ class SearchIndex:
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=10, check_same_thread=False)
         conn.execute("PRAGMA busy_timeout=10000")
+        # 删掉的行、腾出来的页用 0 盖掉（每个连接自己设）：放进保险箱的文章，标题、正文不留在索引文件的空闲空间里
+        conn.execute("PRAGMA secure_delete=ON")
         return conn
 
     def _reader(self) -> sqlite3.Connection:
@@ -729,7 +738,7 @@ class SearchIndex:
             rel = os.path.relpath(full, self.vault).replace(os.sep, "/")
             parts = rel.split("/")
             if parts[0] not in self.subdirs or any(p.startswith(".") for p in parts) or not rel.endswith(".md") \
-                    or is_source_copy(rel):
+                    or is_source_copy(rel) or in_vault_box(rel):
                 continue
             row = conn.execute("SELECT id, mtime_ns, size, ino FROM docs WHERE path=?", (rel,)).fetchone()
             try:
@@ -749,6 +758,39 @@ class SearchIndex:
             self._bump(conn)
         conn.commit()
         return n
+
+    def forget_now(self, full: str, timeout: float = 3.0) -> int:
+        """马上去掉这一篇的索引行（文件已经不在了；保险箱放进时调，不等下一次搜索）。返回去掉了几篇。
+        timeout 秒内拿不到写锁（正在整库刷新）就不等，返回 -1：note_changed 记着的那笔会在刷新结束时补上。"""
+        if not os.path.exists(self.db_path):
+            return 0
+        if not self._lock.acquire(timeout=timeout):
+            return -1
+        try:
+            return self._index_paths_locked([os.path.join(self.vault, os.path.relpath(os.path.realpath(full),
+                                                                                         os.path.realpath(self.vault)))])
+        finally:
+            self._lock.release()
+
+    def scrub(self) -> None:
+        """删过行以后清一遍（阻塞，拿着写锁）：全文索引合并段（optimize）把删掉那篇的词条真正去掉，
+        再把 WAL 写回主文件并截断。secure_delete 已经把腾出的页盖成 0，所以不做 VACUUM（只是缩文件，还要整库重写）。
+        读用 WAL 不受影响；保存时补索引拿不到锁会放回待办（maybe_refresh），不卡服务。"""
+        if not os.path.exists(self.db_path):
+            return
+        with self._lock:
+            conn = self._open_writer()
+            if conn.execute("SELECT value FROM meta WHERE key='state'").fetchone()[0] != "ready":
+                return
+            conn.execute("INSERT INTO chunks_fts(chunks_fts) VALUES('optimize')")
+            conn.execute("INSERT INTO docs_fts(docs_fts) VALUES('optimize')")
+            conn.commit()
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+    def scrub_async(self) -> threading.Thread:
+        t = threading.Thread(target=self._quiet(self.scrub), daemon=True, name="search-index-scrub")
+        t.start()
+        return t
 
     def refresh_async(self) -> bool:
         """后台刷新一次；已经有一个在跑就不再起。返回是否起了新的。"""
@@ -1233,6 +1275,20 @@ def get_index(db_path: str = "", vault: str = "") -> SearchIndex:
 
 def search_docs(query: str, limit: int = 60, kinds: Optional[Iterable[str]] = None) -> list[dict]:
     return get_index().search_docs(query, limit, kinds)
+
+
+def forget_now(full: str, vault: str = "", also: Iterable[str] = ()) -> tuple[int, Optional[threading.Thread]]:
+    """保险箱放进后调：这个笔记库的索引马上去掉这一篇，再在后台清一遍（scrub）。
+    also：同一次放进里改写过、内容里提到这篇的文件（摘录.md、剪藏索引.md）：现在就按磁盘上的新样子重新入索引，
+    不等下一次搜索（否则索引里还留着旧的分块，里面有这篇的标题和正文）。
+    返回 (去掉几篇；-1 是一时拿不到写锁, 后台清理的线程；索引文件还没有时是 None)。"""
+    idx = get_index(vault=vault)
+    n = idx.forget_now(full)
+    for p in also:
+        idx.forget_now(p)
+    if not os.path.exists(idx.db_path):
+        return n, None
+    return n, idx.scrub_async()
 
 
 def later_docs() -> list[dict]:

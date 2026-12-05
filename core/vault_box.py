@@ -379,3 +379,36 @@ def write_article(root, key: bytes, plaintext: bytes) -> str:
 
 def read_article(root, key: bytes, file_id: str) -> bytes:
     return decrypt(key, file_id, article_path(root, file_id).read_bytes())
+
+
+def replace_article(root, key: bytes, file_id: str, plaintext: bytes) -> None:
+    """改写已有的一篇（同一个 file_id，新 nonce），原子替换，读回解密逐字节核对。
+
+    原文件不在抛 FileNotFoundError。核对不一致抛 VaultCorrupt：这时磁盘上已经是新文件，
+    调用方要按自己留的旧明文再写一次。第 2 步（服务端写回模型结果）加的，不改上面已有的函数。
+    """
+    _check_key(key)
+    plaintext = bytes(plaintext)
+    path = article_path(root, file_id)
+    if not path.is_file():
+        raise FileNotFoundError(f"保险箱里没有这篇：{file_id}")
+    _atomic_replace(path, encrypt(key, file_id, plaintext))
+    try:
+        ok = decrypt(key, file_id, path.read_bytes()) == plaintext
+    except VaultCorrupt:
+        ok = False
+    if not ok:
+        raise VaultCorrupt("改写后读回核对不一致")
+
+
+def list_ids(root) -> list[str]:
+    """保险箱里的文章 id（按文件名认 <16 位十六进制>.spark-enc），排好序。没有文件夹返回空列表。"""
+    try:
+        names = os.listdir(vault_dir(root))
+    except OSError:
+        return []
+    out = []
+    for n in names:
+        if n.endswith(ARTICLE_SUFFIX) and _FILE_ID_RE.fullmatch(n[:-len(ARTICLE_SUFFIX)]):
+            out.append(n[:-len(ARTICLE_SUFFIX)])
+    return sorted(out)

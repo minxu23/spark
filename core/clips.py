@@ -47,6 +47,8 @@ def is_note_path(path: str) -> bool:
     """笔记库里能拿来写综合小结的一篇：Spark/ 或 output/ 下的 .md，不带 .. 和点开头的文件夹。"""
     if not path.startswith((f"{vault.SPARK_DIRNAME}/", f"{vault.REPORTS_DIRNAME}/")) or not path.endswith(".md"):
         return False
+    if layout.is_vault_path(path):
+        return False   # 保险箱里的不拿来写综合小结（docs/方案-保险箱.md §6）
     return not any(not p or p.startswith(".") for p in path.split("/")) and "\\" not in path
 
 

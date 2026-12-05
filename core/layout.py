@@ -30,8 +30,9 @@ LEGACY_TRACK_DIRNAME = "信息跟进"  # 老布局：信息订阅
 TRACK_DIRNAMES = (TRACK_DIRNAME, LEGACY_TRACK_DIRNAME)
 BRIEF_DIRNAME = "简报"             # <信息>/简报：跨订阅的本批简报，不是订阅
 REPORTS_DIRNAME = "报告"           # 新布局的报告根 Spark/报告/（core/output_layout.REPORTS_DIR；docs/output目录整理方案.md §2.2）
-# 剪藏、论文（core/clips.CLIP_DIRS）、随手记（core/jottings.DIRNAME）、报告（core/output_layout）。都不是节目
-OTHER_TOP_DIRS = ("剪藏", "论文", "笔记", REPORTS_DIRNAME)
+VAULT_DIRNAME = "保险箱"           # Spark/保险箱/：加密文章（core/vault_box.VAULT_DIR；docs/方案-保险箱.md §3.1）
+# 剪藏、论文（core/clips.CLIP_DIRS）、随手记（core/jottings.DIRNAME）、报告（core/output_layout）、保险箱。都不是节目
+OTHER_TOP_DIRS = ("剪藏", "论文", "笔记", REPORTS_DIRNAME, VAULT_DIRNAME)
 # 不能当节目、订阅文件夹名的名字（§2.6 规则 2）
 RESERVED_NAMES = (*CONTAINERS, *TRACK_DIRNAMES, *OTHER_TOP_DIRS, BRIEF_DIRNAME)
 
@@ -54,6 +55,25 @@ def spark_rel(path: str) -> Optional[str]:
 
 def _parts(rel: str) -> list[str]:
     return [p for p in str(rel or "").replace("\\", "/").split("/") if p]
+
+
+def is_vault_rel(rel: str) -> bool:
+    """rel（相对 Spark/）在保险箱 Spark/保险箱/ 里面，含文件夹本身。会读正文的地方（搜索、相关推荐、综述、讨论、
+    标签整理、补摘要翻译）一律按它跳过（docs/方案-保险箱.md §6）。"""
+    parts = _parts(rel)
+    return bool(parts) and unicodedata.normalize("NFC", parts[0]) == VAULT_DIRNAME
+
+
+def is_vault_path(path: str) -> bool:
+    """同 is_vault_rel，path 相对笔记库根目录（Spark/保险箱/…）。"""
+    rel = spark_rel(path)
+    return rel is not None and is_vault_rel(rel)
+
+
+def in_vault_dir(path: str) -> bool:
+    """任意路径（绝对或相对）里有连着的「Spark/保险箱」两段：在保险箱里。根目录不定的扫描（笔记洞察）用它。"""
+    parts = [unicodedata.normalize("NFC", p) for p in str(path or "").replace("\\", "/").split("/") if p]
+    return any(a == SPARK_DIRNAME and b == VAULT_DIRNAME for a, b in zip(parts, parts[1:]))
 
 
 def is_track_dir(name: str) -> bool:

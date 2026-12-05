@@ -144,8 +144,12 @@ struct RootView: View {
                 .onAppear { model.inspectorFits = ReadingLayout.inspectorFits(geo.size.width) }
                 .onChange(of: geo.size.width) { model.inspectorFits = ReadingLayout.inspectorFits(geo.size.width) }
             }
-            .opacity(model.readPlace.isDirectory ? 0 : 1)
-            .allowsHitTesting(!model.readPlace.isDirectory)
+            .opacity(model.readPlace.isWideStage ? 0 : 1)
+            .allowsHitTesting(!model.readPlace.isWideStage)
+
+            if model.readPlace == .vault {
+                VaultView(vault: model.vault)
+            }
 
             // 打开过的目录页都留着（切走时不销毁），返回时停在原来的滚动位置和筛选条件
             ForEach(model.openedDirectories) { kind in
@@ -156,6 +160,8 @@ struct RootView: View {
                     .accessibilityHidden(!active)
             }
         }
+        // 文章「放进保险箱」时保险箱锁着：弹解锁框，解开后接着放
+        .background(VaultUnlockSheetHost(vault: model.vault))
     }
 
     /// 工作台主舞台：已打开的网页工具在单一 AppKit 容器中保活，切回时不重载、滚动位置不变
@@ -547,6 +553,8 @@ private struct ReaderPane: View {
     @State private var newTitle = ""
     @State private var renameError: String?
     @State private var deleting: Item?
+    /// 「放进保险箱」先确认（docs/方案-保险箱.md §8.1：已同步到 GitHub 的旧版本不会被抹掉）
+    @State private var vaulting: Item?
     @State private var errorTitle = "没改成"
 
     var body: some View {
@@ -574,6 +582,15 @@ private struct ReaderPane: View {
             } message: { _ in
                 Text("笔记库里这篇移进废纸篓，想要回来可以从废纸篓拖出来。")
             }
+            .confirmationDialog("把这篇放进保险箱？", isPresented: Binding(get: { vaulting != nil }, set: { if !$0 { vaulting = nil } }),
+                                presenting: vaulting) { item in
+                Button("放进保险箱") {
+                    Task { errorTitle = "没放进保险箱"; renameError = await model.vault.requestPut(item.id) }
+                }
+                Button("取消", role: .cancel) {}
+            } message: { _ in
+                Text("放进后要输入保险箱密码才能看，也不再发给模型、不进搜索。这篇之前已同步到 GitHub 的版本不会被抹掉。")
+            }
             .alert(errorTitle, isPresented: Binding(get: { renameError != nil }, set: { if !$0 { renameError = nil } })) {
                 Button("好") {}
             } message: {
@@ -581,7 +598,7 @@ private struct ReaderPane: View {
             }
             .navigationTitle(model.placeTitle)
             .toolbar {
-                if model.mode == .read && !model.readPlace.isDirectory {
+                if model.mode == .read && !model.readPlace.isWideStage {
                     if let item = model.pickedItem, item.files.count > 1 {
                         ToolbarItem(placement: .principal) {
                             Picker("版本", selection: $model.fileIndex) {
@@ -643,6 +660,9 @@ private struct ReaderPane: View {
                                     }
                                 }
                                 Divider()
+                                if isClip {
+                                    Button("放进保险箱…") { vaulting = item }
+                                }
                                 Button("删除\(Place.articleKind(item.id))…", role: .destructive) { deleting = item }
                             } label: {
                                 Image(systemName: model.filling ? "hourglass" : "ellipsis.circle")
@@ -917,5 +937,19 @@ private struct AgentOverlay: View {
                 .onKeyPress(.escape) { model.agentVisible = false; return .handled }
                 .onAppear { model.focusAgent() }
         }
+    }
+}
+
+
+/// 挂在阅读舞台上：文章「放进保险箱」时保险箱锁着，弹解锁框（取消就不放了）
+private struct VaultUnlockSheetHost: View {
+    @ObservedObject var vault: VaultModel
+
+    var body: some View {
+        Color.clear
+            .sheet(isPresented: Binding(get: { vault.unlockSheetVisible }, set: { if !$0 { vault.cancelPendingPut() } })) {
+                VaultGate(vault: vault, onCancel: { vault.cancelPendingPut() })
+                    .frame(width: 440, height: 300)
+            }
     }
 }

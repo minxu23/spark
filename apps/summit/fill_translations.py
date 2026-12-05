@@ -27,6 +27,7 @@ from . import pipeline
 from core import llm_config
 from core import annotations as core_notes
 from core import vault as core_vault
+from core import layout as core_layout
 
 SPEECH_HEADING = "## 演讲稿"
 _HIGHLIGHT_MARK_RE = core_notes.MARK_TEXT_RE   # 划线的写法只在 core/annotations.py 定义
@@ -62,7 +63,8 @@ def missing_spans(text: str) -> list[tuple[int, int]]:
 def scan(spark_dir: str) -> list[tuple[str, int]]:
     found = []
     for dp, dirs, files in os.walk(spark_dir):
-        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d != "logs")
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d != "logs"
+                         and not core_layout.in_vault_dir(os.path.join(dp, d)))   # 保险箱不读
         if os.path.basename(dp) != "speech":
             continue
         for f in sorted(files):

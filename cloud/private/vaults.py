@@ -46,7 +46,9 @@ LOCK_TIMEOUT = 10.0          # 秒。拿不到库锁就放弃，不让请求无�
 LOCK_POLL = 0.02
 
 # 私有库的七个顶层目录（总方案 3.5 节）：会议、播客、信息、剪藏、论文、笔记、报告
-PRIVATE_TOP_DIRS = (*layout.CONTAINERS, layout.TRACK_DIRNAME, *layout.OTHER_TOP_DIRS)
+# 保险箱（layout.VAULT_DIRNAME，docs/方案-保险箱.md）这一期只在个人版，云端私有库不建、不收
+PRIVATE_TOP_DIRS = (*layout.CONTAINERS, layout.TRACK_DIRNAME,
+                    *(d for d in layout.OTHER_TOP_DIRS if d != layout.VAULT_DIRNAME))
 
 _ACCOUNT_ID = re.compile(r"[0-9a-f]{32}")
 OPEN_DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)

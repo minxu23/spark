@@ -491,10 +491,10 @@ def test_哪些文件夹归catalog认(tmp_path):
 
 
 def test_不归catalog认的第一层文件夹和别的模块一致():
-    from core import clips, jottings
+    from core import clips, jottings, layout
     from core import output_layout
     assert set(catalog.OTHER_TOP_DIRS) == ({d.rsplit("/", 1)[-1] for d in clips.CLIP_DIRS} | {jottings.DIRNAME}
-                                           | {output_layout.REPORTS_DIR})
+                                           | {output_layout.REPORTS_DIR} | {layout.VAULT_DIRNAME})
     from core import track_translate
     assert catalog.BRIEF_DIRNAME == track_translate.BRIEF_DIRNAME
     assert catalog.TRACK_DIRNAME == track_translate.TRACK_DIR.rsplit("/", 1)[-1]

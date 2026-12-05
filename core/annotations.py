@@ -17,7 +17,7 @@ import os
 import re
 import threading
 
-from core import vault
+from core import layout, vault
 
 NOTE_DEF_RE = re.compile(r"^\[\^note-(\d+)\]:[ \t]?(.*)$", re.M)
 
@@ -562,7 +562,9 @@ def annotated_docs(root: str = "") -> list[tuple[str, float, dict]]:
     for top in (vault.SPARK_DIRNAME, vault.REPORTS_DIRNAME):
         base = os.path.join(root, top)
         for d, dirs, files in os.walk(base):
-            dirs[:] = [x for x in dirs if not x.startswith(".")]
+            # 保险箱（Spark/保险箱/）里的不读（docs/方案-保险箱.md §6）
+            dirs[:] = [x for x in dirs if not x.startswith(".")
+                       and not (d == base and top == vault.SPARK_DIRNAME and layout.is_vault_rel(x))]
             for name in files:
                 if not name.endswith(".md"):
                     continue

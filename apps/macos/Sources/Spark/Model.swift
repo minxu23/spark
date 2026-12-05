@@ -220,6 +220,8 @@ enum Tool: String, CaseIterable, Identifiable {
 /// 侧边栏选中的位置。存成字符串，下次打开回到这里
 enum Place: Hashable {
     case latest, starred, later, clips, papers, reports
+    /// 保险箱：整页自己的界面（VaultView），不走列表接口
+    case vault
     case directory(SourceKind)
     case show(String)
     case tool(Tool)
@@ -232,6 +234,7 @@ enum Place: Hashable {
         case .clips: return "clips"
         case .papers: return "papers"
         case .reports: return "reports"
+        case .vault: return "vault"
         case .directory(let kind): return "dir:" + kind.rawValue
         case .show(let rel): return "show:" + rel
         case .tool(let tool): return "tool:" + tool.rawValue
@@ -254,7 +257,7 @@ enum Place: Hashable {
             }
         } else {
             self = key == "clips" ? .clips : key == "papers" ? .papers : key == "reports" ? .reports : key == "starred" ? .starred
-                : key == "later" ? .later : .latest
+                : key == "later" ? .later : key == "vault" ? .vault : .latest
         }
     }
 
@@ -278,6 +281,9 @@ enum Place: Hashable {
         if case .directory = self { return true }
         return false
     }
+
+    /// 整页自己的界面（播客、信息、会议的目录页，保险箱）：不显示三栏列表和阅读页，也不取列表
+    var isWideStage: Bool { isDirectory || self == .vault }
 
     /// 剪藏式的列表（剪藏、论文）：按标签筛、按选的方式排，条目一个样子
     var isClipList: Bool { self == .clips || self == .papers }
@@ -305,6 +311,8 @@ final class AppModel: ObservableObject {
 
     let server = SparkServer()
     let reader = WebPane()
+    /// 保险箱（侧栏「保险箱」、文章「更多」里的「放进保险箱」）
+    let vault = VaultModel()
     private var toolPanes: [Tool: WebPane] = [:]
     private var jottingsPane: WebPane?
     /// 本次运行中打开过的网页工具（在 ZStack 里保活，切走时不销毁、不重新载入）
@@ -537,6 +545,18 @@ final class AppModel: ObservableObject {
         server.onChange = { [weak self] in
             Task { @MainActor in self?.serverChanged() }
         }
+        vault.onPut = { [weak self] path in self?.leftList(path) }
+    }
+
+    /// 一篇从列表里拿走了（放进了保险箱）：选中挪到下一篇，是最后一篇就回到上一篇，再重取列表
+    func leftList(_ id: String) {
+        let visible = items
+        if let at = visible.firstIndex(where: { $0.id == id }) {
+            let rest = visible.filter { $0.id != id }
+            picked = rest.isEmpty ? nil : rest[min(at, rest.count - 1)].id
+        }
+        if picked == nil { openHome() }
+        loadList()
     }
 
     var pickedItem: Item? { items.first { $0.id == picked } }
@@ -548,6 +568,7 @@ final class AppModel: ObservableObject {
         case .clips: return "剪藏"
         case .papers: return "论文"
         case .reports: return "洞察分析"
+        case .vault: return "保险箱"
         case .directory(let kind): return kind.title
         case .show(let rel): return (rel as NSString).lastPathComponent
         case .tool(let tool): return tool.title
@@ -580,7 +601,7 @@ final class AppModel: ObservableObject {
 
     var hasActiveWebPane: Bool {
         guard state == .running else { return false }
-        if mode == .read { return !readPlace.isDirectory }
+        if mode == .read { return !readPlace.isWideStage }
         if workbenchTool.isNative { return false }
         if workbenchTool == .readingNotes, readingNotesTab == .jottings {
             return existingJottingsPane() != nil
@@ -776,7 +797,7 @@ final class AppModel: ObservableObject {
     /// 点列表里的折叠行：阅读栏打开 /read/fold/<rule_id>，列表上选中这一行
     func openFold(_ id: String) {
         mode = .read
-        if readPlace.isDirectory {
+        if readPlace.isWideStage {
             readPlace = .latest
             needsFirstPage = false   // 换位置会自动打开第一篇，这里要显示折叠页
         }
@@ -858,7 +879,7 @@ final class AppModel: ObservableObject {
     func openInReader(_ path: String) {
         if follow(path) { return }
         mode = .read
-        if readPlace.isDirectory {
+        if readPlace.isWideStage {
             readPlace = .latest
             needsFirstPage = false
         }
@@ -886,7 +907,7 @@ final class AppModel: ObservableObject {
             guard let hit else { return }
             // 文章：在列表里显示这次的搜索结果，选中这一篇（同列表上方的「搜索全部笔记」）
             mode = .read
-            if readPlace.isDirectory { readPlace = .latest }
+            if readPlace.isWideStage { readPlace = .latest }
             search = searchQuery
             if !items.contains(where: { $0.id == hit.id }) { items.insert(hit, at: 0) }
             homeURL = ""
@@ -1143,7 +1164,7 @@ final class AppModel: ObservableObject {
     /// ⌘= / ⌘- / ⌘0：阅读页改的是阅读设置里的字号（和「Aa」、网页阅读页同一份），不是网页缩放；
     /// 工具页没有阅读设置，照旧缩放网页
     func stepZoom(_ delta: CGFloat) {
-        if mode == .read, !readPlace.isDirectory {
+        if mode == .read, !readPlace.isWideStage {
             let step = delta == 0 ? 0 : (delta > 0 ? 1 : -1)
             reader.webView.evaluateJavaScript(ReaderFontSize.script(step: step))
             return
@@ -1172,7 +1193,7 @@ final class AppModel: ObservableObject {
 
     private func loadList() {
         guard state == .running else { return }
-        if readPlace.isDirectory { return }
+        if readPlace.isWideStage { return }
         listTask?.cancel()
         loadingItems = items.isEmpty
         let query = readPlace.query.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
@@ -1200,7 +1221,7 @@ final class AppModel: ObservableObject {
 
     private func readPlaceChanged() {
         search = ""
-        if readPlace.isDirectory { return }
+        if readPlace.isWideStage { return }
         items = []
         homeURL = ""
         picked = nil
@@ -1253,7 +1274,7 @@ final class AppModel: ObservableObject {
     // 上次的书架存一份：打开时不用等服务，服务起来再换成新的
 
     private func showCachedList() {
-        if readPlace.isDirectory { return }
+        if readPlace.isWideStage { return }
         let query = readPlace.query.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
         if let list: ItemList = readCache("items-" + query) {
             items = list.items
