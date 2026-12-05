@@ -10,6 +10,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import ssl
 import sys
 import threading
@@ -844,3 +845,145 @@ def test_接口进程不导入smtplib和mailer():
     bad = {_rel(p): h for p in _py(ROOT / "cloud" / "api") + [ROOT / "cloud" / "accounts" / "resets.py"]
            if (h := hits(p, ("smtplib", "cloud.mailer", "email")))}
     assert bad == {}, bad
+
+
+# ---------------------------------------------------------------- 补的缺口：改密码成功后作废别的码、发码后账号不合格
+
+def test_重设_连发两次码_用第二个成功_再用第一个报CodeInvalid(root, conn):
+    first = _send_code(root, conn, at=T0, code="11111111")
+    second = _send_code(root, conn, at=T0 + 10, code="22222222")
+    assert "11111111" in first["body"] and "22222222" in second["body"]
+    assert [r["status"] for r in _rows(conn)] == ["void", "sent"]
+    # 正常流程里发第二个码时，第一个已经作废；这里把第一个改回「已发出」，模拟两个码同时有效
+    # （比如以后有人改了 claim_next）：改密码成功以后，别的码必须一起作废，不能再用
+    old = _rows(conn)[0]
+    salt = "ab" * 16
+    conn.execute("UPDATE password_resets SET status = 'sent', reason = '', finished_at = NULL, code_salt = ?,"
+                 " code_hash = ?, expires_at = ? WHERE id = ?",
+                 (salt, resets.code_digest(salt, "11111111"), T0 + 900, old["id"]))
+    assert [r["status"] for r in _rows(conn)] == ["sent", "sent"]
+    assert resets.reset_with_code(conn, USER, "22222222", NEW_PW, source="s", now=T0 + 20) >= 0
+    rows = _rows(conn)
+    assert [r["status"] for r in rows] == ["void", "used"]
+    assert rows[0]["reason"] == "superseded" and rows[0]["code_hash"] is None
+    with pytest.raises(resets.CodeInvalid):
+        resets.reset_with_code(conn, USER, "11111111", "yet another passphrase", source="s2", now=T0 + 21)
+    service.login(conn, USER, NEW_PW)            # 第一个码没能再改密码
+
+
+def test_重设_成功后还没发出的新请求也作废_mailer不再发(root, conn):
+    _send_code(root, conn, at=T0, code="11111111")
+    resets.request(conn, USER, source="s3", now=T0 + 5)             # 又申请了一次，还没被 mailer 领
+    assert [r["status"] for r in _rows(conn)] == ["sent", "pending"]
+    resets.reset_with_code(conn, USER, "11111111", NEW_PW, source="s", now=T0 + 6)
+    rows = _rows(conn)
+    assert [r["status"] for r in rows] == ["used", "void"] and rows[1]["reason"] == "superseded"
+    send = FakeSend()
+    assert _mailer(root, send, [], {"now": T0 + 7}).run_once() == 0
+    assert send.sent == []
+
+
+def test_重设_发码后账号停用_报CodeInvalid_码标成作废(root, conn):
+    _send_code(root, conn)
+    store.set_status(conn, USER, "disabled")
+    with pytest.raises(resets.CodeInvalid):
+        resets.reset_with_code(conn, USER, FIXED_CODE, NEW_PW, source="s", now=T0 + 5)
+    row = _rows(conn)[0]
+    assert row["status"] == "void" and row["reason"] == "ineligible"
+    assert row["code_hash"] is None and row["code_salt"] is None
+    store.set_status(conn, USER, "active")                          # 恢复账号：码也已经作废，不能再用
+    with pytest.raises(resets.CodeInvalid):
+        resets.reset_with_code(conn, USER, FIXED_CODE, NEW_PW, source="s2", now=T0 + 6)
+    service.login(conn, USER, PW)                                   # 密码没变
+
+
+def test_重设_发码后账号改成管理员_报CodeInvalid_码标成作废(root, conn):
+    _send_code(root, conn)
+    with conn:
+        conn.execute("UPDATE accounts SET role = 'admin' WHERE email = ?", (USER,))
+    with pytest.raises(resets.CodeInvalid):
+        resets.reset_with_code(conn, USER, FIXED_CODE, NEW_PW, source="s", now=T0 + 5)
+    row = _rows(conn)[0]
+    assert row["status"] == "void" and row["reason"] == "ineligible"
+    assert row["code_hash"] is None and row["code_salt"] is None
+    service.login(conn, USER, PW)                                   # 密码没变
+
+
+# ---------------------------------------------------------------- 邮件正文里的网页地址（mailer.conf 的 SPARK_CLOUD_PUBLIC_URL）
+
+def _body_for(root, mail):
+    c = db.open_db(str(root))
+    try:
+        resets.request(c, USER, source="s-body", now=T0)
+    finally:
+        c.close()
+    send = FakeSend()
+    m = mailer_main.Mailer(str(root), mail, mailer_main.SmtpSecret(""), send=send, log=lambda _m: None,
+                           clock=lambda: T0, make_code=lambda: FIXED_CODE)
+    assert m.run_once() == 1
+    return send.sent[0]["body"]
+
+
+def test_邮件正文_配了public_url就带网页地址_没配就照旧(root):
+    import dataclasses
+    with_url = _body_for(root, dataclasses.replace(MAIL, public_url="https://spark.example.com"))
+    assert "https://spark.example.com/account/reset\n" in with_url
+    assert FIXED_CODE in with_url and "15 分钟内有效" in with_url
+    # 地址只出现一次，不带查询串，邮箱、验证码不拼进网址
+    assert with_url.count("https://") == 1
+    assert not re.search(r"https://\S*[?#=]", with_url)
+
+
+def test_邮件正文_没配public_url_正文跟原来逐字一样(root):
+    body = _body_for(root, MAIL)
+    assert "http" not in body and "/account/reset" not in body
+    assert body == mailer_main.BODY.format(code=FIXED_CODE, minutes=15, page="")
+    assert body == ("你的验证码是：73915062\n\n15 分钟内有效，只能用一次。\n"
+                    "在 Spark 的「忘记密码」页面输入这个验证码，再设一个新密码。\n\n"
+                    "如果不是你本人要重设密码，不用理会这封邮件，你的密码不会变。\n")
+@pytest.mark.parametrize("value", [
+    "http://spark.example.com", "spark.example.com", "https://", "https://spark.example.com/",
+    "https://spark.example.com/account", "https://spark.example.com:8443", "https://spark.example.com?x=1",
+    "https://spark.example.com#a", "https://user@spark.example.com", "https://192.168.1.1", "https://localhost",
+    "https://Spark.Example.com", "https://spark.example.com.", "https:// spark.example.com", "ftp://spark.example.com",
+    "https://spark.example.com\r\nBcc: x@example.net",
+])
+def test_配置_mailer_conf的PUBLIC_URL写错_mailer拒绝启动(root, value):
+    _write_mail(root, {"enabled": True, "from_addr": "noreply@example.net"})
+    env = {config.ENV_SMTP_HOST: "smtp.example.net", config.ENV_PUBLIC_URL: value}
+    with pytest.raises(config.ConfigError) as e:
+        config.load_mail(str(root), env)
+    assert config.ENV_PUBLIC_URL in str(e.value)
+    rc = mailer_main.run(None, config.CloudConfig(data_root=str(root)), env,
+                         secret=mailer_main.SmtpSecret(""), install_signals=False)
+    assert rc == mailer_main.EXIT_USAGE
+
+
+def test_配置_PUBLIC_URL写对了照读_没写和空串一样(root):
+    _write_mail(root, {"enabled": True, "from_addr": "noreply@example.net"})
+    env = {config.ENV_SMTP_HOST: "smtp.example.net"}
+    assert config.load_mail(str(root), dict(env, **{config.ENV_PUBLIC_URL: "https://spark.example.com"})
+                            ).public_url == "https://spark.example.com"
+    assert config.load_mail(str(root), dict(env, **{config.ENV_PUBLIC_URL: ""})).public_url == ""
+    assert config.load_mail(str(root), env).public_url == ""
+    # 接口进程读的 load_mail_file 不带它
+    assert config.load_mail_file(str(root)).public_url == ""
+    # 没开发信时不核对
+    _write_mail(root, {"enabled": False})
+    assert config.load_mail(str(root), {config.ENV_PUBLIC_URL: "http://bad"}).public_url == ""
+
+
+def test_配置_cloud_json里写public_url_拒绝_提示改到mailer_conf(root):
+    """spark 用户能改 cloud.json：不能让它决定邮件里的网址。接口进程和 mailer 都拒绝启动。"""
+    from cloud.api import server
+    _write_mail(root, {"enabled": True, "from_addr": "a@example.net", "public_url": "https://spark.example.com"})
+    for load in (lambda: config.load_mail_file(str(root)),
+                 lambda: config.load_mail(str(root), {config.ENV_SMTP_HOST: "smtp.example.net"})):
+        with pytest.raises(config.ConfigError) as e:
+            load()
+        assert "public_url" in str(e.value) and "/etc/spark/mailer.conf" in str(e.value)
+        assert config.ENV_PUBLIC_URL in str(e.value)
+    assert server.run(config.CloudConfig(data_root=str(root), domain=DOMAIN, port=0)) == 1
+    rc = mailer_main.run(None, config.CloudConfig(data_root=str(root)), {config.ENV_SMTP_HOST: "smtp.example.net"},
+                         secret=mailer_main.SmtpSecret(""), install_signals=False)
+    assert rc == mailer_main.EXIT_USAGE

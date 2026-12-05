@@ -39,7 +39,7 @@
 | `mailer.conf.example` | 主机 `/etc/spark/mailer.conf`（管理员本人照它建） | SMTP 往哪儿登录（host、端口、加密方式、用户名）的示例，默认 SendGrid。root 所有，spark 用户不能写 |
 | `ops-agent.yaml` | 主机 `/etc/google-cloud-ops-agent/config.yaml` | Ops Agent 的配置：把 Spark 服务的日志送进 Cloud Logging（告警要用）。【管理员本人】放，见第 3.11 节 |
 | `spark-db-backup.service`、`.timer` | 主机 `/etc/systemd/system/` | 每天 02:15（伦敦）导出数据库 |
-| `Caddyfile` | 主机 `/etc/caddy/Caddyfile` | 只把 `/api/v1/*` 转给接口进程，其余 404。没有通向管理后台的规则 |
+| `Caddyfile` | 主机 `/etc/caddy/Caddyfile` | 只把 `/api/v1/*` 转给接口进程；另外只发找回密码网页（`GET`、`HEAD` 的 `/account/reset`，文件在发布里的 `cloud/web/reset/`），其余 404。没有通向管理后台的规则 |
 
 主机上的目录：
 
@@ -436,9 +436,11 @@ SPARK_CLOUD_SMTP_USERNAME=apikey
 }
 ```
 
+- **邮件里的找回密码网页地址（可选）**：在第（a）步的 `/etc/spark/mailer.conf` 里加一行 `SPARK_CLOUD_PUBLIC_URL=https://<你的域名>`。只认 https 加小写域名，不带端口、路径（结尾的 `/` 也不要）、查询串。配了，验证码邮件里多一行「也可以直接在网页上重设：`<它>/account/reset`」；没配就不写这一行，邮件正文跟以前一样。只有 mailer 读它，接口进程不读。写错了 mailer 拒绝启动。**它不放 `cloud.json`**：spark 用户能改 `cloud.json`，被攻破时可以把邮件里的网址改成钓鱼站；放在 root 管的 `mailer.conf`，spark 用户改不了。`cloud.json` 的 `mail` 里写 `public_url`，接口进程和 mailer 都拒绝启动，并提示改到 `/etc/spark/mailer.conf`。改完重启 mailer：`sudo systemctl restart spark-mailer`。
+
 - `username` 就写 `apikey` 这几个字母，不是钥匙本身；密码是第 3 步的钥匙。这几个值按 SendGrid 官方文档 2026-12-05 核对过（服务器 `smtp.sendgrid.net`，587 走 TLS、465 走 SSL，用户名 `apikey`，密码是 API 钥匙，钥匙要有 Mail Send 权限）。
 - 要用 465：`SPARK_CLOUD_SMTP_PORT=465`、`SPARK_CLOUD_SMTP_SECURITY=ssl`。端口和加密方式要配对，写错了 mailer 拒绝启动。
-- **`cloud.json` 的 `mail` 里出现 `host`、`port`、`security`、`username` 任何一项，接口进程和 mailer 都拒绝启动**，并提示改到 `/etc/spark/mailer.conf`。接口进程只看 `mail.enabled`。
+- **`cloud.json` 的 `mail` 里出现 `host`、`port`、`security`、`username`、`public_url` 任何一项，接口进程和 mailer 都拒绝启动**，并提示改到 `/etc/spark/mailer.conf`。接口进程只看 `mail.enabled`。
 - SMTP 密码不写进 `cloud.json`：`mail` 里出现 `password` 这类项，启动时报错。
 - 改完重启两个进程（接口进程只在启动时读 `mail.enabled`）：`sudo systemctl restart spark-api spark-mailer`。
 - 没开（没有 `mail` 段，或 `enabled` 不是 `true`）时，忘记密码的接口一律回「现在不能自助找回密码，请联系管理员」，mailer 照常在跑，只是不发信；这时 `/etc/spark/mailer.conf` 可以没有。开了却没有 `SPARK_CLOUD_SMTP_HOST`，mailer 拒绝启动。
@@ -471,6 +473,15 @@ SPARK_CLOUD_SMTP_USERNAME=apikey
 - 发失败会换新码重试，一共 3 次，之后标失败并打告警行 `mail_failed`（第 3.11 节）。重发有上限：mailer 领到已发满 3 次的请求（比如发到一半进程被杀、租约过期后又被领）时，直接标失败、打 `mail_failed`，不再发。
 
 **已知代价（知道受害人邮箱的人能干扰）**：每个邮箱每天最多 5 次找回申请、每个码最多错 5 次。所以知道某人邮箱的人，可以在当天用掉这个邮箱的 5 次申请名额（受害人当天就申请不了新码），或者连错 5 次，把受害人手上那个码作废。账号不会因此被盗（验证码仍然只发到邮箱里），管理员仍可在主机上用 `spark_admin account reset-password` 重设。这是限速要换的安全：不限速，8 位码就能被猜。
+
+**找回密码网页**：`https://<你的域名>/account/reset`，两步：填邮箱点「发验证码」；收到邮件后填验证码和新密码两遍，点「重设密码」。网页是三个静态文件（`cloud/web/reset/` 的 `index.html`、`reset.js`、`reset.css`），由 Caddy 直接发，不经接口进程；网页用同源的 `POST /api/v1/auth/password/forgot` 和 `/reset` 两条接口。
+
+- Caddy 这一段只认 `GET`、`HEAD` 的 `/account/reset`、`/account/reset/` 和这三个文件，别的路径照旧 404。响应头：`Content-Security-Policy`（`default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'`，没有 `'unsafe-inline'`、没有外部域名）、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`Cache-Control: public, max-age=300`。
+- 没开发信（`mail.enabled` 不是 `true`）时，网页仍能打开，点按钮会显示「现在不能自助找回密码，请联系管理员」。
+- 邮箱、验证码只放在请求体里，不进网址，不存浏览器本地。
+- 发布目录的实际路径：`/opt/spark/app`（指向 `releases/<提交号前12位>`），所以 Caddy 的根目录写 `/opt/spark/app/cloud/web/reset`，切换发布不用改 Caddyfile。`/opt/spark` 和 `releases` 是 root 0755，发布目录装完是 `root:root`、`go-w`，文件 0644，caddy 用户本来读得到。`spark-release switch` 在装好 Caddyfile 以后用 caddy 用户核对这三个文件，读不到只打印「警告」，不改权限。
+- **网页读不到时**（`/account/reset` 回 404 或 403，别的功能不受影响）：先 `sudo -u caddy test -r /opt/spark/app/cloud/web/reset/index.html && echo ok` 看是哪一层挡住；再 `namei -l /opt/spark/app/cloud/web/reset/index.html` 看路径上哪一层没有 o+x 或 o+r。只改挡住的那一层：目录要 `o+rx`，文件要 `o+r`。**不要**放宽 `/opt/spark` 的整体权限（比如 `chmod -R o+rX /opt/spark`，或把 caddy 加进 spark 组）；发布目录里别的东西（`venv/`、迁移文件）caddy 也不需要读。回滚到没有 `cloud/web/reset` 的旧发布时，`/account/reset` 回 404，这是正常的。
+- 已知代价：网页和接口同源，网页文件是发布里的，换发布才会变。缓存 5 分钟，换发布后各处最多 5 分钟才换成新的。
 
 核对：用一个普通用户的邮箱在客户端点「忘记密码」（客户端界面还没做时用 `curl` 调 `POST /api/v1/auth/password/forgot`，见 `docs/cloud-api.md`），看 `sudo journalctl -u spark-mailer -n 20` 有「验证码邮件已发出」，邮箱收到验证码。日志里不会有邮箱和验证码。
 
@@ -706,6 +717,15 @@ gcloud --project=<项目id> compute disks delete spark-restore-test --zone=europ
 - 伪造不了告警：访问一次 `https://<域名>/SPARK_ALERT%20kind=budget_pause`，不会收到告警邮件（接口进程的单元对不上过滤条件）。
 - `/etc/spark/mailer.conf` 是 root 所有、spark 用户写不了：`sudo -u spark sh -c 'echo x >> /etc/spark/mailer.conf'` 要失败。
 - 日志告警策略 `spark-alert-lines` 建得出来（`notificationRateLimit` 3600 秒、`autoClose` 86400 秒，gcloud 和 API 接不接受未验证）。
+- 找回密码网页（都还没有验证；开发机上没有 caddy，Caddyfile 只做了静态核对）：
+  - `curl -sI https://<你的域名>/account/reset` 回 200，响应头里有 `content-security-policy`（含 `script-src 'self'`、没有 `unsafe-inline`）、`x-content-type-options: nosniff`、`referrer-policy: no-referrer`、`cache-control: public, max-age=300`、`strict-transport-security`，没有 `server`。
+  - 同样 `curl -sI` 看 `/account/reset/`、`/account/reset/index.html`、`/account/reset/reset.js`（`content-type` 是 javascript）、`/account/reset/reset.css`（`text/css`）：都是 200，不是跳转。
+  - 浏览器打开 `https://<你的域名>/account/reset`：能看到两步表单，样式和脚本都加载了（开发者工具的控制台没有 CSP 报错），浅色、深色、窄屏都能用。
+  - 别的路径还是 404：`https://<你的域名>/account`、`/account/`、`/account/reset/other.js`、`/account/reset/../x`、`/account/reset/` 加任何别的文件名都回 404；`curl -s -o /dev/null -w '%{http_code}\n' -X POST https://<你的域名>/account/reset` 回 404（只认 GET、HEAD）。
+  - `/api/v1/health` 仍回 200，`/` 和 `/login` 仍回 404。
+  - caddy 用户读得到这三个文件：`sudo -u caddy test -r /opt/spark/app/cloud/web/reset/index.html`；`spark-release switch` 没有打印「警告：caddy 用户读不到」。
+  - 配了 `SPARK_CLOUD_PUBLIC_URL` 以后，收到的验证码邮件里有 `<public_url>/account/reset` 那一行；没配的邮件没有。
+  - `file_server` 对 `/account/reset`（不带结尾 `/`）、`/account/reset/index.html` 直接回 200，不回 301、308（Caddyfile 里改成了请求 `/` 来避开它的跳转规则；这条没在真 Caddy 上跑过）。
 - `caddy validate` 通过（`spark-release switch` 用 caddy 用户跑）。Debian 13 的 caddy 版本支持 Caddyfile 里的每一条写法（要 2.6 以上；`request_body` 带命名匹配器、`not` 块）。
 - 私有区的请求体上限生效：登录后 `PUT /api/v1/private/file` 传一个 7 MiB 的 `.md` 成功，9 MiB 的回 413；别的路径（比如 `POST /api/v1/auth/login`）超过 64 KiB 回 413。超限时 Caddy 回什么状态码跟 caddy 版本有关（413 或 502，未验证），记下实际结果；不能是 2xx。
 - 管理后台在加固下能起来：`systemctl is-active spark-console` 是 active，`sudo ss -tlnp | grep 8781` 只有 `127.0.0.1:8781`。

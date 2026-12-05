@@ -390,6 +390,19 @@ cmd_switch() {
 		say "没变：Caddyfile"
 	fi
 
+	# 找回密码网页由 Caddy 直接发（Caddyfile 的 @reset_page，根目录 $APP/cloud/web/reset）。
+	# 只核对、只提示，不改权限：读不到时，不要放宽 /opt/spark 的整体权限，照 README 第 3.14 节「网页读不到」处理。
+	if [ "$APPLY" = 1 ] && [ -d "$APP/cloud/web/reset" ]; then
+		local f
+		for f in index.html reset.js reset.css; do
+			if ! runuser -u caddy -- test -r "$APP/cloud/web/reset/$f"; then
+				say "警告：caddy 用户读不到 $APP/cloud/web/reset/$f，找回密码网页会打不开（别的功能不受影响）。处理见 README 第 3.14 节「网页读不到」。"
+			fi
+		done
+	elif [ "$APPLY" = 1 ]; then
+		say "这个发布里没有 cloud/web/reset（比找回密码网页更早的发布）：/account/reset 会回 404，别的功能不受影响"
+	fi
+
 	if [ "$APPLY" = 1 ] && [ ! -f "$DATA/cloud.json" ]; then
 		step "数据根目录还没建：服务先不起"
 		say "在主机上先预览，再加 --apply（模型名换成真的；Spark Cloud 暂不处理需要转写的节目，不用给转写选项）："

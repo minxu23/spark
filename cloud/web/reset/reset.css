@@ -1,0 +1,93 @@
+:root {
+  color-scheme: light dark;
+  --bg: #f6f6f4;
+  --card: #ffffff;
+  --text: #1c1c1e;
+  --muted: #5f6368;
+  --border: #c9c9cf;
+  --accent: #1a5fd0;
+  --accent-text: #ffffff;
+  --ok: #17692f;
+  --error: #b3261e;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111113;
+    --card: #1c1c1f;
+    --text: #ececef;
+    --muted: #a0a0a8;
+    --border: #3a3a40;
+    --accent: #6ea2ff;
+    --accent-text: #0b1220;
+    --ok: #6fd48a;
+    --error: #ff8a80;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  padding: 16px;
+  background: var(--bg);
+  color: var(--text);
+  font: 16px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+}
+
+main {
+  max-width: 420px;
+  margin: 0 auto;
+}
+
+h1 { font-size: 1.5rem; margin: 8px 0 16px; }
+h2 { font-size: 1.05rem; margin: 0 0 4px; }
+
+form {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 16px;
+  margin-bottom: 16px;
+}
+
+label { display: block; margin: 12px 0 4px; font-size: 0.95rem; }
+
+input {
+  display: block;
+  width: 100%;
+  padding: 10px 12px;
+  font: inherit;          /* 16px 以上，iOS 不会在聚焦时放大页面 */
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+input:focus-visible, button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+button {
+  display: block;
+  width: 100%;
+  margin-top: 16px;
+  padding: 12px;
+  font: inherit;
+  font-weight: 600;
+  color: var(--accent-text);
+  background: var(--accent);
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+button:disabled { opacity: 0.5; cursor: default; }
+
+.hint { margin: 0; color: var(--muted); font-size: 0.9rem; }
+.hint.small { margin-top: 4px; font-size: 0.85rem; }
+
+.status { min-height: 1.5em; margin: 12px 0 0; }
+.status.ok { color: var(--ok); }
+.status.error { color: var(--error); }

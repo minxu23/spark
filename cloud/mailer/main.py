@@ -40,8 +40,18 @@ ALERT_EVERY_SECONDS = 3600
 SUBJECT = "Spark Cloud 重设密码的验证码"
 BODY = ("你的验证码是：{code}\n\n"
         "{minutes} 分钟内有效，只能用一次。\n"
-        "在 Spark 的「忘记密码」页面输入这个验证码，再设一个新密码。\n\n"
+        "在 Spark 的「忘记密码」页面输入这个验证码，再设一个新密码。\n"
+        "{page}\n"
         "如果不是你本人要重设密码，不用理会这封邮件，你的密码不会变。\n")
+
+
+RESET_PAGE_PATH = "/account/reset"
+PAGE_LINE = "也可以直接在网页上重设：{url}\n"
+
+
+def reset_page_line(mail: config.MailConfig) -> str:
+    """邮件里写找回密码网页地址的那一行（带结尾换行）。cloud.json 的 mail.public_url 没配就返回空串。"""
+    return PAGE_LINE.format(url=mail.public_url + RESET_PAGE_PATH) if mail.public_url else ""
 
 
 class SmtpSecret:
@@ -130,7 +140,7 @@ class Mailer:
         if claim is None:
             return False
         rid = claim.request_id[:8]
-        body = BODY.format(code=claim.code, minutes=resets.CODE_TTL_SECONDS // 60)
+        body = BODY.format(code=claim.code, minutes=resets.CODE_TTL_SECONDS // 60, page=reset_page_line(self.mail))
         try:
             self._send(self.mail, self._secret.reveal(), claim.email, SUBJECT, body)
         except smtp.MailError as e:

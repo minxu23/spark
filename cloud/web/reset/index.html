@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<title>重设密码 - Spark Cloud</title>
+<link rel="stylesheet" href="/account/reset/reset.css">
+</head>
+<body>
+<main>
+  <h1>重设密码</h1>
+
+  <form id="forgot-form" novalidate>
+    <h2>第一步：发验证码</h2>
+    <p class="hint">填账号的邮箱。验证码会发到这个邮箱，15 分钟内有效。</p>
+    <label for="forgot-email">邮箱</label>
+    <input id="forgot-email" name="email" type="email" autocomplete="email" autocapitalize="none" spellcheck="false" required>
+    <button id="forgot-button" type="submit">发验证码</button>
+    <p id="forgot-status" class="status" role="status" aria-live="polite"></p>
+  </form>
+
+  <form id="reset-form" novalidate>
+    <h2>第二步：设新密码</h2>
+    <p class="hint">收到验证码以后，填在这里。</p>
+    <label for="reset-email">邮箱</label>
+    <input id="reset-email" name="email" type="email" autocomplete="email" autocapitalize="none" spellcheck="false" required>
+    <label for="reset-code">验证码</label>
+    <input id="reset-code" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="16" spellcheck="false" required>
+    <label for="reset-password">新密码</label>
+    <input id="reset-password" name="new_password" type="password" autocomplete="new-password" required>
+    <p class="hint small">至少 10 个字符。</p>
+    <label for="reset-password2">再输一次新密码</label>
+    <input id="reset-password2" name="new_password2" type="password" autocomplete="new-password" required>
+    <button id="reset-button" type="submit">重设密码</button>
+    <p id="reset-status" class="status" role="status" aria-live="polite"></p>
+  </form>
+</main>
+<script src="/account/reset/reset.js"></script>
+</body>
+</html>

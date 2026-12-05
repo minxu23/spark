@@ -593,7 +593,7 @@ def test_caddy_only_proxies_api_v1():
     proxies = re.findall(r"reverse_proxy\s+(\S+)", code)
     assert proxies == [f"127.0.0.1:{config.DEFAULT_PORT}"] * 2
     handles = re.findall(r"^\s*handle(?:\s+([^\s{]+))?\s*\{", code, re.M)
-    assert handles == ["@private_put", "@api_other", ""], handles
+    assert handles == ["@private_put", "@api_other", "@reset_page", ""], handles
     # 两段 reverse_proxy 各在一个 handle 里；@api_other 只管 /api/v1/*；兜底那一块回 404
     for name in ("@private_put", "@api_other"):
         assert "reverse_proxy" in _handle_block(code, name)
@@ -601,8 +601,11 @@ def test_caddy_only_proxies_api_v1():
     assert other == ["path /api/v1/*", "not {", *PRIVATE_PUT_LINES, "}"], other
     tail = code.split("\n\thandle {", 1)[1]
     assert re.match(r"\s*respond 404\s*\}", tail)
-    for word in ("file_server", "php_fastcgi", "redir", "rewrite", "route", "import"):
+    for word in ("php_fastcgi", "redir", "route", "import"):
         assert not re.search(rf"^\s*{word}\b", code, re.M), word
+    # file_server 只在找回密码网页那一段里（见 test_caddy_reset_page_*）
+    assert len(re.findall(r"^\s*file_server\b", code, re.M)) == 1
+    assert "file_server" in _handle_block(code, "@reset_page")
 
 
 _SIZE_UNITS = {"KiB": 1024, "MiB": 1024 * 1024}
@@ -948,7 +951,7 @@ def test_fetch_secrets_unknown_argument(tmp_path):
 def test_caddy_has_no_new_route_for_mail():
     """新的两条接口在 /api/v1/auth/ 下，走现有的 /api/v1/* 规则；Caddyfile 里没有为发信加的东西。"""
     code = _caddy_code()
-    for word in ("mail", "forgot", "reset", "smtp", "password"):
+    for word in ("mail", "forgot", "smtp", "password"):
         assert word not in code.lower(), word
     assert "path /api/v1/*" in _matcher_body(code, "@api_other")
     from cloud.api import app as api_app
@@ -992,3 +995,85 @@ def test_worker_prints_heartbeat_line_without_prefix():
     setup = _text(DEPLOY / "scripts" / "gcp" / "cloud-setup.sh")
     assert f'jsonPayload.MESSAGE = "{alerts.HEARTBEAT_LINE}"' in setup
     assert 'jsonPayload._SYSTEMD_UNIT = "spark-worker.service"' in setup
+
+
+# ---------------------------------------------------------------- 找回密码网页（静态文件）
+
+RESET_PAGE_PATHS = ["/account/reset", "/account/reset/", "/account/reset/index.html",
+                    "/account/reset/reset.js", "/account/reset/reset.css"]
+RESET_WEB_DIR = ROOT / "cloud" / "web" / "reset"
+
+
+def _reset_handle() -> str:
+    return _handle_block(_caddy_code(), "@reset_page")
+
+
+def test_caddy_reset_page_only_get_and_head_and_only_its_paths():
+    code = _caddy_code()
+    body = [line.strip() for line in _matcher_body(code, "@reset_page").splitlines() if line.strip()]
+    assert body == ["method GET HEAD", "path " + " ".join(RESET_PAGE_PATHS)], body
+    # 路径里没有通配符：只发这几个文件，不能把目录里别的东西发出去
+    assert "*" not in body[1]
+    assert not re.search(r"^\s*file_server\s+(browse|\{)", _reset_handle(), re.M)
+    assert "browse" not in _reset_handle()
+
+
+def test_caddy_reset_page_root_is_the_release_dir_and_has_exactly_those_files():
+    handle = _reset_handle()
+    m = re.search(r"^\s*root \* (\S+)\s*$", handle, re.M)
+    assert m
+    assert m.group(1) == "/opt/spark/app/cloud/web/reset"
+    # 发布目录的实际路径：host-release.sh 的 APP=/opt/spark/app（指向 releases/<提交号>）
+    assert 'APP="$BASE/app"' in _text(DEPLOY / "scripts" / "host-release.sh")
+    assert sorted(p.name for p in RESET_WEB_DIR.iterdir()) == ["index.html", "reset.css", "reset.js"]
+    # 页面里引用的文件都在 Caddy 放行的路径里
+    page = _text(RESET_WEB_DIR / "index.html")
+    refs = re.findall(r'(?:src|href)="([^"]+)"', page)
+    assert sorted(refs) == ["/account/reset/reset.css", "/account/reset/reset.js"]
+    assert set(refs) <= set(RESET_PAGE_PATHS)
+
+
+def test_caddy_reset_page_headers():
+    handle = _reset_handle()
+    block = re.search(r"^\s*header \{\n(.*?)^\s*\}", handle, re.M | re.S)
+    assert block
+    headers = {}
+    for line in block.group(1).splitlines():
+        if line.strip():
+            name, _, value = line.strip().partition(" ")
+            headers[name] = value.strip().strip('"')
+    assert headers["X-Content-Type-Options"] == "nosniff"
+    assert headers["Referrer-Policy"] == "no-referrer"
+    csp = headers["Content-Security-Policy"]
+    directives = dict(d.strip().split(" ", 1) for d in csp.split(";") if d.strip())
+    assert directives == {
+        "default-src": "'none'", "script-src": "'self'", "style-src": "'self'", "connect-src": "'self'",
+        "form-action": "'none'", "base-uri": "'none'", "frame-ancestors": "'none'"}, directives
+    assert "unsafe-inline" not in csp and "unsafe-eval" not in csp
+    assert not re.search(r"https?:|//|\*|data:|blob:", csp)
+    # Cache-Control 要短：最多 1 小时
+    m = re.fullmatch(r"(?:public|private), max-age=(\d+)", headers["Cache-Control"])
+    assert m and 0 < int(m.group(1)) <= 3600, headers["Cache-Control"]
+
+
+def test_caddy_everything_else_is_still_404_and_nothing_reaches_console():
+    code = _caddy_code()
+    tail = code.split("\n\thandle {", 1)[1]
+    assert re.match(r"\s*respond 404\s*\}", tail)
+    # reverse_proxy 仍然只有两个，都是 8780；找回密码那一段里没有
+    assert "reverse_proxy" not in _reset_handle()
+    assert re.findall(r"reverse_proxy\s+(\S+)", code) == [f"127.0.0.1:{config.DEFAULT_PORT}"] * 2
+    assert str(config.DEFAULT_CONSOLE_PORT) not in _text(CADDYFILE)
+    assert not re.search(r"(?<!\d)87(8[1-9]|9\d)(?!\d)", code)
+    # @api_other 的条件没动
+    other = [line.strip() for line in _matcher_body(code, "@api_other").splitlines() if line.strip()]
+    assert other == ["path /api/v1/*", "not {", *PRIVATE_PUT_LINES, "}"], other
+
+
+def test_host_release_checks_caddy_can_read_the_reset_page():
+    text = _text(DEPLOY / "scripts" / "host-release.sh")
+    assert "runuser -u caddy -- test -r" in text
+    for name in ("index.html", "reset.js", "reset.css"):
+        assert name in text
+    # 只提示（say 警告），读不到时不改任何权限
+    assert "警告：caddy 用户读不到" in text

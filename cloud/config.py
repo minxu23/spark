@@ -65,8 +65,9 @@ EnvironmentFile 进 mailer 的环境变量，只有 mailer 读：
 | SPARK_CLOUD_SMTP_PORT | 只能是 587 或 465（GCE 挡 25 端口） | 跟 security 配对 |
 | SPARK_CLOUD_SMTP_SECURITY | starttls（配 587）或 ssl（配 465） | starttls |
 | SPARK_CLOUD_SMTP_USERNAME | SMTP 用户名；空表示不登录 | 空 |
+| SPARK_CLOUD_PUBLIC_URL | 可选。形如 https://spark.example.com：只认 https 加小写域名，不带端口、路径。配了，验证码邮件里写找回密码网页的地址（<它>/account/reset）；没配就不写 | 空 |
 
-cloud.json 的 mail 里出现 host、port、security、username：拒绝启动，提示改到 /etc/spark/mailer.conf。
+cloud.json 的 mail 里出现 host、port、security、username、public_url：拒绝启动，提示改到 /etc/spark/mailer.conf。
 SMTP 密码也不放 cloud.json：只从 mailer 的环境变量 SPARK_CLOUD_SMTP_PASSWORD 读。mail 里写了 password 这类不认识的项，报错。
 接口进程只读 mail.enabled（load_mail_file）；mailer 读全部（load_mail）。写错就拒绝启动。
 
@@ -435,12 +436,13 @@ def load_budget(data_root: str) -> BudgetConfig:
 # ---------------------------------------------------------------- 发信的一段（忘记密码的验证码）
 
 MAIL_KEYS = ("enabled", "from_addr", "from_name")                 # cloud.json 的 mail 只认这三项
-MAIL_SMTP_KEYS = ("host", "port", "security", "username")         # 这四项只能放 /etc/spark/mailer.conf（root 管）
+MAIL_SMTP_KEYS = ("host", "port", "security", "username", "public_url")   # 这几项只能放 /etc/spark/mailer.conf（root 管）
 MAILER_CONF = "/etc/spark/mailer.conf"
 ENV_SMTP_HOST = "SPARK_CLOUD_SMTP_HOST"
 ENV_SMTP_PORT = "SPARK_CLOUD_SMTP_PORT"
 ENV_SMTP_SECURITY = "SPARK_CLOUD_SMTP_SECURITY"
 ENV_SMTP_USERNAME = "SPARK_CLOUD_SMTP_USERNAME"
+ENV_PUBLIC_URL = "SPARK_CLOUD_PUBLIC_URL"         # 可选：找回密码网页的地址前缀，只有 mailer 读
 MAIL_PORTS = {"starttls": 587, "ssl": 465}       # GCE 挡 25 端口；只认这两种，端口和加密方式要配对
 DEFAULT_MAIL_FROM_NAME = "Spark Cloud"
 MAX_MAIL_FIELD = 200
@@ -456,6 +458,7 @@ class MailConfig:
     username: str = ""
     from_addr: str = ""
     from_name: str = DEFAULT_MAIL_FROM_NAME
+    public_url: str = ""          # 可选：形如 https://spark.example.com。有就在验证码邮件里写找回密码网页的地址。只由 load_mail 从 mailer.conf 读
 
     @property
     def login(self) -> bool:
@@ -469,6 +472,22 @@ def _mail_text(value, where: str) -> str:
     if len(text) > MAX_MAIL_FIELD or any(not ch.isprintable() for ch in text):
         raise ConfigError(f"{where}：不能有换行、控制字符，最多 {MAX_MAIL_FIELD} 个字符")
     return text
+
+
+def _public_url(value, where: str) -> str:
+    """只认 https://<域名>：不带端口、路径（连结尾的 / 也不要）、查询串、用户名。空串表示没配。"""
+    text = _mail_text(value, where)
+    if not text:
+        return ""
+    rest = text[len("https://"):] if text.startswith("https://") else ""
+    bad = not rest or any(ch in rest for ch in "/?#@:\\ ")
+    if bad:
+        raise ConfigError(f"{where}：要写 https://<域名>（如 https://spark.example.com），"
+                          f"不带端口、路径（结尾的 / 也不要）、查询串。收到 {value!r}")
+    host = _domain(rest, where)
+    if host != rest:
+        raise ConfigError(f"{where}：域名要小写，结尾不带点。收到 {value!r}")
+    return f"https://{host}"
 
 
 def load_mail_file(data_root: str) -> MailConfig:
@@ -485,7 +504,7 @@ def load_mail_file(data_root: str) -> MailConfig:
     moved = [k for k in MAIL_SMTP_KEYS if k in raw]
     if moved:
         raise ConfigError(f"{where}：{', '.join(moved)} 不能放在 {FILE_NAME} 里（spark 用户能改这个文件）。"
-                          f"改到 {MAILER_CONF}（root 管，变量名 SPARK_CLOUD_SMTP_HOST 这类），再删掉这几项")
+                          f"改到 {MAILER_CONF}（root 管，变量名 SPARK_CLOUD_SMTP_HOST 这类；public_url 是 {ENV_PUBLIC_URL}），再删掉这几项")
     unknown = sorted(set(raw) - set(MAIL_KEYS))
     if unknown:
         hint = "（SMTP 密码不放 cloud.json，放 mailer 的密钥）" if any("pass" in k.lower() for k in unknown) else ""
@@ -536,5 +555,6 @@ def load_mail(data_root: str, env: Optional[Mapping[str, str]] = None) -> MailCo
         raise ConfigError(f"开了发信（enabled）要在 {MAILER_CONF} 里写 {ENV_SMTP_HOST}"
                           f"（文件不存在时照 cloud/deploy/mailer.conf.example 建一个）")
     username = get(ENV_SMTP_USERNAME)
+    public_url = _public_url(get(ENV_PUBLIC_URL), f"{where} 的 {ENV_PUBLIC_URL}")
     return MailConfig(enabled=True, host=host, port=port, security=security, username=username,
-                      from_addr=base.from_addr, from_name=base.from_name)
+                      from_addr=base.from_addr, from_name=base.from_name, public_url=public_url)

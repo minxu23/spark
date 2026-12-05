@@ -111,6 +111,33 @@
 		}
 	}
 
+	# 找回密码网页（静态文件，cloud/web/reset/）：只认 GET、HEAD，只发这三个文件，别的路径照旧 404。
+	# 根目录经 /opt/spark/app 这个链接走到当前发布，切换发布时不用改这里。
+	# caddy 用户要读得到这三个文件：/opt/spark 和 releases 是 root 0755，发布目录装完是 root:root、go-w，
+	# 文件是 0644（spark-release switch 会用 caddy 用户核对，读不到只提示，不放宽 /opt/spark 的权限）。
+	# 页面里的脚本、样式都是同源文件，没有内联：CSP 里不需要 'unsafe-inline'，也不连别的域名。
+	# Cache-Control 短一点：改了页面，几分钟内各处都换成新的。
+	# index.html 和两种目录写法一律改成请求 "/"，让 file_server 按目录发默认首页（直接请求 index.html 它会改写成跳转）。
+	# 两条接口还是走上面 @api_other 的 /api/v1/*，这里不碰。
+	@reset_page {
+		method GET HEAD
+		path /account/reset /account/reset/ /account/reset/index.html /account/reset/reset.js /account/reset/reset.css
+	}
+	handle @reset_page {
+		@reset_index path /account/reset /account/reset/ /account/reset/index.html
+		rewrite @reset_index /
+		@reset_asset path /account/reset/reset.js /account/reset/reset.css
+		uri @reset_asset strip_prefix /account/reset
+		root * /opt/spark/app/cloud/web/reset
+		header {
+			Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
+			X-Content-Type-Options "nosniff"
+			Referrer-Policy "no-referrer"
+			Cache-Control "public, max-age=300"
+		}
+		file_server
+	}
+
 	handle {
 		respond 404
 	}

@@ -5,7 +5,7 @@
 # 权限：root 所有，0644 或 0640。spark 用户不能写：它能写就能决定 SMTP 往哪儿登录。
 # spark-mailer.service 用 EnvironmentFile 读它（systemd 以 root 读），只有 mailer 进程拿到这几个变量。
 # 一行一个 KEY=value，不加引号。SMTP 密码不放这里（放 Secret Manager 的 spark-smtp-password，或 /etc/spark/mailer.env）。
-# cloud.json 的 mail 里只留 enabled、from_addr、from_name；在那里写这四项，接口进程和 mailer 都拒绝启动。
+# cloud.json 的 mail 里只留 enabled、from_addr、from_name；在那里写这四项或 public_url，接口进程和 mailer 都拒绝启动。
 #
 # 默认是 GCP Marketplace 里的 SendGrid。username 就写 apikey 这几个字母（SendGrid 的规定）。
 SPARK_CLOUD_SMTP_HOST=smtp.sendgrid.net
@@ -14,3 +14,7 @@ SPARK_CLOUD_SMTP_PORT=587
 SPARK_CLOUD_SMTP_SECURITY=starttls
 # 空表示不登录（按 IP 授权的服务）
 SPARK_CLOUD_SMTP_USERNAME=apikey
+# 可选：找回密码网页的地址前缀。配了，验证码邮件里写 <它>/account/reset。只认 https 加小写域名，
+# 不带端口、路径（结尾的 / 也不要）。放在这里（root 管），不放 cloud.json：spark 用户能改 cloud.json，
+# 不能让它决定邮件里的网址。要用就去掉行首的 # 并换成你的域名：
+# SPARK_CLOUD_PUBLIC_URL=https://<你的域名>
