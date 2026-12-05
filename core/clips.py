@@ -837,7 +837,9 @@ def _clip_item(name: str, fm: dict) -> dict:
             "clipped_at": fm.get("clipped_at") or "", "published_at": fm.get("published_at") or "",
             "tags": _tags(fm.get("tags")), "tldr": fm.get("tldr") or "", "url": fm.get("url") or "",
             # 稍后再读（文件头 later:，认法同 core/annotations.later_value）、占位剪藏（stub: true）
-            "later": _later_on(fm.get("later")), "stub": str(fm.get("stub") or "").strip() == "true"}
+            "later": _later_on(fm.get("later")), "stub": str(fm.get("stub") or "").strip() == "true",
+            # 付费文章（信息订阅里只收到前半篇，apps/summit/tracking）：文件头 paid: true
+            "paid": str(fm.get("paid") or "").strip() == "true"}
 
 
 def load_clips(root: str = "", rel_dir: str = CLIPS_DIR) -> list[dict]:

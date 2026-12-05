@@ -2022,6 +2022,8 @@ def _clip_json(c: dict, name: str, read: set[str], show: str = "", clip_urls: se
         item["fill"] = fill
     if legacy:
         item["legacy"] = True   # 旧写法（没有文件头）：不能置顶、不能重写摘要，Mac App 不给这两项
+    if feed and c.get("paid"):
+        item["paid"] = True   # 付费文章（只有前半篇）：折叠规则的 paid 条件按它认（core/organize_rules.annotate）
     if feed and re.match(r"https?://", c["url"] or ""):
         item["origin"] = c["url"]   # 原文链接：Mac App 上「存进剪藏」（同手机）
         item["saved"] = c["url"] in (clip_urls or set())

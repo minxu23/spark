@@ -63,7 +63,7 @@ TYPES = ("clip", "paper", "episode", "talk", "track")
 TYPE_TEXT = {"clip": "剪藏", "paper": "论文", "episode": "播客", "talk": "演讲", "track": "信息文章"}
 PLAN_KEYS = ("action", "tag", "where", "src", "dst", "suggest", "name", "rule")
 WHERE_KEYS = ("types", "domains", "source_contains", "folder", "has_tag", "lacks_tag",
-              "title_contains", "date_from", "date_to")
+              "title_contains", "date_from", "date_to", "paid")
 MAX_PLANS = 8           # 一轮最多采用几条指令
 MERGE_SRC_MAX = 20
 SUGGEST_MAX = 5         # 相近标签最多显示几个
@@ -151,6 +151,10 @@ def _where(raw, action: str) -> dict:
             out[k] = "/".join(parts)
         elif k in ("has_tag", "lacks_tag"):
             out[k] = _tag_arg(v, k)
+        elif k == "paid":
+            if v is not True:
+                raise OrganizeError("paid 只能是 true")
+            out[k] = True
         else:
             s = v.strip() if isinstance(v, str) else ""
             try:
@@ -290,6 +294,16 @@ def _front_url(root: str, rel: str) -> str:
     return url if isinstance(url, str) else ""
 
 
+def _is_paid(root: str, folder: str, main: str, cache: dict) -> bool:
+    """信息文章的文件头写着 paid: true（付费文章，只有前半篇）。按订阅文件夹读一遍（core/clips.load_clips 有缓存）。"""
+    if folder not in cache:
+        try:
+            cache[folder] = {unicodedata.normalize("NFC", c["name"]) for c in clips.load_clips(root, folder) if c.get("paid")}
+        except OSError:
+            cache[folder] = set()
+    return unicodedata.normalize("NFC", os.path.basename(main)) in cache[folder]
+
+
 def _entries(root: str, index: dict) -> list[dict]:
     """全部条目，带筛选和写标签要用的字段：path（相对 Spark/）、title、date、type、source、url、host、folder（相对 Spark/）、
     tags（显示的正式标签）、store（front：文件头的 tags 行，剪藏、论文、文件头有标签的信息文章；docs：.tags.json）、
@@ -298,6 +312,7 @@ def _entries(root: str, index: dict) -> list[dict]:
     a = index["aliases"]
     sp = vault.SPARK_DIRNAME + "/"
     out: list[dict] = []
+    paid_cache: dict[str, set] = {}
     for rel_dir, typ in ((clips.CLIPS_DIR, "clip"), (clips.PAPERS_DIR, "paper")):
         for c in clips.load_clips(root, rel_dir):
             shown = tags._clean_tags(c["tags"], a)
@@ -327,6 +342,7 @@ def _entries(root: str, index: dict) -> list[dict]:
             store, own = "docs", tags._clean_tags(index["docs"][hit] if hit else [], a)
         out.append({"path": it["path"], "title": it["title"], "date": it["date"], "type": it["type"],
                     "source": it["source"], "url": url, "host": _host(url), "folder": g["folder"][len(sp):],
+                    "paid": feed and _is_paid(root, g["folder"], main, paid_cache),
                     "tags": it["tags"], "store": store, "own": own, "src_tags": src_tags,
                     "cats": list(it.get("_cats") or []), "paths": paths})
     # 保险箱（Spark/保险箱/）不当条目：标签整理、折叠、折叠综述（core/fold_digest.members）都从这里取
@@ -367,6 +383,8 @@ def _match(e: dict, where: dict, aliases: dict) -> bool:
         return False
     if "title_contains" in where and _fold(where["title_contains"]) not in _fold(e["title"] or ""):
         return False
+    if "paid" in where and not e.get("paid"):
+        return False
     day = (e["date"] or "")[:10]
     if "date_from" in where and not (day and day >= where["date_from"]):
         return False
@@ -402,6 +420,8 @@ def describe_where(where: dict) -> str:
         parts.append(f"没有标签「{where['lacks_tag']}」")
     if "title_contains" in where:
         parts.append(f"标题含「{where['title_contains']}」")
+    if "paid" in where:
+        parts.append("付费文章（只有前半篇）")
     if "date_from" in where or "date_to" in where:
         parts.append(f"日期：{where.get('date_from', '')} 到 {where.get('date_to', '')}".replace("： 到", "：到").rstrip())
     return "；".join(parts) or "全部"
@@ -429,6 +449,8 @@ def plain_where(where: dict, matched: int) -> str:
         parts.append(f"带标签「{where['has_tag']}」")
     if "lacks_tag" in where:
         parts.append(f"没有标签「{where['lacks_tag']}」")
+    if "paid" in where:
+        parts.append("是付费文章（只有前半篇）")
     d_from, d_to = where.get("date_from"), where.get("date_to")
     if d_from and d_to:
         parts.append(f"{d_from} 到 {d_to} 之间")
@@ -690,7 +712,7 @@ def _rule_rows(lib: dict, where: dict) -> list[dict]:
     from core import organize_rules
     out = []
     for e in lib["entries"]:
-        row = organize_rules.row_entry(e["path"], e["title"], e["source"], e.get("url") or "")
+        row = organize_rules.row_entry(e["path"], e["title"], e["source"], e.get("url") or "", bool(e.get("paid")))
         if _match(row, where, {}):
             out.append(e)
     out.sort(key=lambda e: e["path"])

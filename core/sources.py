@@ -880,7 +880,7 @@ def fetch_source_text(entry: dict, cache_dir: str) -> Optional[dict]:
 
 
 def fetch_source_article(entry: dict, cache_dir: str, *, strict_fetch: bool = False,
-                         refresh: bool = False) -> Optional[dict]:
+                         refresh: bool = False, no_fetch: bool = False) -> Optional[dict]:
     """信息文章写成剪藏写法用的正文：返回 {"markdown", "images", "lang", "paragraphs", "speakers", "speaker_mode"}；
     抓不到正文返回 None。markdown 里图片已是最终写法 ![](attachments/<16hex>.<扩展名>)，images 是 {本地名: 原图地址}
     （core/html_markdown.to_article；这里不下图）。
@@ -891,6 +891,7 @@ def fetch_source_article(entry: dict, cache_dir: str, *, strict_fetch: bool = Fa
     FetchBlocked、PageGone 原样往外抛。
     strict_fetch=True（信息跟进的 Medium 预告）：RSS 条目去文章页时出的错都往外抛（FetchBlocked、PageGone、URLError），
     不退回 feed 里的节选、也不当成没有正文。
+    no_fetch=True（信息跟进收下的 Substack 付费文章）：RSS 条目只用 feed 里的正文，不去文章页、不占补全文的名额。
     refresh=True（阅读页的「重新抓取」，core/clip_capture）：不读也不写缓存、联网重抓。重抓的结果还要过调用方的检查
     （节选、会员预告、变短），没过的不能把缓存里原来的好全文换掉；缓存目录也不建。"""
     source_type = entry.get("source_type")
@@ -920,9 +921,9 @@ def fetch_source_article(entry: dict, cache_dir: str, *, strict_fetch: bool = Fa
     if source_type == "rss":
         html = entry.get("rss_content_html") or ""
         paragraphs = _substantial_paragraphs(html)
-        if paragraphs is None and url:
+        if paragraphs is None and url and not no_fetch:
             body = _fetch_generic_article_body(url, raise_network=strict_fetch)
-        elif paragraphs and (_is_feed_excerpt(paragraphs, html) or entry.get("rss_summary_only")):
+        elif paragraphs and not no_fetch and (_is_feed_excerpt(paragraphs, html) or entry.get("rss_summary_only")):
             body = _full_body_for_excerpt(url, paragraphs, html, fetch=bool(url) and _take_fulltext_slot(),
                                           strict=strict_fetch)
         elif paragraphs:
@@ -1046,6 +1047,86 @@ def medium_member_only(entry: dict, got: Optional[dict]) -> bool:
     from core import clip_compose
     blocks = [b for b in clip_compose.markdown_blocks(got.get("markdown") or "") if b.strip()]
     return bool(blocks) and _block_plain(blocks[0]).strip("* ").lower() == _MEMBER_PREVIEW_MARK
+
+
+# ---------------------------------------------------------------- Substack 付费文章（信息跟进收文章用；阅读页重新抓取不用）
+
+PAID_ONLY_NOTE = "付费文章：订阅源里只有前半篇，全文要付费订阅才能看。不再列进新内容"
+
+
+def _norm_link(url: str) -> str:
+    """比较链接用：去掉查询串、片段和末尾斜杠，主机小写。"""
+    parts = urllib.parse.urlparse((url or "").strip())
+    return f"{(parts.hostname or '').lower()}{parts.path.rstrip('/')}"
+
+
+def substack_paid_teaser(entry: dict) -> bool:
+    """Substack 订阅源里的付费文章：feed 里只有前半篇，结尾是一个只含「Read more」的段落，链接指向这一条自己。
+    只认 Substack（主机是 substack.com、*.substack.com，或 HTML 里有 substackcdn.com 的自定义域名）；其它网站结尾的「Read more」不算。"""
+    if entry.get("source_type") != "rss":
+        return False
+    url = entry.get("url") or ""
+    html = entry.get("rss_content_html") or ""
+    host = (urllib.parse.urlparse(url).hostname or "").lower()
+    if not (host == "substack.com" or host.endswith(".substack.com") or "substackcdn.com" in html):
+        return False
+    html = html.rstrip()
+    if not html or not url:
+        return False
+    soup = BeautifulSoup(html, "html.parser")
+    # 最后一个块：顶层最后一个带内容的节点
+    last = None
+    for node in reversed(list(soup.contents)):
+        if getattr(node, "name", None) is None:
+            if str(node).strip():
+                return False   # 末尾是裸文字，不是一个 <p>
+            continue
+        last = node
+        break
+    return last is not None and _is_read_more_block(last, url)
+
+
+def _is_read_more_block(block, url: str) -> bool:
+    """一块是不是「只含一个 Read more 链接、指向 url 的 <p>」。"""
+    if getattr(block, "name", None) != "p":
+        return False
+    links = block.find_all("a")
+    if len(links) != 1:
+        return False
+    link = links[0]
+    # 段落里只有这个链接：去掉链接文字后不剩别的字
+    if block.get_text("", strip=True) != link.get_text("", strip=True):
+        return False
+    if link.get_text(" ", strip=True).strip().lower() != "read more":
+        return False
+    return _norm_link(link.get("href") or "") == _norm_link(url)
+
+
+def strip_paid_tail(html: str, url: str) -> str:
+    """去掉付费文章订阅源 HTML 末尾那个「Read more」段（指向 url 自己的那一块，同 substack_paid_teaser 的认法）。
+    末尾不是这样一块就原样返回。"""
+    soup = BeautifulSoup(html or "", "html.parser")
+    for node in reversed(list(soup.contents)):
+        if getattr(node, "name", None) is None and not str(node).strip():
+            continue
+        if _is_read_more_block(node, url):
+            node.decompose()
+            return str(soup).rstrip()
+        break
+    return html
+
+
+# 一个订阅里付费文章多到什么程度就整个订阅都不收：这次检查拿到的条目里最新的 PAID_SAMPLE 条，付费的占 PAID_SKIP_RATIO 以上
+PAID_SAMPLE = 20
+PAID_SAMPLE_MIN = 10   # 参与比例计算的条目不到这么多：样本太小，一律算「付费少」（收下），不整个订阅跳过
+PAID_SKIP_RATIO = 0.5
+
+
+def paid_mostly(entries: list[dict]) -> bool:
+    """订阅里付费文章「很多」：发表日期最新的最多 PAID_SAMPLE 条（日期一样、没有日期的保持源里的先后），
+    substack_paid_teaser 为真的比例 ≥ PAID_SKIP_RATIO。样本不到 PAID_SAMPLE_MIN 条是假。"""
+    rows = sorted((e for e in entries if isinstance(e, dict)), key=lambda e: str(e.get("publish_date") or ""), reverse=True)[:PAID_SAMPLE]
+    return len(rows) >= PAID_SAMPLE_MIN and sum(1 for e in rows if substack_paid_teaser(e)) >= len(rows) * PAID_SKIP_RATIO
 
 
 _APPEARED_RE = r"(appeared first on|first appeared on)"

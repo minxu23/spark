@@ -188,7 +188,7 @@ def members(rule_id: str, root: str = "") -> list[dict]:
     lib = tag_organize._library(root)
     out = []
     for e in lib["entries"]:
-        hit = organize_rules.fold_of(organize_rules.row_entry(e["path"], e["title"], e["source"], e.get("url") or ""), rules)
+        hit = organize_rules.fold_of(organize_rules.row_entry(e["path"], e["title"], e["source"], e.get("url") or "", bool(e.get("paid"))), rules)
         if hit and hit["id"] == rule_id:
             out.append({"id": nfc(e["path"]), "title": e["title"] or "", "date": _day(e.get("date")),
                         "tldr": tldr_of(_read_head(root, e["path"])), "type": e["type"], "source": e["source"] or "",

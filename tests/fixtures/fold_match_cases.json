@@ -760,6 +760,109 @@
      "fold": null
     }
    ]
+  },
+  {
+   "name": "付费文章折叠（手机暂不认 paid：这条规则被当不合格跳过，付费行 fold 为空）",
+   "rules_text": "{\n \"version\": 1,\n \"rules\": [\n  {\n   \"id\": \"0000000000a1\",\n   \"kind\": \"fold\",\n   \"name\": \"Writer 付费文章\",\n   \"where\": {\n    \"types\": [\n     \"track\"\n    ],\n    \"folder\": \"信息/writer\",\n    \"paid\": true\n   },\n   \"created_at\": 1796400001\n  },\n  {\n   \"id\": \"0000000000a2\",\n   \"kind\": \"fold\",\n   \"name\": \"Writer 周刊\",\n   \"where\": {\n    \"types\": [\n     \"track\"\n    ],\n    \"folder\": \"信息/writer\",\n    \"title_contains\": \"Weekly\"\n   },\n   \"created_at\": 1796400002\n  }\n ]\n}",
+   "rows": [
+    {
+     "path": "信息/writer/20261101_Deep.md",
+     "title": "Deep dive",
+     "paid": true
+    },
+    {
+     "path": "信息/writer/20261102_Free.md",
+     "title": "Free post"
+    },
+    {
+     "path": "信息/writer/20261103_Weekly 1.md",
+     "title": "Weekly 1",
+     "paid": true
+    },
+    {
+     "path": "信息/other/20261104_Deep.md",
+     "title": "Deep dive",
+     "paid": true
+    },
+    {
+     "path": "剪藏/20261105_x.md",
+     "title": "x",
+     "paid": true
+    }
+   ],
+   "expect": [
+    {
+     "type": "track",
+     "source": "writer",
+     "host": "",
+     "fold": {
+      "id": "0000000000a1",
+      "name": "Writer 付费文章"
+     }
+    },
+    {
+     "type": "track",
+     "source": "writer",
+     "host": "",
+     "fold": null
+    },
+    {
+     "type": "track",
+     "source": "writer",
+     "host": "",
+     "fold": {
+      "id": "0000000000a1",
+      "name": "Writer 付费文章"
+     }
+    },
+    {
+     "type": "track",
+     "source": "other",
+     "host": "",
+     "fold": null
+    },
+    {
+     "type": "clip",
+     "source": "",
+     "host": "",
+     "fold": null
+    }
+   ],
+   "phone_expect": [
+    {
+     "type": "track",
+     "source": "writer",
+     "host": "",
+     "fold": null
+    },
+    {
+     "type": "track",
+     "source": "writer",
+     "host": "",
+     "fold": null
+    },
+    {
+     "type": "track",
+     "source": "writer",
+     "host": "",
+     "fold": {
+      "id": "0000000000a2",
+      "name": "Writer 周刊"
+     }
+    },
+    {
+     "type": "track",
+     "source": "other",
+     "host": "",
+     "fold": null
+    },
+    {
+     "type": "clip",
+     "source": "",
+     "host": "",
+     "fold": null
+    }
+   ]
   }
  ],
  "where": [
@@ -1125,6 +1228,97 @@
     "date": ""
    },
    "expect": false
+  },
+  {
+   "name": "paid_付费命中",
+   "where": {
+    "paid": true
+   },
+   "entry": {
+    "path": "信息/writer/x.md",
+    "title": "Title",
+    "source": "writer",
+    "host": "",
+    "type": "track",
+    "tags": [],
+    "date": "",
+    "paid": true
+   },
+   "expect": true,
+   "phone_skip": true
+  },
+  {
+   "name": "paid_免费不命中",
+   "where": {
+    "paid": true
+   },
+   "entry": {
+    "path": "信息/writer/x.md",
+    "title": "Title",
+    "source": "writer",
+    "host": "",
+    "type": "track",
+    "tags": [],
+    "date": "",
+    "paid": false
+   },
+   "expect": false,
+   "phone_skip": true
+  },
+  {
+   "name": "paid_没有这个字段不命中",
+   "where": {
+    "paid": true
+   },
+   "entry": {
+    "path": "信息/writer/x.md",
+    "title": "Title",
+    "source": "writer",
+    "host": "",
+    "type": "track",
+    "tags": [],
+    "date": ""
+   },
+   "expect": false,
+   "phone_skip": true
+  },
+  {
+   "name": "paid_跟文件夹一起",
+   "where": {
+    "folder": "信息/writer",
+    "paid": true
+   },
+   "entry": {
+    "path": "信息/writer/x.md",
+    "title": "Title",
+    "source": "writer",
+    "host": "",
+    "type": "track",
+    "tags": [],
+    "date": "",
+    "paid": true
+   },
+   "expect": true,
+   "phone_skip": true
+  },
+  {
+   "name": "paid_文件夹不对",
+   "where": {
+    "folder": "信息/other",
+    "paid": true
+   },
+   "entry": {
+    "path": "信息/writer/x.md",
+    "title": "Title",
+    "source": "writer",
+    "host": "",
+    "type": "track",
+    "tags": [],
+    "date": "",
+    "paid": true
+   },
+   "expect": false,
+   "phone_skip": true
   }
  ],
  "plan": [
@@ -1609,6 +1803,9 @@
     }
    },
    "expect": {
+    "error": "折叠规则的条件只能用 types、domains、source_contains、folder、title_contains、paid，不能用 has_tag"
+   },
+   "phone_expect": {
     "error": "折叠规则的条件只能用 types、domains、source_contains、folder、title_contains，不能用 has_tag"
    }
   },
@@ -1622,6 +1819,9 @@
     }
    },
    "expect": {
+    "error": "折叠规则的条件只能用 types、domains、source_contains、folder、title_contains、paid，不能用 date_from"
+   },
+   "phone_expect": {
     "error": "折叠规则的条件只能用 types、domains、source_contains、folder、title_contains，不能用 date_from"
    }
   },
@@ -2279,6 +2479,76 @@
    "expect": {
     "error": "要给 lacks_tag"
    }
+  },
+  {
+   "name": "paid_fold_true",
+   "plan": {
+    "action": "fold",
+    "name": "付费",
+    "where": {
+     "folder": "信息/writer",
+     "paid": true
+    }
+   },
+   "expect": {
+    "ok": {
+     "action": "fold",
+     "name": "付费",
+     "where": {
+      "folder": "信息/writer",
+      "paid": true
+     }
+    }
+   },
+   "phone_skip": true
+  },
+  {
+   "name": "paid_fold_false",
+   "plan": {
+    "action": "fold",
+    "name": "付费",
+    "where": {
+     "folder": "信息/writer",
+     "paid": false
+    }
+   },
+   "expect": {
+    "error": "paid 只能是 true"
+   },
+   "phone_skip": true
+  },
+  {
+   "name": "paid_fold_字符串",
+   "plan": {
+    "action": "fold",
+    "name": "付费",
+    "where": {
+     "folder": "信息/writer",
+     "paid": "true"
+    }
+   },
+   "expect": {
+    "error": "paid 只能是 true"
+   },
+   "phone_skip": true
+  },
+  {
+   "name": "paid_query_true",
+   "plan": {
+    "action": "query",
+    "where": {
+     "paid": true
+    }
+   },
+   "expect": {
+    "ok": {
+     "action": "query",
+     "where": {
+      "paid": true
+     }
+    }
+   },
+   "phone_skip": true
   }
  ],
  "reply": [

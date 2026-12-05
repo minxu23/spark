@@ -346,7 +346,12 @@ def _key(where: dict, folder: str = "") -> tuple[str, str]:
         top = (folder or "信息/x").split("/")[0]
         f = f"{top}/{where['source_contains'].strip()}"
     t = where.get("title_contains") if isinstance(where.get("title_contains"), str) else ""
+    if not t and where.get("paid") is True:
+        t = PAID_KEY   # 付费文章那条自己的键：不跟这个文件夹里的标题规则互相认成一样
     return (_fold(f.strip("/")), _fold(t.strip()))
+
+
+PAID_KEY = "\x00paid"   # 标题里不会有 NUL
 
 
 def _same_rec(rec: dict, where: dict, folder: str) -> bool:
@@ -407,7 +412,7 @@ def _sub_rows(lib: dict, folder_rel: str) -> list[dict]:
     out = []
     for e in lib["entries"]:
         if e["path"].startswith(folder_rel + "/"):
-            row = organize_rules.row_entry(e["path"], e["title"], e["source"], e.get("url") or "")
+            row = organize_rules.row_entry(e["path"], e["title"], e["source"], e.get("url") or "", bool(e.get("paid")))
             row["date"] = e.get("date") or ""
             out.append(row)
     out.sort(key=lambda r: r["date"], reverse=True)
@@ -613,6 +618,104 @@ def ask_from(llm: Optional[dict], stop_flag=None) -> Optional[Ask]:
     return ask
 
 
+def paid_where(folder_rel: str) -> dict:
+    """付费文章那条规则的条件（已经过 core/tag_organize._where 规范化）：订阅文件夹 + paid: true，再限定类型（信息文章）。"""
+    from core import organize_rules, tag_organize
+    raw: dict = {"folder": folder_rel, "paid": True}
+    typ = organize_rules.type_of(folder_rel)
+    if typ:
+        raw["types"] = [typ]
+    return tag_organize._where(raw, "fold")
+
+
+def paid_name(sub_name: str) -> str:
+    """「<订阅名> 付费文章」，不超过 NAME_MAX 字（订阅名太长就截）。"""
+    tail = " 付费文章"
+    return (sub_name.strip()[:max(1, NAME_MAX - len(tail))].rstrip() + tail)[:NAME_MAX]
+
+
+def _paid_covered(where: dict, folder_name: str, rules: list[dict], folder_rel: str) -> Optional[dict]:
+    """已经有条件一样、或者把这个订阅的付费文章整个包进去的规则：没有标题条件、没有域名条件，
+    文件夹条件是这个订阅（或它的上一层）、或者来源名是订阅文件夹名的一部分，类型没限定或者含信息文章。"""
+    fname = _fold(folder_name)
+    for r in rules:
+        w = r["where"]
+        if w == where:
+            return r
+        if "title_contains" in w or "domains" in w:
+            continue
+        if "types" in w and where["types"][0] not in w["types"]:
+            continue
+        f, s = w.get("folder"), w.get("source_contains")
+        if isinstance(f, str) and (folder_rel == f or folder_rel.startswith(f + "/")):
+            return r
+        if isinstance(s, str) and "folder" not in w and _fold(s) in fname:
+            return r
+    return None
+
+
+def run_paid(folder_abs: str, sub_name: str = "", *, first: bool = False, root: str = "", now: Optional[float] = None,
+             log: Optional[Callable[[str], None]] = None) -> dict:
+    """订阅里有了付费文章（文件头 paid: true）：第一次自动建一条折叠规则（不调模型）：
+    {"types": ["track"], "folder": "信息/<订阅>", "paid": true}，组名「<订阅名> 付费文章」。
+    记进记录文件的 auto（同标题系列，可以撤销；撤销后记成 deleted，以后不再建）。
+    不建：订阅文件夹不在 Spark/ 下、没有付费文章、已有覆盖它的规则、成员已经全在别的折叠组里、规则满了、
+    记录里自动建过 / 建议过 / 删过。规则文件、记录文件读不出来：不建（检查和记录的做法同 run）。
+    返回 {created: [{rule_id, name, count}], error}。"""
+    from core import organize_rules, tag_organize
+    now = time.time() if now is None else now
+    result: dict = {"created": [], "error": ""}
+    root = root or vault.vault_root()
+    vk = vault_key(root)
+    folder_rel = _folder_rel(folder_abs, root)
+    if folder_rel is None or organize_rules.type_of(folder_rel) != "track":
+        return result
+    folder_name = folder_rel.split("/")[1]
+    sub_name = sub_name or folder_name
+    data, ok = _load_store()
+    if not ok:
+        result["error"] = "series-fold.json 读不出来，这次不建付费文章的折叠"
+        return result
+    if _rules_state(root) is None:
+        result["error"] = "折叠规则文件读不出来，这次不建付费文章的折叠"
+        return result
+    reconcile(root, now)
+    data = _read()
+    rules = organize_rules.load(root)
+    if len(rules) >= organize_rules.MAX_RULES:
+        return result
+    try:
+        where = paid_where(folder_rel)
+    except tag_organize.OrganizeError:
+        return result
+    if _paid_covered(where, folder_name, rules, folder_rel):
+        return result
+    done = _list(data, "auto", vk) + _list(data, "suggested", vk) + _list(data, "deleted", vk)
+    if any(_same_rec(d, where, folder_rel) for d in done):
+        return result
+    rows = _sub_rows(tag_organize._library(root), folder_rel)
+    hits = [r for r in rows if tag_organize._match(r, where, {})]
+    if not hits or all(organize_rules.fold_of(r, rules) for r in hits):
+        return result
+    name = paid_name(sub_name)
+    try:
+        rule = organize_rules.add(name, where, root, now)
+    except organize_rules.RulesError:
+        return result
+    rec = {"id": uuid.uuid4().hex[:12], "vault": vk, "name": name, "where": where, "folder": folder_rel,
+           "sub_name": sub_name, "count": len(hits), "first": bool(first), "at": now}
+    try:
+        _record("auto", dict(rec, rule_id=rule["id"], seen=False))
+    except SeriesError as e:   # 记录写不进去：刚建的规则删掉，免得以后撤销不了
+        organize_rules.remove(rule["id"], root)
+        result["error"] = f"记录写不进去，刚建的规则已删掉：{e}"
+        return result
+    result["created"].append({"rule_id": rule["id"], "name": name, "count": len(hits)})
+    if log:
+        log(f"  已把「{sub_name}」的 {len(hits)} 篇付费文章收成一组（可以撤销）")
+    return result
+
+
 def after_batch(sub: dict, new_count: int, llm: Optional[dict], *, stop_flag=None,
                 log: Optional[Callable[[str], None]] = None) -> dict:
     """tracking.run_batch 写入了 new_count 篇新文章以后调一次。出了任何错都不抛（折叠只是显示，不能让批次失败）。
@@ -626,7 +729,19 @@ def after_batch(sub: dict, new_count: int, llm: Optional[dict], *, stop_flag=Non
         except OSError:
             total = 0
         first = total > 0 and new_count >= total - 1   # 订阅文件夹里还有一份总览页（<订阅>.md）
-        return run(folder, sub.get("name") or "", ask_from(llm, stop_flag), first=first, log=log)
+        import logging
+        try:   # 认标题系列和付费文章那一组互不相干：各自接住，一个出错不拦另一个
+            result = run(folder, sub.get("name") or "", ask_from(llm, stop_flag), first=first, log=log)
+        except Exception as e:  # noqa: BLE001
+            logging.getLogger(__name__).exception("认系列出错，这次不折叠")
+            result = _empty(str(e))
+        try:
+            paid = run_paid(folder, sub.get("name") or "", first=first, log=log)
+            result["created"] = list(result["created"]) + paid["created"]
+            result["error"] = result["error"] or paid["error"]
+        except Exception:  # noqa: BLE001
+            logging.getLogger(__name__).exception("付费文章折叠出错，这次不折叠")
+        return result
     except Exception as e:  # noqa: BLE001
         import logging
         logging.getLogger(__name__).exception("认系列出错，这次不折叠")

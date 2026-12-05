@@ -28,7 +28,7 @@ from core import tag_chats, vault
 
 NAME = ".organize-rules.json"
 KINDS = ("fold",)
-RULE_WHERE_KEYS = ("types", "domains", "source_contains", "folder", "title_contains")
+RULE_WHERE_KEYS = ("types", "domains", "source_contains", "folder", "title_contains", "paid")
 MAX_RULES = 100
 NAME_MAX = 40
 RULE_ID_RE = re.compile(r"[0-9a-f]{12}")
@@ -193,16 +193,18 @@ def host_of(url) -> str:
         return ""
 
 
-def row_entry(path: str, title: str = "", source: str = "", url: str = "") -> dict:
+def row_entry(path: str, title: str = "", source: str = "", url: str = "", paid: bool = False) -> dict:
     """一篇 → core/tag_organize._match 认的条目（只填规则会用到的字段）。预览（tag_organize._rule_rows）和列表（annotate）
     都走这里，两边按同样的字段判断：
     - 来源名：剪藏、论文用文件头里的来源（source）；别的（订阅文章、播客、会议）用它所在的那一层文件夹名（信息/<订阅>/…）；
-    - 网址：只对剪藏、论文、信息文章算域名（播客、会议的列表行上没有原文网址）。"""
+    - 网址：只对剪藏、论文、信息文章算域名（播客、会议的列表行上没有原文网址）；
+    - paid：付费文章（文件头 paid: true，列表行上的 paid）；只有信息文章会是真。"""
     typ = type_of(path)
     parts = path.split("/")
     src = (source or "") if typ in ("clip", "paper") else (parts[1] if len(parts) > 2 else "")
     host = host_of(url) if typ in ("clip", "paper", "track") else ""
-    return {"path": path, "title": title or "", "source": src, "host": host, "type": typ, "tags": [], "date": ""}
+    return {"path": path, "title": title or "", "source": src, "host": host, "type": typ, "tags": [], "date": "",
+            "paid": bool(paid) and typ == "track"}
 
 
 def fold_of(entry: dict, rules: list[dict]) -> Optional[dict]:
@@ -241,7 +243,7 @@ def annotate(items: list[dict], root: str = "") -> list[dict]:
             if not isinstance(path, str):
                 continue
             source, url = meta.get(path, ("", it.get("origin") or ""))
-            hit = fold_of(row_entry(path, it.get("title") or "", source, url), rules)
+            hit = fold_of(row_entry(path, it.get("title") or "", source, url, it.get("paid") is True), rules)
             if hit:
                 it["fold"] = hit
     except Exception:  # noqa: BLE001

@@ -790,6 +790,8 @@ def _original_body(entry: dict, paragraphs: list[str], old_text: str, *, llm: di
 BLOCKED_GIVE_UP = 2
 BLOCKED_ERROR_PREFIX = "网站拦截了自动抓取"   # sources.FetchBlocked 的说法；加这个功能之前记下的失败靠它认
 MEMBER_ONLY_NOTE = sources.MEMBER_ONLY_NOTE
+PAID_ONLY_NOTE = sources.PAID_ONLY_NOTE
+PAID_SKIP_KEY = "paid_skip"   # 条目上的标记（run_batch 设，不写进处理记录）：这个订阅付费文章多，付费的不收
 # Medium 预告这一批没轮到补抓全文（每批名额 sources.SUMMARY_FULLTEXT_PER_BATCH）：这次不处理，下次检查时再列出来
 FULLTEXT_DEFERRED_NOTE = "这一批补抓全文的名额已用完，这一篇下一批再取"
 
@@ -894,12 +896,23 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
 
     text_source = track_translate.wants_source(entry)   # 文字来源写成剪藏写法；视频（字幕）的小结照旧，文件也是剪藏写法
     got = None
+    paid = bool(text_source and sources.substack_paid_teaser(entry))
+    if paid and entry.get(PAID_SKIP_KEY):
+        # Substack 付费文章多的订阅（run_batch 按 sources.paid_mostly 标上，2026-12-05 定：整个订阅不收付费的）：
+        # 不去文章页、不调模型、不写笔记文件。以前存成过的原记录不动
+        if (records.get(eid) or {}).get("ok"):
+            return record(False, PAID_ONLY_NOTE, None, None)
+        return record(False, PAID_ONLY_NOTE, None, None, no_content=True)
+    if paid:
+        # 付费的只占一部分：收下。正文用订阅源里的公开部分（文章页上也只有这些），去掉结尾的「Read more」段，
+        # 不去文章页、不占补全文名额；文件头写 paid: true（折叠规则的 paid 条件按它认）
+        entry = dict(entry, rss_content_html=sources.strip_paid_tail(entry.get("rss_content_html") or "", entry.get("url") or ""))   # 副本：不改传进来的条目
     try:
         if text_source:
             # Medium 的预告去文章页没取到（被拦截、页面不在、网络出错、超时）：当抓取失败，走下面的失败计数，
             # 连续 BLOCKED_GIVE_UP 次才不再列出；不算会员墙（2026-12-01 定）。只有取到了页面、正文仍是预告，才记成会员文章
             try:
-                got = _fetch_article(entry, cache_dir)
+                got = _fetch_article(entry, cache_dir, **({"no_fetch": True} if paid else {}))
             except sources.urllib.error.URLError as e:
                 if not _medium_teaser_only(entry):
                     raise
@@ -948,6 +961,11 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
         return record(False, message, None, None, blocked_count=blocked)   # 下次检查时再列出来，可以重试
     except Exception as e:  # noqa: BLE001
         return record(False, f"抓取正文失败：{e}", None, None)
+    if not paragraphs and paid:
+        # 收下的付费文章，公开部分太短（订阅源里取不出正文）：去文章页也只有这些，不再列出来。以前存成过的原记录不动
+        if (records.get(eid) or {}).get("ok"):
+            return record(False, PAID_ONLY_NOTE, None, None)
+        return record(False, PAID_ONLY_NOTE, None, None, no_content=True)
     if not paragraphs:
         return record(False, "没有抓到正文（可能是付费墙、需要登录，或者只有简介）", None, None)
     if text_source and got and got.get(sources.FULLTEXT_SKIPPED_KEY) and _medium_teaser_only(entry):
@@ -967,6 +985,8 @@ def process_item(sub: dict, entry: dict, *, llm: dict, summary_length: str, max_
     if not entry.get("captured_at") and (existing.get("entry") or {}).get("captured_at"):
         entry["captured_at"] = existing["entry"]["captured_at"]   # 重做的一条：收录时间不变
     article = _article(sub, entry, got["markdown"] if got else "\n\n".join(paragraphs))
+    if paid:
+        article["paid"] = True
     rel = existing.get("relative_path")   # 已有的一条沿用原来的文件名（简报按相对路径链接，绝不改名）
     old = _old_text(folder, rel, sub, existing) if rel else ""
     if old is None:
@@ -1134,14 +1154,14 @@ def short_article_tldr(body: str, title: str = "") -> str:
     return t if len(t) <= SHORT_TLDR_MAX else _first_sentence(t)
 
 
-def _fetch_article(entry: dict, cache_dir: str) -> Optional[dict]:
+def _fetch_article(entry: dict, cache_dir: str, *, no_fetch: bool = False) -> Optional[dict]:
     """文字来源的正文（Markdown，图片已是最终写法），{markdown, images, …}；抓不到 None。
     Substack 的是对话文字稿，没有图片，段落一段一块。"""
     if entry.get("source_type") == "substack":
         got = pipeline.fetch_substack_transcript(entry, cache_dir)
         return {"markdown": "\n\n".join(t for _, t in got["paragraphs"]), "images": {}} if got else None
     # Medium 预告：去文章页出的错往外抛，由 process_item 计数（不退回预告、不当没有正文）
-    return sources.fetch_source_article(entry, cache_dir, strict_fetch=_medium_teaser_only(entry))
+    return sources.fetch_source_article(entry, cache_dir, strict_fetch=_medium_teaser_only(entry), no_fetch=no_fetch)
 
 
 def folder_tags(folder: str) -> list[str]:
@@ -1427,6 +1447,10 @@ def run_batch(
             renamed = (_adopt_moved(sub["folder"], list(by_id.values())) if manifest_locks_dir is None
                        else _adopt_moved(sub["folder"], list(by_id.values()), manifest_locks_dir))
             tags = folder_tags(sub["folder"])   # 给模型看的已有标签：每个订阅算一次
+            # 付费文章多的订阅（这次拿到的条目里最新 20 条有一半以上是付费的）整个不收付费的；只占一部分的收下
+            if sources.paid_mostly(list(by_id.values())):
+                for e in by_id.values():
+                    e[PAID_SKIP_KEY] = True
             sub_done = len(done_items)
             # 补抓全文的名额按订阅分：一个订阅这一批最多去文章页补抓 SUMMARY_FULLTEXT_PER_BATCH 篇（按处理的先后）
             with sources.fulltext_batch():

@@ -66,6 +66,8 @@ def render(article: dict, note: str, summary: Optional[dict], clipped: doctime.W
         fm.append(f"tldr: {yaml(summary['tldr'])}")
     if note:
         fm.append(f"note: {yaml(note)}")
+    if article.get("paid"):
+        fm.append("paid: true")   # 信息订阅里的付费文章：订阅源里只有前半篇（apps/summit/tracking）
     fm += paper_head_lines(article.get("authors") or [], article.get("arxiv") or "", article.get("pdf") or "")
     fm.append("---")
     lines = fm + ["", f"# {article['title']}", "", f"- 来源：{article['source']}"]
