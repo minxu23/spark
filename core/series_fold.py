@@ -487,6 +487,19 @@ def _empty(error: str = "") -> dict:
     return {"created": [], "suggested": [], "asked": 0, "error": error}
 
 
+def _folder_rel(folder_abs: str, root: str) -> Optional[str]:
+    """订阅文件夹相对笔记库 Spark/ 的路径（"/" 分隔，如 信息/mitchellh.com）。
+    不在 Spark/ 下（先 realpath，符号链接和 .. 绕出去的也算在外）、或不是 Spark/ 子文件夹下的正好一层：返回 None。"""
+    spark = os.path.realpath(os.path.join(root, vault.SPARK_DIRNAME))
+    folder = os.path.realpath(folder_abs)
+    if not folder.startswith(spark + os.sep):
+        return None
+    rel = os.path.relpath(folder, spark).replace(os.sep, "/")
+    if rel.count("/") != 1:
+        return None
+    return rel
+
+
 def run(folder_abs: str, sub_name: str = "", ask: Optional[Ask] = None, *, first: bool = False,
         root: str = "", now: Optional[float] = None, log: Optional[Callable[[str], None]] = None) -> dict:
     """对一个订阅跑一次：{created: [{rule_id, name, count}], suggested: [...], asked: 候选数, error}。
@@ -496,12 +509,8 @@ def run(folder_abs: str, sub_name: str = "", ask: Optional[Ask] = None, *, first
     result = _empty()
     root = root or vault.vault_root()
     vk = vault_key(root)
-    spark = os.path.realpath(os.path.join(root, vault.SPARK_DIRNAME))
-    folder = os.path.realpath(folder_abs)
-    if not folder.startswith(spark + os.sep):
-        return result
-    folder_rel = os.path.relpath(folder, spark).replace(os.sep, "/")
-    if folder_rel.count("/") != 1:
+    folder_rel = _folder_rel(folder_abs, root)
+    if folder_rel is None:
         return result
     folder_name = folder_rel.split("/")[1]
     sub_name = sub_name or folder_name

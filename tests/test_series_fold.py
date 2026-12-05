@@ -656,3 +656,25 @@ def test_rules_file_broken_while_asking_model(vault):
     assert res["created"] == [] and res["error"]
     assert open(path, encoding="utf-8").read() == bad
     assert [f for f in os.listdir(os.path.dirname(path)) if f.startswith(".organize-rules")] == [os.path.basename(path)]
+
+
+def test_folder_rel_boundaries(tmp_path):
+    v = tmp_path / "vault"
+    spark = v / "Spark"
+    outside = tmp_path / "outside"
+    for d in (spark / "信息" / "x", spark / "信息" / "x" / "y", v / "信息" / "x", v / "x",
+              tmp_path / "x", outside, v / "SparkOld" / "信息" / "x"):
+        d.mkdir(parents=True)
+    os.symlink(outside, spark / "信息" / "link")
+    root = str(v)
+    assert sf._folder_rel(str(spark / "信息" / "x"), root) == "信息/x"
+    assert sf._folder_rel(str(tmp_path / "x"), root) is None            # 库外
+    assert sf._folder_rel(str(v / "信息" / "x"), root) is None          # 库内但不在 Spark/ 下
+    assert sf._folder_rel(str(v / "x"), root) is None                   # 库根下一层
+    assert sf._folder_rel(str(spark / ".." / "x"), root) is None        # 经 .. 绕出
+    assert sf._folder_rel(str(spark / "信息"), root) is None            # 太浅
+    assert sf._folder_rel(str(spark / "信息" / "x" / "y"), root) is None  # 太深
+    assert sf._folder_rel(str(spark / "信息" / "link"), root) is None   # 符号链接指到 Spark/ 外
+    assert sf._folder_rel(str(v / "SparkOld" / "信息" / "x"), root) is None  # 名字以 Spark 开头
+    # 只差一层的 SparkOld：没有 os.sep 时 relpath 是 "../SparkOld"，层数刚好 1，只有 startswith 的 os.sep 能挡住
+    assert sf._folder_rel(str(v / "SparkOld"), root) is None
