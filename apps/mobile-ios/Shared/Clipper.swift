@@ -38,7 +38,9 @@ enum Clipper {
 
     // MARK: 抓取
 
-    static func fetch(_ link: URL) async throws -> Article {
+    /// headers：多带的请求头（Mac 重新抓取正文时带上登录过的网站的 Cookie，ArticleLogin）；不给就跟以前完全一样。
+    /// 带了 Cookie 的请求不让系统再合并共用的 Cookie 库，跳到别的主机时把这些头去掉（SameHostRedirect）
+    static func fetch(_ link: URL, headers: [String: String] = [:]) async throws -> Article {
         try NetGate.check()
         if XPost.isX(link), let a = try? await XPost.fetch(link) { return a }
         if XHS.isXHS(link) { return try await XHS.fetch(link) }
@@ -47,9 +49,12 @@ enum Clipper {
         var req = URLRequest(url: url, timeoutInterval: 20)
         req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         req.setValue("zh-CN,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
+        for (name, value) in headers { req.setValue(value, forHTTPHeaderField: name) }
+        if !headers.isEmpty { req.httpShouldHandleCookies = false }
+        let redirectGuard = headers.isEmpty ? nil : SameHostRedirect(host: url.host ?? "", headerNames: Set(headers.keys))
         let bytes: URLSession.AsyncBytes, resp: URLResponse
         do {
-            (bytes, resp) = try await URLSession.shared.bytes(for: req)   // 先拿到响应头，再决定读不读正文
+            (bytes, resp) = try await URLSession.shared.bytes(for: req, delegate: redirectGuard)   // 先拿到响应头，再决定读不读正文
         } catch where ClipLink.insecureOnly(error, original: link, tried: url) {
             throw SparkError(ClipLink.insecureOnlyMessage)
         }
@@ -108,6 +113,26 @@ enum Clipper {
         }
         return Article(url: url.absoluteString, title: meta.title, source: meta.source, published: meta.date, markdown: out, images: images,
                        titleGuessed: guessed ? true : nil, publishedAt: meta.at.isEmpty ? nil : meta.at)
+    }
+
+    /// 带了多余请求头（Cookie）的请求跳到别的主机：把这些头去掉，不把登录信息交给原文网站以外的地方
+    final class SameHostRedirect: NSObject, URLSessionTaskDelegate {
+        let host: String
+        let headerNames: Set<String>
+        init(host: String, headerNames: Set<String>) {
+            self.host = host.lowercased()
+            self.headerNames = Set(headerNames.map { $0.lowercased() })
+        }
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+            var next = request
+            if (next.url?.host ?? "").lowercased() != host || next.url?.scheme?.lowercased() != "https" {   // 换主机、或 https 降到 http：不带 Cookie
+                for name in next.allHTTPHeaderFields?.keys.filter({ headerNames.contains($0.lowercased()) }) ?? [] {
+                    next.setValue(nil, forHTTPHeaderField: name)
+                }
+            }
+            completionHandler(next)
+        }
     }
 
     /// 纯图片的文章：正文里的图（![](IMG:序号)）和页面数据里的图放在一起，同一张图（尺寸、格式不同的几个地址）只存一份、
@@ -449,6 +474,22 @@ struct HTMLToMarkdown {
             ?? Clipper.first("(?:^|\\s)\(name)\\s*=\\s*([^\\s\"'>]+)", attrs)
     }
 
+    /// srcset 里最大的一张（w 或 x 数最大；没写数的算 1，同大取靠前的）。地址里常有逗号（Substack 的 CDN），
+    /// 候选之间是「逗号加空白」，只在这种逗号处切。没有候选返回 nil
+    static func bestSrcset(_ srcset: String) -> String? {
+        var best: String?
+        var bestN = 0.0
+        let text = decodeEntities(srcset).trimmingCharacters(in: .whitespacesAndNewlines)
+        for cand in text.replacingOccurrences(of: #",\s+"#, with: "\u{1}", options: .regularExpression).components(separatedBy: "\u{1}") {
+            let parts = cand.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+            guard let url = parts.first, !url.hasPrefix("data:") else { continue }
+            var n = 1.0
+            if parts.count > 1, let last = parts[1].last, last == "w" || last == "x", let v = Double(parts[1].dropLast()) { n = v }
+            if best == nil || n > bestN { best = url; bestN = n }
+        }
+        return best
+    }
+
     /// 标题后面跳到本节的小锚点（「#」「¶」「§」「🔗」），不是正文
     private static let anchorGlyphs: Set<String> = ["#", "¶", "§", "🔗", "#️⃣"]
 
@@ -524,7 +565,10 @@ struct HTMLToMarkdown {
         case "hr":
             block(); out += "---"; block()
         case "img":
-            guard !closing, let src = Self.attr("data-src", attrs) ?? Self.attr("src", attrs),
+            // 懒加载的占位 src（data:）：真图在 srcset 里，取最大的那一张（电脑 html_markdown._best_srcset 同）。没有 src 的 <img> 照旧不收
+            var picked = Self.attr("data-src", attrs) ?? Self.attr("src", attrs)
+            if let p = picked, p.hasPrefix("data:") { picked = Self.bestSrcset(Self.attr("srcset", attrs).flatMap { $0.isEmpty ? nil : $0 } ?? Self.attr("data-srcset", attrs) ?? "") }
+            guard !closing, let src = picked,
                   !src.hasPrefix("data:"), let u = URL(string: Self.decodeEntities(src), relativeTo: base)?.absoluteURL,
                   ["http", "https"].contains(u.scheme ?? "") else { return }
             // 很小的图（分隔线、图标）不要

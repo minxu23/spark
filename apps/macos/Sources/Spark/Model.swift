@@ -1065,6 +1065,75 @@ final class AppModel: ObservableObject {
         var path = ""
     }
 
+    /// 重新抓取没成：弹窗说原因；错误是「只抓到节选、变短、要订阅」这一类时给「登录这个网站…」（ArticleLogin.offersLogin）
+    struct RefetchPrompt: Identifiable {
+        let id = UUID()
+        let item: Item
+        let message: String
+        let canLogin: Bool
+    }
+    /// 登录窗口要打开哪个网站（原文链接）、登录好了重新抓取哪一篇
+    struct LoginSite: Identifiable {
+        let id = UUID()
+        let url: URL
+        let item: Item
+    }
+    @Published var refetchPrompt: RefetchPrompt?
+    @Published var loginSite: LoginSite?
+
+    /// 重新抓取正文：Mac 上抓原文页（带上登录窗口里这个网站的 Cookie），交给电脑（/read/api/clips/refetch，force）换掉正文。
+    /// 进度用补摘要那一套（filling、fillStatus）；没成时弹窗说服务给的原因，不显示状态码
+    func refetchBody(_ item: Item) {
+        guard !filling, item.legacy != true, let origin = item.origin, let url = URL(string: origin) else { return }
+        filling = true
+        fillStatus = "正在抓取页面"
+        Task {
+            defer { filling = false }
+            let failure = await runRefetch(item, url: url)
+            if let failure {
+                fillStatus = nil
+                refetchPrompt = RefetchPrompt(item: item, message: failure, canLogin: ArticleLogin.offersLogin(afterError: failure))
+            }
+            // 没成也刷新：断线时服务端可能已经换了正文
+            if let id = picked, id == item.id { reader.webView.reload() }
+            loadList()
+        }
+    }
+
+    /// 返回 nil 是成了，不然是要给用户看的原因。Cookie 只放进这一次抓取的请求头，不记日志、不存盘
+    private func runRefetch(_ item: Item, url: URL) async -> String? {
+        // 按实际请求的地址（http 的换成 https，Clipper.fetch 里同一个规则）挑 Cookie：Secure 的才不会被滤掉
+        let headers = ArticleLogin.headers(for: ClipLink.secure(url), cookies: await ArticleLogin.stored())
+        let article: Clipper.Article
+        do { article = try await Clipper.fetch(url, headers: headers) }
+        catch is Clipper.PDFLink { return "这个链接是一份 PDF，不是网页文章" }
+        catch { return error.localizedDescription }
+        fillStatus = "正在更新正文"
+        var req = URLRequest(url: URL(string: "read/api/clips/refetch", relativeTo: SparkServer.baseURL)!)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["path": item.id, "article": ArticleLogin.payload(article), "force": true] as [String: Any])
+        guard var job = await post(req) else { return "连不上 Spark 服务" }
+        if let error = job["error"] as? String, job["id"] == nil { return error }
+        var misses = 0   // 连续查不到进度的次数：断一次不算，服务端的任务还在跑
+        while job["done"] as? Bool != true, let id = job["id"] as? String {
+            fillStatus = job["phase"] as? String
+            try? await Task.sleep(for: .seconds(1))
+            guard let next = await post(URLRequest(url: URL(string: "read/api/clips/" + id, relativeTo: SparkServer.baseURL)!)) else {
+                misses += 1
+                if misses >= 5 { return "和 Spark 服务断开了。正文可能已经更新，稍后打开这篇看看。" }
+                continue
+            }
+            misses = 0
+            job = next
+        }
+        if let error = job["error"] as? String, !error.isEmpty { return error }
+        let warning = job["warning"] as? String ?? ""
+        fillStatus = warning.isEmpty ? "正文已更新" : "正文已更新。" + warning
+        if !warning.isEmpty { clipNotice = ClipNotice(title: "正文已更新", message: warning) }   // 没有警告不弹：阅读页刷新就是反馈
+        return nil
+    }
+
     /// 信息订阅里的一篇存进剪藏：按原文链接重新抓全文和图片，跟「添加剪藏」走同一套（同手机右滑「存进剪藏」）
     func saveToClips(_ item: Item) {
         guard let origin = item.origin, item.saved != true, !clipSaving.contains(origin) else { return }

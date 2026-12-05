@@ -119,6 +119,18 @@ struct RootView: View {
                         primaryButton: .default(Text("打开剪藏")) { model.openClip(n.path) },
                         secondaryButton: .cancel(Text("好")))
         }
+        .alert(item: $model.refetchPrompt) { p in
+            p.canLogin
+                ? Alert(title: Text("没重新抓成"), message: Text(p.message),
+                        primaryButton: .default(Text("登录这个网站…")) {
+                            if let origin = p.item.origin, let url = URL(string: origin) { model.loginSite = .init(url: url, item: p.item) }
+                        },
+                        secondaryButton: .cancel(Text("好")))
+                : Alert(title: Text("没重新抓成"), message: Text(p.message), dismissButton: .cancel(Text("好")))
+        }
+        .sheet(item: $model.loginSite) { site in
+            ArticleLoginSheet(site: site, model: model)
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.refresh()
         }
@@ -658,6 +670,14 @@ private struct ReaderPane: View {
                                     if ArticleMenuLogic.showsResummarize(legacy: item.legacy, resummarize: item.resummarize) {
                                         Button("重写摘要") { model.fill([item.id], mode: "resummarize") }.disabled(model.filling)
                                     }
+                                    // 订阅里的文章有原文链接：在这台 Mac 上抓原文页（带登录过的网站的 Cookie）换掉正文。旧写法的不放
+                                    if item.legacy != true, item.origin != nil {
+                                        Button("重新抓取正文") { model.refetchBody(item) }.disabled(model.filling)
+                                        // 页面公开部分跟旧正文差不多长时服务不会报错、弹窗不出现：随时能直接打开登录窗口
+                                        Button("登录这个网站…") {
+                                            if let origin = item.origin, let url = URL(string: origin) { model.loginSite = .init(url: url, item: item) }
+                                        }.disabled(model.filling)
+                                    }
                                 }
                                 Divider()
                                 if isClip {
@@ -667,7 +687,7 @@ private struct ReaderPane: View {
                             } label: {
                                 Image(systemName: model.filling ? "hourglass" : "ellipsis.circle")
                             }
-                            .help(model.filling ? (model.fillStatus ?? "正在补摘要") : "改名称、删除" + (isClip ? "、补摘要、翻译、重写摘要" : ""))
+                            .help(model.filling ? (model.fillStatus ?? "正在补摘要") : "改名称、删除" + (isClip ? "、补摘要、翻译、重写摘要、重新抓取正文、登录这个网站" : ""))
                         }
                         if pane.isBilingual {
                             Picker("语言", selection: Binding(get: { pane.speech }, set: { pane.setSpeech($0) })) {

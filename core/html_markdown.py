@@ -461,6 +461,10 @@ class HTMLToMarkdown:
         src = _attr("data-src", attrs)
         if src is None:
             src = _attr("src", attrs)
+        if src is not None and src.startswith("data:"):
+            # 懒加载的占位 src（data:）：真图在 srcset 里，取最大的那一张（同手机 HTMLToMarkdown.bestSrcset）。
+            # 没有 src 的 <img> 照旧不收（见用例「图片srcset忽略」）
+            src = _best_srcset(_attr("srcset", attrs) or _attr("data-srcset", attrs) or "")
         if src is None or src.startswith("data:"):
             return
         u = resolve(decode_entities(src), self.base)
@@ -497,6 +501,22 @@ class HTMLToMarkdown:
         self._block()
         self.out += f"![](IMG:{len(self.images) - 1})"
         self._block()
+
+
+def _best_srcset(srcset: str) -> "str | None":
+    """srcset 里最大的一张（w 或 x 数最大；没写数的算 1，同大取靠前的）。地址里常有逗号（Substack 的 CDN），
+    候选之间是「逗号加空白」，所以只在这种逗号处切。没有候选返回 None。"""
+    best, best_n = None, 0.0
+    text = re.sub(rf"^[{_S}]+|[{_S}]+$", "", decode_entities(srcset))   # str.strip()、split() 会把 \x1c-\x1f 当空白，ICU（手机）不会：用 _S
+    for cand in re.split(rf",[{_S}]+", text):
+        parts = [x for x in re.split(rf"[{_S}]+", cand) if x]
+        if not parts or parts[0].startswith("data:"):
+            continue
+        n = _swift_double(parts[1][:-1]) if len(parts) > 1 and parts[1][-1:] in ("w", "x") else None
+        n = n if n is not None else 1.0
+        if best is None or n > best_n:
+            best, best_n = parts[0], n
+    return best
 
 
 def tidy(s: str) -> str:

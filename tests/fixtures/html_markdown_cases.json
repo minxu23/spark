@@ -1934,5 +1934,74 @@
     "images": {}
    }
   }
+ },
+ {
+  "name": "Substack 图：figure、picture、source、img 带 srcset",
+  "html": "<p>Thus far Tuesday has brought this:</p><div class=\"captioned-image-container\"><figure><a class=\"image-link image2 is-viewable-img can-restack\" target=\"_blank\" href=\"https://substackcdn.com/image/fetch/$s_!aL0S!,w_1456,c_limit,f_auto,q_auto:good/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2F8928e867_574x1128.jpeg\"><div class=\"image2-inset\"><picture><source type=\"image/webp\" srcset=\"https://substackcdn.com/image/fetch/$s_!aL0S!,w_424,c_limit,f_auto,q_auto:good/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2F8928e867_574x1128.jpeg 424w, https://substackcdn.com/image/fetch/$s_!aL0S!,w_848,c_limit,f_auto,q_auto:good/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2F8928e867_574x1128.jpeg 848w, https://substackcdn.com/image/fetch/$s_!aL0S!,w_1456,c_limit,f_auto,q_auto:good/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2F8928e867_574x1128.jpeg 1456w\" sizes=\"100vw\"/><img src=\"https://substackcdn.com/image/fetch/$s_!aL0S!,w_1456,c_limit,f_auto,q_auto:good/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2F8928e867_574x1128.jpeg\" width=\"574\" height=\"1128\" data-attrs=\"{&quot;src&quot;:&quot;https://substackcdn.com/image/fetch/$s_!aL0S!,w_1456,c_limit,f_auto,q_auto:good/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2F8928e867_574x1128.jpeg&quot;,&quot;bytes&quot;:87049}\" class=\"sizing-normal\" alt=\"\" srcset=\"https://substackcdn.com/image/fetch/$s_!aL0S!,w_424,c_limit,f_auto,q_auto:good/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2F8928e867_574x1128.jpeg 424w, https://substackcdn.com/image/fetch/$s_!aL0S!,w_848,c_limit,f_auto,q_auto:good/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2F8928e867_574x1128.jpeg 848w, https://substackcdn.com/image/fetch/$s_!aL0S!,w_1456,c_limit,f_auto,q_auto:good/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2F8928e867_574x1128.jpeg 1456w\" sizes=\"100vw\"/></picture></div></a></figure></div><p>The asterisk?</p>",
+  "base": "https://garymarcus.substack.com/p/x",
+  "expect": {
+   "images": [
+    "https://substackcdn.com/image/fetch/$s_!aL0S!,w_1456,c_limit,f_auto,q_auto:good/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2F8928e867_574x1128.jpeg"
+   ],
+   "shapes": {
+    "0": [
+     0,
+     false
+    ]
+   },
+   "article": {
+    "images": {
+     "attachments/e05afea4eee76b03.jpg": "https://substackcdn.com/image/fetch/$s_!aL0S!,w_1456,c_limit,f_auto,q_auto:good/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2F8928e867_574x1128.jpeg"
+    },
+    "markdown": "Thus far Tuesday has brought this:\n\n![](attachments/e05afea4eee76b03.jpg)\n\nThe asterisk?\n"
+   },
+   "markdown": "Thus far Tuesday has brought this:\n\n![](IMG:0)\n\nThe asterisk?\n"
+  }
+ },
+ {
+  "name": "img 的 src 是 data: 占位、只有 srcset：取最大的一张",
+  "html": "<p>Chart below.</p><img src=\"data:image/gif;base64,R0lGODlhAQABAAAAACw=\" srcset=\"https://substackcdn.com/image/fetch/$s_!aL0S!,w_424,c_limit,f_auto,q_auto:good/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2F8928e867_574x1128.jpeg 424w, https://substackcdn.com/image/fetch/$s_!aL0S!,w_1456,c_limit,f_auto,q_auto:good/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2F8928e867_574x1128.jpeg 1456w, https://substackcdn.com/image/fetch/$s_!aL0S!,w_848,c_limit,f_auto,q_auto:good/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2F8928e867_574x1128.jpeg 848w\" width=\"574\" alt=\"\"><p>After.</p>",
+  "base": "https://garymarcus.substack.com/p/x",
+  "expect": {
+   "article": {
+    "markdown": "Chart below.\n\n![](attachments/e05afea4eee76b03.jpg)\n\nAfter.\n",
+    "images": {
+     "attachments/e05afea4eee76b03.jpg": "https://substackcdn.com/image/fetch/$s_!aL0S!,w_1456,c_limit,f_auto,q_auto:good/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2F8928e867_574x1128.jpeg"
+    }
+   },
+   "images": [
+    "https://substackcdn.com/image/fetch/$s_!aL0S!,w_1456,c_limit,f_auto,q_auto:good/https%3A%2F%2Fsubstack-post-media.s3.amazonaws.com%2Fpublic%2Fimages%2F8928e867_574x1128.jpeg"
+   ],
+   "shapes": {
+    "0": [
+     0,
+     false
+    ]
+   },
+   "markdown": "Chart below.\n\n![](IMG:0)\n\nAfter.\n"
+  }
+ },
+ {
+  "name": "img 的 srcset 是空串、data-srcset 有地址：取 data-srcset",
+  "html": "<p>Chart.</p><img src=\"data:image/gif;base64,x\" srcset=\"\" data-srcset=\"https://e.com/a.jpg 800w\"><p>After.</p>",
+  "base": "https://e.com/",
+  "expect": {
+   "shapes": {
+    "0": [
+     0,
+     false
+    ]
+   },
+   "markdown": "Chart.\n\n![](IMG:0)\n\nAfter.\n",
+   "images": [
+    "https://e.com/a.jpg"
+   ],
+   "article": {
+    "markdown": "Chart.\n\n![](attachments/1585137842017b7a.jpg)\n\nAfter.\n",
+    "images": {
+     "attachments/1585137842017b7a.jpg": "https://e.com/a.jpg"
+    }
+   }
+  }
  }
 ]
