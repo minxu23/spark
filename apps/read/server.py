@@ -1954,17 +1954,18 @@ def _report_items(read: set[str]) -> list[dict]:
     return items
 
 
-_CLIP_TEXT_CACHE: dict[str, tuple[tuple, tuple]] = {}   # 文件路径 → ((修改时间, 大小, 是论文), (占位, 缺补, 星标, 置顶))
+_CLIP_TEXT_CACHE: dict[str, tuple[tuple, tuple]] = {}   # 文件路径 → ((修改时间, 大小, 是论文), (占位, 缺补, 星标, 置顶, 旧写法))
 _CLIP_TEXT_CACHE_LOCK = threading.Lock()
 
 
-def _clip_text_flags(full: str, rel: str, paper: bool) -> tuple[bool, bool, bool, bool, bool]:
-    """一篇文章要整篇读才知道的几项：(占位剪藏, 缺摘要或没译完, 星标, 置顶, 旧写法)。旧写法：信息文章没有文件头（加不了置顶、不能重写摘要）。按文件修改时间缓存，上千篇的订阅不用每次整篇读。
+def _clip_text_flags(full: str, rel: str, paper: bool) -> tuple[bool, str, bool, bool, bool]:
+    """一篇文章要整篇读才知道的几项：(占位剪藏, 缺补, 星标, 置顶, 旧写法)。缺补是 clip_capture.fill_parts 的
+    ""、"summary"、"translate"、"both"。旧写法：信息文章没有文件头（加不了置顶、不能重写摘要）。按文件修改时间缓存，上千篇的订阅不用每次整篇读。
     旧写法的信息文章（「## 小结」「## 原文」）没有摘要一节：缺补只看有没有英文没译。"""
     try:
         st = os.stat(full)
     except OSError:
-        return (False, False, False, False, False)
+        return (False, "", False, False, False)
     key = (st.st_mtime_ns, st.st_size, paper)
     with _CLIP_TEXT_CACHE_LOCK:
         hit = _CLIP_TEXT_CACHE.get(full)
@@ -1977,10 +1978,10 @@ def _clip_text_flags(full: str, rel: str, paper: bool) -> tuple[bool, bool, bool
         text = ""
     legacy = core_clips.is_feed_article(rel) and not core_track.is_clip_format(text)
     if legacy:
-        needs = bool(text) and core_track.wants_translation(text)
+        fill = "translate" if text and core_track.wants_translation(text) else ""
     else:
-        needs = bool(text) and clip_capture.needs_fill(text, paper=paper)
-    flags = (core_notes.is_stub(text), needs, _front_flag(text, "starred"), _front_flag(text, "pinned"),
+        fill = clip_capture.fill_parts(text, paper=paper) if text else ""
+    flags = (core_notes.is_stub(text), fill, _front_flag(text, "starred"), _front_flag(text, "pinned"),
              legacy and not text.startswith("---\n"))
     with _CLIP_TEXT_CACHE_LOCK:
         _CLIP_TEXT_CACHE[full] = (key, flags)
@@ -1993,14 +1994,18 @@ def _clip_json(c: dict, name: str, read: set[str], show: str = "", clip_urls: se
     feed = name not in CLIP_NAMES
     full = os.path.join(_root(), *name.split("/"), c["name"])
     rel = f"{core_vault.SPARK_DIRNAME}/{name}/{c['name']}"
-    stub, needs, starred, pinned, legacy = _clip_text_flags(full, rel, name == PAPERS_NAME)
-    # needs：缺摘要或者英文没译完，Mac App 上能一键补；stub：占位剪藏（正文还没抓到，能补抓）
+    stub, fill, starred, pinned, legacy = _clip_text_flags(full, rel, name == PAPERS_NAME)
+    needs = bool(fill)
+    # needs：缺摘要或者英文没译完，Mac App 上能一键补；fill：缺的是哪样（summary、translate、both），菜单项按它起名；
+    # stub：占位剪藏（正文还没抓到，能补抓）
     # 信息文章的日期是发布那天（批量抓来的旧文章不能排成今天）；收录时刻另在 clippedAt，「按收录时间」排用它
     day = c.get("date", c["published"] or c["clipped"]) if feed else c["clipped"]
     item = dict(_item_json(c["title"], day, [("正文", full)], read, show or c["source"] or name),
                 stub=stub, tags=c["tags"], published=c["published"], snippet=c["tldr"], needs=needs,
                 # 发表、收录的时刻（ISO 带时差，老文件没有）：Mac App 按时间排同一天的先后
                 publishedAt=c["published_at"], clippedAt=c["clipped_at"], starred=starred, pinned=pinned)
+    if fill:
+        item["fill"] = fill
     if legacy:
         item["legacy"] = True   # 旧写法（没有文件头）：不能置顶、不能重写摘要，Mac App 不给这两项
     if feed and re.match(r"https?://", c["url"] or ""):

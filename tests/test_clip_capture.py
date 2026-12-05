@@ -133,14 +133,29 @@ def _fake_model(prompts):
     return ask
 
 
+def test_fill_parts_按缺什么分开报(capture):
+    """Mac「更多」菜单按它起名：只缺译文是「翻译成中文」，只缺摘要是「补摘要」（core/clip_capture.fill_parts）"""
+    english = '\n\n'.join(f'English paragraph number {i} about memory stores and attention layers.' for i in range(4))
+    chinese = '\n\n'.join(f'第 {i} 段中文正文，讲记忆存储和注意力层怎么配合。' for i in range(4))
+    summary = '## 摘要\n\n已经有的一句话\n\n'
+    assert clip_capture.fill_parts(_saved_clip(capture, english, summary).read_text()) == 'translate'
+    assert clip_capture.fill_parts(_saved_clip(capture, chinese).read_text()) == 'summary'
+    assert clip_capture.fill_parts(_saved_clip(capture, chinese, summary).read_text()) == ''
+    item = _client().get('/read/api/items?place=clips').json['items'][0]
+    assert item['needs'] is False and 'fill' not in item
+    _saved_clip(capture, english, summary)
+    item = _client().get('/read/api/items?place=clips').json['items'][0]
+    assert item['needs'] is True and item['fill'] == 'translate'
+
+
 def test_fill_adds_missing_summary_and_translation(capture, monkeypatch):
     prompts = []
     monkeypatch.setattr(clip_capture, '_ask', lambda: _fake_model(prompts))
     english = '\n\n'.join(f'English paragraph number {i} about memory stores and attention layers.' for i in range(4))
     f = _saved_clip(capture, english)
-    assert clip_capture.needs_fill(f.read_text())
+    assert clip_capture.needs_fill(f.read_text()) and clip_capture.fill_parts(f.read_text()) == 'both'
     items = _client().get('/read/api/items?place=clips').json['items']
-    assert items[0]['needs'] is True
+    assert items[0]['needs'] is True and items[0]['fill'] == 'both'
     r = _client().post('/read/api/clips/fill', json={'paths': ['剪藏/20261109_旧.md']})
     assert r.status_code == 202
     job = wait(r.json)

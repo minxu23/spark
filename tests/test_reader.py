@@ -1300,7 +1300,8 @@ def test_信息订阅的列表页和条目同剪藏(vault, monkeypatch):
     old = by["信息跟进/Example Lab Blog/20261110_old.md"]
     # 标题按 core/catalog：处理记录里的 entry.title（文件里的 H1 不算）
     assert old["title"] == "缓存标题" and old["needs"] is True and old["clippedAt"].startswith("2026-11-12T")
-    assert new["needs"] is False   # 有「## 摘要」、正文是中文：不缺
+    assert new["needs"] is False and "fill" not in new   # 有「## 摘要」、正文是中文：不缺
+    assert old["fill"] in ("summary", "translate", "both")   # 缺的是哪样，Mac 菜单按它起名
     # 存进剪藏的链接标 saved
     clip = vault / "Spark" / "剪藏"
     clip.mkdir()

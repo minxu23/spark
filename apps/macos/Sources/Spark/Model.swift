@@ -61,6 +61,8 @@ struct Item: Codable, Identifiable, Hashable {
     var clippedAt: String?
     /// 剪藏缺摘要或者英文没译完
     var needs: Bool?
+    /// 缺的是哪样："summary"、"translate"、"both"（服务 clip_capture.fill_parts）；「更多」菜单按它给补的那一项起名
+    var fill: String?
     /// 星标（能做笔记的都能加：一期节目记在小结上）、置顶（只有剪藏）：文件头 starred / pinned，跟手机同一份
     var starred: Bool?
     var pinned: Bool?

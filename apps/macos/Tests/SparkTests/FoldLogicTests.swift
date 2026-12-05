@@ -106,3 +106,14 @@ final class AgentLogicTests: XCTestCase {
         XCTAssertNil(AgentLogic.parse("name"))
     }
 }
+
+final class ArticleMenuLogicTests: XCTestCase {
+    func testFillTitle() {
+        XCTAssertEqual(ArticleMenuLogic.fillTitle(fill: "translate", needs: true), "翻译成中文")
+        XCTAssertEqual(ArticleMenuLogic.fillTitle(fill: "summary", needs: true), "补摘要")
+        XCTAssertEqual(ArticleMenuLogic.fillTitle(fill: "both", needs: true), "补摘要和翻译")
+        XCTAssertNil(ArticleMenuLogic.fillTitle(fill: nil, needs: false))
+        XCTAssertNil(ArticleMenuLogic.fillTitle(fill: nil, needs: nil))
+        XCTAssertEqual(ArticleMenuLogic.fillTitle(fill: nil, needs: true), "补摘要和翻译")   // 旧服务没有 fill
+    }
+}

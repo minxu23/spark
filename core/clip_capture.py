@@ -585,12 +585,20 @@ def _with_new_body(latest, fetched, translated, paper, summary):
 
 # ---------------------------------------------------------------- 已存的剪藏补摘要、补翻译
 
-def needs_fill(text, paper=False):
-    # 占位剪藏（正文还没抓到）不算：先补抓正文，补摘要会把那句说明当正文。paper：论文（末尾的「## 追问」不算正文）
+def fill_parts(text, paper=False):
+    """补摘要、补翻译各要不要做：返回 ""、"summary"、"translate"、"both"。Mac App 按它给菜单项起名
+    （「补摘要」「翻译成中文」「补摘要和翻译」）。占位剪藏（正文还没抓到）不算：先补抓正文，补摘要会把那句说明当正文。
+    paper：论文（末尾的「## 追问」不算正文）"""
     from core import annotations
     if annotations.is_stub(text):
-        return False
-    return clip_compose.needs_summary(text) or clip_compose.wants_translation(text, paper=paper)
+        return ""
+    summary = clip_compose.needs_summary(text)
+    translate = clip_compose.wants_translation(text, paper=paper)
+    return "both" if summary and translate else "summary" if summary else "translate" if translate else ""
+
+
+def needs_fill(text, paper=False):
+    return bool(fill_parts(text, paper))
 
 
 # 复盘那边（apps/review/server.py：生成复盘、讨论、论文的追问）在跑的任务数。spark.py 启动时接上；core 不 import apps，免得循环导入

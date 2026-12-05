@@ -632,7 +632,10 @@ private struct ReaderPane: View {
                                         }
                                         Divider()
                                     }
-                                    Button("补摘要和翻译") { model.fill([item.id]) }.disabled(item.needs != true || model.filling)
+                                    // 按缺什么起名：只缺译文写「翻译成中文」，只缺摘要写「补摘要」；都不缺就不放
+                                    if let title = ArticleMenuLogic.fillTitle(fill: item.fill, needs: item.needs) {
+                                        Button(title) { model.fill([item.id]) }.disabled(model.filling)
+                                    }
                                     if item.legacy != true {
                                         Button("重写摘要") { model.fill([item.id], mode: "resummarize") }.disabled(model.filling)
                                     }
@@ -642,7 +645,7 @@ private struct ReaderPane: View {
                             } label: {
                                 Image(systemName: model.filling ? "hourglass" : "ellipsis.circle")
                             }
-                            .help(model.filling ? (model.fillStatus ?? "正在补摘要") : "改名称、删除" + (isClip ? "、补摘要和翻译" : ""))
+                            .help(model.filling ? (model.fillStatus ?? "正在补摘要") : "改名称、删除" + (isClip ? "、补摘要、翻译、重写摘要" : ""))
                         }
                         if pane.isBilingual {
                             Picker("语言", selection: Binding(get: { pane.speech }, set: { pane.setSpeech($0) })) {
