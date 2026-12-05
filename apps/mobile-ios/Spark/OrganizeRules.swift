@@ -15,9 +15,9 @@ enum OrganizeRules {
     /// 相对笔记库根目录
     static let filePath = "Spark/.organize-rules.json"
     static let kinds = ["fold"]
-    static let ruleWhereKeys = ["types", "domains", "source_contains", "folder", "title_contains"]
+    static let ruleWhereKeys = ["types", "domains", "source_contains", "folder", "title_contains", "paid"]
     static let whereKeys = ["types", "domains", "source_contains", "folder", "has_tag", "lacks_tag",
-                            "title_contains", "date_from", "date_to"]
+                            "title_contains", "date_from", "date_to", "paid"]
     static let types = ["clip", "paper", "episode", "talk", "track"]
     static let typeText = ["clip": "剪藏", "paper": "论文", "episode": "播客", "talk": "演讲", "track": "信息文章"]
     static let maxRules = 100
@@ -112,6 +112,8 @@ enum OrganizeRules {
         var tags: [String] = []
         /// YYYY-MM-DD 开头（只看前 10 个字）
         var date: String = ""
+        /// 付费文章（文件头 paid: true，只有前半篇）；只有信息文章会是真
+        var paid: Bool = false
     }
 
     /// 相对 Spark/ 的路径 → 类型；认不出来是空的
@@ -174,12 +176,12 @@ enum OrganizeRules {
     }
 
     /// core/organize_rules.row_entry：剪藏、论文的来源用文件头里的；别的用所在那一层文件夹名。网址只对剪藏、论文、信息文章算
-    static func rowEntry(path: String, title: String = "", source: String = "", url: String = "") -> Entry {
+    static func rowEntry(path: String, title: String = "", source: String = "", url: String = "", paid: Bool = false) -> Entry {
         let typ = typeOf(path)
         let parts = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         let src = (typ == "clip" || typ == "paper") ? source : (parts.count > 2 ? parts[1] : "")
         let host = ["clip", "paper", "track"].contains(typ) ? hostOf(url) : ""
-        return Entry(path: path, title: title, source: src, host: host, type: typ)
+        return Entry(path: path, title: title, source: src, host: host, type: typ, paid: paid && typ == "track")
     }
 
     // MARK: 匹配（core/tag_organize._match）
@@ -198,6 +200,7 @@ enum OrganizeRules {
         if let t = w["has_tag"] as? String, !inList(resolve(t), e.tags) { return false }
         if let t = w["lacks_tag"] as? String, inList(resolve(t), e.tags) { return false }
         if let s = w["title_contains"] as? String, !contains(fold(e.title), fold(s)) { return false }
+        if w["paid"] != nil && !e.paid { return false }
         let day = string(scalars(e.date).prefix(10))
         if let from = w["date_from"] as? String, !(!day.isEmpty && !less(day, from)) { return false }
         if let to = w["date_to"] as? String, !(!day.isEmpty && !less(to, day)) { return false }
@@ -351,6 +354,10 @@ enum OrganizeRules {
                 out[k] = parts.joined(separator: "/")
             case "has_tag", "lacks_tag":
                 out[k] = try tagArg(v, k)
+            case "paid":
+                // Python 的 v is True：只认 JSON 的 true，1 和 "true" 都不算
+                guard let n = v as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID(), n.boolValue else { throw Failure(message: "paid 只能是 true") }
+                out[k] = true
             default:
                 let s = (v as? String).map(strip) ?? ""
                 if !validDate(s) { throw Failure(message: "\(k) 要写成 YYYY-MM-DD：\(pyStr(v))") }
@@ -394,6 +401,7 @@ enum OrganizeRules {
         if let s = w["has_tag"] as? String { parts.append("有标签「\(s)」") }
         if let s = w["lacks_tag"] as? String { parts.append("没有标签「\(s)」") }
         if let s = w["title_contains"] as? String { parts.append("标题含「\(s)」") }
+        if w["paid"] != nil { parts.append("付费文章（只有前半篇）") }
         if w["date_from"] != nil || w["date_to"] != nil {
             let s = "日期：\(w["date_from"] as? String ?? "") 到 \(w["date_to"] as? String ?? "")"
             parts.append(s.replacingOccurrences(of: "： 到", with: "：到").trimmingCharacters(in: .whitespaces))
@@ -417,6 +425,7 @@ enum OrganizeRules {
         if let s = `where`["title_contains"] as? String { parts.append("标题里有「\(s)」") }
         if let s = `where`["has_tag"] as? String { parts.append("带标签「\(s)」") }
         if let s = `where`["lacks_tag"] as? String { parts.append("没有标签「\(s)」") }
+        if `where`["paid"] != nil { parts.append("是付费文章（只有前半篇）") }
         let from = (`where`["date_from"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let to = (`where`["date_to"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         if let f = from, let t = to { parts.append("\(f) 到 \(t) 之间") }

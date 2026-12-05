@@ -324,7 +324,7 @@ struct OrganizeMember: Identifiable {
             let path = rel(d.path)
             let title = meta?.title ?? d.title
             let url = meta?.url ?? ""
-            let row = OrganizeRules.rowEntry(path: path, title: title, source: meta?.source ?? "", url: url)
+            let row = OrganizeRules.rowEntry(path: path, title: title, source: meta?.source ?? "", url: url, paid: meta?.paid ?? false)
             var full = OrganizeRules.Entry(path: path, title: title, source: type == "clip" || type == "paper" ? (meta?.source ?? "") : source,
                                            host: cleanHost(url), type: type)
             let item = TagItem(ref: d.path, type: type, paths: [path], headerTags: meta?.tags ?? [], title: title, source: full.source)

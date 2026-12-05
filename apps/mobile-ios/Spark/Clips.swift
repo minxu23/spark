@@ -26,6 +26,8 @@ struct ClipMeta: Identifiable, Hashable {
     /// 论文：arXiv 编号（不带版本号）、PDF 原件（相对论文文件夹，attachments/<hash>.pdf）；没有是空串。查重用
     var arxiv = ""
     var pdf = ""
+    /// 付费文章（信息订阅里只收到前半篇，文件头 paid: true；带引号的 "true" 也算，frontmatter 已去引号）
+    var paid = false
     var isLater: Bool { !later.isEmpty }
     var id: String { path }
     var doc: Doc {
@@ -88,7 +90,8 @@ enum Clips {
                         published: f["published"] ?? "", clipped: clipped, tags: tags(f["tags"] ?? ""),
                         tldr: f["tldr"] ?? "", note: f["note"] ?? "", starred: f["starred"] == "true", pinned: f["pinned"] == "true",
                         publishedAt: f["published_at"] ?? "", clippedAt: f["clipped_at"] ?? "",
-                        later: LaterRule.value(text), stub: LaterRule.isStub(text), arxiv: f["arxiv"] ?? "", pdf: f["pdf"] ?? "")
+                        later: LaterRule.value(text), stub: LaterRule.isStub(text), arxiv: f["arxiv"] ?? "", pdf: f["pdf"] ?? "",
+                        paid: f["paid"] == "true")
     }
 
     // MARK: 写一篇

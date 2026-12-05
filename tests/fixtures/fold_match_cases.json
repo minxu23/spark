@@ -762,7 +762,7 @@
    ]
   },
   {
-   "name": "付费文章折叠（手机暂不认 paid：这条规则被当不合格跳过，付费行 fold 为空）",
+   "name": "付费文章折叠",
    "rules_text": "{\n \"version\": 1,\n \"rules\": [\n  {\n   \"id\": \"0000000000a1\",\n   \"kind\": \"fold\",\n   \"name\": \"Writer 付费文章\",\n   \"where\": {\n    \"types\": [\n     \"track\"\n    ],\n    \"folder\": \"信息/writer\",\n    \"paid\": true\n   },\n   \"created_at\": 1796400001\n  },\n  {\n   \"id\": \"0000000000a2\",\n   \"kind\": \"fold\",\n   \"name\": \"Writer 周刊\",\n   \"where\": {\n    \"types\": [\n     \"track\"\n    ],\n    \"folder\": \"信息/writer\",\n    \"title_contains\": \"Weekly\"\n   },\n   \"created_at\": 1796400002\n  }\n ]\n}",
    "rows": [
     {
@@ -813,41 +813,6 @@
      "fold": {
       "id": "0000000000a1",
       "name": "Writer 付费文章"
-     }
-    },
-    {
-     "type": "track",
-     "source": "other",
-     "host": "",
-     "fold": null
-    },
-    {
-     "type": "clip",
-     "source": "",
-     "host": "",
-     "fold": null
-    }
-   ],
-   "phone_expect": [
-    {
-     "type": "track",
-     "source": "writer",
-     "host": "",
-     "fold": null
-    },
-    {
-     "type": "track",
-     "source": "writer",
-     "host": "",
-     "fold": null
-    },
-    {
-     "type": "track",
-     "source": "writer",
-     "host": "",
-     "fold": {
-      "id": "0000000000a2",
-      "name": "Writer 周刊"
      }
     },
     {
@@ -1244,8 +1209,7 @@
     "date": "",
     "paid": true
    },
-   "expect": true,
-   "phone_skip": true
+   "expect": true
   },
   {
    "name": "paid_免费不命中",
@@ -1262,8 +1226,7 @@
     "date": "",
     "paid": false
    },
-   "expect": false,
-   "phone_skip": true
+   "expect": false
   },
   {
    "name": "paid_没有这个字段不命中",
@@ -1279,8 +1242,7 @@
     "tags": [],
     "date": ""
    },
-   "expect": false,
-   "phone_skip": true
+   "expect": false
   },
   {
    "name": "paid_跟文件夹一起",
@@ -1298,8 +1260,7 @@
     "date": "",
     "paid": true
    },
-   "expect": true,
-   "phone_skip": true
+   "expect": true
   },
   {
    "name": "paid_文件夹不对",
@@ -1317,8 +1278,7 @@
     "date": "",
     "paid": true
    },
-   "expect": false,
-   "phone_skip": true
+   "expect": false
   }
  ],
  "plan": [
@@ -1804,9 +1764,6 @@
    },
    "expect": {
     "error": "折叠规则的条件只能用 types、domains、source_contains、folder、title_contains、paid，不能用 has_tag"
-   },
-   "phone_expect": {
-    "error": "折叠规则的条件只能用 types、domains、source_contains、folder、title_contains，不能用 has_tag"
    }
   },
   {
@@ -1820,9 +1777,6 @@
    },
    "expect": {
     "error": "折叠规则的条件只能用 types、domains、source_contains、folder、title_contains、paid，不能用 date_from"
-   },
-   "phone_expect": {
-    "error": "折叠规则的条件只能用 types、domains、source_contains、folder、title_contains，不能用 date_from"
    }
   },
   {
@@ -2499,8 +2453,7 @@
       "paid": true
      }
     }
-   },
-   "phone_skip": true
+   }
   },
   {
    "name": "paid_fold_false",
@@ -2514,8 +2467,7 @@
    },
    "expect": {
     "error": "paid 只能是 true"
-   },
-   "phone_skip": true
+   }
   },
   {
    "name": "paid_fold_字符串",
@@ -2529,8 +2481,7 @@
    },
    "expect": {
     "error": "paid 只能是 true"
-   },
-   "phone_skip": true
+   }
   },
   {
    "name": "paid_query_true",
@@ -2547,8 +2498,7 @@
       "paid": true
      }
     }
-   },
-   "phone_skip": true
+   }
   }
  ],
  "reply": [

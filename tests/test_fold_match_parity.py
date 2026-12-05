@@ -40,7 +40,8 @@ out["match"] = (input["match"] as! [[String: Any]]).map { c -> [[String: Any]] i
     let rules = OrganizeRules.load((c["rules_text"] as! String).data(using: .utf8))
     return (c["rows"] as! [[String: Any]]).map { r in
         let e = OrganizeRules.rowEntry(path: r["path"] as! String, title: r["title"] as? String ?? "",
-                                       source: r["source"] as? String ?? "", url: r["url"] as? String ?? "")
+                                       source: r["source"] as? String ?? "", url: r["url"] as? String ?? "",
+                                       paid: r["paid"] as? Bool ?? false)
         let hit = OrganizeRules.foldOf(e, rules)
         return ["type": e.type, "source": e.source, "host": e.host,
                 "fold": hit.map { ["id": $0.id, "name": $0.name] as Any } ?? NSNull()]
@@ -50,7 +51,8 @@ out["member"] = (input["member"] as! [[String: Any]]).map { c -> [Any] in
     let rules = OrganizeRules.load((c["rules_text"] as! String).data(using: .utf8))
     return (c["rows"] as! [[String: Any]]).map { r -> Any in
         let e = OrganizeRules.rowEntry(path: r["path"] as! String, title: r["title"] as? String ?? "",
-                                       source: r["source"] as? String ?? "", url: r["url"] as? String ?? "")
+                                       source: r["source"] as? String ?? "", url: r["url"] as? String ?? "",
+                                       paid: r["paid"] as? Bool ?? false)
         return OrganizeRules.digestMember(row: e, entryType: r["entry_type"] as! String, rules: rules, ruleID: r["rule"] as! String) ?? NSNull()
     }
 }
@@ -58,7 +60,7 @@ out["where"] = (input["where"] as! [[String: Any]]).map { c -> Bool in
     let e = c["entry"] as! [String: Any]
     let entry = OrganizeRules.Entry(path: e["path"] as! String, title: e["title"] as! String, source: e["source"] as! String,
                                     host: e["host"] as! String, type: e["type"] as! String, tags: e["tags"] as! [String],
-                                    date: e["date"] as! String)
+                                    date: e["date"] as! String, paid: e["paid"] as? Bool ?? false)
     return OrganizeRules.match(entry, c["where"] as! [String: Any])
 }
 out["plan"] = (input["plan"] as! [[String: Any]]).map { c -> [String: Any] in
@@ -131,8 +133,6 @@ def _reply_expect(text) -> dict:
 
 def _phone_plan(case) -> dict:
     """手机这边该得到的：merge（Python 收）手机报 MERGE_ON_MAC，别的同 Python。"""
-    if "phone_expect" in case:   # 手机现在的说法跟电脑不一样（条件列表里还没有 paid）：等手机端改好后删掉这一项
-        return case["phone_expect"]
     p = case["plan"]
     if isinstance(p, dict) and p.get("action") == "merge" and "ok" in case["expect"]:
         return {"error": MERGE_ON_MAC}
@@ -215,8 +215,7 @@ def swift_results(tmp_path_factory):
 def test_swift_条目和归组跟python一致(swift_results):
     bad = []
     for c, got in zip(CASES["match"], swift_results["match"]):
-        # phone_expect：手机现在跟电脑不一样的用例写手机该得到的（paid 手机还不认，等手机端改好后删掉这一项）
-        for row, w, g in zip(c["rows"], c.get("phone_expect", c["expect"]), got):
+        for row, w, g in zip(c["rows"], c["expect"], got):
             if g != w:
                 bad.append((c["name"], row["path"], row.get("url"), w, g))
     assert not bad, bad
@@ -228,13 +227,12 @@ def test_swift_综述成员跟python一致(swift_results):
 
 
 def test_swift_条件匹配跟python一致(swift_results):
-    # phone_skip：手机还不认的条件（paid），等手机端改好后删掉这一项
-    bad = [c["name"] for c, g in zip(CASES["where"], swift_results["where"]) if g != c["expect"] and not c.get("phone_skip")]
+    bad = [c["name"] for c, g in zip(CASES["where"], swift_results["where"]) if g != c["expect"]]
     assert not bad, bad
 
 
 def test_swift_指令校验跟python一致(swift_results):
-    bad = [(c["name"], _phone_plan(c), g) for c, g in zip(CASES["plan"], swift_results["plan"]) if g != _phone_plan(c) and not c.get("phone_skip")]
+    bad = [(c["name"], _phone_plan(c), g) for c, g in zip(CASES["plan"], swift_results["plan"]) if g != _phone_plan(c)]
     assert not bad, bad
 
 
