@@ -38,16 +38,16 @@
 |---|---|---|---|
 | `GET /health` | 否 | | `{"ok": true}` |
 | `POST /auth/register` | 否 | `invite_code`、`email`、`password`、`device_name`（可选） | 201，`{"token", "expires_at", "account": {"id", "email", "role"}}` |
-| `POST /auth/login` | 否 | `email`、`password`、`device_name`（可选） | `{"token", "expires_at", "account"}` |
+| `POST /auth/login` | 否 | `email`、`password`、`device_name`（可选） | `{"token", "expires_at", "account"}`。管理员账号不能用接口登录，只能用管理后台和主机上的命令：密码对也回 401 `login_failed`，跟密码错逐字节相同，也照样算哈希、计入限速 |
 | `POST /auth/logout` | 是 | | `{"ok": true}`，当前令牌作废 |
 | `GET /auth/session` | 是 | | `{"account": {"id", "email", "role"}, "device_name", "expires_at"}` |
-| `POST /auth/password` | 是 | `old_password`、`new_password` | `{"token", "expires_at", "sessions_revoked"}` |
+| `POST /auth/password` | 是 | `old_password`、`new_password`（管理员账号一律被拒；接口令牌对管理员无效） | `{"token", "expires_at", "sessions_revoked"}` |
 | `POST /auth/password/forgot` | 否 | `email` | 202，`{"ok": true, "message"}`，见「忘记密码」 |
 | `POST /auth/password/reset` | 否 | `email`、`code`、`new_password` | `{"ok": true, "sessions_revoked"}`，见「忘记密码」 |
 | `GET /info` | 是 | | `{"server": "Spark Server", "version", "format_version": 1}` |
 | `GET /public/subscriptions` | 是 | | `{"subscriptions": [...], "count"}`。用 `/catalog` 代替，第 3 步删 |
 | `GET /public/tree` | 是 | | `{"files": [{"path", "sha", "size"}], "count"}` |
-| `GET /public/file?path=…` | 是 | `path`：相对公共库的路径，只能给一个 | 文件内容 |
+| `GET /public/file?path=…` | 是 | `path`：相对公共库的路径，只能给一个 | 文件内容。`.md` 是 `text/markdown`；png、jpg、jpeg、gif、webp 按图片类型发；其余（含 `.html`、`.svg`、`.js`）一律 `application/octet-stream` 加 `Content-Disposition: attachment`。`/private/file` 同 |
 | `GET /catalog` | 是 | | `{"subscriptions": [...], "count"}`，见下 |
 | `GET /follows` | 是 | | `{"follows": ["<订阅 id>", …], "count"}` |
 | `PUT /follows/<订阅 id>` | 是 | | `{"sub_id", "following": true}` |

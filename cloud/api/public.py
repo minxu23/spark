@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import mimetypes
 import os
 import stat
 import threading
@@ -34,6 +33,7 @@ from flask import Blueprint, current_app, jsonify, request, send_file
 from core.api_v1 import sandbox
 from core.api_v1.errors import ApiError
 
+from cloud.api import filetypes
 from cloud.public.library import subscriptions_path, vault_root  # noqa: F401  公共库、公共订阅列表的位置
 
 bp = Blueprint("public", __name__)
@@ -150,11 +150,10 @@ def get_file():
         raise ApiError(404, "not_found", "没有这个文件")
     f, st = opened
     name = rel.rsplit("/", 1)[-1]
-    if name.lower().endswith(".md"):
-        mimetype = "text/markdown; charset=utf-8"
-    else:
-        mimetype = mimetypes.guess_type(name)[0] or "application/octet-stream"
+    mimetype, attachment = filetypes.download_type(name)
     resp = send_file(f, mimetype=mimetype, conditional=False, etag=False, max_age=0)
+    if attachment:
+        resp.headers["Content-Disposition"] = "attachment"
     resp.content_length = st.st_size
     return resp
 

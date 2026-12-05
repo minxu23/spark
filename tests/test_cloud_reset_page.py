@@ -133,11 +133,11 @@ def test_local_checks_before_any_request_and_min_length_matches_api():
     assert f"var MIN_LENGTH = {passwords.MIN_LENGTH};" in code
     reset_handler = code.split('resetForm.addEventListener("submit"', 1)[1]
     i_mismatch = reset_handler.index("pw !== pw2")
-    i_short = reset_handler.index("pw.length < MIN_LENGTH")
+    i_short = reset_handler.index('Array.from(pw.normalize("NFC")).length < MIN_LENGTH')
     i_submit = reset_handler.index("submit(")
     assert i_mismatch < i_submit and i_short < i_submit        # 本地不一致、太短：不发请求
     assert re.search(r"pw !== pw2\) \{ show\(resetStatus, TEXT\.mismatch, \"error\"\); return; \}", reset_handler)
-    assert re.search(r"pw\.length < MIN_LENGTH\) \{ show\(resetStatus, TEXT\.tooShort, \"error\"\); return; \}",
+    assert re.search(r"Array\.from\(pw\.normalize\(\"NFC\"\)\)\.length < MIN_LENGTH\) \{ show\(resetStatus, TEXT\.tooShort, \"error\"\); return; \}",
                      reset_handler)
     assert f"至少 {passwords.MIN_LENGTH} 个字符" in HTML
     assert "15 分钟" in HTML and resets.CODE_TTL_SECONDS == 15 * 60
@@ -153,3 +153,19 @@ def test_buttons_are_disabled_during_requests_and_restored():
 @pytest.mark.parametrize("msg", ["发验证码", "重设密码"])
 def test_buttons_have_the_asked_labels(msg):
     assert re.search(rf"<button[^>]*>{msg}</button>", HTML)
+
+
+def test_password_length_counts_code_points_after_nfc_like_server():
+    code = _js_code()
+    assert "pw.length" not in code                                   # UTF-16 长度会把表情符号算成 2
+    assert 'Array.from(pw.normalize("NFC")).length' in code
+
+
+def test_weak_password_shows_server_message_else_fixed_text():
+    code = _js_code()
+    assert "error.message" in code and "r.message" in code
+    assert re.search(r'code === "weak_password"\) \{\s*return \{ text: message \|\| TEXT\.weak', code)
+
+
+def test_step_two_tells_user_to_use_latest_code():
+    assert "请用最新一封邮件里的验证码。验证码不对的话，等几分钟看有没有新邮件。" in HTML

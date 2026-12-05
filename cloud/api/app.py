@@ -111,6 +111,8 @@ def create_app(data_root: str, domain: str, *, source_limiter: guard.SourceLimit
             return None
         token = guard.bearer_token(request.headers.get("Authorization"))
         session = sessions.validate(db(), token) if token else None
+        if session is not None and session.role != "user":    # 管理员不用接口令牌；set-role 已作废会话，这里兜底
+            session = None
         if session is None:
             return error_response(401, "unauthorized", "需要有效的令牌", {"WWW-Authenticate": "Bearer"})
         g.session = session

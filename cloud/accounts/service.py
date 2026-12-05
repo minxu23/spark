@@ -59,13 +59,18 @@ def register(conn: sqlite3.Connection, code: str, email: str, password: str, dev
     return store.get(conn, addr), issued
 
 
+USER_ROLE = "user"
+
+
 def _verify_or_fail(row: Optional[sqlite3.Row], password: str) -> None:
-    """密码核对。邮箱不存在也算一次假的哈希。不对或账号停用都抛 LoginFailed。"""
+    """密码核对。邮箱不存在也算一次假的哈希。不对、账号停用、不是普通用户（管理员）都抛 LoginFailed。
+    先核密码再看角色：管理员密码对时的返回、耗时跟密码错时一样，不透露账号在不在、是不是管理员。
+    管理员只能从管理后台（cloud/console/auth）登录，也只能在主机上改密码。"""
     if row is None:
         passwords.dummy_verify(password)
         raise LoginFailed()
     ok = passwords.verify_password(password, row["password_hash"])
-    if not ok or row["status"] != "active":
+    if not ok or row["status"] != "active" or row["role"] != USER_ROLE:
         raise LoginFailed()
 
 
@@ -79,8 +84,10 @@ def login(conn: sqlite3.Connection, email: str, password: str, device_name: str 
     _verify_or_fail(row, password)
     rehash = passwords.hash_password(password) if passwords.needs_rehash(row["password_hash"]) else None
     with transaction(conn):
-        cur = conn.execute("SELECT password_hash, status FROM accounts WHERE id = ?", (row["id"],)).fetchone()
-        if cur is None or cur["password_hash"] != row["password_hash"] or cur["status"] != "active":
+        cur = conn.execute("SELECT password_hash, status, role FROM accounts WHERE id = ?",
+                           (row["id"],)).fetchone()
+        if (cur is None or cur["password_hash"] != row["password_hash"] or cur["status"] != "active"
+                or cur["role"] != USER_ROLE):
             raise LoginFailed()                            # 核对之后密码被换了，或账号被停用了
         if rehash:
             conn.execute("UPDATE accounts SET password_hash = ? WHERE id = ?", (rehash, row["id"]))

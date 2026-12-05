@@ -103,7 +103,7 @@ class Person:
 
 
 def build_world(tmp_path):
-    data = make_data_root(tmp_path, [(EMAILS["A"], "user"), (EMAILS["B"], "user"), (EMAILS["C"], "admin")])
+    data = make_data_root(tmp_path, [(EMAILS["A"], "user"), (EMAILS["B"], "user"), (EMAILS["C"], "user")])   # C 原来是管理员；管理员不能登录 /api/v1，这里改成普通用户（管理员的情况见 test_cloud_api.py）
     lib = library.locate(str(data))
     library.ensure(lib)
     pub = pathlib.Path(lib.spark_dir) / "播客/公共节目/speech/001_公共.md"
@@ -505,6 +505,10 @@ def test_7_console会话当Bearer令牌_401(world):
 def test_8_管理后台每个页面都没有暗号和私有文件名(world):
     capp = console_app.create_app(str(world["data"]))
     b = Browser(capp)
+    conn = db.open_db(str(world["data"]))              # C 在 world 里是普通用户（要用接口令牌）；这里升成管理员登后台
+    with conn:
+        conn.execute("UPDATE accounts SET role = 'admin' WHERE email = ?", (EMAILS["C"],))
+    conn.close()
     r = login(b, email=EMAILS["C"], pw=PW)
     assert r.status_code == 303
     everything = [s for p in world["p"].values() for s in p.forbidden()] + ["同名", "独有-", "Spark/笔记"]

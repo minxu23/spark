@@ -267,7 +267,8 @@ def _identities(app, root):
     conn.commit()
     out.append(("降级的管理员", dict(b.jar)))
     # 拿接口令牌（kind=api）当 Cookie
-    _acct, issued = service.login(conn, ADMIN, PW)
+    admin_id = conn.execute("SELECT id FROM accounts WHERE email = ?", (ADMIN,)).fetchone()["id"]
+    issued = sessions.issue(conn, admin_id, "api")        # 管理员不能从接口登录了，直接发一个 api 会话
     out.append(("接口令牌当Cookie", {guard.SESSION_COOKIE: issued.token}))
     # 停用的管理员：先登录，再停用
     store.set_status(conn, OFF, "active")
@@ -582,7 +583,7 @@ def test_限速_同一邮箱错5次_第6次密码对也被挡(app, root):
     assert guard.SESSION_COOKIE not in b.jar
     # 跟接口的登录分开记：接口那边照常能登录
     conn = _conn(root)
-    service.login(conn, ADMIN, PW)
+    service.login(conn, USER, PW)                         # 管理员不走接口登录；普通用户照常
     conn.close()
 
 

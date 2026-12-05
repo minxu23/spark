@@ -40,16 +40,19 @@
     return { text: TEXT.other, ok: false };
   }
 
-  function resetMessage(status, code) {
+  // message 是接口回的 error.message（weak_password 时服务端写明了哪条不合要求）；没有才用固定文案。
+  function resetMessage(status, code, message) {
     if (status === 200) { return { text: TEXT.resetDone, ok: true }; }
     if (status === 400 && code === "code_invalid") { return { text: TEXT.codeInvalid, ok: false }; }
-    if (status === 400 && code === "weak_password") { return { text: TEXT.weak, ok: false }; }
+    if (status === 400 && code === "weak_password") {
+      return { text: message || TEXT.weak, ok: false };
+    }
     if (status === 429) { return { text: TEXT.tooMany, ok: false }; }
     if (status === 503 && code === "reset_unavailable") { return { text: TEXT.unavailable, ok: false }; }
     return { text: TEXT.other, ok: false };
   }
 
-  // 发一个 POST，返回 {status, code}。网络出错时 status 是 0。
+  // 发一个 POST，返回 {status, code, message}。网络出错时 status 是 0。
   function post(url, body) {
     return fetch(url, {
       method: "POST",
@@ -61,12 +64,13 @@
     }).then(function (resp) {
       return resp.json().then(function (data) {
         var code = data && data.error && typeof data.error.code === "string" ? data.error.code : "";
-        return { status: resp.status, code: code };
+        var message = data && data.error && typeof data.error.message === "string" ? data.error.message : "";
+        return { status: resp.status, code: code, message: message };
       }, function () {
-        return { status: resp.status, code: "" };
+        return { status: resp.status, code: "", message: "" };
       });
     }, function () {
-      return { status: 0, code: "" };
+      return { status: 0, code: "", message: "" };
     });
   }
 
@@ -75,7 +79,7 @@
     button.disabled = true;
     show(statusEl, "请稍等…", "");
     post(url, body).then(function (r) {
-      var m = toMessage(r.status, r.code);
+      var m = toMessage(r.status, r.code, r.message);
       show(statusEl, m.text, m.ok ? "ok" : "error");
       if (onDone) { onDone(m.ok); }
     }).then(function () {
@@ -110,7 +114,7 @@
     var pw2 = byId("reset-password2").value;
     if (!email || !code || !pw) { show(resetStatus, TEXT.needFields, "error"); return; }
     if (pw !== pw2) { show(resetStatus, TEXT.mismatch, "error"); return; }
-    if (pw.length < MIN_LENGTH) { show(resetStatus, TEXT.tooShort, "error"); return; }
+    if (Array.from(pw.normalize("NFC")).length < MIN_LENGTH) { show(resetStatus, TEXT.tooShort, "error"); return; }
     submit(byId("reset-button"), resetStatus, RESET_URL,
       { email: email, code: code, new_password: pw }, resetMessage, function (ok) {
         if (ok) {

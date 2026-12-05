@@ -906,7 +906,8 @@ def test_重设_发码后账号改成管理员_报CodeInvalid_码标成作废(ro
     row = _rows(conn)[0]
     assert row["status"] == "void" and row["reason"] == "ineligible"
     assert row["code_hash"] is None and row["code_salt"] is None
-    service.login(conn, USER, PW)                                   # 密码没变
+    h = conn.execute("SELECT password_hash FROM accounts WHERE email = ?", (USER,)).fetchone()[0]
+    assert passwords.verify_password(PW, h)                         # 密码没变（账号已是管理员，service.login 不再放行）
 
 
 # ---------------------------------------------------------------- 邮件正文里的网页地址（mailer.conf 的 SPARK_CLOUD_PUBLIC_URL）
@@ -934,13 +935,17 @@ def test_邮件正文_配了public_url就带网页地址_没配就照旧(root):
     assert not re.search(r"https://\S*[?#=]", with_url)
 
 
-def test_邮件正文_没配public_url_正文跟原来逐字一样(root):
+def test_邮件正文_没配public_url_正文逐字对照(root):
     body = _body_for(root, MAIL)
     assert "http" not in body and "/account/reset" not in body
     assert body == mailer_main.BODY.format(code=FIXED_CODE, minutes=15, page="")
     assert body == ("你的验证码是：73915062\n\n15 分钟内有效，只能用一次。\n"
+                    "如果收到多封，以最新一封为准。\n"
                     "在 Spark 的「忘记密码」页面输入这个验证码，再设一个新密码。\n\n"
                     "如果不是你本人要重设密码，不用理会这封邮件，你的密码不会变。\n")
+    assert "如果收到多封，以最新一封为准。" in body
+
+
 @pytest.mark.parametrize("value", [
     "http://spark.example.com", "spark.example.com", "https://", "https://spark.example.com/",
     "https://spark.example.com/account", "https://spark.example.com:8443", "https://spark.example.com?x=1",

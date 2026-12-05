@@ -840,3 +840,127 @@ def test_公共_FIFO不卡住_回404也不列(client, root):
     assert r.status_code == 404
     files = client.call("GET", "/api/v1/public/tree", token=tok).get_json()["files"]
     assert [f["path"] for f in files] == ["Spark/sub/a.md"]
+
+
+# ---------------------------------------------------------------- 管理员不走 /api/v1（review 修复 1）
+
+ADMIN_EMAIL = "admin@example.com"
+
+
+def _add_admin(root):
+    conn = db.open_db(str(root))
+    service.create_account(conn, ADMIN_EMAIL, PW, role="admin")
+    conn.close()
+
+
+def _session_rows(root):
+    conn = db.open_db(str(root))
+    try:
+        return conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
+    finally:
+        conn.close()
+
+
+def test_管理员密码对_api登录也跟密码错一样(client, root, monkeypatch):
+    _add_admin(root)
+    before = _session_rows(root)
+    calls = []
+    real = passwords.verify_password
+    monkeypatch.setattr(passwords, "verify_password", lambda p, h: calls.append(1) or real(p, h))
+    wrong = client.login(email=ADMIN_EMAIL, password="wrong password here")
+    right = client.login(email=ADMIN_EMAIL, password=PW)
+    nobody = client.login(email="nobody@example.com", password=PW)
+    assert len(calls) == 3                                   # 三次都真的算了哈希（不存在的邮箱走 dummy_verify）
+    for r in (wrong, right, nobody):
+        assert r.status_code == 401 and _err(r) == "login_failed"
+    assert right.get_data() == wrong.get_data() == nobody.get_data()          # 逐字节相同
+    assert right.headers["Content-Type"] == wrong.headers["Content-Type"]
+    assert _session_rows(root) == before                     # 没有生成任何会话
+
+
+def test_管理员登录照样计入限速(client, root):
+    _add_admin(root)
+    for _ in range(5):
+        r = client.login(email=ADMIN_EMAIL, password=PW)     # 密码是对的，但每次都算一次失败
+        assert r.status_code == 401
+    r = client.login(email=ADMIN_EMAIL, password=PW)
+    assert r.status_code == 429 and _err(r) == "rate_limited"
+
+
+def test_管理员的旧api令牌无效(client, root):
+    _add_admin(root)
+    conn = db.open_db(str(root))
+    row = conn.execute("SELECT id FROM accounts WHERE email = ?", (ADMIN_EMAIL,)).fetchone()
+    from cloud.accounts import sessions
+    issued = sessions.issue(conn, row["id"], "旧手机")           # 模拟：以前以普通账号发的令牌，角色后来被直接改成 admin
+    conn.close()
+    assert client.call("GET", "/api/v1/auth/session", token=issued.token).status_code == 401
+    assert client.call("GET", "/api/v1/info", token=issued.token).status_code == 401
+    # 同一个令牌在账号还是 user 时是有效的（证明上面失败的原因是角色）
+    conn = db.open_db(str(root))
+    issued = sessions.issue(conn, row["id"], "新手机")
+    conn.execute("UPDATE accounts SET role = 'user' WHERE id = ?", (row["id"],))
+    conn.commit()
+    conn.close()
+    assert client.call("GET", "/api/v1/auth/session", token=issued.token).status_code == 200
+
+
+def test_管理员改密码被拒(root):
+    _add_admin(root)
+    conn = db.open_db(str(root))
+    aid = conn.execute("SELECT id FROM accounts WHERE email = ?", (ADMIN_EMAIL,)).fetchone()["id"]
+    with pytest.raises(service.LoginFailed):
+        service.change_password(conn, aid, PW, PW2)
+    old = conn.execute("SELECT password_hash FROM accounts WHERE id = ?", (aid,)).fetchone()[0]
+    assert passwords.verify_password(PW, old)               # 密码没变
+    conn.close()
+
+
+def test_普通用户不受影响(client):
+    tok = client.token()
+    r = client.call("POST", "/api/v1/auth/password", token=tok, body={"old_password": PW, "new_password": PW2})
+    assert r.status_code == 200
+    assert client.login(password=PW2).status_code == 200
+
+
+def test_管理员照常登录管理后台(root):
+    _add_admin(root)
+    from cloud.console import app as console_app
+    from cloud.console import guard as console_guard
+    c = console_app.create_app(str(root)).test_client(use_cookies=False)
+    host = "127.0.0.1:8781"
+    r = c.get("/login", headers={"Host": host})
+    nonce = [x.split(";")[0].split("=", 1)[1] for x in r.headers.getlist("Set-Cookie")
+             if x.startswith(console_guard.LOGIN_COOKIE + "=")][0]
+    r = c.post("/login", data={"csrf": nonce, "email": ADMIN_EMAIL, "password": PW},
+               headers={"Host": host, "Origin": f"http://{host}", "Cookie": f"{console_guard.LOGIN_COOKIE}={nonce}"})
+    assert r.status_code == 303
+    assert any(x.startswith(console_guard.SESSION_COOKIE + "=") for x in r.headers.getlist("Set-Cookie"))
+
+
+# ---------------------------------------------------------------- 下载的 Content-Type（review 修复 3）
+
+@pytest.mark.parametrize("name", ["x.html", "x.htm", "x.svg", "x.js", "x.xml", "x.json", "x.txt", "x.pdf",
+                                  "x.HTML", "x.SVG", "x.svgz", "noext", "x.md.html", "x.png.svg"])
+def test_公共_下载_非md非图片一律octet_stream加attachment(client, root, name):
+    (root / "public" / "vault" / "Spark" / name).write_bytes(b"<script>alert(1)</script>")
+    r = client.call("GET", "/api/v1/public/file", token=client.token(), query={"path": f"Spark/{name}"})
+    assert r.status_code == 200
+    assert r.headers["Content-Type"] == "application/octet-stream"
+    assert r.headers["Content-Disposition"] == "attachment"
+    assert r.headers["X-Content-Type-Options"] == "nosniff"
+    assert r.get_data() == b"<script>alert(1)</script>"
+
+
+@pytest.mark.parametrize("name,ctype", [("a.png", "image/png"), ("a.JPG", "image/jpeg"), ("a.jpeg", "image/jpeg"),
+                                        ("a.gif", "image/gif"), ("a.webp", "image/webp")])
+def test_公共_下载_几种图片照原类型发(client, root, name, ctype):
+    (root / "public" / "vault" / "Spark" / name).write_bytes(b"\x89PNG-ish")
+    r = client.call("GET", "/api/v1/public/file", token=client.token(), query={"path": f"Spark/{name}"})
+    assert r.status_code == 200 and r.headers["Content-Type"] == ctype
+    assert "Content-Disposition" not in r.headers
+
+
+def test_公共_下载_md类型不变且不带attachment(client):
+    r = client.call("GET", "/api/v1/public/file", token=client.token(), query={"path": "Spark/sub/a.md"})
+    assert r.headers["Content-Type"].startswith("text/markdown") and "Content-Disposition" not in r.headers

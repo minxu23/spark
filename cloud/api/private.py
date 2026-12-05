@@ -31,12 +31,12 @@ import threading
 from flask import Blueprint, current_app, g, jsonify, make_response, request
 
 from core.api_v1.errors import ApiError
+from cloud.api import filetypes
 from cloud.private import files, vaults
 
 bp = Blueprint("private", __name__)
 
 PUT_ENDPOINT = "private.put_file"
-MARKDOWN_MIMETYPE = "text/markdown; charset=utf-8"
 _ETAG = re.compile(r'^(?:"([0-9a-f]{40})"|([0-9a-f]{40}))$')
 _ensured_lock = threading.Lock()
 
@@ -131,7 +131,7 @@ def get_file():
     data, sha = files.read(pv, cache, rel)
     resp = make_response(data)
     name = rel.rsplit("/", 1)[-1]
-    resp.headers["Content-Type"] = MARKDOWN_MIMETYPE if name.lower().endswith(".md") else "application/octet-stream"
+    filetypes.apply(resp, name)
     resp.headers["ETag"] = _etag(sha)
     return resp
 

@@ -301,7 +301,8 @@ def _identities(app, root):
     conn.execute("UPDATE accounts SET role = 'user' WHERE email = ?", (ADMIN2,))      # 只改角色，不动 epoch
     conn.commit()
     out.append(("降级的管理员", dict(b.jar)))
-    _acct, issued = service.login(conn, ADMIN, PW)
+    admin_id = conn.execute("SELECT id FROM accounts WHERE email = ?", (ADMIN,)).fetchone()["id"]
+    issued = sessions.issue(conn, admin_id, "api")        # 管理员不能从接口登录了，直接发一个 api 会话
     out.append(("接口令牌当Cookie", {guard.SESSION_COOKIE: issued.token}))
     store.set_status(conn, OFF, "active")
     b2 = login(Browser(app), OFF)

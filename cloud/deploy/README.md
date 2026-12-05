@@ -391,6 +391,15 @@ sudo systemd-run --unit=spark-alert-test --wait /bin/echo 'SPARK_ALERT kind=disk
 
 用户在客户端点「忘记密码」，接口进程只往库里记一行请求；发信进程 `spark-mailer` 生成 8 位验证码、库里只存加盐的散列，经 SMTP 发出去。验证码 15 分钟内有效、只能用一次、错 5 次作废。管理员账号不能用这个功能，仍用主机上的 `spark_admin account reset-password`。
 
+管理员账号不能用接口（`/api/v1`）登录或改密码，只能用管理后台和主机上的 `spark_admin` 命令。管理员用对的密码从接口登录，也回「邮箱或密码不对」，并计入限速。
+
+**已知代价：第一封邮件的验证码可能已经作废。** 有两种情况会让用户收到多封邮件，输第一封的码时看到「验证码无效」：
+
+- SMTP 已经投递但等回应超时：mailer 当作没发出去，过一会儿换新码重发。第一封其实到了，它的码已经作废。
+- 用户连点两次「发送验证码」：第二次的新码生成后，第一封的码作废。
+
+代码不改，只在文案里提示：邮件正文写「如果收到多封，以最新一封为准」，网页第二步写「请用最新一封邮件里的验证码。验证码不对的话，等几分钟看有没有新邮件」。
+
 代码只有一个通用的 SMTP 发信器（`cloud/mailer/smtp.py`），换哪家发信服务都只改 `/etc/spark/mailer.conf` 和 SMTP 密码。**SMTP 往哪儿登录不能由 spark 用户决定**：`host`、端口、加密方式、用户名放在 root 管的 `/etc/spark/mailer.conf`；`cloud.json` spark 用户能改，所以只放 `enabled`、`from_addr`、`from_name`。GCE 挡 25 端口，所以只支持 587（STARTTLS）和 465（SSL），证书一律校验。
 
 **默认：GCP Marketplace 里的 SendGrid。** 下面四件事只能 **【管理员本人】** 做：

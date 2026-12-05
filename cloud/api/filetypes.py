@@ -1,0 +1,31 @@
+"""下载文件的 Content-Type（public 和 private 的 GET /file 共用）。
+
+只放行两类：.md（text/markdown）和 png、jpg、jpeg、gif、webp 图片。
+其余一律 application/octet-stream 加 Content-Disposition: attachment，不让浏览器当网页、脚本、SVG 打开
+（公共库的内容来自订阅源，.html、.svg、.js 里可能有脚本）。
+"""
+
+from __future__ import annotations
+
+MARKDOWN = "text/markdown; charset=utf-8"
+OCTET = "application/octet-stream"
+IMAGES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
+          ".webp": "image/webp"}
+
+
+def download_type(name: str) -> tuple[str, bool]:
+    """返回 (Content-Type, 是否要加 attachment)。"""
+    lower = name.lower()
+    if lower.endswith(".md"):
+        return MARKDOWN, False
+    dot = lower.rfind(".")
+    if dot >= 0 and lower[dot:] in IMAGES:
+        return IMAGES[lower[dot:]], False
+    return OCTET, True
+
+
+def apply(resp, name: str) -> None:
+    mimetype, attachment = download_type(name)
+    resp.headers["Content-Type"] = mimetype
+    if attachment:
+        resp.headers["Content-Disposition"] = "attachment"

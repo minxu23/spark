@@ -87,8 +87,8 @@ def test_account_add_从标准输入读密码_不打印(tmp_path, capsys, monkey
     assert PW not in out and PW not in err
     conn = _open(tmp_path)
     try:
-        acc, _ = service.login(conn, "a@example.com", PW)
-        assert acc["role"] == "admin"
+        row = store.get_row(conn, "a@example.com")        # 管理员不走 service.login（只用管理后台）
+        assert row["role"] == "admin" and passwords.verify_password(PW, row["password_hash"])
     finally:
         conn.close()
     assert _admin(tmp_path, "account", "add", "A@example.com", "--password-stdin",

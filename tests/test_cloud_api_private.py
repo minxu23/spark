@@ -656,3 +656,24 @@ def test_server_配置写错_打印原文_返回1(tmp_path, capsys):
     assert server.run(cfg) == 1
     err = capsys.readouterr().err
     assert "private_max_entries" in err and "收到 0" in err
+
+
+# ---------------------------------------------------------------- 下载的 Content-Type（review 修复 3）
+
+@pytest.mark.parametrize("name", ["x.html", "x.svg", "x.js"])
+def test_私有_下载_非md一律octet_stream加attachment(world, name):
+    c, ta = world["c"], world["ta"]
+    c.tree(ta)                                           # 先建库骨架
+    path = f"Spark/{vaults.PRIVATE_TOP_DIRS[0]}/{name}"
+    (_user_dir(world) / vaults.VAULT_DIR / path).write_bytes(b"<script>1</script>")
+    r = c.get(ta, path)
+    assert r.status_code == 200
+    assert r.headers["Content-Type"] == "application/octet-stream"
+    assert r.headers["Content-Disposition"] == "attachment"
+
+
+def test_私有_下载_md不带attachment(world):
+    c, ta = world["c"], world["ta"]
+    assert c.put(ta, NOTE, "# x\n").status_code == 201
+    r = c.get(ta, NOTE)
+    assert r.headers["Content-Type"].startswith("text/markdown") and "Content-Disposition" not in r.headers
