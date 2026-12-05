@@ -163,6 +163,10 @@ th.nw, td.nw { white-space: nowrap; }
 .pair .tr { color: var(--ink-2); padding-left: 1.1em; border-left: 2px solid var(--rule); }
 .pair .tr > :last-child { margin-bottom: 0; }
 .pair h1, .pair h2, .pair h3 { margin: .4em 0; border: 0; padding: 0; }
+/* 一条列表项和它的译文（server._LIST_PAIR_RE）：列表本身不留上下边距，几条连着排得紧一点，读起来还是一个列表 */
+.pair.pair-item { margin-bottom: .7em; }
+.pair.pair-item ol, .pair.pair-item ul { margin-top: 0; margin-bottom: 0; }
+.pair.pair-item .orig > :last-child { margin-bottom: .25em; }
 @media (min-width: 1000px) {
   .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 36px; }
   .pair .orig > :last-child { margin-bottom: 0; }

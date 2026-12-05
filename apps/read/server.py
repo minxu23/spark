@@ -397,6 +397,7 @@ def _render(text: str, here_dir: str, *, bilingual: bool | None = False,
     if bilingual:
         def pair_up(part: str) -> str:
             part = _PAIR_RE.sub(r'<div class="pair"><div class="orig">\1</div><div class="tr">\3</div></div>', part)
+            part = _LIST_PAIR_RE.sub(r'<div class="pair pair-item"><div class="orig">\1</div><div class="tr">\3</div></div>', part)
             return _QUOTE_PAIR_RE.sub(_quote_pair, part)
         # 信息文章只有「## 原文」一节是原文加译文；小结里一句话后面跟的引用不是译文，不排成对照
         m = _ORIGINAL_SECTION_RE.search(out)
@@ -410,6 +411,11 @@ def _render(text: str, here_dir: str, *, bilingual: bool | None = False,
 _BLOCKQUOTE_RE = re.compile(r"<blockquote>.*?</blockquote>", re.S)
 # 英文原文本身是引用、后面跟着带汉字的引用（剪藏逐段翻译）：也是一对，两边都按引用排
 _QUOTE_PAIR_RE = re.compile(r"(<blockquote>\n((?:(?!</?blockquote>).)*)</blockquote>)\n(<blockquote>\n((?:(?!</?blockquote>).)*)</blockquote>)", re.S)
+# 原文是一条列表项（「01. xxx」逐条翻译时每条单独成一个列表），后面跟着装列表的引用（译文）：也是一对。
+# 不配的话每条都是一个列表加一个引用，行距很大、左边的竖线一段一段断开。只认一层的列表（里面没有嵌套列表）
+_LIST_PAIR_RE = re.compile(
+    r"(<(ol|ul)(?: [^>]*)?>(?:(?!</?(?:ol|ul)[ >]).)*</\2>)\n<blockquote>\n"
+    r"(<(?:ol|ul)(?: [^>]*)?>(?:(?!</?(?:ol|ul)[ >]|</?blockquote>).)*</(?:ol|ul)>\n)</blockquote>", re.S)
 _HAN_RE = re.compile(r"[\u4e00-\u9fff]")
 
 
@@ -1609,7 +1615,7 @@ def _stub_note(path: str) -> str:
 
 def _file_page(path: str, rel: str):
     title, body, heads = _doc(path)
-    wide = 'class="pair"' in body
+    wide = 'class="pair' in body   # 也算 "pair pair-item"（只有列表项对照的文章）
     actions = _later_button(path) + _actions(rel)
     back, styles = _fold_back(), ()
     if back:   # 从折叠组的综述页点进来（?fold=<规则 id>）：正文上面给「回到〈组名〉」

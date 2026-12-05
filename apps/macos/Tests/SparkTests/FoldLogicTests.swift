@@ -1,4 +1,5 @@
 import XCTest
+import AppKit
 @testable import Spark
 
 final class FoldLogicTests: XCTestCase {
@@ -115,5 +116,23 @@ final class ArticleMenuLogicTests: XCTestCase {
         XCTAssertNil(ArticleMenuLogic.fillTitle(fill: nil, needs: false))
         XCTAssertNil(ArticleMenuLogic.fillTitle(fill: nil, needs: nil))
         XCTAssertEqual(ArticleMenuLogic.fillTitle(fill: nil, needs: true), "补摘要和翻译")   // 旧服务没有 fill
+    }
+}
+
+final class CoverImageTests: XCTestCase {
+    /// 4×4 的图：alpha(x, y) 给每个像素的透明度
+    private func png(_ alpha: (Int, Int) -> CGFloat) -> Data {
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 4, bitsPerSample: 8, samplesPerPixel: 4,
+                                   hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        for x in 0..<4 { for y in 0..<4 { rep.setColor(NSColor(deviceRed: 0, green: 0, blue: 1, alpha: alpha(x, y)), atX: x, y: y) } }
+        return rep.representation(using: .png, properties: [:])!
+    }
+
+    func testLooksLikeLogo() {
+        XCTAssertTrue(CoverImage.looksLikeLogo(png { _, _ in 0 }))                       // 透明底（DeepMind）
+        XCTAssertTrue(CoverImage.looksLikeLogo(png { x, _ in x == 1 || x == 2 ? 0 : 1 })) // 角上实、中间有缝（微软）
+        XCTAssertTrue(CoverImage.looksLikeLogo(png { x, y in x == 0 && y == 0 ? 0.9 : 1 })) // 边缘半透明（a16z 徽章）
+        XCTAssertFalse(CoverImage.looksLikeLogo(png { _, _ in 1 }))                      // 不透明的封面
+        XCTAssertFalse(CoverImage.looksLikeLogo(Data("x".utf8)))                         // 不是图
     }
 }

@@ -1,11 +1,15 @@
+import AppKit
 import SwiftUI
 
-/// 来源封面：本机服务有缓存的显示封面，没有的显示同尺寸的首字母色块（设计文档 4.3）
+/// 来源封面：本机服务有缓存的显示封面，没有的显示同尺寸的首字母色块（设计文档 4.3）。
+/// 封面载好后垫一层白底再画，色块和首字母不会从透明的地方透出来（DeepMind Blog、garymarcus 的图标是透明底）；
+/// 带透明的图（网站图标、标志、a16z 的圆形徽章）按原比例缩到 85%、四周留白，不被圆角切掉；不透明的封面照旧铺满
 struct SourceCover: View {
     let name: String
     let rel: String
     let hasCover: Bool
     var corner: CGFloat = 10
+    @State private var cover: CoverImage?
 
     var body: some View {
         GeometryReader { geo in
@@ -17,11 +21,12 @@ struct SourceCover: View {
                     .foregroundStyle(.white)
                     .minimumScaleFactor(0.5)
                     .padding(side * 0.08)
-                if hasCover, let url = AppModel.coverURL(rel) {
-                    AsyncImage(url: url) { phase in
-                        if case .success(let image) = phase {
-                            image.resizable().scaledToFill()
-                        }
+                if let cover {
+                    Color.white
+                    if cover.isLogo {
+                        Image(nsImage: cover.image).resizable().scaledToFit().padding(side * CoverImage.logoInset)
+                    } else {
+                        Image(nsImage: cover.image).resizable().scaledToFill()
                     }
                 }
             }
@@ -31,6 +36,45 @@ struct SourceCover: View {
         }
         .aspectRatio(1, contentMode: .fit)
         .accessibilityHidden(true)
+        .task(id: hasCover ? rel : "") {
+            cover = hasCover ? await CoverImage.load(rel) : nil
+        }
+    }
+}
+
+/// 封面图和它是不是标志类（带透明）；按来源缓存在内存里（侧栏、目录页、快速跳转共用，滚动时不重复取）
+@MainActor
+final class CoverImage {
+    let image: NSImage
+    let isLogo: Bool
+    /// 标志类四周各留 7.5%：图占格子的 85%
+    static let logoInset: CGFloat = 0.075
+
+    init(image: NSImage, isLogo: Bool) {
+        self.image = image
+        self.isLogo = isLogo
+    }
+
+    private static let cache = NSCache<NSString, CoverImage>()
+
+    static func load(_ rel: String) async -> CoverImage? {
+        if let hit = cache.object(forKey: rel as NSString) { return hit }
+        guard let url = AppModel.coverURL(rel),
+              let (data, response) = try? await SparkServer.session.data(from: url),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let image = NSImage(data: data) else { return nil }
+        let made = CoverImage(image: image, isLogo: looksLikeLogo(data))
+        cache.setObject(made, forKey: rel as NSString)
+        return made
+    }
+
+    /// 四个角、四条边的中点和正中间，有一处不是完全不透明，就当成标志类。
+    /// 只看左上角不够：微软的四色方块角上是实的，方块之间的缝是透明的；a16z 的徽章边缘是半透明的
+    nonisolated static func looksLikeLogo(_ data: Data) -> Bool {
+        guard let rep = NSBitmapImageRep(data: data), rep.hasAlpha, rep.pixelsWide > 0, rep.pixelsHigh > 0 else { return false }
+        let w = rep.pixelsWide - 1, h = rep.pixelsHigh - 1
+        let points = [(0, 0), (w, 0), (0, h), (w, h), (w / 2, 0), (w / 2, h), (0, h / 2), (w, h / 2), (w / 2, h / 2)]
+        return points.contains { x, y in (rep.colorAt(x: x, y: y)?.alphaComponent ?? 1) < 0.95 }
     }
 }
 

@@ -901,6 +901,22 @@ def test_quoted_original_pairs_with_quoted_translation():
     assert "<p>Another quote.</p>" in out and out.count("<blockquote>") == 4 + 0, "英文跟英文的引用不配对"
 
 
+def test_逐条翻译的列表项也排成对照():
+    """「01. xxx」后面跟「> 01. 译文」：每条单独成一个列表加一个引用，要配成一对（server._LIST_PAIR_RE），
+    不然行距很大、译文左边的竖线一段一段断开。嵌套列表、后面引用里不是列表的，不配"""
+    items = "\n\n".join(f"0{i}. item {i} in English\n\n> 0{i}. 第{i}条" for i in range(1, 5))
+    md = "Intro paragraph here.\n\n> 开头一段。\n\n" + items + "\n\nAnother para.\n\n> 另一段。"
+    out = reader.render_markdown(md, "/nonexistent", bilingual=None)[1]
+    assert out.count('class="pair pair-item"') == 4 and out.count('class="pair"') == 2
+    assert '<div class="pair pair-item"><div class="orig"><ol start="2">\n<li>item 2 in English</li>\n</ol></div>' \
+           '<div class="tr"><ol start="2">\n<li>第2条</li>\n</ol>\n</div></div>' in out
+    assert "<blockquote>" not in out
+    # 引用里不是列表（一句评论）：不配；嵌套列表：不配
+    md2 = "\n\n".join(f"Para {i}.\n\n> 第{i}段" for i in range(3)) + "\n\n- a\n    - b\n\n> - 甲\n\n- c\n\n> 一句评论"
+    out2 = reader.render_markdown(md2, "/nonexistent", bilingual=True)[1]
+    assert 'class="pair pair-item"' not in out2 and out2.count("<blockquote>") == 2
+
+
 _CLIP = ('---\ntitle: "批注测试"\nurl: "https://example.com/a"\nsource: "例子"\n---\n\n# 批注测试\n\n## 正文\n\n'
          '第一段有**重要的话**和别的字。\n\n## 小节\n\n第二段已经==划过的==后面。\n\n[阅读原文](https://example.com/a)\n')
 
@@ -1301,7 +1317,8 @@ def test_信息订阅的列表页和条目同剪藏(vault, monkeypatch):
     # 标题按 core/catalog：处理记录里的 entry.title（文件里的 H1 不算）
     assert old["title"] == "缓存标题" and old["needs"] is True and old["clippedAt"].startswith("2026-11-12T")
     assert new["needs"] is False and "fill" not in new   # 有「## 摘要」、正文是中文：不缺
-    assert old["fill"] in ("summary", "translate", "both")   # 缺的是哪样，Mac 菜单按它起名
+    # 缺的是哪样，Mac 菜单按它起名。旧写法（没有文件头、「## 小结」「## 原文」）没有摘要一节，只会缺译文
+    assert old.get("legacy") is True and old["fill"] == "translate"
     # 存进剪藏的链接标 saved
     clip = vault / "Spark" / "剪藏"
     clip.mkdir()
