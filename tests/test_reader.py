@@ -915,6 +915,20 @@ def test_逐条翻译的列表项也排成对照():
     md2 = "\n\n".join(f"Para {i}.\n\n> 第{i}段" for i in range(3)) + "\n\n- a\n    - b\n\n> - 甲\n\n- c\n\n> 一句评论"
     out2 = reader.render_markdown(md2, "/nonexistent", bilingual=True)[1]
     assert 'class="pair pair-item"' not in out2 and out2.count("<blockquote>") == 2
+    # 引用里先是列表、后面还有一段文字：引用不只是译文，不配；引用里的列表是嵌套的：不配
+    md3 = "\n\n".join(f"Para {i}.\n\n> 第{i}段" for i in range(3)) + \
+        "\n\n1. one\n\n> 1. 一\n>\n> 这是一句评论。\n\n2. two\n\n> 2. 二\n>     - 嵌套"
+    out3 = reader.render_markdown(md3, "/nonexistent", bilingual=True)[1]
+    assert 'class="pair pair-item"' not in out3 and out3.count("<blockquote>") == 2, out3
+
+
+def test_只有列表项对照的文章也用宽版(vault):
+    """_file_page 按正文里有没有 class="pair 开头的对子决定宽版（左右对照），pair-item 也算"""
+    items = "\n\n".join(f"0{i}. item {i} in English\n\n> 0{i}. 第{i}条" for i in range(1, 5))
+    _clip(vault, _CLIP.split("## 正文")[0] + "## 正文\n\n" + items + "\n\n[阅读原文](https://example.com/a)\n")
+    page = _get(_client(), "/read/f/剪藏/20261115_a.md").get_data(as_text=True)
+    assert 'class="pair pair-item"' in page and 'class="pair"' not in page
+    assert '<main class="wide' in page
 
 
 _CLIP = ('---\ntitle: "批注测试"\nurl: "https://example.com/a"\nsource: "例子"\n---\n\n# 批注测试\n\n## 正文\n\n'
