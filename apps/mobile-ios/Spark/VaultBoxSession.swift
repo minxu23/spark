@@ -22,12 +22,12 @@ final class VaultBoxSession {
         let conflict: Bool   // <id>.conflict.spark-enc：同步冲突留下的另一份
     }
 
-    /// 解开后每篇的标题，或者解不开的原因（只在内存里，锁上就清）
-    enum Shown: Equatable { case title(String), failed(String) }
+    /// 解开后每篇的标题和放进的时间，或者解不开的原因（只在内存里，锁上就清）
+    enum Shown: Equatable { case title(String, addedAt: String), failed(String) }
 
     private(set) var header: VaultBoxHeader?
     private(set) var headerError: String?
-    private(set) var entries: [Entry] = []
+    private(set) var entries: [Entry] = []   // 解开后按放进的时间新到旧（相同按 id 大到小），解不开的排最后
     private(set) var shown: [String: Shown] = [:]
     private(set) var busy = false
     /// 解锁界面上的一行提示（密码不对、要等多久……）
@@ -163,40 +163,44 @@ final class VaultBoxSession {
         for e in entries {
             guard isUnlocked, !Task.isCancelled else { return }
             do {
-                out[e.path] = .title(try await Self.titleOffMain(text(e, vault), fallback: e.id))
+                let item = try await self.item(e, vault)
+                out[e.path] = .title(item.title.isEmpty ? e.id : item.title, addedAt: item.addedAt)
                 opened += 1
             } catch {
                 if error as? VaultBoxError == .tagMismatch { mismatch += 1 }
                 out[e.path] = .failed(error.localizedDescription)
             }
         }
-        if isUnlocked { shown = out; lastOpened = opened; lastKeyMismatch = mismatch }
+        if isUnlocked {
+            shown = out
+            entries = Self.sorted(entries, shown: out)
+            lastOpened = opened
+            lastKeyMismatch = mismatch
+        }
     }
 
-    /// 解开一篇，返回 Markdown 原文。只在内存里，不写文件、不进缓存。读文件在主线程（可能要下载），解密放到后台线程
-    func text(_ entry: Entry, _ vault: Vault) async throws -> String {
+    /// 放进的时间新到旧，相同按 id 大到小（同电脑端 list_items）；解不开的当作时间为空，排最后。同 id 的冲突副本排在正本后面
+    static func sorted(_ list: [Entry], shown: [String: Shown]) -> [Entry] {
+        func added(_ e: Entry) -> String {
+            if case .title(_, let a)? = shown[e.path] { return a }
+            return ""
+        }
+        return list.sorted { a, b in
+            let (x, y) = (added(a), added(b))
+            if x != y { return x > y }
+            if a.id != b.id { return a.id > b.id }
+            return !a.conflict && b.conflict
+        }
+    }
+
+    /// 解开一篇，返回包。只在内存里，不写文件、不进缓存。读文件在主线程（可能要下载），解密和解包放到后台线程
+    func item(_ entry: Entry, _ vault: Vault) async throws -> VaultPack.Item {
         guard let key, isUnlocked else { throw VaultBoxError.wrongPassword }
         guard let data = try await read(entry.path, vault) else { throw VaultBoxError.badFile("手机上没有这个文件，可能还没同步过来") }
         let id = entry.id
         return try await Task.detached(priority: .userInitiated) {
-            try VaultBox.text(VaultBox.decrypt(data, fileID: id, key: key))
+            try VaultPack.parse(VaultBox.decrypt(data, fileID: id, key: key))
         }.value
-    }
-
-    /// 取标题（解析文件头）也放到后台线程
-    private static func titleOffMain(_ text: String, fallback: String) async -> String {
-        await Task.detached(priority: .userInitiated) { title(text, fallback: fallback) }.value
-    }
-
-    /// 标题：文件头的 title，没有就用第一个一级标题，再没有用文件 id
-    nonisolated static func title(_ text: String, fallback: String) -> String {
-        let t = Clips.frontmatter(text)["title"]?.trimmingCharacters(in: .whitespaces) ?? ""
-        if !t.isEmpty { return t }
-        for line in text.split(separator: "\n", omittingEmptySubsequences: false) where line.hasPrefix("# ") {
-            let h = line.dropFirst(2).trimmingCharacters(in: .whitespaces)
-            if !h.isEmpty { return h }
-        }
-        return fallback
     }
 
     // MARK: Face ID

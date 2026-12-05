@@ -108,7 +108,7 @@ struct VaultBoxView: View {
                 NavigationLink { VaultBoxReader(entry: e) } label: {
                     VStack(alignment: .leading, spacing: 3) {
                         switch box.shown[e.path] {
-                        case .title(let t)?:
+                        case .title(let t, _)?:
                             Text(t).font(.heading(17)).foregroundStyle(p.ink)
                         case .failed(let why)?:
                             Text(e.id).font(.heading(17)).foregroundStyle(p.ink2)
@@ -152,6 +152,7 @@ struct VaultBoxReader: View {
     @State private var title = ""
     @State private var blocks: [MDBlock] = []
     @State private var error: String?
+    @State private var images = VaultPackImages()
 
     var body: some View {
         ScrollView {
@@ -163,7 +164,9 @@ struct VaultBoxReader: View {
                 } else {
                     Text(title).font(.heading(24)).foregroundStyle(p.ink)
                     // 不联网、不进图片缓存（Markdown.swift 的 mdOfflineOnly）
-                    MarkdownView(blocks: blocks).environment(\.mdOfflineOnly, true)
+                    MarkdownView(blocks: blocks)
+                        .environment(\.mdOfflineOnly, true)
+                        .environment(\.mdPackImage, { [images] src in images.bytes(of: src) })
                 }
             }
             .padding(.horizontal, 20)
@@ -175,22 +178,52 @@ struct VaultBoxReader: View {
         .navigationBarTitleDisplayMode(.inline)
         .task(id: box.isUnlocked) { await load() }
         .onChange(of: box.isUnlocked) { _, open in
-            if !open { title = ""; blocks = []; dismiss() }
+            if !open { title = ""; blocks = []; images = VaultPackImages(); dismiss() }
         }
         .overlay { if phase != .active { VaultBoxCover() } }
     }
 
     private func load() async {
-        guard box.isUnlocked else { title = ""; blocks = []; return }
+        guard box.isUnlocked else { title = ""; blocks = []; images = VaultPackImages(); return }
         do {
-            let text = try await box.text(entry, vault)
-            title = VaultBoxSession.title(text, fallback: entry.id)
+            let item = try await box.item(entry, vault)
+            let text = try VaultPack.displayText(item)
+            title = item.title.isEmpty ? entry.id : item.title
             blocks = Markdown.stripPreamble(Markdown.parse(text))
+            images = VaultPackImages(item)
             error = nil
         } catch {
             blocks = []
+            images = VaultPackImages()
             self.error = error.localizedDescription
         }
+    }
+}
+
+/// 包里的图片：按文章里的地址（attachments/<名字>，可能带 %20）取字节。只在内存里，不写盘、不联网
+final class VaultPackImages {
+    private let item: VaultPack.Item?
+    private let lock = NSLock()
+    private var cache: [String: Data] = [:]
+
+    init(_ item: VaultPack.Item? = nil) { self.item = item }
+
+    func bytes(of src: String) -> Data? {
+        guard let item, let name = Self.name(in: src) else { return nil }
+        lock.lock(); defer { lock.unlock() }
+        if let hit = cache[name] { return hit }
+        guard let found = try? VaultPack.attachment(item, name: name) else { return nil }
+        cache[name] = found.data
+        return found.data
+    }
+
+    /// 同电脑端 vault_safe._ATTACH_RE：取 attachments/ 后面的一段，百分号解码；带 /、\、开头是点的不认
+    static func name(in src: String) -> String? {
+        guard let r = src.range(of: #"attachments/([^\s)\]\"'<>|#?]+)"#, options: .regularExpression) else { return nil }
+        let raw = String(src[r].dropFirst("attachments/".count))
+        let name = raw.removingPercentEncoding ?? raw   // 解不开（如 100%.png、%FF）就用原样，同 Python unquote
+        guard !name.isEmpty, !name.hasPrefix("."), !name.contains("/"), !name.contains("\\") else { return nil }
+        return name
     }
 }
 

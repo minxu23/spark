@@ -85,6 +85,49 @@ enum VaultBox {
         return VaultBoxHeader(version: version, iterations: iterations, salt: salt, wrapNonce: n, wrapCiphertext: ct, wrapTag: tag)
     }
 
+    /// 密码的限制（同电脑：不能为空；另加不超过 1024 个字符）
+    static let passwordMaxChars = 1024
+
+    static func checkNewPassword(_ password: String) throws {
+        guard !password.isEmpty else { throw VaultBoxError.badPassword("密码不能为空") }
+        // 同电脑端：按 Unicode 码点数（不是字形数）；原文和 NFC 后都不能超过上限
+        guard password.unicodeScalars.count <= passwordMaxChars, password.precomposedStringWithCanonicalMapping.unicodeScalars.count <= passwordMaxChars else { throw VaultBoxError.badPassword("密码太长（最多 \(passwordMaxChars) 个字符）") }
+    }
+
+    /// 系统随机数（SystemRandomNumberGenerator，苹果平台上是 arc4random，密码学上够用）
+    private static func randomData(_ n: Int) -> Data {
+        var g = SystemRandomNumberGenerator()
+        return Data((0..<n).map { _ in UInt8.random(in: 0...255, using: &g) })
+    }
+
+    /// 新建保险箱：数据密钥 32 字节、盐 16 字节、nonce 12 字节都是随机的。返回要写进 .vault.json 的头和数据密钥。
+    /// 写盘由调用方做；这里建完用密码解一次核对
+    static func create(password: String, iterations: Int = 600_000) throws -> (header: VaultBoxHeader, dataKey: SymmetricKey) {
+        try checkNewPassword(password)
+        guard iterationsOK(iterations) else { throw VaultBoxError.badHeader("迭代次数 \(iterations) 不在允许的范围内") }
+        let dataKey = SymmetricKey(data: randomData(keySize))
+        let header = try wrap(dataKey: dataKey, password: password, salt: randomData(saltSize), iterations: iterations)
+        guard try keyBytes(unlock(header, password: password)) == keyBytes(dataKey) else { throw VaultBoxError.badHeader("新建后核对不一致") }
+        return (header, dataKey)
+    }
+
+    /// 改密码：用旧密码解出数据密钥，迭代次数沿用，换新盐、新 nonce 重新包；换完用新密码解新头，数据密钥逐字节等于旧的。
+    /// sample：保险箱里的一篇（文件 id 和文件体）。给了就再用新头解出的数据密钥解一次这篇，解不开抛错，不返回新头
+    /// （防止头换了、数据密钥却不对，文章从此打不开）。
+    /// 调用方必须自己传 sample：保险箱里有文章时一定要传一篇；只有保险箱里一篇都没有时才传 nil（没有默认值，免得漏传就跳过自检）。
+    /// 旧密码不对抛 wrongPassword，不改任何东西。写盘由调用方做（原子替换）
+    static func rekey(_ header: VaultBoxHeader, old: String, new: String, sample: (fileID: String, blob: Data)?) throws -> VaultBoxHeader {
+        try checkNewPassword(new)
+        let dataKey = try unlock(header, password: old)
+        let fresh = try wrap(dataKey: dataKey, password: new, salt: randomData(saltSize), iterations: header.iterations)
+        let newKey = try unlock(fresh, password: new)
+        guard keyBytes(newKey) == keyBytes(dataKey) else { throw VaultBoxError.badHeader("改密码后核对不一致") }
+        if let sample { _ = try decrypt(sample.blob, fileID: sample.fileID, key: newKey) }
+        return fresh
+    }
+
+    private static func keyBytes(_ k: SymmetricKey) -> Data { k.withUnsafeBytes { Data($0) } }
+
     // MARK: 文章文件
 
     static func aad(fileID: String) -> Data { magic + Data(fileID.utf8) }
@@ -174,6 +217,7 @@ enum VaultBoxError: Error, Equatable, LocalizedError {
     case wrongPassword
     case badFile(String)
     case tagMismatch
+    case badPassword(String)
 
     var errorDescription: String? {
         switch self {
@@ -181,6 +225,7 @@ enum VaultBoxError: Error, Equatable, LocalizedError {
         case .newerVersion(let v): return "保险箱的格式版本是 \(v)，比这个 App 认得的新。请先更新 App。"
         case .wrongPassword: return "密码不对"
         case .badFile(let s): return "这篇的文件格式不对：\(s)"
+        case .badPassword(let s): return s
         case .tagMismatch: return "这篇校验没通过：文件被改过、损坏了，或者不是这个保险箱的"
         }
     }
@@ -225,14 +270,27 @@ struct VaultBoxHeader: Equatable {
         return VaultBoxHeader(version: version, iterations: iterations, salt: salt, wrapNonce: nonce, wrapCiphertext: ct, wrapTag: tag)
     }
 
+    /// 写进 .vault.json 的字节，跟电脑 core/vault_box._dump_header 逐字节一样：
+    /// json.dumps(indent=2, ensure_ascii=False) 加一个换行；键的顺序是 version、kdf{algorithm, iterations, salt}、
+    /// wrapped_key{nonce, ciphertext, tag}（不是按字母排）。base64 里只有字母、数字、+、/、=，不需要转义
     func json() -> Data {
-        let obj: [String: Any] = [
-            "version": version,
-            "kdf": ["algorithm": VaultBox.kdfName, "iterations": iterations, "salt": salt.base64EncodedString()],
-            "wrapped_key": ["nonce": wrapNonce.base64EncodedString(), "ciphertext": wrapCiphertext.base64EncodedString(),
-                            "tag": wrapTag.base64EncodedString()],
-        ]
-        return (try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys, .prettyPrinted])) ?? Data()
+        let text = """
+        {
+          "version": \(version),
+          "kdf": {
+            "algorithm": "\(VaultBox.kdfName)",
+            "iterations": \(iterations),
+            "salt": "\(salt.base64EncodedString())"
+          },
+          "wrapped_key": {
+            "nonce": "\(wrapNonce.base64EncodedString())",
+            "ciphertext": "\(wrapCiphertext.base64EncodedString())",
+            "tag": "\(wrapTag.base64EncodedString())"
+          }
+        }
+
+        """
+        return Data(text.utf8)
     }
 
     /// 认这个保险箱用的短标识（钥匙串条目的账户名）：盐的 SHA-256 前 8 字节。电脑上重建保险箱时盐会变，旧钥匙串条目就不再用

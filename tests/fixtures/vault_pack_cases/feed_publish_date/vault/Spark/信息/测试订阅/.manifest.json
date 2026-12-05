@@ -1,0 +1,20 @@
+{
+  "entries": {
+    "e1": {
+      "relative_path": "20261101_某篇信息.md",
+      "status": "done",
+      "entry": {
+        "publish_date": "20261030",
+        "url": "https://feed.example/a1",
+        "title": "某篇信息"
+      }
+    },
+    "e2": {
+      "relative_path": "别的.md",
+      "status": "done",
+      "entry": {
+        "publish_date": "20261031"
+      }
+    }
+  }
+}

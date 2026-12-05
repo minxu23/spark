@@ -41,6 +41,7 @@ func errName(_ e: Error) -> String {
     case .wrongPassword?: return "wrongPassword"
     case .badFile?: return "badFile"
     case .tagMismatch?: return "tagMismatch"
+    case .badPassword?: return "badPassword"
     case nil: return "other"
     }
 }
@@ -77,6 +78,15 @@ for op in input["ops"] as! [[String: Any]] {
         case "decrypt":
             let pt = try VaultBox.decrypt(unb64(op["blob"]), fileID: op["file_id"] as! String, key: SymmetricKey(data: unb64(op["key"])))
             r["plaintext"] = b64(pt)
+        case "create":
+            let (h, k) = try VaultBox.create(password: op["password"] as! String, iterations: op["iterations"] as? Int ?? 600_000)
+            r["json"] = String(decoding: h.json(), as: UTF8.self); r["key"] = keyB64(k)
+        case "rekey":
+            let h = try VaultBoxHeader.parse(Data((op["json"] as! String).utf8))
+            var sample: (fileID: String, blob: Data)?
+            if let sm = op["sample"] as? [String: Any] { sample = (sm["file_id"] as! String, unb64(sm["blob"])) }
+            let n = try VaultBox.rekey(h, old: op["old"] as! String, new: op["new"] as! String, sample: sample)
+            r["json"] = String(decoding: n.json(), as: UTF8.self)
         case "text":
             r["text"] = try VaultBox.text(unb64(op["plaintext"]))
         case "file_id":
@@ -423,9 +433,22 @@ def test_fixture_box_opens():
     for n in names:
         with open(os.path.join(FIXTURE_BOX, n), "rb") as f:
             ops.append({"op": "decrypt", "key": key, "file_id": n[:-len(".spark-enc")], "blob": b64(f.read())})
+    items = []
     for g in run(ops, weak=False):
-        text = ub64(g["plaintext"]).decode()
-        assert text.startswith("---\ntitle: ")
+        item = json.loads(ub64(g["plaintext"]).decode())   # 包格式（docs/方案-保险箱.md §11）
+        assert item["format"] == "spark-vault-item" and item["version"] == 1
+        assert item["title"].startswith("样例保险箱文章：") and item["added_at"]
+        for f in item["files"]:
+            assert hashlib.sha256(base64.b64decode(f["data"], validate=True)).hexdigest() == f["sha256"]
+        assert base64.b64decode(item["files"][0]["data"]).decode().startswith("---\ntitle: ")
+        items.append(item)
+    # 一篇带一张 PNG（文件名带空格，文章里写成 %20），另一篇没有附件；最新放进的在前，样例要能看出排序
+    with_img = [i for i in items if len(i["files"]) > 1]
+    assert len(with_img) == 1
+    img = with_img[0]["files"][1]
+    assert img["path"].endswith("attachments/chart one.png") and base64.b64decode(img["data"])[:8] == b"\x89PNG\r\n\x1a\n"
+    assert "attachments/chart%20one.png" in base64.b64decode(with_img[0]["files"][0]["data"]).decode()
+    assert len({i["added_at"] for i in items}) == len(items)
 
 
 # ---------- 输错计时、自动锁（纯函数） ----------
@@ -531,18 +554,29 @@ def test_wiring():
 
 
 def test_reader_offline_only():
-    """保险箱阅读页：不联网、不进图片缓存；公式网页加 CSP、数据不落盘"""
+    """保险箱阅读页：不联网、不进图片缓存；图片只从包里取；公式网页加 CSP、数据不落盘、不读笔记库文件"""
     view = _src("Spark/VaultBoxView.swift")
-    assert ".environment(\\.mdOfflineOnly, true)" in decl(view, "struct VaultBoxReader: View")
+    reader = decl(view, "struct VaultBoxReader: View")
+    assert ".environment(\\.mdOfflineOnly, true)" in reader
+    assert ".environment(\\.mdPackImage," in reader
+    assert "VaultPack.parse" in _src("Spark/VaultBoxSession.swift") and "VaultBox.text(" not in _src("Spark/VaultBoxSession.swift")
     md = _src("Spark/Markdown.swift")
     assert "@Entry var mdOfflineOnly: Bool = false" in md
+    assert "@Entry var mdPackImage: ((String) -> Data?)? = nil" in md
     load = decl(md, "private func load() async {")
-    first = load.index("if offline { failed = true; return }")
-    assert first < load.index("http://") and first < load.index("URLSession") and first < load.index("ImageThumb.load")
+    # offline 分支在一切联网、缓存、读笔记库的调用之前，而且分支里不联网、不进 ImageThumb、不写盘
+    first = load.index("if offline {")
+    branch = decl(load[first:], "if offline {")
+    assert "packImage?(src)" in branch and "UIImage(data:" in branch
+    for bad in ("URLSession", "ImageThumb", "fileURL(", "http", ".write(", "NetGate", "Data(contentsOf"):
+        assert bad not in branch, bad
+        assert bad not in load or first < load.index(bad), bad
     math = _src("Spark/MathArticle.swift")
     assert "Fixture.isOn ? fixtureCSP : (offline ? fixtureCSP" in math
     assert "if offline { config.websiteDataStore = .nonPersistent() }" in decl(math, "func makeUIView(")
     assert "offline: offline" in decl(math, "struct MathArticle: View")
+    assert 'DocFiles(vault: vault, offline: offline)' in decl(math, "func makeUIView(")
+    assert 'url.host == "vault", !offline' in decl(math, "private final class DocFiles")
     csp = re.search(r'static let fixtureCSP = (.+?)\n\n', math, re.S).group(1)
     assert "http:" not in csp and "https:" not in csp and "*" not in csp and "default-src sparkdoc: data:" in csp
 
@@ -551,3 +585,149 @@ def test_faceid_flag_is_observable_storage():
     sess = _src("Spark/VaultBoxSession.swift")
     assert re.search(r"private\(set\) var faceIDEnabled: Bool = UserDefaults\.standard\.bool\(forKey: VaultBoxSession\.faceIDKey\)", sess)
     assert "didSet { UserDefaults.standard.set(faceIDEnabled, forKey: Self.faceIDKey) }" in sess
+
+
+# ---------- 新建、改密码（B5） ----------
+
+def _desktop():
+    pytest.importorskip("cryptography")
+    from core import vault_box
+    return vault_box
+
+
+def _vault_root(tmp_path, header_json):
+    d = tmp_path / "Spark" / "保险箱"
+    d.mkdir(parents=True)
+    (d / ".vault.json").write_bytes(header_json.encode("utf-8"))
+    return str(tmp_path)
+
+
+@needs_swiftc
+def test_header_json_byte_exact_with_desktop_dump_header():
+    """3 组电脑端向量：Swift 的 json() 跟 core/vault_box._dump_header 逐字节相同"""
+    vb = _desktop()
+    vs = _vectors()
+    assert len(vs) >= 3
+    ops = []
+    for v in vs:
+        wk = v["vault_json"]["wrapped_key"]
+        ops.append({"op": "wrap", "key": v["data_key"], "password": v["password"], "salt": v["salt"],
+                    "iterations": v["iterations"], "nonce": wk["nonce"]})
+    for v, g in zip(vs, run(ops)):
+        assert g["json"].encode("utf-8") == vb._dump_header(v["vault_json"]), v["name"]
+        assert g["json"].endswith("}\n") and not g["json"].endswith("\n\n")
+
+
+@needs_swiftc
+def test_create_opens_in_python_and_rekey_both_ways(tmp_path):
+    vb = _desktop()
+    pw, pw2 = "密码 pässwörd 🔐", "new pw ✓"
+    made = one({"op": "create", "password": pw, "iterations": 1000})
+    root = _vault_root(tmp_path / "a", made["json"])
+    py_key = vb.unlock(root, pw, allow_weak_kdf=True)
+    assert b64(py_key) == made["key"] and len(py_key) == 32
+    with pytest.raises(vb.WrongPassword):
+        vb.unlock(root, pw2, allow_weak_kdf=True)
+    # Swift 建的头，写出来的字节就是电脑端 _dump_header 的格式
+    assert made["json"].encode() == vb._dump_header(json.loads(made["json"]))
+    # Swift 改密码：Python 用新密码解出的数据密钥不变，旧密码不能用；迭代次数沿用，盐和 nonce 换新
+    new = one({"op": "rekey", "json": made["json"], "old": pw, "new": pw2})["json"]
+    root2 = _vault_root(tmp_path / "b", new)
+    assert vb.unlock(root2, pw2, allow_weak_kdf=True) == py_key
+    with pytest.raises(vb.WrongPassword):
+        vb.unlock(root2, pw, allow_weak_kdf=True)
+    a, b = json.loads(made["json"]), json.loads(new)
+    assert b["kdf"]["iterations"] == a["kdf"]["iterations"] == 1000
+    assert b["kdf"]["salt"] != a["kdf"]["salt"] and b["wrapped_key"]["nonce"] != a["wrapped_key"]["nonce"]
+    assert new.encode() == vb._dump_header(b)
+    # 反过来：Python 建、Python 改密码，Swift 解、再改
+    root3 = str(tmp_path / "c")
+    key3 = vb.create(root3, pw, iterations=1000, allow_weak_kdf=True)
+    vb.change_password(root3, pw, pw2, allow_weak_kdf=True)
+    h3 = open(os.path.join(root3, "Spark", "保险箱", ".vault.json"), encoding="utf-8").read()
+    assert one({"op": "unlock", "json": h3, "password": pw2})["key"] == b64(key3)
+    again = one({"op": "rekey", "json": h3, "old": pw2, "new": "third"})["json"]
+    root4 = _vault_root(tmp_path / "d", again)
+    assert vb.unlock(root4, "third", allow_weak_kdf=True) == key3
+
+
+@needs_swiftc
+def test_password_length_counts_unicode_scalars():
+    e2 = "e\u0301"   # 一个字形、两个码点；NFC 后是 1 个码点
+    cases = [("e" * 1024, True), ("e" * 1025, False), (e2 * 600, False), (e2 * 512, True), ("\u00e9" * 1024, True), ("\u00e9" * 1025, False)]
+    got = run([{"op": "create", "password": pw, "iterations": 1000} for pw, _ in cases])
+    for (pw, ok), g in zip(cases, got):
+        assert ("key" in g) == ok, (len(pw), g)
+        if not ok:
+            assert g == {"error": "badPassword"}
+
+
+@needs_swiftc
+def test_password_length_rule_matches_core_vault_safe():
+    """手机 checkNewPassword 和电脑端 core/vault_safe._check_password_arg 对同一批密码的接受/拒绝要一致（原文和 NFC 后码点数都 <= 1024）"""
+    from core import vault_safe
+    e2 = "e\u0301"
+    # 三个"原文长、NFC 短"和"原文短、NFC 长"的边界：\u212b（埃）NFC 后仍是 1 个码点；\ufb01 NFC 不变
+    pws = ["a", "e" * 1024, "e" * 1025, e2 * 512, e2 * 513, e2 * 600, "\u00e9" * 1024, "\u00e9" * 1025,
+           "\u212b" * 1024, "\u212b" * 1025, "\U0001F600" * 1024, "\U0001F600" * 1025, "\u0958" * 600]
+    got = run([{"op": "create", "password": pw, "iterations": 1000} for pw in pws])
+    for pw, g in zip(pws, got):
+        try:
+            vault_safe._check_password_arg(pw)
+            py_ok = True
+        except vault_safe.VaultUserError:
+            py_ok = False
+        assert ("key" in g) == py_ok, (len(pw), g, py_ok)
+
+
+@needs_swiftc
+def test_create_random_and_limits():
+    a = one({"op": "create", "password": "pw", "iterations": 1000})
+    b = one({"op": "create", "password": "pw", "iterations": 1000})
+    ha, hb = json.loads(a["json"]), json.loads(b["json"])
+    assert a["key"] != b["key"] and ha["kdf"]["salt"] != hb["kdf"]["salt"] and ha["wrapped_key"]["nonce"] != hb["wrapped_key"]["nonce"]
+    assert len(ub64(ha["kdf"]["salt"])) == 16 and len(ub64(ha["wrapped_key"]["nonce"])) == 12 and len(ub64(a["key"])) == 32
+    got = run([{"op": "create", "password": ""}, {"op": "create", "password": "x" * 1025},
+               {"op": "create", "password": "x" * 1024, "iterations": 1000},
+               {"op": "create", "password": "pw", "iterations": 1000},
+               {"op": "rekey", "json": a["json"], "old": "pw", "new": ""},
+               {"op": "rekey", "json": a["json"], "old": "wrong", "new": "n"},
+               {"op": "rekey", "json": a["json"], "old": "pw", "new": "x" * 1025}])
+    assert got[0] == {"error": "badPassword"} and got[1] == {"error": "badPassword"} and "key" in got[2]
+    assert got[4] == {"error": "badPassword"} and got[5] == {"error": "wrongPassword"} and got[6] == {"error": "badPassword"}
+    # 默认 600000 次：不开 allowWeakKDF 也能建（App 构建里的行为）
+    d = one({"op": "create", "password": "pw"}, weak=False)
+    assert json.loads(d["json"])["kdf"]["iterations"] == 600_000
+    assert one({"op": "create", "password": "pw", "iterations": 1000}, weak=False) == {"error": "badHeader"}
+    assert one({"op": "create", "password": "pw", "iterations": 10_000_001}, weak=True) == {"error": "badHeader"}
+
+
+@needs_swiftc
+def test_rekey_sample_check():
+    """B10：给了 sample 就用新头解出的数据密钥解一次这篇，解不开不返回新头"""
+    made = one({"op": "create", "password": "pw", "iterations": 1000})
+    key = ub64(made["key"])
+    fid = "0123456789abcdef"
+    good = one({"op": "encrypt", "key": b64(key), "file_id": fid, "plaintext": b64(b"x")})["blob"]
+    other = one({"op": "encrypt", "key": b64(bytes(32)), "file_id": fid, "plaintext": b64(b"x")})["blob"]   # 别的数据密钥加密的
+    tampered = bytearray(ub64(good))
+    tampered[-1] ^= 1
+    ok = one({"op": "rekey", "json": made["json"], "old": "pw", "new": "n", "sample": {"file_id": fid, "blob": good}})
+    assert "json" in ok and one({"op": "unlock", "json": ok["json"], "password": "n"})["key"] == made["key"]
+    for sample, err in (({"file_id": fid, "blob": other}, "tagMismatch"), ({"file_id": fid, "blob": b64(bytes(tampered))}, "tagMismatch"),
+                        ({"file_id": "fedcba9876543210", "blob": good}, "tagMismatch"), ({"file_id": "../x", "blob": good}, "badFile"),
+                        ({"file_id": fid, "blob": b64(b"SPKENC1")}, "badFile")):
+        got = one({"op": "rekey", "json": made["json"], "old": "pw", "new": "n", "sample": sample})
+        assert got == {"error": err}, (sample, got)   # 没有 json：不返回新头
+    # 旧密码不对比 sample 先报
+    assert one({"op": "rekey", "json": made["json"], "old": "bad", "new": "n", "sample": {"file_id": fid, "blob": good}}) == {"error": "wrongPassword"}
+    # 不给 sample 照旧
+    assert "json" in one({"op": "rekey", "json": made["json"], "old": "pw", "new": "n"})
+
+
+def test_rekey_sample_has_no_default():
+    """rekey 的 sample 没有默认值：每个调用方都得明说，漏传编不过（不会悄悄跳过自检）"""
+    src = open(os.path.join(IOS, "Spark", "VaultBox.swift"), encoding="utf-8").read()
+    sig = re.search(r"static func rekey\(([^\n]*)\) throws", src).group(1)
+    assert "sample: (fileID: String, blob: Data)?" in sig and "= nil" not in sig
+    assert "调用方必须自己传 sample" in src

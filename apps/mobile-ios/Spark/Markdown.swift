@@ -639,6 +639,8 @@ extension EnvironmentValues {
     @Entry var mdBaseDir: String? = nil
     /// 保险箱里的文章（VaultBoxReader）：不联网、不进图片缓存。图片一律显示占位，公式网页加 CSP 禁网络、数据不落盘
     @Entry var mdOfflineOnly: Bool = false
+    /// 保险箱里的文章：按图片地址取包里的图片字节（只在内存里）。没有这个或取不到就显示占位
+    @Entry var mdPackImage: ((String) -> Data?)? = nil
 }
 
 /// 文章里的图按屏幕宽度缩小着解码（ImageIO 缩略图），不把原图整张解成位图；解好的存在内存缓存里，
@@ -691,6 +693,7 @@ struct MDImage: View {
     @Environment(\.palette) private var p
     @Environment(\.mdEdit) private var edit
     @Environment(\.mdOfflineOnly) private var offline
+    @Environment(\.mdPackImage) private var packImage
     @State private var image: UIImage?
     @State private var failed = false
     @State private var retrying = false
@@ -712,7 +715,7 @@ struct MDImage: View {
                     }
             } else if failed {
                 VStack(spacing: 8) {
-                    Label(offline ? "保险箱里的文章不显示图片" : (alt.isEmpty ? "图片没有下载下来" : alt), systemImage: "photo").font(.system(size: 13)).foregroundStyle(p.ink2)
+                    Label(offline ? "保险箱的这篇里没有这张图" : (alt.isEmpty ? "图片没有下载下来" : alt), systemImage: "photo").font(.system(size: 13)).foregroundStyle(p.ink2)
                     if let retryImage = edit?.retryImage, let remove = edit?.removeImage {
                         HStack(spacing: 18) {
                             Button(retrying ? "正在下载…" : "重新下载") { Task { await retry(retryImage) } }.disabled(retrying)
@@ -755,8 +758,12 @@ struct MDImage: View {
     }
 
     private func load() async {
-        // 保险箱里的文章：网络图片不加载，笔记库里的图也不读（不进 ImageThumb 的缓存），只显示占位
-        if offline { failed = true; return }
+        // 保险箱里的文章：网络图片不加载，笔记库里的图也不读（不进 ImageThumb 的缓存）
+        if offline {
+            // 图片从包里取（内存里的字节，不经过 ImageThumb、不联网、不写盘）；取不到显示占位
+            if let data = packImage?(src), let img = UIImage(data: data) { image = img } else { failed = true }
+            return
+        }
         if src.hasPrefix("http://") || src.hasPrefix("https://") {
             guard !NetGate.blocked, let u = URL(string: src), let (data, _) = try? await URLSession.shared.data(from: u), let img = UIImage(data: data)
             else { failed = true; return }

@@ -305,7 +305,7 @@ private struct MathWebView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
-        config.setURLSchemeHandler(DocFiles(vault: vault), forURLScheme: "sparkdoc")
+        config.setURLSchemeHandler(DocFiles(vault: vault, offline: offline), forURLScheme: "sparkdoc")
         if Fixture.isOn { config.websiteDataStore = .nonPersistent() }   // 样例库模式：不碰 App 容器里网页的数据
         if offline { config.websiteDataStore = .nonPersistent() }   // 保险箱里的文章：网页缓存不落盘
         config.userContentController.add(context.coordinator, name: "height")
@@ -408,8 +408,10 @@ private struct MathWebView: UIViewRepresentable {
 /// sparkdoc://katex/<文件> 读 App 里的 KaTeX；sparkdoc://vault/<路径> 读笔记库里的图片（没下载的先下载）
 private final class DocFiles: NSObject, WKURLSchemeHandler {
     let vault: Vault
+    /// 保险箱里的文章：不给 host == vault 的请求（不读笔记库里的文件）
+    let offline: Bool
     private var stopped = Set<ObjectIdentifier>()
-    init(vault: Vault) { self.vault = vault }
+    init(vault: Vault, offline: Bool = false) { self.vault = vault; self.offline = offline }
 
     func webView(_ web: WKWebView, start task: WKURLSchemeTask) {
         guard let url = task.request.url else { return }
@@ -424,7 +426,7 @@ private final class DocFiles: NSObject, WKURLSchemeHandler {
                 let ps = url.path.removingPercentEncoding?.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? ""
                 // 名字只认一段（PostScript 名里没有 /），不让它带着路径去找别的文件
                 if !ps.isEmpty, !ps.contains("/"), !ps.contains("..") { file = Fonts.shared.fileURL(postScript: ps) }
-            } else if url.host == "vault" {
+            } else if url.host == "vault", !offline {
                 let path = url.path.removingPercentEncoding?.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? ""
                 if !path.isEmpty, !path.split(separator: "/").contains("..") { file = await vault.fileURL(forDownloading: path) }
             }
