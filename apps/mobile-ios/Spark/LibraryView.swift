@@ -147,6 +147,12 @@ struct LibraryView: View {
                     .listRowBackground(Color.clear).listRowSeparatorTint(p.rule)
                 }
             }
+
+            // 保险箱（docs/方案-保险箱.md §4）：笔记库里有保险箱时，书架最下面一行
+            if needle.isEmpty, VaultBoxSession.exists(vault) {
+                NavigationLink { VaultBoxView() } label: { row("保险箱", "要输入密码才能看", unread: 0) }
+                    .listRowBackground(Color.clear).listRowSeparatorTint(p.rule)
+            }
         }
         .readableColumn()
         .listStyle(.plain)

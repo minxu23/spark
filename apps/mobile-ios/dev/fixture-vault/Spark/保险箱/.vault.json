@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "kdf": {
+    "algorithm": "pbkdf2-sha256",
+    "iterations": 600000,
+    "salt": "Neu2ojGdyyxFBRHPdDUMIg=="
+  },
+  "wrapped_key": {
+    "nonce": "Ci8ZXJm2A0jyqEBw",
+    "ciphertext": "iT/c9kFTzMiPvwnZTqsd0+rYkfJjhSjD4hTar8No/yM=",
+    "tag": "q3BtTuEPy/cMNOLJCiovgA=="
+  }
+}

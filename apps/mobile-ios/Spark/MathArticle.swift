@@ -187,7 +187,9 @@ enum MathHTML {
         return ([b.face, h.face].filter { !$0.isEmpty }.joined(separator: "\n        "), b.stack, h.stack)
     }
 
-    static func page(_ blocks: [MDBlock], prefs: ReadPrefs, palette p: Palette, refs: Range<Int>? = nil, notes: [DocEdit.Note] = []) -> String {
+    /// offline：保险箱里的文章（MarkdownView 的 mdOfflineOnly）。跟样例库模式一样加 fixtureCSP，网页不许联网
+    static func page(_ blocks: [MDBlock], prefs: ReadPrefs, palette p: Palette, refs: Range<Int>? = nil, notes: [DocEdit.Note] = [],
+                     offline: Bool = false) -> String {
         func css(_ c: Color) -> String {
             var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
             UIColor(c).getRed(&r, green: &g, blue: &b, alpha: &a)
@@ -213,7 +215,7 @@ enum MathHTML {
             ? "p, .li > div { text-align: justify; } p[lang=en], .li > div[lang=en] { hyphens: auto; -webkit-hyphens: auto; }\n        blockquote p { text-align: left; }"
             : ""
         return """
-        <!DOCTYPE html><html><head><meta charset="utf-8">\(Fixture.isOn ? fixtureCSP : "")
+        <!DOCTYPE html><html><head><meta charset="utf-8">\(Fixture.isOn ? fixtureCSP : (offline ? fixtureCSP : ""))
         <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=3">
         <link rel="stylesheet" href="sparkdoc://katex/katex.min.css">
         <style>
@@ -281,10 +283,12 @@ struct MathArticle: View {
     @Environment(\.palette) private var p
     @Environment(\.mdBaseDir) private var base
     @Environment(Vault.self) private var vault
+    @Environment(\.mdOfflineOnly) private var offline
     @State private var height: CGFloat = 600
 
     var body: some View {
-        MathWebView(html: MathHTML.page(blocks, prefs: prefs, palette: p, refs: refs, notes: notes), base: base, vault: vault, height: $height)
+        MathWebView(html: MathHTML.page(blocks, prefs: prefs, palette: p, refs: refs, notes: notes, offline: offline), base: base, vault: vault,
+                    offline: offline, height: $height)
             .frame(height: height)
     }
 }
@@ -293,6 +297,8 @@ private struct MathWebView: UIViewRepresentable {
     let html: String
     let base: String?
     let vault: Vault
+    /// 保险箱里的文章：网页数据不落盘（同样例库模式）
+    var offline = false
     @Binding var height: CGFloat
 
     func makeCoordinator() -> Coordinator { Coordinator(height: $height) }
@@ -301,6 +307,7 @@ private struct MathWebView: UIViewRepresentable {
         let config = WKWebViewConfiguration()
         config.setURLSchemeHandler(DocFiles(vault: vault), forURLScheme: "sparkdoc")
         if Fixture.isOn { config.websiteDataStore = .nonPersistent() }   // 样例库模式：不碰 App 容器里网页的数据
+        if offline { config.websiteDataStore = .nonPersistent() }   // 保险箱里的文章：网页缓存不落盘
         config.userContentController.add(context.coordinator, name: "height")
         let web = WKWebView(frame: .zero, configuration: config)
         web.isOpaque = false

@@ -637,6 +637,8 @@ struct MarkdownView: View {
 extension EnvironmentValues {
     /// 正在读的文章所在的文件夹（相对笔记库），图片的相对地址按它找
     @Entry var mdBaseDir: String? = nil
+    /// 保险箱里的文章（VaultBoxReader）：不联网、不进图片缓存。图片一律显示占位，公式网页加 CSP 禁网络、数据不落盘
+    @Entry var mdOfflineOnly: Bool = false
 }
 
 /// 文章里的图按屏幕宽度缩小着解码（ImageIO 缩略图），不把原图整张解成位图；解好的存在内存缓存里，
@@ -688,6 +690,7 @@ struct MDImage: View {
     @Environment(Vault.self) private var vault
     @Environment(\.palette) private var p
     @Environment(\.mdEdit) private var edit
+    @Environment(\.mdOfflineOnly) private var offline
     @State private var image: UIImage?
     @State private var failed = false
     @State private var retrying = false
@@ -709,7 +712,7 @@ struct MDImage: View {
                     }
             } else if failed {
                 VStack(spacing: 8) {
-                    Label(alt.isEmpty ? "图片没有下载下来" : alt, systemImage: "photo").font(.system(size: 13)).foregroundStyle(p.ink2)
+                    Label(offline ? "保险箱里的文章不显示图片" : (alt.isEmpty ? "图片没有下载下来" : alt), systemImage: "photo").font(.system(size: 13)).foregroundStyle(p.ink2)
                     if let retryImage = edit?.retryImage, let remove = edit?.removeImage {
                         HStack(spacing: 18) {
                             Button(retrying ? "正在下载…" : "重新下载") { Task { await retry(retryImage) } }.disabled(retrying)
@@ -752,6 +755,8 @@ struct MDImage: View {
     }
 
     private func load() async {
+        // 保险箱里的文章：网络图片不加载，笔记库里的图也不读（不进 ImageThumb 的缓存），只显示占位
+        if offline { failed = true; return }
         if src.hasPrefix("http://") || src.hasPrefix("https://") {
             guard !NetGate.blocked, let u = URL(string: src), let (data, _) = try? await URLSession.shared.data(from: u), let img = UIImage(data: data)
             else { failed = true; return }

@@ -117,6 +117,8 @@ final class Vault {
         if name == ".manifest.json" || name == ArticleImages.sourcesName || PathRules.clipFolders.contains(where: { path == "\($0)/.renames.json" }) || path == "Spark/.tags.json" || path == "Spark/.related.json" || path == VaultMoves.mirrorPath { return true }   // 改名记录、标签索引、相关推荐同步完就要用
         // 折叠规则、智能体名字、折叠组的综述（docs/方案-Spark智能体与折叠综述.md 第 1 节）：列表和对话一打开就要用
         if path == OrganizeRules.filePath || path == OrganizeStore.agentPath || path.hasPrefix(FoldDigest.folder + "/") { return true }
+        // 保险箱（docs/方案-保险箱.md §3.1）：.vault.json 和密文文件同步完就下，打开保险箱时手机上要有最新的
+        if path.hasPrefix(VaultBox.folder + "/"), name == VaultBox.headerName || VaultBox.fileID(name: name) != nil { return true }
         guard name.hasSuffix(".md") else { return false }
         let parts = path.split(separator: "/").map(String.init)
         if parts.contains("transcripts") || parts.contains("speech") {

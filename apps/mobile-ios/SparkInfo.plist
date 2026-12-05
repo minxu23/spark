@@ -8,6 +8,9 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<!-- 保险箱可选用 Face ID 代替输入密码（VaultBoxSession.swift）：第一次用 Face ID 时会问 -->
+	<key>NSFaceIDUsageDescription</key>
+	<string>用 Face ID 代替输入密码打开保险箱。</string>
 	<!-- 在家里的局域网直连电脑上的 Spark（设备入口，ServerAPI.swift）：iOS 第一次连局域网地址时会问 -->
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Spark 要在家里的局域网里直接连上你电脑上的 Spark，用来查看电脑的状态、同步笔记和交任务。只连用数据线配对过的那台电脑。</string>

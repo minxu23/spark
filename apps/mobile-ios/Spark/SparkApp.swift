@@ -118,6 +118,8 @@ struct RootView: View {
             }
         }
         .onChange(of: phase) { _, now in
+            // 保险箱：进后台超过 1 分钟回来就锁（docs/方案-保险箱.md §4）
+            VaultBoxSession.shared.scenePhaseChanged(now)
             // 数据线拷来的东西只是本地文件，回到前台就看一眼，不花流量
             if now == .active, session.ready {
                 // 清单和任务结果文件的修改时间都没变就什么都不做（每次回到前台全收一遍太重）；
