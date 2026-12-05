@@ -9,6 +9,11 @@ final class VaultLogicTests: XCTestCase {
         // 按码点数：1024 个「é」（e + 组合重音，NFC 后 1024 个码点、原文 2048 个）超长
         let decomposed = String(repeating: "e\u{0301}", count: 1024)
         XCTAssertEqual(VaultLogic.checkNewPassword(decomposed, again: decomposed), "密码太长")
+        // 只有 NFC 那一半能挡住：U+0958 原文 600 个码点，NFC 后拆成 2 个（1200）
+        let grows = String(repeating: "\u{0958}", count: 600)
+        XCTAssertLessThanOrEqual(grows.unicodeScalars.count, 1024)
+        XCTAssertGreaterThan(grows.precomposedStringWithCanonicalMapping.unicodeScalars.count, 1024)
+        XCTAssertEqual(VaultLogic.checkNewPassword(grows, again: grows), "密码太长")
         let ok = String(repeating: "密", count: 1024)
         XCTAssertNil(VaultLogic.checkNewPassword(ok, again: ok))
         XCTAssertNil(VaultLogic.checkNewPassword("对的密码", again: "对的密码"))

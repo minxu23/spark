@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import time
+import unicodedata
 
 import pytest
 
@@ -235,6 +236,46 @@ def test_取出时原路径被占_加后缀(lib):
     assert out["path"] == "Spark/剪藏/20261109_clip 2.md"
     assert (root / out["path"]).read_bytes() == data
     assert (root / CLIP).read_text(encoding="utf-8") == "后来又存了一篇同名的"
+
+
+def test_取出时写回内容核对不一致_报错_新写的文件删掉_密文原样(lib, monkeypatch):
+    root = lib["root"]
+    c = _create()
+    fid = c.post("/read/api/vault/put", json={"path": CLIP[len("Spark/"):]}).get_json()["id"]
+    enc = root / f"Spark/保险箱/{fid}.spark-enc"
+    enc_before = enc.read_bytes()
+    trash_before = sorted(os.listdir(lib["trash"]))
+    real_write = vault_safe._write_new
+    written = []
+
+    def bad_write(path, data):
+        real_write(path, data + b"X")   # 多写一个字节：读回就和原文对不上
+        written.append(path)
+
+    monkeypatch.setattr(vault_safe, "_write_new", bad_write)
+    key = vault_safe.SESSION.key_copy(str(root))
+    with pytest.raises(vault_safe.VaultUserError) as ei:
+        vault_safe.take_out(str(root), bytes(key), fid)
+    assert "保险箱里那份没动" in ei.value.message
+    assert written and not any(os.path.exists(p) for p in written)
+    assert not (root / CLIP).exists()
+    assert enc.read_bytes() == enc_before
+    assert sorted(os.listdir(lib["trash"])) == trash_before
+
+
+def test_密码长度_NFC之后变长也拒(lib):
+    # U+0958 的 NFC 是 2 个码点（且不再合成）：600 个原文 600 码点，NFC 后 1200
+    pw = "\u0958" * 600
+    assert len(pw) <= 1024 and len(unicodedata.normalize("NFC", pw)) > 1024
+    with pytest.raises(vault_safe.VaultUserError) as ei:
+        vault_safe.SESSION.create(str(lib["root"]), pw)
+    assert ei.value.message == "密码太长"
+    assert not vault_box.exists(lib["root"]) if hasattr(vault_box, "exists") else True
+    r = _client().post("/read/api/vault/create", json={"password": pw})
+    assert r.status_code == 400 and r.get_json()["error"] == "密码太长"
+    # 边界：NFC 后正好 1024（512 个）通过
+    _create_ok = _client().post("/read/api/vault/create", json={"password": "\u0958" * 512})
+    assert _create_ok.status_code == 200
 
 
 def _feed_lib(root):
