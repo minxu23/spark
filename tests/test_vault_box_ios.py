@@ -538,6 +538,15 @@ def test_wiring():
     view = _src("Spark/VaultBoxView.swift")
     for name in ("struct VaultBoxView: View", "struct VaultBoxReader: View"):
         assert ".overlay { if phase != .active { VaultBoxCover() } }" in decl(view, name), name
+    # 书架「保险箱」页签（最后一个页签、有保险箱才显示、没了回默认、离开就锁、进后台盖住）
+    lib = _src("Spark/LibraryView.swift")
+    assert 'VaultBoxContent(lockRow: true)' in lib and "NavigationLink { VaultBoxView() }" not in lib
+    assert '(vaultShown ? [(Self.vaultTab, "保险箱")] : [])' in lib
+    assert "VaultBoxSession.exists(vault)" in decl(lib, "private var vaultShown: Bool")
+    assert "Category.clip.rawValue" in decl(lib, "private var shownTab: String")
+    assert "old == Self.vaultTab && new != Self.vaultTab { VaultBoxSession.shared.lock() }" in decl(lib, ".onChange(of: tabRaw)")
+    assert "VaultBoxSession.shared.lock()" in decl(lib, ".onChange(of: vaultShown)")
+    assert ".overlay { if shownTab == Self.vaultTab, scenePhase != .active { VaultBoxCover() } }" in lib
     sess = _src("Spark/VaultBoxSession.swift")
     assert "VaultBoxKeychain.deleteAll()" in decl(sess, "func disableFaceID(")
     assert "faceIDEnabled = false" in decl(sess, "func disableFaceID(")

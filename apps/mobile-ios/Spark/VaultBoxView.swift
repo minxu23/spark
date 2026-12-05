@@ -1,31 +1,15 @@
 import SwiftUI
 
-/// 书架最下面「保险箱」点进来的一页（docs/方案-保险箱.md §4）：没解锁时是解锁界面，解锁后列出各篇标题，点开只读。
+/// 书架「保险箱」页签的内容，也是单独一页（VaultBoxView）的内容（docs/方案-保险箱.md §4）：没解锁时是解锁界面，解锁后列出各篇标题，点开只读。
 /// 解出来的文字只在内存里（VaultBoxSession、这一屏的 @State），不写笔记库、不进缓存。
 /// App 不在前台（切到后台、多任务界面）时整页盖上，系统截的多任务缩略图里没有明文。
 struct VaultBoxView: View {
     @Environment(Vault.self) private var vault
-    @Environment(\.palette) private var p
     @Environment(\.scenePhase) private var phase
     @State private var box = VaultBoxSession.shared
-    @State private var password = ""
-    @State private var now = Date.now
-    @FocusState private var typing: Bool
 
     var body: some View {
-        List {
-            if let err = box.headerError {
-                Text(err).foregroundStyle(p.danger).listRowBackground(Color.clear)
-            } else if box.header == nil {
-                Text("这台手机上还没有保险箱。在电脑上建好、同步过来以后在这里打开。")
-                    .foregroundStyle(p.ink2).listRowBackground(Color.clear)
-            } else if !box.isUnlocked {
-                unlockSection
-            } else {
-                entriesSection
-                settingsSection
-            }
-        }
+        List { VaultBoxContent() }
         .readableColumn()
         .listStyle(.plain)
         .pageStyle()
@@ -38,16 +22,40 @@ struct VaultBoxView: View {
             }
         }
         .task(id: vault.libraryVersion) { await box.load(vault) }
-        .task(id: box.lockout) {
-            // 要等的时候每秒刷新一次倒计时
-            while box.waitLeft() > 0 && !Task.isCancelled {
-                now = .now
-                try? await Task.sleep(for: .seconds(1))
-            }
-            now = .now
-        }
-        .onChange(of: box.isUnlocked) { _, open in if !open { password = "" } }
         .overlay { if phase != .active { VaultBoxCover() } }
+    }
+}
+
+/// 保险箱的各行（放进外面的 List 里，自己不带 List）。外面的页面要自己盖 VaultBoxCover，
+/// 也要自己在 vault.libraryVersion 变时调 box.load（任务挂在行上会每行各挂一份）
+struct VaultBoxContent: View {
+    @Environment(Vault.self) private var vault
+    @Environment(\.palette) private var p
+    @State private var box = VaultBoxSession.shared
+    @State private var password = ""
+    @State private var now = Date.now
+    @FocusState private var typing: Bool
+    /// 放在书架页签里：解锁后第一行是「锁上保险箱」（单独一页用导航栏右上角的锁）
+    var lockRow = false
+
+    var body: some View {
+        if let err = box.headerError {
+            Text(err).foregroundStyle(p.danger).listRowBackground(Color.clear)
+        } else if box.header == nil {
+            Text("这台手机上还没有保险箱。在电脑上建好、同步过来以后在这里打开。")
+                .foregroundStyle(p.ink2).listRowBackground(Color.clear)
+        } else if !box.isUnlocked {
+            unlockSection
+                .onChange(of: box.isUnlocked) { _, open in if !open { password = "" } }
+        } else {
+            if lockRow {
+                Button { box.lock() } label: { Label("锁上保险箱", systemImage: "lock") }
+                    .listRowBackground(Color.clear).listRowSeparatorTint(p.rule)
+            }
+            entriesSection
+                .onChange(of: box.isUnlocked) { _, open in if !open { password = "" } }
+            settingsSection
+        }
     }
 
     private var unlockSection: some View {
@@ -84,6 +92,14 @@ struct VaultBoxView: View {
             }
             .padding(.vertical, 8)
             .listRowBackground(Color.clear)
+            .task(id: box.lockout) {
+                // 要等的时候每秒刷新一次倒计时
+                while box.waitLeft() > 0 && !Task.isCancelled {
+                    now = .now
+                    try? await Task.sleep(for: .seconds(1))
+                }
+                now = .now
+            }
         }
     }
 

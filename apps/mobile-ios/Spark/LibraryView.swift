@@ -11,6 +11,13 @@ struct LibraryView: View {
     static let starred = "starred"
     /// 「稍后再读」也不是一类内容：所有模块里加了稍后再读的文章，放在「星标」后面
     static let later = "later"
+    /// 「保险箱」页签：只在笔记库里有保险箱时出现，排在最后（报告后面）
+    static let vaultTab = "vault"
+    /// 保险箱页签现在能不能用（笔记库里没有保险箱就不显示；存着的「vault」当作默认页签）
+    private var vaultShown: Bool { VaultBoxSession.exists(vault) }
+    /// 真正显示的页签：存的是保险箱但保险箱没了，回到默认的剪藏
+    private var shownTab: String { tabRaw == Self.vaultTab && !vaultShown ? Category.clip.rawValue : tabRaw }
+    @Environment(\.scenePhase) private var scenePhase
     /// 书架上分类的顺序：剪藏放第一
     private static let order = LatestView.order
     @State private var query = ""
@@ -99,13 +106,17 @@ struct LibraryView: View {
         List {
             if needle.isEmpty {
                 PageStatus(text: shelfNote, warning: badge.failed)
-                SectionTabs(items: [(Self.starred, "星标"), (Self.later, "稍后再读")] + Self.order.map { ($0.rawValue, $0.label) }, selection: $tabRaw)
+                SectionTabs(items: [(Self.starred, "星标"), (Self.later, "稍后再读")] + Self.order.map { ($0.rawValue, $0.label) }
+                                + (vaultShown ? [(Self.vaultTab, "保险箱")] : []),
+                            selection: Binding(get: { shownTab }, set: { tabRaw = $0 }))
             }
 
             RunningTaskCards()
 
             if !needle.isEmpty {
                 searchResults
+            } else if shownTab == Self.vaultTab {
+                VaultBoxContent(lockRow: true)
             } else if tabRaw == Self.starred {
                 StarredOthers(hasOthers: $hasStarredOthers)
                 ClipShelf(onlyStarred: true, othersStarred: hasStarredOthers)
@@ -147,12 +158,6 @@ struct LibraryView: View {
                     .listRowBackground(Color.clear).listRowSeparatorTint(p.rule)
                 }
             }
-
-            // 保险箱（docs/方案-保险箱.md §4）：笔记库里有保险箱时，书架最下面一行
-            if needle.isEmpty, VaultBoxSession.exists(vault) {
-                NavigationLink { VaultBoxView() } label: { row("保险箱", "要输入密码才能看", unread: 0) }
-                    .listRowBackground(Color.clear).listRowSeparatorTint(p.rule)
-            }
         }
         .readableColumn()
         .listStyle(.plain)
@@ -183,7 +188,19 @@ struct LibraryView: View {
         .task { if !OrganizeStore.shared.loaded { await OrganizeStore.shared.reload(vault) } }
         // 存进剪藏的成功提示：离开书架（打开文章、换到别的标签）或换页签后不再显示；失败的留着（ClipProcessor.statusSticky）
         .onDisappear { ClipProcessor.shared.dropFinishedResult() }
-        .onChange(of: tabRaw) { ClipProcessor.shared.dropFinishedResult() }
+        .onChange(of: tabRaw) { old, new in
+            ClipProcessor.shared.dropFinishedResult()
+            // 离开保险箱页签就锁上，解出来的标题不留在内存里
+            if old == Self.vaultTab && new != Self.vaultTab { VaultBoxSession.shared.lock() }
+        }
+        // 保险箱没了：存的页签改回默认，并锁上
+        .onChange(of: vaultShown) { _, shown in
+            if !shown, tabRaw == Self.vaultTab { tabRaw = Category.clip.rawValue; VaultBoxSession.shared.lock() }
+        }
+        .overlay { if shownTab == Self.vaultTab, scenePhase != .active { VaultBoxCover() } }
+        .task(id: shownTab == Self.vaultTab ? vault.libraryVersion : -1) {
+            if shownTab == Self.vaultTab { await VaultBoxSession.shared.load(vault) }
+        }
         .task(id: needle.isEmpty ? "" : "search|\(vault.libraryVersion)") { if !needle.isEmpty { await loadCorpus() } }
         .searchable(text: $query, prompt: "搜索笔记、节目、文章、剪藏和报告")
         .navigationDestination(for: Show.self) { ShowView(show: $0) }
