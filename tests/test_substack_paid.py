@@ -111,6 +111,34 @@ def test_previously_saved_entry_row_and_file_untouched(sub):
     assert open(path, encoding="utf-8").read() == before
 
 
+def test_paid_skip_after_saved_keeps_whole_row_and_file(sub):
+    """付费多的订阅里，以前存成过的付费条目再处理一次：只记 note，不加 no_content，其余字段和笔记文件都不动。"""
+    import copy
+    free = BODY + '<p><a href="https://writer.substack.com/subscribe">Subscribe now</a></p>'
+    with mock.patch.object(pipeline, "_cached_summarize", return_value="TLDR: t\nTAGS: a\n- x"):
+        first = tracking.process_item(sub, ent(free), llm=LLM, summary_length="medium", max_chars=0)
+    assert first["ok"]
+    path = os.path.join(sub["folder"], first["relative_path"])
+    os.utime(path, (1_000_000_000, 1_000_000_000))
+    text, mtime = open(path, encoding="utf-8").read(), os.stat(path).st_mtime_ns
+    old = copy.deepcopy(rows(sub)["p1"])
+    assert old["ok"] and "no_content" not in old
+    sources._http_get.reset_mock()
+    got = run(sub, ent(paid_html()))   # run：调模型会抛 AssertionError
+    assert not got["ok"] and got["error"] == sources.PAID_ONLY_NOTE
+    assert got["relative_path"] == first["relative_path"]
+    row = rows(sub)["p1"]
+    assert "no_content" not in row
+    assert row["ok"] is True and row["relative_path"] == old["relative_path"]
+    changed = {k for k in set(row) | set(old) if row.get(k) != old.get(k)}
+    assert changed <= {"last_error", "updated_at"}, changed
+    assert row["last_error"] == sources.PAID_ONLY_NOTE
+    assert open(path, encoding="utf-8").read() == text
+    assert os.stat(path).st_mtime_ns == mtime
+    assert files(sub) == [first["relative_path"]]
+    sources._http_get.assert_not_called()
+
+
 # ---------------------------------------------------------------- 比例：付费的多不多
 
 def feed(paid_n, total, base=URL):
