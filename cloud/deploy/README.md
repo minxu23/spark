@@ -28,12 +28,16 @@
 | `scripts/host-install.sh` | 主机 | 首次安装：系统包、Python 3.15、用户、数据盘、目录、Caddy 的域名 |
 | `scripts/host-release.sh` | 主机，装成 `/opt/spark/bin/spark-release` | 装发布、切换发布、重启服务 |
 | `make-release.sh` | 开发机（release.sh 调它） | 用 `git archive` 打发布包 |
-| `fetch-secrets` | 主机 `/opt/spark/bin/` | 取两把钥匙（钥匙文件或 Secret Manager），写 `/run/spark/secrets.env` |
+| `fetch-secrets` | 主机 `/opt/spark/bin/` | 取两把钥匙（钥匙文件或 Secret Manager），写 `/run/spark/secrets.env`；带 `--mailer` 时只取 SMTP 密码，写 `/run/spark/mailer.env` |
 | `backup-db` | 主机 `/opt/spark/bin/` | 用 SQLite 在线备份导出数据库 |
 | `spark-api.service` | 主机 `/etc/systemd/system/` | 接口进程，只听 `127.0.0.1:8780`，不往外连 |
 | `spark-worker.service` | 主机 `/etc/systemd/system/` | 处理进程。连不了元数据服务器和内网 |
 | `spark-console.service` | 主机 `/etc/systemd/system/` | 管理后台，只听 `127.0.0.1:8781`，不往外连，经隧道访问（第 2 步） |
 | `spark-secrets.service` | 主机 `/etc/systemd/system/` | 给处理进程取钥匙（每次起 worker 前跑一遍） |
+| `spark-mailer.service` | 主机 `/etc/systemd/system/` | 发信进程：发忘记密码的验证码邮件。地址限制跟 worker 一样，连不了元数据服务器和内网 |
+| `spark-mailer-secrets.service` | 主机 `/etc/systemd/system/` | 给发信进程取 SMTP 密码（每次起 mailer 前跑一遍） |
+| `mailer.conf.example` | 主机 `/etc/spark/mailer.conf`（管理员本人照它建） | SMTP 往哪儿登录（host、端口、加密方式、用户名）的示例，默认 SendGrid。root 所有，spark 用户不能写 |
+| `ops-agent.yaml` | 主机 `/etc/google-cloud-ops-agent/config.yaml` | Ops Agent 的配置：把 Spark 服务的日志送进 Cloud Logging（告警要用）。【管理员本人】放，见第 3.11 节 |
 | `spark-db-backup.service`、`.timer` | 主机 `/etc/systemd/system/` | 每天 02:15（伦敦）导出数据库 |
 | `Caddyfile` | 主机 `/etc/caddy/Caddyfile` | 只把 `/api/v1/*` 转给接口进程，其余 404。没有通向管理后台的规则 |
 
@@ -47,8 +51,11 @@
 ├── app.prev -> releases/<…>     上一个发布（回滚用）
 └── bin/spark-release、fetch-secrets、backup-db
 /etc/spark/keys.env              钥匙文件（不用 Secret Manager 时；root 0600）
+/etc/spark/mailer.env            发信的 SMTP 密码文件（不用 Secret Manager 时；root 0600）
+/etc/spark/mailer.conf           发信服务器：host、端口、加密方式、用户名（root 所有，0644 或 0640；示例 mailer.conf.example；管理员本人建）
 /mnt/spark/                      数据盘，spark 所有，0700
 /run/spark/secrets.env           给 worker 的钥匙（内存盘，root 0600，worker 起来以后就删）
+/run/spark/mailer.env            给 mailer 的 SMTP 密码（内存盘，root 0600，mailer 起来以后就删）
 ```
 
 ## 1. 开始前要准备的
@@ -311,11 +318,56 @@ cloud/deploy/scripts/gcp/cloud-setup.sh --monitoring
 cloud/deploy/scripts/gcp/cloud-setup.sh --monitoring --apply
 ```
 
-它建存活检查 `spark-health`（每分钟探一次 `https://<你的域名>/api/v1/health`）、邮件通道 `spark-alert-email`、告警策略 `spark-health-failing`（连续 3 分钟失败就发邮件）。
+它建存活检查 `spark-health`（每分钟探一次 `https://<你的域名>/api/v1/health`）、邮件通道 `spark-alert-email`、日志指标 `spark-worker-heartbeat`、三条告警策略：
+
+- `spark-health-failing`：存活检查连续 3 分钟失败就发邮件。
+- `spark-alert-lines`：日志里出现 `SPARK_ALERT kind=` 就发邮件，一小时最多一封（`alertStrategy.notificationRateLimit`）。告警邮件不经过我们的 SMTP，也不要钥匙：进程只打一行日志，Cloud Monitoring 发邮件。
+  过滤条件只认**行首**，并且只认 `spark-worker`、`spark-mailer` 两个单元：`jsonPayload.MESSAGE =~ "^SPARK_ALERT kind=" AND jsonPayload._SYSTEMD_UNIT =~ "^spark-(worker|mailer)[.]service$"`。原因：以前是全文搜，任何人访问 `/SPARK_ALERT%20kind=budget_pause`，接口的访问日志就会打出这串字，能伪造告警。现在接口进程的日志对不上单元，worker 和 mailer 的普通日志行都以 `[时间]` 开头、对不上行首，`alerts.emit` 打的行没有任何前缀。（单元名里的点写成 `[.]`，免得过滤条件里再套反斜杠转义。）
+- `spark-worker-heartbeat-missing`：worker 每小时打一行固定的心跳 `SPARK_HEARTBEAT worker`（行首没有前缀，同告警行），日志指标 `spark-worker-heartbeat` 数它；2 小时数不到就发邮件。用处：字段名写错、Ops Agent 停了、worker 没在跑，都会让上面那条日志告警悄悄失效，这条会把它们报出来。注意：缺失告警要先收到过一次心跳才会开始盯，所以装好以后要先看到第一行心跳（见下面的核对）。
+
+**告警行**的格式固定：`SPARK_ALERT kind=<种类> <说明>`，不带钥匙、邮箱、验证码（代码在 `cloud/alerts.py`）。种类和处理办法：
+
+| 种类 | 谁打 | 什么时候 | 怎么处理 |
+|---|---|---|---|
+| `budget_warn` | worker | 本月模型花费到提醒线（默认 80%），一个月一次 | 管理后台的费用页看是哪个订阅花得多 |
+| `budget_pause` | worker | 到上限、暂停处理，一个月一次 | 调高上限（后台费用页），或等下个月自动恢复 |
+| `disk_full` | worker | 数据盘用了超过 90%，一天最多一次 | 清理或扩数据盘 |
+| `job_failures` | worker | 同一个订阅连着 3 次处理失败 | 后台任务页看错误；订阅源坏了就拿掉 |
+| `mail_failed` | mailer | 验证码邮件连发 3 次都没发出去，一小时最多一行 | `journalctl -u spark-mailer` 看异常类名；核对第 3.14 节的发信配置和密码 |
+
+**【管理员本人】装 Ops Agent**（日志要进 Cloud Logging，日志告警才有东西可匹配）。不放进 `host-install.sh` 的理由：主机脚本跟云厂商无关；官方安装脚本要从网上下载直接跑，没法核对 SHA-256，要你本人看过再跑。在主机上照 Google 官方文档「Install the Ops Agent」做：
+
+```bash
+curl -sSO https://dl.google.com/cloudagents/add-google-cloud-ops-agent-repo.sh
+less add-google-cloud-ops-agent-repo.sh        # 先看一遍
+sudo bash add-google-cloud-ops-agent-repo.sh --also-install
+sudo install -o root -g root -m 0644 /opt/spark/app/cloud/deploy/ops-agent.yaml /etc/google-cloud-ops-agent/config.yaml
+sudo systemctl restart google-cloud-ops-agent"*"
+sudo systemctl status google-cloud-ops-agent"*" --no-pager
+```
+
+`ops-agent.yaml` 用 `include_logs` 只收 journald 里 `jsonPayload._SYSTEMD_UNIT =~ "^spark-"` 的日志，sshd、sudo 这些不送出主机。主机的服务账号 `spark-vm` 已有写日志的权限（第 3.1 步）。
+
+装好以后发一行测试告警，核对整条链路（日志进了 Cloud Logging、告警策略匹配上、邮件发到）：
+
+```bash
+sudo systemd-run --unit=spark-alert-test --wait /bin/echo 'SPARK_ALERT kind=disk_full 测试告警，不用处理'
+```
+
+几分钟内在控制台的 Logs Explorer 里搜 `SPARK_ALERT` 能看到这一行。注意：这条测试行的单元是 `spark-alert-test.service`，**对不上**告警策略的过滤条件（只认 worker、mailer），所以不会发邮件，这是预期的。要核对整条链路，看下面的字段名核对和心跳。
+
+**启用告警前，先在 Logs Explorer 核对两个字段名（未验证）**：
+
+1. 点开上面那条测试日志（或 worker 的任何一行日志），看 JSON：正文字段是不是 `jsonPayload.MESSAGE`，单元字段是不是 `jsonPayload._SYSTEMD_UNIT`。在 Logs Explorer 的查询框里试：`jsonPayload._SYSTEMD_UNIT = "spark-worker.service"` 要能搜到 worker 的日志。
+2. worker 起来一小时内，搜 `jsonPayload.MESSAGE = "SPARK_HEARTBEAT worker"` 要看到心跳行（每小时一行）。
+3. 字段名不对：同时改 `cloud/deploy/ops-agent.yaml` 和 `cloud/deploy/scripts/gcp/cloud-setup.sh` 里的 `ALERT_FILTER`、`HEARTBEAT_FILTER`，重新放配置、重启 Ops Agent；告警策略已经建过的，在控制台里把过滤条件改成同样的（脚本遇到同名的会跳过，不会改它）。
+4. Ops Agent 不认 `include_logs`（未验证，见 `ops-agent.yaml` 里的说明）：`systemctl status google-cloud-ops-agent"*"` 会报配置错。
+
+核对完以后才算启用：字段名对了，心跳在 Logs Explorer 里每小时有一行，`spark-worker-heartbeat-missing` 才不会误报；之后停掉 Ops Agent 2 小时多，应收到缺失告警邮件，可以拿它测一次。
 
 **【管理员本人】** 告警邮箱会收到 Google 的验证邮件，你本人点确认，告警才会发。
 
-这几条监控命令的参数名要跟当时的 gcloud 版本核对（未验证）。命令报错就在控制台里照同样的设置建；脚本再跑时会认出同名的资源并跳过。
+这几条监控命令的参数名要跟当时的 gcloud 版本核对（未验证）。**未验证的项**：日志过滤条件里的字段名 `jsonPayload.MESSAGE`、`jsonPayload._SYSTEMD_UNIT`（journald 的正文和单元名在 Cloud Logging 里叫什么，核对办法见上）；`gcloud logging metrics create --log-filter` 这几个参数；缺失告警的 `conditionAbsent`（`duration`、`aggregations` 的写法）；`notificationRateLimit` 的最小值、`autoClose` 的写法。命令报错就在控制台里照同样的设置建；脚本再跑时会认出同名的资源并跳过。
 
 ### 3.12 第一次恢复演练
 
@@ -334,6 +386,93 @@ cloud/deploy/scripts/gcp/cloud-setup.sh --monitoring --apply
 
    已经用邀请码注册过的账号，也可以改成管理员：`spark_admin account set-role '<你的邮箱>' admin`。改角色会作废这个账号的全部会话（手机、电脑上要重新登录）。
 2. 在你的电脑上开隧道，用单独的浏览器配置打开管理后台，用这个账号登录。步骤见第 4.3 节。
+
+### 3.14 发信（忘记密码的验证码）
+
+用户在客户端点「忘记密码」，接口进程只往库里记一行请求；发信进程 `spark-mailer` 生成 8 位验证码、库里只存加盐的散列，经 SMTP 发出去。验证码 15 分钟内有效、只能用一次、错 5 次作废。管理员账号不能用这个功能，仍用主机上的 `spark_admin account reset-password`。
+
+代码只有一个通用的 SMTP 发信器（`cloud/mailer/smtp.py`），换哪家发信服务都只改 `/etc/spark/mailer.conf` 和 SMTP 密码。**SMTP 往哪儿登录不能由 spark 用户决定**：`host`、端口、加密方式、用户名放在 root 管的 `/etc/spark/mailer.conf`；`cloud.json` spark 用户能改，所以只放 `enabled`、`from_addr`、`from_name`。GCE 挡 25 端口，所以只支持 587（STARTTLS）和 465（SSL），证书一律校验。
+
+**默认：GCP Marketplace 里的 SendGrid。** 下面四件事只能 **【管理员本人】** 做：
+
+1. **【管理员本人】** 在 Google Cloud 控制台的 Marketplace 里搜 SendGrid，用项目的计费账号开通（选套餐会产生费用，先跟项目负责人确认）。
+2. **【管理员本人】** 在 SendGrid 后台做发件域名认证（Domain Authentication）：SendGrid 给出几条 DNS 记录（SPF、DKIM 用的 CNAME），加到发件域名的 DNS 里，等 SendGrid 显示认证通过。DNS 由谁管就由谁加。没做认证的邮件多半进垃圾箱。
+3. **【管理员本人】** 在 SendGrid 后台建一把 API 钥匙，权限选「Restricted Access」，只开 Mail Send。不要用全权限的钥匙。钥匙只显示一次。
+4. **【管理员本人】** 把这把钥匙存进 Secret Manager 的 `spark-smtp-password`（`cloud-setup.sh` 第 7b 步建好了这条空密钥，只给 `spark-vm` 读，并打印了这条命令）：
+
+   ```bash
+   bash -c 'read -rs -p "spark-smtp-password 的值：" K; echo; [ -n "$K" ] || { echo 空值，没放 >&2; exit 1; }; printf %s "$K" | gcloud --project=<项目id> secrets versions add spark-smtp-password --data-file=-'
+   ```
+
+   不用 Secret Manager 时，在主机上写 `/etc/spark/mailer.env`（root 0600，只认一行 `SPARK_CLOUD_SMTP_PASSWORD=<钥匙>`；写法照第 3.3 步做法二）。有这个文件就只用它，不读 Secret Manager。
+
+然后配两处（发件地址换成第 2 步认证过的域名下的地址）。
+
+**（a）【管理员本人】建 `/etc/spark/mailer.conf`**（root 所有，0644 或 0640；spark 用户不能写）。示例在 `cloud/deploy/mailer.conf.example`，默认就是 SendGrid。`host-install.sh`、`spark-release` 不建它、不写真实值，文件不存在只提示：
+
+```bash
+sudo install -o root -g root -m 0644 /opt/spark/app/cloud/deploy/mailer.conf.example /etc/spark/mailer.conf
+sudoedit /etc/spark/mailer.conf
+```
+
+内容（SendGrid；一行一个 `KEY=value`，不加引号）：
+
+```
+SPARK_CLOUD_SMTP_HOST=smtp.sendgrid.net
+SPARK_CLOUD_SMTP_PORT=587
+SPARK_CLOUD_SMTP_SECURITY=starttls
+SPARK_CLOUD_SMTP_USERNAME=apikey
+```
+
+`spark-mailer.service` 用 `EnvironmentFile=-/etc/spark/mailer.conf` 读它（systemd 以 root 读，只有 mailer 进程拿到这几个变量，接口进程和 worker 拿不到）。`spark-release` 每次起 mailer 前核对：文件在不在、是不是 root 所有、group/other 能不能写（只提示，不改）。
+
+**（b）主机的 `/mnt/spark/cloud.json` 里加 `mail` 段**，只有这三项：
+
+```json
+"mail": {
+  "enabled": true,
+  "from_addr": "<发件地址>",
+  "from_name": "Spark Cloud"
+}
+```
+
+- `username` 就写 `apikey` 这几个字母，不是钥匙本身；密码是第 3 步的钥匙。这几个值按 SendGrid 官方文档 2026-12-05 核对过（服务器 `smtp.sendgrid.net`，587 走 TLS、465 走 SSL，用户名 `apikey`，密码是 API 钥匙，钥匙要有 Mail Send 权限）。
+- 要用 465：`SPARK_CLOUD_SMTP_PORT=465`、`SPARK_CLOUD_SMTP_SECURITY=ssl`。端口和加密方式要配对，写错了 mailer 拒绝启动。
+- **`cloud.json` 的 `mail` 里出现 `host`、`port`、`security`、`username` 任何一项，接口进程和 mailer 都拒绝启动**，并提示改到 `/etc/spark/mailer.conf`。接口进程只看 `mail.enabled`。
+- SMTP 密码不写进 `cloud.json`：`mail` 里出现 `password` 这类项，启动时报错。
+- 改完重启两个进程（接口进程只在启动时读 `mail.enabled`）：`sudo systemctl restart spark-api spark-mailer`。
+- 没开（没有 `mail` 段，或 `enabled` 不是 `true`）时，忘记密码的接口一律回「现在不能自助找回密码，请联系管理员」，mailer 照常在跑，只是不发信；这时 `/etc/spark/mailer.conf` 可以没有。开了却没有 `SPARK_CLOUD_SMTP_HOST`，mailer 拒绝启动。
+
+**可选：Brevo。** 只改 `/etc/spark/mailer.conf` 里这几项，别的同上：
+
+- `SPARK_CLOUD_SMTP_HOST`：Brevo 后台「SMTP & API」页给的 SMTP 服务器。
+- `SPARK_CLOUD_SMTP_PORT`、`SPARK_CLOUD_SMTP_SECURITY`：587 和 `starttls`。
+- `SPARK_CLOUD_SMTP_USERNAME`：同一页给的 SMTP 登录名。
+- 密码（放 `spark-smtp-password`）：同一页生成的 SMTP 钥匙。
+- 发件域名认证在 Brevo 后台做（SPF、DKIM 的 DNS 记录）。
+
+以上按 Brevo 后台显示的为准；具体的服务器名和登录名格式未验证。
+
+**可选：Mailjet。** 只改 `/etc/spark/mailer.conf` 里这几项，别的同上：
+
+- `SPARK_CLOUD_SMTP_HOST`：Mailjet 后台 SMTP 设置页给的服务器。
+- `SPARK_CLOUD_SMTP_PORT`、`SPARK_CLOUD_SMTP_SECURITY`：587 和 `starttls`。
+- `SPARK_CLOUD_SMTP_USERNAME`：Mailjet 的 API Key。
+- 密码（放 `spark-smtp-password`）：Mailjet 的 Secret Key。
+- 发件域名认证在 Mailjet 后台做（SPF、DKIM 的 DNS 记录）。
+
+以上按 Mailjet 后台显示的为准；用户名、密码对应哪两个值未验证。
+
+几条共同的规矩：
+
+- SMTP 密码只能有字母、数字和 `. _ ~ + / = -`（跟别的钥匙一样，`fetch-secrets` 拒别的字符）。
+- `SPARK_CLOUD_SMTP_USERNAME` 留空表示不登录（按 IP 授权的服务）。这时 SMTP 密码可以没有：不用 Secret Manager，写一个只有注释的 `/etc/spark/mailer.env`。用户名不为空、密码却没取到，mailer 拒绝启动。
+- worker 拿不到 SMTP 密码，mailer 拿不到 OpenRouter 钥匙：两个单元各有自己的取密钥单元和环境文件（`/run/spark/secrets.env`、`/run/spark/mailer.env`）。
+- 发失败会换新码重试，一共 3 次，之后标失败并打告警行 `mail_failed`（第 3.11 节）。重发有上限：mailer 领到已发满 3 次的请求（比如发到一半进程被杀、租约过期后又被领）时，直接标失败、打 `mail_failed`，不再发。
+
+**已知代价（知道受害人邮箱的人能干扰）**：每个邮箱每天最多 5 次找回申请、每个码最多错 5 次。所以知道某人邮箱的人，可以在当天用掉这个邮箱的 5 次申请名额（受害人当天就申请不了新码），或者连错 5 次，把受害人手上那个码作废。账号不会因此被盗（验证码仍然只发到邮箱里），管理员仍可在主机上用 `spark_admin account reset-password` 重设。这是限速要换的安全：不限速，8 位码就能被猜。
+
+核对：用一个普通用户的邮箱在客户端点「忘记密码」（客户端界面还没做时用 `curl` 调 `POST /api/v1/auth/password/forgot`，见 `docs/cloud-api.md`），看 `sudo journalctl -u spark-mailer -n 20` 有「验证码邮件已发出」，邮箱收到验证码。日志里不会有邮箱和验证码。
 
 ## 4. 日常
 
@@ -468,16 +607,17 @@ cloud/deploy/scripts/ssh-tunnel.sh --apply --target <用户名>@<主机地址>
 cloud/deploy/scripts/gcp/status.sh --apply
 ```
 
-它看主机状态、固定 IP、两条密钥有没有值、主机上的当前和上一个发布、五个服务的状态、数据盘用量、最近一次数据库导出、健康检查。
+它看主机状态、固定 IP、两条密钥有没有值、主机上的当前和上一个发布、六个服务的状态、数据盘用量、最近一次数据库导出、健康检查。
 
 主机上：
 
 ```bash
-systemctl status spark-api spark-worker spark-console caddy --no-pager
+systemctl status spark-api spark-worker spark-console spark-mailer caddy --no-pager
 sudo journalctl -u spark-worker --since today --no-pager
 sudo journalctl -u spark-secrets -n 20 --no-pager      # worker 起不来时先看这个
 sudo journalctl -u spark-api -n 50 --no-pager
 sudo journalctl -u spark-console -n 50 --no-pager      # 管理后台（日志里没有 Cookie 和网址参数）
+sudo journalctl -u spark-mailer-secrets -u spark-mailer -n 50 --no-pager   # 发信（日志里没有邮箱和验证码）
 sudo journalctl -u caddy -n 50 --no-pager              # 证书
 sudo tail -n 20 /var/log/caddy/spark-access.log        # 访问日志（不记请求头和查询串）
 spark_admin job list
@@ -533,6 +673,8 @@ gcloud --project=<项目id> compute disks delete spark-restore-test --zone=europ
 3. 确认 worker 起来了，再到 OpenRouter 或转写服务那边作废旧钥匙。
 4. Secret Manager 里的旧版本可以在控制台里停用。
 
+换 SMTP 密码同样：**【管理员本人】** 给 `spark-smtp-password` 放一个新版本（或重写 `/etc/spark/mailer.env`），`sudo systemctl restart spark-mailer`，确认发得出去，再到发信服务后台作废旧钥匙。
+
 ### 4.7 清理旧发布
 
 `/opt/spark/releases` 留最近 5 个。删之前核对不是 `app` 和 `app.prev` 指着的那两个。脚本不删发布目录。
@@ -547,6 +689,7 @@ gcloud --project=<项目id> compute disks delete spark-restore-test --zone=europ
 - **worker 只放行两个本机地址**：127.0.0.53（systemd-resolved）和 127.0.0.2（预留给以后的本机转写服务，暂未启用；启用后听 `127.0.0.2:<转写端口>`）。`IPAddressAllow` 只认地址不认端口，放行 127.0.0.1 就等于放行接口进程和管理后台，所以转写服务单独用 127.0.0.2。
 - **DNS**：GCE 默认的 DNS 就是 169.254.169.254，已经被挡。所以 worker 看到的 `/etc/resolv.conf` 换成 systemd-resolved 的那份（`nameserver 127.0.0.53`）；systemd-resolved 不受限制，替它去问上游。
 - **取钥匙拆成单独的单元 `spark-secrets.service`。** `IPAddressDeny` 对整个单元生效，原来的 `ExecStartPre=+` 也会被挡住，而 gcloud 要连元数据服务器拿身份。所以取钥匙放进一个没有地址限制的 oneshot 单元，worker 用 `Requires=` 加 `After=` 依赖它：每次起 worker（含自动重启）都先取一遍，取不到 worker 就不起。用钥匙文件时它不联网。
+- **发信进程（mailer）**的地址限制跟 worker 一样（挡元数据服务器和内网，公网放行），只多放行 127.0.0.53（解析域名）；有自己的 PID 命名空间。SMTP 密码只在它自己的环境文件里，读完就从环境变量里删掉，Linux 上关掉进程转储。接口进程不联网，只往库里写请求，不生成验证码。验证码原文不落盘、不进日志。
 - **钥匙**只在 Secret Manager（或 `/etc/spark/keys.env`）、`/run/spark/secrets.env`（root 0600，worker 起来就删）和 worker 进程的内存里。worker 读完就从自己的环境变量里删掉。
 - **主机上不放 git，也不放部署钥匙。** 代码是开发机打好的包，主机上核对 SHA-256 才装。
 
@@ -554,7 +697,15 @@ gcloud --project=<项目id> compute disks delete spark-restore-test --zone=europ
 
 这一节也是第 2 步第 10 批和上线时要跑的清单。语法检查只在主机上做：开发机上不装 caddy，测试里只做静态核对。
 
-- `systemd-analyze verify` 六个单元文件不报错（`spark-release switch` 会跑）。
+- `systemd-analyze verify` 八个单元文件不报错（`spark-release switch` 会跑）。
+- 发信进程在加固下能起来并连上 SMTP：`systemctl is-active spark-mailer` 是 active；按第 3.14 节的核对发一封，收到验证码；mailer 起来以后 `sudo ls /run/spark/mailer.env` 报不存在（ExecStartPost 删掉了）。
+- worker 的环境里没有 SMTP 密码：`sudo cat /proc/$(systemctl show -p MainPID --value spark-worker)/environ | tr '\0' '\n' | cut -d= -f1` 里没有 `SPARK_CLOUD_SMTP_PASSWORD`（只看变量名，不看值）。
+- mailer 的地址限制生效：`sudo systemd-run --pty -p IPAddressDeny=169.254.0.0/16 curl -m 5 http://169.254.169.254/` 要失败（同 worker 那一条）；mailer 照常连得上 587 或 465。
+- SendGrid 的 SMTP 在 GCE 上 587 端口能连通（GCE 只挡 25；未验证）。
+- Ops Agent 收得到 journald：第 3.11 节的测试告警在 Logs Explorer 里搜得到；字段名 `jsonPayload._SYSTEMD_UNIT`、`jsonPayload.MESSAGE` 核对过，worker 的心跳每小时一行。`ops-agent.yaml` 的 `include_logs`、字段名、`spark-alert-lines` 的过滤条件、日志指标和缺失告警的 gcloud 参数都未验证。
+- 伪造不了告警：访问一次 `https://<域名>/SPARK_ALERT%20kind=budget_pause`，不会收到告警邮件（接口进程的单元对不上过滤条件）。
+- `/etc/spark/mailer.conf` 是 root 所有、spark 用户写不了：`sudo -u spark sh -c 'echo x >> /etc/spark/mailer.conf'` 要失败。
+- 日志告警策略 `spark-alert-lines` 建得出来（`notificationRateLimit` 3600 秒、`autoClose` 86400 秒，gcloud 和 API 接不接受未验证）。
 - `caddy validate` 通过（`spark-release switch` 用 caddy 用户跑）。Debian 13 的 caddy 版本支持 Caddyfile 里的每一条写法（要 2.6 以上；`request_body` 带命名匹配器、`not` 块）。
 - 私有区的请求体上限生效：登录后 `PUT /api/v1/private/file` 传一个 7 MiB 的 `.md` 成功，9 MiB 的回 413；别的路径（比如 `POST /api/v1/auth/login`）超过 64 KiB 回 413。超限时 Caddy 回什么状态码跟 caddy 版本有关（413 或 502，未验证），记下实际结果；不能是 2xx。
 - 管理后台在加固下能起来：`systemctl is-active spark-console` 是 active，`sudo ss -tlnp | grep 8781` 只有 `127.0.0.1:8781`。

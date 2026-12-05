@@ -65,7 +65,7 @@ for s in $SECRET_NAMES; do
 done
 
 step "主机上的服务"
-REMOTE='echo "现在：$(readlink /opt/spark/app 2>/dev/null || echo 无)"; echo "上一个：$(readlink /opt/spark/app.prev 2>/dev/null || echo 无)"; for u in spark-api spark-worker spark-console caddy spark-db-backup.timer; do echo "${u}：$(systemctl is-active "$u" 2>/dev/null || true)"; done; df -h /mnt/spark | tail -n 1; echo "最近的导出：$(sudo -n ls -1t /mnt/spark/db/backup 2>/dev/null | head -n 1)"'
+REMOTE='echo "现在：$(readlink /opt/spark/app 2>/dev/null || echo 无)"; echo "上一个：$(readlink /opt/spark/app.prev 2>/dev/null || echo 无)"; for u in spark-api spark-worker spark-console spark-mailer caddy spark-db-backup.timer; do echo "${u}：$(systemctl is-active "$u" 2>/dev/null || true)"; done; df -h /mnt/spark | tail -n 1; echo "最近的导出：$(sudo -n ls -1t /mnt/spark/db/backup 2>/dev/null | head -n 1)"'
 if [ "$APPLY" = 1 ]; then
 	host_query "$REMOTE"
 	printf '%s\n' "$HOST_OUT"

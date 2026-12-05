@@ -416,6 +416,11 @@ elif is_("beta", "monitoring", "channels", "list"):
     out([f"{n}\tprojects/{project}/notificationChannels/77" for n in L("channels")])
 elif is_("beta", "monitoring", "channels", "create"):
     L("channels").append(opts["display-name"])
+elif is_("logging", "metrics", "list"):
+    out(L("metrics"))
+elif is_("logging", "metrics", "create"):
+    L("metrics").append(pos[3])
+    D("metric_filters")[pos[3]] = opts["log-filter"]
 elif is_("alpha", "monitoring", "policies", "list"):
     out([p["displayName"] for p in L("alerts")])
 elif is_("alpha", "monitoring", "policies", "create"):
@@ -633,7 +638,8 @@ def test_preview_prints_the_commands(tmp_path):
                  "compute disks create spark-data", "compute instances create spark-server",
                  "secrets create spark-openrouter-key", "secrets create spark-asr-key",
                  "resource-policies create snapshot-schedule spark-data-daily", "monitoring uptime create",
-                 "monitoring channels create", "policies create"):
+                 "monitoring channels create", "policies create", "logging metrics create spark-worker-heartbeat",
+                 "spark-worker-heartbeat-missing"):
         assert frag in out, frag
     assert f"--project={PROJECT}" in out
     # 放钥匙的命令打印出来，给管理员本人用
@@ -799,11 +805,58 @@ def test_cloud_setup_query_failure_stops_before_creating(tmp_path):
 
 def test_cloud_setup_secret_values_present_no_key_commands(tmp_path):
     env, log, state = _real_tools_env(tmp_path)
-    state.write_text(json.dumps({"secret_values": ["spark-openrouter-key", "spark-asr-key"]}))
+    state.write_text(json.dumps({"secret_values": ["spark-openrouter-key", "spark-asr-key", "spark-smtp-password"]}))
     r = _apply_setup(tmp_path, env)
     assert r.returncode == 0, r.stderr
     assert "read -rs" not in r.stdout
     assert "两条密钥都已有值" in r.stdout
+
+
+def test_cloud_setup_smtp_secret_without_value_is_only_a_hint(tmp_path):
+    """发邮件那一批：SMTP 密码单独一条密钥，只给 spark-vm 读；没值只打印命令，不算警告（退出码 0）。"""
+    env, log, state = _real_tools_env(tmp_path)
+    state.write_text(json.dumps({"secret_values": ["spark-openrouter-key", "spark-asr-key"]}))
+    r = _apply_setup(tmp_path, env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "两条密钥都已有值" in r.stdout
+    assert "secrets versions add spark-smtp-password" in r.stdout and "Mail Send" in r.stdout
+    st = json.loads(state.read_text())
+    sa = f"serviceAccount:spark-vm@{PROJECT}.iam.gserviceaccount.com"
+    assert st["secrets"]["spark-smtp-password"] == [["roles/secretmanager.secretAccessor", sa]]
+
+
+def test_cloud_setup_log_alert_policy(tmp_path):
+    env, log, state = _real_tools_env(tmp_path)
+    r = _apply_setup(tmp_path, env, "--monitoring")
+    assert r.returncode == 0, r.stdout + r.stderr
+    st = json.loads(state.read_text())
+    assert [a["displayName"] for a in st["alerts"]] == ["spark-health-failing", "spark-alert-lines",
+                                                        "spark-worker-heartbeat-missing"]
+    pol = st["alerts"][1]
+    cond = pol["conditions"][0]["conditionMatchedLog"]
+    # 只认行首，并且只认 worker、mailer 两个单元：接口的访问日志里出现这串字也对不上
+    assert 'jsonPayload.MESSAGE =~ "^SPARK_ALERT kind="' in cond["filter"]
+    assert 'jsonPayload._SYSTEMD_UNIT =~ "^spark-(worker|mailer)[.]service$"' in cond["filter"]
+    assert "spark-api" not in cond["filter"]
+    # 心跳缺失：日志指标 + 2 小时没有数据就告警
+    assert st["metrics"] == ["spark-worker-heartbeat"]
+    mf = st["metric_filters"]["spark-worker-heartbeat"]
+    assert 'jsonPayload.MESSAGE = "SPARK_HEARTBEAT worker"' in mf and "spark-worker.service" in mf
+    hb = st["alerts"][2]
+    absent = hb["conditions"][0]["conditionAbsent"]
+    assert absent["duration"] == "7200s"
+    assert "logging.googleapis.com/user/spark-worker-heartbeat" in absent["filter"]
+    assert hb["notificationChannels"] == [f"projects/{PROJECT}/notificationChannels/77"]
+    assert pol["alertStrategy"]["notificationRateLimit"]["period"] == "3600s"
+    assert pol["notificationChannels"] == [f"projects/{PROJECT}/notificationChannels/77"]
+    assert not list(tmp_path.glob("spark-alert-policy.*"))
+    # 再跑一遍：同名就跳过
+    log.write_text("")
+    r2 = _apply_setup(tmp_path, env, "--monitoring")
+    assert r2.returncode == 0 and "已有告警策略：spark-alert-lines" in r2.stdout
+    assert "已有告警策略：spark-worker-heartbeat-missing" in r2.stdout and "已有日志指标：spark-worker-heartbeat" in r2.stdout
+    assert [c for c in _gcloud_calls(log) if _is_mutation(c)] == []
+
 
 
 # ---------------------------------------------------------------- release / rollback / tunnel / status
@@ -1376,7 +1429,13 @@ def test_host_release_preview_switch_handles_console(tmp_path):
     enable_console = lines.index("将执行：systemctl enable spark-console.service")
     restart_console = lines.index("将执行：systemctl restart spark-console.service")
     assert restart_api < start_worker < caddy < enable_console < restart_console
-    assert restart_console == max(i for i, line in enumerate(lines) if line.startswith("将执行：systemctl "))
+    # 管理后台是最后一个必须起来的；发信进程排在它后面，起不来只报警告（发邮件那一批）
+    assert restart_console == max(i for i, line in enumerate(lines)
+                                  if line.startswith("将执行：systemctl ") and "spark-mailer" not in line)
+    enable_mailer = lines.index("将执行：systemctl enable spark-mailer.service")
+    restart_mailer = lines.index("将执行：systemctl restart spark-mailer.service")
+    assert restart_console < enable_mailer < restart_mailer
+    assert lines[stop_worker + 2] == "将执行：systemctl stop spark-mailer.service"
     assert "apply 时：systemctl is-enabled" in r.stdout
 
 
@@ -1444,8 +1503,9 @@ def test_host_release_preview_stop_also_stops_console(tmp_path):
     r = _run("host-release.sh", ["stop"], env)
     assert r.returncode == 0, r.stderr
     lines = [line for line in r.stdout.splitlines() if line.startswith("将执行：")]
-    assert lines[:4] == ["将执行：systemctl start spark-db-backup.service", "将执行：systemctl stop spark-worker.service",
-                         "将执行：systemctl stop spark-api.service", "将执行：systemctl stop spark-console.service"]
+    assert lines[:5] == ["将执行：systemctl start spark-db-backup.service", "将执行：systemctl stop spark-worker.service",
+                         "将执行：systemctl stop spark-api.service", "将执行：systemctl stop spark-console.service",
+                         "将执行：systemctl stop spark-mailer.service"]
 
 
 def _release_with_units(base, rel, with_console: bool):
@@ -1491,3 +1551,77 @@ def test_switch_第一次装管理后台单元_不先停(tmp_path):
     assert any(c.startswith("install ") and c.endswith("/systemd/system/spark-console.service") for c in calls)
     verify = [c for c in calls if c.startswith("systemd-analyze verify")]
     assert verify and "spark-console.service" in verify[0]
+
+
+# ---------------------------------------------------------------- 发邮件那一批：发信单元跟着切换走
+
+def _data_root_ready(tmp_path):
+    """数据根目录建好了（有 cloud.json）：switch 会一直走到起服务。"""
+    data = tmp_path / "host" / "mnt-spark"
+    data.mkdir(parents=True, exist_ok=True)
+    (data / "cloud.json").write_text("{}", encoding="utf-8")
+
+
+def test_switch_到没有发信单元的旧发布_停掉并disable(tmp_path):
+    script, env, base, log = _fake_host(tmp_path)
+    _release_with_units(base, "b" * 12, with_console=True)
+    _data_root_ready(tmp_path)
+    d = base / "releases" / ("b" * 12) / "cloud" / "deploy"
+    for name in ("spark-mailer.service", "spark-mailer-secrets.service"):
+        (d / name).unlink()
+    units_dir = tmp_path / "host" / "etc" / "systemd" / "system"
+    (units_dir / "spark-mailer.service").write_text("# 新版本装过\n", encoding="utf-8")
+    r = subprocess.run([_bash(), str(script), "switch", "b" * 12, "--after-snapshot", "--apply"], env=env,
+                       capture_output=True, text=True, timeout=60, cwd=env["HOME"])
+    assert r.returncode == 0, r.stdout + r.stderr
+    calls = _calls(log)
+    assert "systemctl stop spark-mailer.service" in calls and "systemctl disable spark-mailer.service" in calls
+    assert not any("restart spark-mailer" in c or "enable spark-mailer" in c for c in calls)
+    assert "systemctl restart spark-console.service" in calls
+    assert (units_dir / "spark-mailer.service").exists()
+
+
+def test_switch_第一次装发信单元_不先停_起不来只警告(tmp_path):
+    script, env, base, log = _fake_host(tmp_path)
+    _release_with_units(base, "b" * 12, with_console=True)
+    _data_root_ready(tmp_path)
+    bindir = pathlib.Path(env["PATH"].split(":")[0])
+    (bindir / "systemctl").write_text(
+        '#!/bin/sh\nprintf \'%s\\n\' "$(basename "$0") $*" >> "$FAKE_LOG"\n'
+        'if [ "$1" = restart ] && [ "$2" = spark-mailer.service ]; then exit 1; fi\nexit 0\n', encoding="utf-8")
+    r = subprocess.run([_bash(), str(script), "switch", "b" * 12, "--after-snapshot", "--apply"], env=env,
+                       capture_output=True, text=True, timeout=60, cwd=env["HOME"])
+    assert r.returncode == 0, r.stdout + r.stderr
+    calls = _calls(log)
+    assert "systemctl stop spark-mailer.service" not in calls
+    assert "发信进程的单元还没装过" in r.stdout
+    assert "systemctl restart spark-mailer.service" in calls
+    assert "警告：发信进程没起来" in r.stdout
+
+
+def test_cloud_setup_alert_filter_is_anchored_and_unit_limited():
+    """接口访问日志里出现 SPARK_ALERT 这串字时，对不上日志告警的过滤条件：只认行首，只认 worker、mailer 单元。"""
+    text = (DEPLOY / "scripts/gcp/cloud-setup.sh").read_text(encoding="utf-8")
+    m = re.search(r"^ALERT_FILTER=(.+)$", text, re.M)
+    assert m, "找不到 ALERT_FILTER"
+    flt = m.group(1)
+    assert '=~ "^SPARK_ALERT kind="' in flt                       # 行首锚定
+    assert "jsonPayload._SYSTEMD_UNIT" in flt and "ALERT_UNITS" in flt
+    units = re.search(r"^ALERT_UNITS='(.+)'$", text, re.M).group(1)
+    assert units == "^spark-(worker|mailer)[.]service$"
+    unit_re = re.compile(units)
+    for ok in ("spark-worker.service", "spark-mailer.service"):
+        assert unit_re.search(ok)
+    for bad in ("spark-api.service", "spark-console.service", "spark-workerXservice", "xspark-worker.service",
+                "spark-worker.service.evil", "sshd.service"):
+        assert not unit_re.search(bad), bad
+    # 正文：真告警行（alerts.emit 打的，没有前缀）对得上；接口访问日志里夹着这串字的行对不上
+    sys.path.insert(0, str(ROOT))
+    from cloud import alerts
+    body_re = re.compile(r"^SPARK_ALERT kind=")
+    assert body_re.search(alerts.line("budget_pause", "x"))
+    forged = '127.0.0.1 "GET /SPARK_ALERT%20kind=budget_pause HTTP/1.1" 404 SPARK_ALERT kind=budget_pause'
+    assert not body_re.search(forged)
+    assert not body_re.search("[2026-12-05 10:00:00] 订阅 SPARK_ALERT kind=budget_pause")
+    # 过滤条件里不再有全文搜索
+    assert 'AND "SPARK_ALERT kind="' not in text

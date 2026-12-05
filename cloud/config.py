@@ -46,6 +46,30 @@ worker 和管理后台是两个进程，环境变量可能不一样，两边看�
 
 管理员在后台改的上限存在数据库的 server_settings 里，优先于 budget_usd（cloud/public/spend_store.py）。
 
+发信（忘记密码的验证码，cloud/mailer/）分两处配，由 load_mail_file 和 load_mail 读：
+
+cloud.json 的 mail 对象（spark 用户能改这个文件，所以只放不影响「往哪儿登录」的项）：
+
+| mail 里的项 | 说明 | 默认值 |
+|---|---|---|
+| enabled | 开不开自助找回密码（true / false） | false |
+| from_addr | 发件地址 | 无，enabled 时必填 |
+| from_name | 发件人名字 | Spark Cloud |
+
+SMTP 往哪儿登录由 root 管：/etc/spark/mailer.conf（root 所有，spark 用户不能写），经 spark-mailer.service 的
+EnvironmentFile 进 mailer 的环境变量，只有 mailer 读：
+
+| 环境变量 | 说明 | 默认值 |
+|---|---|---|
+| SPARK_CLOUD_SMTP_HOST | SMTP 服务器的域名（不带协议、端口，不能是 IP） | 无，enabled 时必填 |
+| SPARK_CLOUD_SMTP_PORT | 只能是 587 或 465（GCE 挡 25 端口） | 跟 security 配对 |
+| SPARK_CLOUD_SMTP_SECURITY | starttls（配 587）或 ssl（配 465） | starttls |
+| SPARK_CLOUD_SMTP_USERNAME | SMTP 用户名；空表示不登录 | 空 |
+
+cloud.json 的 mail 里出现 host、port、security、username：拒绝启动，提示改到 /etc/spark/mailer.conf。
+SMTP 密码也不放 cloud.json：只从 mailer 的环境变量 SPARK_CLOUD_SMTP_PASSWORD 读。mail 里写了 password 这类不认识的项，报错。
+接口进程只读 mail.enabled（load_mail_file）；mailer 读全部（load_mail）。写错就拒绝启动。
+
 钥匙只从 worker 自己的环境变量读（SPARK_CLOUD_OPENROUTER_API_KEY、SPARK_CLOUD_ASR_API_KEY，方案 7.2 节），
 不从命令行、cloud.json 读；这里也不读钥匙，由 cloud/processing/policy.py 读和核对。
 
@@ -87,8 +111,9 @@ DEFAULT_BUDGET_WARN_PERCENT = 80
 DEFAULT_ASR_USD_PER_MINUTE = 0
 MAX_ASR_USD_PER_MINUTE = 100
 BUDGET_FILE_KEYS = ("budget_usd", "budget_warn_percent", "asr_usd_per_minute")
+MAIL_FILE_KEYS = ("mail",)
 FILE_KEYS = (("domain", "port", "model", "check_interval") + WORKER_FILE_KEYS + PRIVATE_FILE_KEYS + CONSOLE_FILE_KEYS
-             + BUDGET_FILE_KEYS)
+             + BUDGET_FILE_KEYS + MAIL_FILE_KEYS)
 
 ENV_DATA_ROOT = "SPARK_CLOUD_DATA"
 ENV_DOMAIN = "SPARK_CLOUD_DOMAIN"
@@ -103,6 +128,8 @@ ENV_PRIVATE_QUOTA_MB = "SPARK_CLOUD_PRIVATE_QUOTA_MB"
 ENV_PRIVATE_FILE_MB = "SPARK_CLOUD_PRIVATE_FILE_MB"
 ENV_PRIVATE_MAX_ENTRIES = "SPARK_CLOUD_PRIVATE_MAX_ENTRIES"
 ENV_CONSOLE_PORT = "SPARK_CLOUD_CONSOLE_PORT"
+# 发信进程（mailer）的 SMTP 密码。只从 mailer 自己的环境变量读（cloud/mailer/main.py），不读 cloud.json
+ENV_SMTP_PASSWORD = "SPARK_CLOUD_SMTP_PASSWORD"
 
 _LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 
@@ -403,3 +430,111 @@ def load_budget(data_root: str) -> BudgetConfig:
                                    lambda v, w: usd_to_micros(v, w, MAX_ASR_USD_PER_MINUTE)),
         sources=sources,
     )
+
+
+# ---------------------------------------------------------------- 发信的一段（忘记密码的验证码）
+
+MAIL_KEYS = ("enabled", "from_addr", "from_name")                 # cloud.json 的 mail 只认这三项
+MAIL_SMTP_KEYS = ("host", "port", "security", "username")         # 这四项只能放 /etc/spark/mailer.conf（root 管）
+MAILER_CONF = "/etc/spark/mailer.conf"
+ENV_SMTP_HOST = "SPARK_CLOUD_SMTP_HOST"
+ENV_SMTP_PORT = "SPARK_CLOUD_SMTP_PORT"
+ENV_SMTP_SECURITY = "SPARK_CLOUD_SMTP_SECURITY"
+ENV_SMTP_USERNAME = "SPARK_CLOUD_SMTP_USERNAME"
+MAIL_PORTS = {"starttls": 587, "ssl": 465}       # GCE 挡 25 端口；只认这两种，端口和加密方式要配对
+DEFAULT_MAIL_FROM_NAME = "Spark Cloud"
+MAX_MAIL_FIELD = 200
+_MAIL_ADDR = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@([A-Za-z0-9-]{1,63}\.)+[A-Za-z]{2,24}$")
+
+
+@dataclass(frozen=True)
+class MailConfig:
+    enabled: bool = False
+    host: str = ""
+    port: int = 587
+    security: str = "starttls"
+    username: str = ""
+    from_addr: str = ""
+    from_name: str = DEFAULT_MAIL_FROM_NAME
+
+    @property
+    def login(self) -> bool:
+        return bool(self.username)
+
+
+def _mail_text(value, where: str) -> str:
+    if not isinstance(value, str):
+        raise ConfigError(f"{where}：要是文字，收到 {value!r}")
+    text = value.strip()
+    if len(text) > MAX_MAIL_FIELD or any(not ch.isprintable() for ch in text):
+        raise ConfigError(f"{where}：不能有换行、控制字符，最多 {MAX_MAIL_FIELD} 个字符")
+    return text
+
+
+def load_mail_file(data_root: str) -> MailConfig:
+    """cloud.json 的 mail 段：只有 enabled、from_addr、from_name（SMTP 的 host 等四项都是默认值）。
+    没写就是不开。写了 host、port、security、username 任何一项：拒绝（它们只能放 /etc/spark/mailer.conf，
+    spark 用户能改 cloud.json，不能让它决定往哪儿登录）。写错抛 ConfigError。接口进程用这个。"""
+    file = read_file(data_root)
+    raw = file.get("mail")
+    if raw is None:
+        return MailConfig()
+    where = f"{FILE_NAME} 的 mail"
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{where}：要是对象")
+    moved = [k for k in MAIL_SMTP_KEYS if k in raw]
+    if moved:
+        raise ConfigError(f"{where}：{', '.join(moved)} 不能放在 {FILE_NAME} 里（spark 用户能改这个文件）。"
+                          f"改到 {MAILER_CONF}（root 管，变量名 SPARK_CLOUD_SMTP_HOST 这类），再删掉这几项")
+    unknown = sorted(set(raw) - set(MAIL_KEYS))
+    if unknown:
+        hint = "（SMTP 密码不放 cloud.json，放 mailer 的密钥）" if any("pass" in k.lower() for k in unknown) else ""
+        raise ConfigError(f"{where}：不认识的项 {', '.join(unknown)}{hint}（只认 {', '.join(MAIL_KEYS)}）")
+    enabled = raw.get("enabled", False)
+    if not isinstance(enabled, bool):
+        raise ConfigError(f"{where}.enabled：要是 true 或 false，收到 {enabled!r}")
+    from_addr = _mail_text(raw.get("from_addr", "") or "", f"{where}.from_addr")
+    if from_addr and not _MAIL_ADDR.match(from_addr):
+        raise ConfigError(f"{where}.from_addr：要是邮箱地址，收到 {from_addr!r}")
+    from_name = _mail_text(raw.get("from_name", DEFAULT_MAIL_FROM_NAME) or DEFAULT_MAIL_FROM_NAME,
+                           f"{where}.from_name")
+    if enabled and not from_addr:
+        raise ConfigError(f"{where}：开了发信（enabled）要写 from_addr")
+    return MailConfig(enabled=enabled, from_addr=from_addr, from_name=from_name)
+
+
+def load_mail(data_root: str, env: Optional[Mapping[str, str]] = None) -> MailConfig:
+    """mailer 用：cloud.json 的 mail 段（load_mail_file）加 /etc/spark/mailer.conf 经环境变量给的 SMTP 四项。
+    env 不给就读 os.environ。没开发信（enabled 为假）时不核对 SMTP 四项。写错抛 ConfigError。"""
+    base = load_mail_file(data_root)
+    if not base.enabled:
+        return base
+    src = os.environ if env is None else env
+    where = f"{MAILER_CONF}（{ENV_SMTP_HOST} 等）"
+
+    def get(name: str) -> str:
+        value = src.get(name) or ""
+        return _mail_text(value, f"{where} 的 {name}") if value else ""
+
+    security = get(ENV_SMTP_SECURITY) or "starttls"
+    if security not in MAIL_PORTS:
+        raise ConfigError(f"{where}：{ENV_SMTP_SECURITY} 只能是 starttls 或 ssl，收到 {security!r}")
+    port_text = get(ENV_SMTP_PORT)
+    if port_text:
+        if not port_text.isascii() or not port_text.isdigit():
+            raise ConfigError(f"{where}：{ENV_SMTP_PORT} 只能是 587（starttls）或 465（ssl），收到 {port_text!r}")
+        port = int(port_text)
+    else:
+        port = MAIL_PORTS[security]
+    if port not in MAIL_PORTS.values():
+        raise ConfigError(f"{where}：{ENV_SMTP_PORT} 只能是 587（starttls）或 465（ssl），收到 {port!r}")
+    if MAIL_PORTS[security] != port:
+        raise ConfigError(f"{where}：security 是 {security} 时端口要是 {MAIL_PORTS[security]}，收到 {port}")
+    host_text = get(ENV_SMTP_HOST)
+    host = _domain(host_text, f"{where} 的 {ENV_SMTP_HOST}") if host_text else ""
+    if not host:
+        raise ConfigError(f"开了发信（enabled）要在 {MAILER_CONF} 里写 {ENV_SMTP_HOST}"
+                          f"（文件不存在时照 cloud/deploy/mailer.conf.example 建一个）")
+    username = get(ENV_SMTP_USERNAME)
+    return MailConfig(enabled=True, host=host, port=port, security=security, username=username,
+                      from_addr=base.from_addr, from_name=base.from_name)

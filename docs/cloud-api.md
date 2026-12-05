@@ -3,6 +3,7 @@
 方案见 `docs/云端第1步方案.md` 5.1–5.4 节。代码在 `cloud/api/`，测试在 `tests/test_cloud_api.py`。
 第 2 步加的公共目录、关注、我的最新见 `docs/云端第2步方案.md` 3.1–3.3 节和下面「公共目录、关注、我的最新」一节，测试在 `tests/test_cloud_api_catalog.py`。
 第 2 步加的私有区见方案 3.5 节、第 5 节和下面「私有区」一节，测试在 `tests/test_cloud_api_private.py`、`tests/test_cloud_isolation.py`。
+发邮件那一批加的忘记密码见下面「忘记密码」一节，测试在 `tests/test_cloud_password_reset.py`。
 2026-12-04 第 2 步第 10 批跟代码逐条核对过：接口、错误码、上限。本机端到端走查见 `docs/云端第2步验收记录.md`。
 
 ## 进程和入口
@@ -25,7 +26,7 @@
    本机做存活检查时要带上 Host 头：`curl -H 'Host: <对外域名>' http://127.0.0.1:8780/api/v1/health`。
 2. **网址参数里有 `token` 或 `access_token`**：回 400 `token_in_url`。令牌只能放在 `Authorization` 头里。
 3. **路径**不在下表里回 404 `not_found`（双斜杠、末尾多斜杠也是 404，不跳转）；路径对、方法不对回 405。不自动回 OPTIONS。
-4. **登录**：除了 `/health`、`/auth/register`、`/auth/login`，都要 `Authorization: Bearer <令牌>`。
+4. **登录**：除了 `/health`、`/auth/register`、`/auth/login`、`/auth/password/forgot`、`/auth/password/reset`，都要 `Authorization: Bearer <令牌>`。
    没有、写法不对、过期、被作废、账号停用、改过密码：一律 401 `unauthorized`，带 `WWW-Authenticate: Bearer`。
 5. **请求体上限**：登录通过的 `PUT /private/file` 是私有区单个文件的上限（默认 8 MB，`private_file_mb`）；别的接口一律 64 KB。超了回 413。
 
@@ -41,6 +42,8 @@
 | `POST /auth/logout` | 是 | | `{"ok": true}`，当前令牌作废 |
 | `GET /auth/session` | 是 | | `{"account": {"id", "email", "role"}, "device_name", "expires_at"}` |
 | `POST /auth/password` | 是 | `old_password`、`new_password` | `{"token", "expires_at", "sessions_revoked"}` |
+| `POST /auth/password/forgot` | 否 | `email` | 202，`{"ok": true, "message"}`，见「忘记密码」 |
+| `POST /auth/password/reset` | 否 | `email`、`code`、`new_password` | `{"ok": true, "sessions_revoked"}`，见「忘记密码」 |
 | `GET /info` | 是 | | `{"server": "Spark Server", "version", "format_version": 1}` |
 | `GET /public/subscriptions` | 是 | | `{"subscriptions": [...], "count"}`。用 `/catalog` 代替，第 3 步删 |
 | `GET /public/tree` | 是 | | `{"files": [{"path", "sha", "size"}], "count"}` |
@@ -63,6 +66,32 @@
   - `sha` 是 git 的 blob sha：`sha1("blob <大小>\0" + 内容)`，跟个人版的同步清单一样。
   - 清单不进点开头的文件夹，不列点开头的文件和 `.log`、`.tmp`、`.partial`，不跟随文件夹的符号链接，不列指向库外的文件。清单里有的都能下载。
   - 订阅列表只回 `id`、`kind`、`name`、`category`、`url`、`source_type`、`auto_check`、`skip_shorts`、`created_at`、`last_checked_at`。`output_dir`、`folder` 是主机上的路径，不回。
+
+## 忘记密码（发邮件那一批）
+
+代码在 `cloud/api/auth.py`、`cloud/accounts/resets.py`；发信在 `cloud/mailer/`（单独的进程 `spark-cloud mailer`）。部署和发信服务的配置见 `cloud/deploy/README.md` 第 3.14 节。
+
+**没开发信时**（`cloud.json` 没有 `mail` 段，或 `mail.enabled` 不是 `true`）：两个接口一律回 503 `reset_unavailable`「现在不能自助找回密码，请联系管理员」，不查账号、不写库。接口进程只在启动时读 `mail.enabled`。
+
+`POST /auth/password/forgot`，请求体 `{"email"}`：
+
+- 返回一律是 202 `{"ok": true, "message": "如果这个邮箱有账号，验证码会发到这个邮箱，15 分钟内有效"}`。账号不存在、已停用、是管理员，返回逐字节相同，库里都不记请求、不生成验证码。管理员只能在主机上用 `admin account reset-password` 改密码。
+- 接口进程只往 `password_resets` 表插一行 `pending`：不生成验证码，不联网（单元是 `IPAddressDeny=any`）。
+- 发信进程每 5 秒看一次：生成 8 位数字验证码，库里只存 HMAC-SHA256（16 字节随机盐）的散列，再经 SMTP 发出。验证码原文不落盘、不进日志。同一个账号有新请求时，旧请求和旧码作废，只发最新的那个。发失败换新码重试，一共 3 次，之后标失败、打告警行。
+- 邮箱格式不对：400 `bad_email`。
+- 限速：同一来源 1 小时 20 次，同一邮箱 24 小时 5 次（先查限速再查账号，429 不透露账号在不在），带 `Retry-After`。
+
+`POST /auth/password/reset`，请求体 `{"email", "code", "new_password"}`：
+
+- 验证码 15 分钟内有效（从发出时算），只能用一次，错 5 次作废。`code` 里的空格、连字符会去掉。
+- 新密码先过密码规则（至少 10 个字符），不合要求回 400 `weak_password`，不占验证码的次数。
+- 邮箱不存在、账号停用或是管理员、没有发出的码、码错了、过期、用过、作废：一律 400 `code_invalid`「验证码无效」，返回逐字节相同。核对用常量时间比较。
+- 成功：改密码，作废这个账号的全部会话（`auth_epoch` 加一），写审计 `account.reset_by_code`，这个账号别的请求和码也作废。不发新令牌：用新密码登录。
+- 两个请求同时用同一个码，只有一个成功（核对和改密码在同一个 `BEGIN IMMEDIATE` 写事务里）。
+- 要算密码哈希，跟登录一样先过哈希闸门（满了回 503 `busy`）。新密码的哈希在核对验证码之前就算，邮箱不存在也算，耗时相近。
+- 限速：同一来源加邮箱 15 分钟 5 次（成功的那一次不算）。另有按来源的限速（跟登录、注册共用，`guard.SourceLimiter`）：同一来源换着邮箱请求，超过上限回 429，在算密码哈希之前就拒。
+
+客户端（Mac、手机）的「忘记密码」界面还没做。
 
 ## 公共目录、关注、我的最新（第 2 步）
 
@@ -162,7 +191,8 @@
 | 400 | `bad_host` | Host 不对 |
 | 400 | `token_in_url` | 令牌放在了网址里 |
 | 400 | `bad_request` | 请求体不是 JSON 对象，或缺字段、字段不是文字 |
-| 400 | `bad_email`、`weak_password` | 注册、改密码时输入不合要求（密码至少 10 个字符） |
+| 400 | `bad_email`、`weak_password` | 注册、改密码、忘记密码时输入不合要求（密码至少 10 个字符） |
+| 400 | `code_invalid` | 凭验证码重设时：验证码不对、过期、用过、作废，或邮箱没有可用的码，都是「验证码无效」 |
 | 400 | `invite_invalid` | 邀请码没有、过期、用过、作废、邮箱对不上、邮箱已注册：都是「邀请码无效」 |
 | 400 | `bad_path` | 见「`/public/file` 的路径检查」 |
 | 400 | `bad_cursor` | `/latest` 的 `before` 不是上一页给的 `next_before` |
@@ -184,6 +214,7 @@
 | 503 | `busy` | 同时在算密码哈希的请求满了，或同时在传、在写的私有文件满了，或数据库忙，或私有库的锁 10 秒内拿不到，带 `Retry-After`（私有库的锁拿不到时可能不带） |
 | 503 | `public_unavailable`、`subscriptions_unavailable` | 公共库还没建，或订阅列表读不出来（`/catalog`、`/latest`、`PUT /follows/…` 也会回后者） |
 | 503 | `private_unavailable` | `users/` 不在，私有库建不了 |
+| 503 | `reset_unavailable` | 没开发信：「现在不能自助找回密码，请联系管理员」 |
 
 ## 防护
 

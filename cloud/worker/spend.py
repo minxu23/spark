@@ -23,8 +23,10 @@ GET /api/v1/credits 要管理钥匙，不用。
 跟管理后台看到的是同一个数；读不出来时用启动时的值，记一行日志。UTC 月初 15 分钟以内的快照不用来判断。本月花费按 cloud/public/spend_store 的定义算，
 用的是本月最后一次成功查到的值。查用量失败不让处理停下：本月有成功的值就照那个值判（同一把钥匙在同一个月里
 花费只增不减，已经到上限的仍然停）；本月一次都没查到，放行。
-- 到提醒线（默认 80%）：记一条 warn 事件（一个月一条）、写审计 budget.warn、记一行日志。不发邮件。
+- 到提醒线（默认 80%）：记一条 warn 事件（一个月一条）、写审计 budget.warn、记一行日志，
+  再打一行告警 SPARK_ALERT kind=budget_warn（cloud/alerts.py；Cloud Monitoring 按它发邮件，一个月一次）。
 - 到上限：记一条 pause 事件（只在从「没停」变成「停」时记）、写审计 budget.pause；返回 paused。
+  本月第一次停（本月还没有 pause 事件）时打一行告警 SPARK_ALERT kind=budget_pause；同一个月调高上限后又停，不再打。
 - 停着的时候花费又低于上限（管理员调高了上限）：记一条 resume 事件、写审计 budget.resume。
 - 下个月自动恢复：新的月份没有 pause 事件，本月花费从新的快照算起。
 审计的 actor 是 worker（不是账号 id）。
@@ -41,7 +43,7 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Callable, Optional
 
-from cloud import config
+from cloud import alerts, config
 from cloud.accounts.common import audit
 from cloud.db.connection import transaction
 from cloud.processing import policy as _policy
@@ -234,6 +236,7 @@ def gate(conn: sqlite3.Connection, budget: config.BudgetConfig, *, log: Callable
     t = spend_store._now(now)
     month = spend_store.month_of(t)
     lines: list[str] = []
+    alert_lines: list[tuple[str, str]] = []
     with transaction(conn):
         spend = spend_store.month_spend(conn, t, settle_seconds=spend_store.MONTH_START_SETTLE_SECONDS)
         limit, _src = spend_store.effective_budget(conn, budget.budget_micros)
@@ -244,10 +247,13 @@ def gate(conn: sqlite3.Connection, budget: config.BudgetConfig, *, log: Callable
             if spend >= warn_line and spend_store.add_event(conn, month, "warn", t, detail):
                 audit(conn, ACTOR, "budget.warn", month, detail, at=t)
                 lines.append(f"预算提醒：{detail}")
+                alert_lines.append(("budget_warn", f"本月模型花费到了提醒线：{detail}"))
             state = spend_store.pause_state(conn, month)
             if spend >= limit:
                 paused = True
                 if state != "pause":
+                    if state is None:            # 本月第一次停（resume 只跟在 pause 后面）
+                        alert_lines.append(("budget_pause", f"本月模型花费到了上限，暂停处理：{detail}"))
                     spend_store.add_event(conn, month, "pause", t, detail)
                     audit(conn, ACTOR, "budget.pause", month, detail, at=t)
                     lines.append(f"预算到上限，暂停处理：{detail}")
@@ -257,4 +263,6 @@ def gate(conn: sqlite3.Connection, budget: config.BudgetConfig, *, log: Callable
                 lines.append(f"预算低于上限，恢复处理：{detail}")
     for line in lines:
         log(line)
+    for kind, text in alert_lines:            # 事务提交以后才打：回滚了就不告警
+        alerts.emit(kind, text)
     return Verdict(spend=spend, budget=limit, warn_line=warn_line, paused=paused)

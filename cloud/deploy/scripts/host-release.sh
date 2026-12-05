@@ -10,10 +10,12 @@
 #       建这个发布自己的虚拟环境，装依赖。已经装过就跳过。还不切换，正在跑的服务不受影响。
 #   spark-release switch <提交号前12位>|--previous [--after-snapshot] [--apply]
 #       停 worker（当前这一条做完才退）→ app.prev 指向现在的发布 → app 指向目标发布 →
-#       装 fetch-secrets、backup-db、spark-release、六个 systemd 单元、Caddyfile（内容变了才装）→
+#       装 fetch-secrets、backup-db、spark-release、八个 systemd 单元、Caddyfile（内容变了才装）→
 #       数据根目录建好了就起服务，没建就停在这里，打印 admin init 的命令。
 #       管理后台（spark-console）跟 worker 一起停；起服务时最后起它（它起不来，worker 也已经起来了，脚本仍报错）。
 #       目标发布里没有 spark-console.service（第 2 步第 9 批以前的发布）：停掉并 disable 它，单元文件留着不删。
+#       发信进程（spark-mailer，发邮件那一批）也跟 worker 一起停；起服务时放在最后，它起不来只报警告，
+#       不让脚本停下（自助找回密码不是主要功能）。目标发布里没有它：停掉并 disable，单元文件留着不删。
 #       有单元被 mask 了（systemctl mask，/etc/systemd/system/<单元> 是指向 /dev/null 的链接）：
 #       停下报错，什么都不停、不装（装单元会悄悄盖掉 mask）。
 #       目标就是现在的发布时：不动链接，只把文件装齐、把服务起来（第一次 admin init 之后用）。
@@ -21,7 +23,7 @@
 #       目标发布少了迁移文件（库已经被新代码迁过）→ 拒绝：旧代码遇到更新的库起不来。
 #       只有两条路：恢复升级前的数据库导出（或数据盘快照），或者留在新代码上（README「回滚」）。
 #   spark-release stop [--apply]
-#       先导出一次数据库（backup-db），再停 worker、接口进程和管理后台（打快照之前用）。导出失败就不停服务。
+#       先导出一次数据库（backup-db），再停 worker、接口进程、管理后台和发信进程（打快照之前用）。导出失败就不停服务。
 #
 # 默认只预览，打印将要执行的命令；加 --apply 才执行。不删除任何发布目录。
 
@@ -35,9 +37,10 @@ RELEASES="$BASE/releases"
 APP="$BASE/app"
 DATA="/mnt/spark"
 PY="/opt/python3.15/bin/python3.15"
-UNITS="spark-api.service spark-worker.service spark-console.service spark-secrets.service spark-db-backup.service spark-db-backup.timer"
-# 第 2 步第 9 批才有的单元。回滚到更早的发布时，发布里没有它：不装，停掉并 disable
-OPTIONAL_UNITS="spark-console.service"
+UNITS="spark-api.service spark-worker.service spark-console.service spark-secrets.service spark-db-backup.service spark-db-backup.timer spark-mailer.service spark-mailer-secrets.service"
+# 后来才有的单元（管理后台：第 2 步第 9 批；发信进程：发邮件那一批）。回滚到更早的发布时，发布里没有它们：
+# 不装，停掉并 disable
+OPTIONAL_UNITS="spark-console.service spark-mailer.service spark-mailer-secrets.service"
 MARKER=".spark-installed"
 
 die() {
@@ -187,6 +190,36 @@ stop_console() {
 	fi
 }
 
+# 停发信进程。单元还没装过（第一次装发邮件那一批以后的发布）时跳过
+MAILER_UNIT_FILE=/etc/systemd/system/spark-mailer.service
+# 发信服务器的配置（host、端口、用户名）：root 所有，spark 用户不能写。本脚本只核对，不建、不写值
+MAILER_CONF=/etc/spark/mailer.conf
+check_mailer_conf() {
+	if [ "$APPLY" != 1 ]; then
+		say "将核对：$MAILER_CONF 在不在、是不是 root 所有、spark 能不能写（只提示，不改）"
+		return 0
+	fi
+	if [ ! -e "$MAILER_CONF" ]; then
+		say "提示：$MAILER_CONF 不存在。要开自助找回密码时，【管理员本人】照 cloud/deploy/mailer.conf.example 建（root 所有，0644 或 0640）。没开可以不建"
+		return 0
+	fi
+	local owner perm
+	owner="$(stat -c %U "$MAILER_CONF" 2>/dev/null || true)"
+	perm="$(stat -c %a "$MAILER_CONF" 2>/dev/null || true)"
+	if [ -L "$MAILER_CONF" ] || [ "$owner" != root ] || ! [[ $perm =~ ^[0-7]{3,4}$ ]] || (( 8#$perm & 8#022 )); then
+		say "警告：$MAILER_CONF 不是 root 所有、或是链接、或 group/other 能写（现在：${owner:-?} ${perm:-?}）。spark 用户能改它就能决定 SMTP 往哪儿登录。改成 root 所有、0644 或 0640"
+	else
+		say "已核对：$MAILER_CONF root 所有，权限 $perm"
+	fi
+}
+stop_mailer() {
+	if [ "$APPLY" != 1 ] || [ -f "$MAILER_UNIT_FILE" ]; then
+		run systemctl stop spark-mailer.service
+	else
+		say "发信进程的单元还没装过，不用停"
+	fi
+}
+
 is_optional_unit() {
 	case " $OPTIONAL_UNITS " in *" $1 "*) return 0 ;; esac
 	return 1
@@ -293,6 +326,8 @@ cmd_switch() {
 	run systemctl stop spark-worker.service
 	# 管理后台也写库（会话、审计、管理请求）：切换期间不让它跑
 	stop_console
+	# 发信进程也写库（验证码的散列）
+	stop_mailer
 
 	if [ "$current" != "$target" ]; then
 		step "改链接"
@@ -311,11 +346,12 @@ cmd_switch() {
 	install_if_changed "$src/fetch-secrets" "$BASE/bin/fetch-secrets" 0755 || say "没变：fetch-secrets"
 	install_if_changed "$src/backup-db" "$BASE/bin/backup-db" 0755 || say "没变：backup-db"
 	install_if_changed "$src/scripts/host-release.sh" "$BASE/bin/spark-release" 0755 || say "没变：spark-release"
-	local units_changed=0 u console=1 present_units=""
+	local units_changed=0 u console=1 mailer=1 present_units=""
 	for u in $UNITS; do
 		if [ "$APPLY" = 1 ] && [ ! -f "$src/$u" ] && is_optional_unit "$u"; then
-			say "这个发布里没有 ${u}（第 2 步第 9 批以前的发布）：不装，停掉并 disable"
+			say "这个发布里没有 ${u}（比这个单元更早的发布）：不装，停掉并 disable"
 			[ "$u" != spark-console.service ] || console=0
+			[ "$u" != spark-mailer.service ] || mailer=0
 			continue
 		fi
 		present_units="$present_units $u"
@@ -323,6 +359,9 @@ cmd_switch() {
 	done
 	if [ "$console" = 0 ] && [ -f "$CONSOLE_UNIT_FILE" ]; then
 		run systemctl disable spark-console.service
+	fi
+	if [ "$mailer" = 0 ] && [ -f "$MAILER_UNIT_FILE" ]; then
+		run systemctl disable spark-mailer.service
 	fi
 	if [ "$units_changed" = 1 ]; then
 		run systemctl daemon-reload
@@ -377,6 +416,16 @@ cmd_switch() {
 		run systemctl enable spark-console.service
 		run systemctl restart spark-console.service
 	fi
+	# 发信进程放在最后：它起不来（比如 SMTP 密码没放）只报警告，别的服务照常
+	local mailer_ok=1
+	if [ "$mailer" = 1 ]; then
+		check_mailer_conf
+		run systemctl enable spark-mailer.service
+		if ! run systemctl restart spark-mailer.service; then
+			mailer_ok=0
+			say "警告：发信进程没起来，自助找回密码发不了验证码。看 journalctl -u spark-mailer-secrets -u spark-mailer -n 50"
+		fi
+	fi
 
 	step "核对"
 	if [ "$APPLY" = 1 ]; then
@@ -398,9 +447,14 @@ cmd_switch() {
 				die "管理后台没起来。看 journalctl -u spark-console -n 50"
 		fi
 		[ ! -e /run/spark/secrets.env ] || say "警告：/run/spark/secrets.env 还在（worker 起来后应该删掉）。人工核对"
+		if [ "$mailer" = 1 ] && [ "$mailer_ok" = 1 ]; then
+			systemctl is-active spark-mailer.service >/dev/null ||
+				say "警告：发信进程不在跑。看 journalctl -u spark-mailer-secrets -u spark-mailer -n 50"
+			[ ! -e /run/spark/mailer.env ] || say "警告：/run/spark/mailer.env 还在（mailer 起来后应该删掉）。人工核对"
+		fi
 		say "现在：$(readlink "$APP")；上一个：$(readlink "$BASE/app.prev" 2>/dev/null || echo 无)"
 	else
-		say "将核对：本机 http://127.0.0.1:8780/api/v1/health 回 200，worker 和管理后台在跑，/run/spark/secrets.env 已删"
+		say "将核对：本机 http://127.0.0.1:8780/api/v1/health 回 200，worker 和管理后台在跑，/run/spark/secrets.env 已删；发信进程不在跑只报警告"
 	fi
 	finish
 }
@@ -415,7 +469,7 @@ cmd_stop() {
 		shift
 	done
 	need_root
-	step "先导出一次数据库（backup-db），再停 worker、接口进程和管理后台（打快照之前）"
+	step "先导出一次数据库（backup-db），再停 worker、接口进程、管理后台和发信进程（打快照之前）"
 	if [ "$APPLY" != 1 ] || [ -f "$DATA/cloud.json" ]; then
 		# oneshot：导出做完（或失败）才返回。失败时 set -e 让脚本停在这里，服务不停
 		run systemctl start spark-db-backup.service
@@ -428,6 +482,7 @@ cmd_stop() {
 	run systemctl stop spark-worker.service
 	run systemctl stop spark-api.service
 	stop_console
+	stop_mailer
 	run sync
 	finish
 }

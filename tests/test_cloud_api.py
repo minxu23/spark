@@ -35,7 +35,9 @@ FAST = passwords.Params(n=2 ** 10, r=8, p=1)
 PROTECTED = [("POST", "/api/v1/auth/logout"), ("GET", "/api/v1/auth/session"), ("POST", "/api/v1/auth/password"),
              ("GET", "/api/v1/info"), ("GET", "/api/v1/public/subscriptions"), ("GET", "/api/v1/public/tree"),
              ("GET", "/api/v1/public/file")]
-OPEN = [("GET", "/api/v1/health"), ("POST", "/api/v1/auth/register"), ("POST", "/api/v1/auth/login")]
+OPEN = [("GET", "/api/v1/health"), ("POST", "/api/v1/auth/register"), ("POST", "/api/v1/auth/login"),
+        # 发邮件那一批：忘记密码、凭验证码重设（tests/test_cloud_password_reset.py）
+        ("POST", "/api/v1/auth/password/forgot"), ("POST", "/api/v1/auth/password/reset")]
 # 云端第 2 步第 3 批加的接口（docs/云端第2步方案.md 3.1 节），都要登录；测试在 tests/test_cloud_api_catalog.py
 STEP2_CATALOG = [("GET", "/api/v1/catalog"), ("GET", "/api/v1/follows"), ("PUT", "/api/v1/follows/<sub_id>"),
                  ("DELETE", "/api/v1/follows/<sub_id>"), ("GET", "/api/v1/latest")]

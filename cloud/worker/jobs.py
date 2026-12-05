@@ -4,6 +4,7 @@
 - finish：写结果和条数，状态改成 ok / failed / stopped。
 - interrupt_stale：worker 启动时把上一次没收尾的 running（进程被杀、机器重启）改成 interrupted。
 - recent：最近的几条，给 admin job list。
+- failure_streak：同一个订阅最近连着失败了几次（告警用，发邮件那一批）。
 - set_cost：写这个任务的模型花费（前后两次用量快照的差，百万分之一美元；第 2 步第 8 批）。
 
 error 只写给人看的原因，调用方保证不带钥匙（cloud/processing/seam.py 出的错误文字已经过了一遍）。
@@ -75,3 +76,14 @@ def recent(conn: sqlite3.Connection, limit: int = 20) -> list[dict]:
     limit = max(1, min(int(limit), 500))
     return [dict(r) for r in conn.execute("SELECT * FROM jobs ORDER BY started_at DESC, rowid DESC LIMIT ?",
                                           (limit,))]
+
+
+def failure_streak(conn: sqlite3.Connection, sub_id: str, limit: int = 10) -> int:
+    """这个订阅最近的任务里，从最新一条往前连着 failed 的条数（最多数到 limit）。还在跑的不算。"""
+    n = 0
+    for r in conn.execute("SELECT status FROM jobs WHERE sub_id = ? AND status != 'running'"
+                          " ORDER BY started_at DESC, rowid DESC LIMIT ?", (sub_id, max(1, int(limit)))):
+        if r["status"] != "failed":
+            break
+        n += 1
+    return n

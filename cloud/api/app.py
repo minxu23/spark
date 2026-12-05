@@ -4,7 +4,7 @@ create_app(data_root, domain) 做出应用。每个请求按这个顺序检查�
 1. Host 必须是对外域名，不对回 400（不看路径）；
 2. 网址参数里带 token、access_token，回 400（令牌只能放在 Authorization 头里）；
 3. 路径不在 5.2 节的清单里回 404，方法不对回 405；
-4. 除了 /health、/auth/register、/auth/login，一律要有效的 Bearer 令牌，没有回 401。
+4. 除了 /health、/auth/register、/auth/login、/auth/password/forgot、/auth/password/reset，一律要有效的 Bearer 令牌，没有回 401。
    默认拒绝：以后新加的接口不在 PUBLIC_ENDPOINTS 里就自动要登录。
 5. 请求体上限按接口分：只有登录后的 PUT /private/file 放大到私有区单个文件的上限（默认 8 MB），
    别的接口一律 MAX_BODY_BYTES（64 KB）。超了回 413。
@@ -37,7 +37,8 @@ FORMAT_VERSION = 1
 MAX_BODY_BYTES = 64 * 1024
 
 # 不登录也能用的接口（endpoint 名）。别的全要令牌。
-PUBLIC_ENDPOINTS = frozenset({"health", "auth.register", "auth.login"})
+PUBLIC_ENDPOINTS = frozenset({"health", "auth.register", "auth.login", "auth.forgot_password",
+                              "auth.reset_password"})
 # 请求体上限放大到私有区单个文件上限的唯一一条（cloud/api/private.PUT_ENDPOINT）
 PRIVATE_PUT_ENDPOINT = "private.put_file"
 
@@ -66,11 +67,13 @@ def create_app(data_root: str, domain: str, *, source_limiter: guard.SourceLimit
                auth_gate: guard.AuthGate | None = None,
                private_limits: private_files.Limits | None = None,
                private_write_gate: guard.AuthGate | None = None,
-               private_read_gate: guard.AuthGate | None = None) -> Flask:
+               private_read_gate: guard.AuthGate | None = None,
+               mail_enabled: bool = False) -> Flask:
     """data_root：数据根目录（库已经建好、迁移已经跑过）。domain：对外域名。
     private_limits：私有区的总量上限、单个文件上限、条目数上限（cloud/config.load_private 换算来的）；
     不给用默认的 2048 MB、8 MB、50000 个。private_write_gate：PUT /private/file 写盘的并发闸门（测试用；默认同时 4 个）。
-    private_read_gate：PUT /private/file 读请求体的并发闸门（测试用；默认同时 8 个）。"""
+    private_read_gate：PUT /private/file 读请求体的并发闸门（测试用；默认同时 8 个）。
+    mail_enabled：cloud.json 的 mail.enabled（cloud/config.load_mail_file）。假时忘记密码的两个接口回 503。"""
     if not data_root or not domain:
         raise ValueError("要给数据根目录和对外域名")
     app = Flask(__name__, static_folder=None)
@@ -80,6 +83,7 @@ def create_app(data_root: str, domain: str, *, source_limiter: guard.SourceLimit
         SPARK_DOMAIN=domain.lower(),
         PROPAGATE_EXCEPTIONS=False,
         TRAP_HTTP_EXCEPTIONS=False,
+        SPARK_MAIL_ENABLED=bool(mail_enabled),
     )
     app.url_map.merge_slashes = False          # 「//api/v1/info」不跳转（308），按不认识的路径回 404
     app.json.ensure_ascii = False

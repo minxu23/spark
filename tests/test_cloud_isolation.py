@@ -53,7 +53,9 @@ SAME = "Spark/笔记/同名.md"
 EMAILS = {"A": "a@example.com", "B": "b@example.com", "C": "c@example.com"}
 
 # 路由分类表（endpoint, 方法）。HEAD 跟着 GET 走，不单列。出现没分类的新路由，test_1 失败。
-OPEN = {("health", "GET"), ("auth.register", "POST"), ("auth.login", "POST")}
+OPEN = {("health", "GET"), ("auth.register", "POST"), ("auth.login", "POST"),
+        # 发邮件那一批：忘记密码、凭验证码重设（不带令牌，账号只来自请求体里的邮箱和验证码）
+        ("auth.forgot_password", "POST"), ("auth.reset_password", "POST")}
 LOGGED_IN_PUBLIC = {
     ("auth.logout", "POST"), ("auth.session", "GET"), ("auth.change_password", "POST"), ("info", "GET"),
     ("public.subscriptions", "GET"), ("public.tree", "GET"), ("public.get_file", "GET"),

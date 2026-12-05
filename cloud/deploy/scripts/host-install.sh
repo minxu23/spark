@@ -19,11 +19,14 @@
 #   5. 系统用户 spark（不能登录）
 #   6. 数据盘（--data-device）。完全空白才格式化成 ext4；已有 ext4 就跳过；
 #      有别的东西（分区表、别的文件系统）就停下。按 UUID 写进 /etc/fstab，挂到 /mnt/spark，归 spark，0700
-#   7. 目录 /opt/spark、/opt/spark/releases、/opt/spark/bin、/etc/spark（root 0700，放钥匙文件用）；
+#   7. 目录 /opt/spark、/opt/spark/releases、/opt/spark/bin、/etc/spark（root 0700，放钥匙文件 keys.env、
+#      发信密码文件 mailer.env、发信服务器配置 mailer.conf 用；后两者本脚本不建、不写真实值）；
 #      装 /opt/spark/bin/spark-release
 #   8. Caddy：日志目录；单元附加配置写域名（SPARK_DOMAIN），清掉 ExecReload
 #
 # 不做的：装发布、切换、起服务。这些由 spark-release（host-release.sh）做，release.sh 会调它。
+# 也不装 Google 的 Ops Agent（把日志送进 Cloud Logging，告警要用）：本脚本跟云厂商无关，官方安装脚本要从网上
+# 下载直接跑、没法核对 SHA-256。由管理员本人照 README「告警」一节装。
 
 set -euo pipefail
 umask 022
@@ -404,6 +407,12 @@ say "回到开发机，再跑一次 gcp/release.sh --apply <提交>：它会装�
 say "（不用 gcp/release.sh 时：把发布包传到主机，跑 sudo spark-release install 和 switch，见 spark-release --help。）"
 say "第一次切换时数据根目录还没建，服务先不起；照它打印的命令跑 admin init，再切换一次。"
 say "钥匙：用 Secret Manager，或者【管理员本人】把钥匙写进 /etc/spark/keys.env（README「钥匙的两种来源」）。"
+say "发信（忘记密码的验证码）：SMTP 密码放 Secret Manager 的 spark-smtp-password，或者【管理员本人】写进 /etc/spark/mailer.env（README「发信」）。"
+if [ "$APPLY" = 1 ] && [ ! -e /etc/spark/mailer.conf ]; then
+	say "发信服务器（host、端口、用户名）：/etc/spark/mailer.conf 还不存在。要开自助找回密码时，【管理员本人】照 cloud/deploy/mailer.conf.example 建（root 所有，0644 或 0640；本脚本不写真实值）。"
+else
+	say "发信服务器（host、端口、用户名）：【管理员本人】照 cloud/deploy/mailer.conf.example 写 /etc/spark/mailer.conf（root 所有，0644 或 0640；本脚本不写真实值）。"
+fi
 if [ "$APPLY" != 1 ]; then
 	say ""
 	say "以上只是预览，什么都没有执行。核对无误后加 --apply 再跑。"

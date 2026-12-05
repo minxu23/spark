@@ -6,6 +6,7 @@
 第 7 批实现了 admin init（cloud/admin/init.py）。admin 下的命令都实现了。
 云端第 2 步第 1 批加了 admin account set-role、admin follow apply-defaults。
 云端第 2 步第 6 批加了 console（管理后台，cloud/console/，只听 127.0.0.1，默认端口 8781）。
+发邮件那一批加了 mailer（发忘记密码的验证码，cloud/mailer/main.py，不监听端口）。
 """
 
 from __future__ import annotations
@@ -57,6 +58,9 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common(worker)
     config.add_worker_options(worker)
     worker.add_argument("--once", action="store_true", help="只跑一轮就退出")
+    mailer = sub.add_parser("mailer", help="发信进程：发忘记密码的验证码邮件（不监听端口）")
+    _add_common(mailer)
+    mailer.add_argument("--once", action="store_true", help="只发一趟就退出")
     admin = sub.add_parser("admin", help="管理命令（经 SSH 在主机上用）")
     _add_common(admin)
     asub = admin.add_subparsers(dest="admin_command", metavar="管理命令")
@@ -78,6 +82,10 @@ def main(argv: Optional[Sequence[str]] = None, env=None) -> int:
         # 第 8b 批：读配置、起任何子进程之前，先把钥匙读进内存并从环境变量里删掉，Linux 上关掉进程转储
         from cloud.worker import main as worker_main   # 用到时才导入：接口进程不带处理相关的模块
         keys = worker_main.prepare(env)
+    if args.command == "mailer":
+        # 跟 worker 一样：读配置之前先把 SMTP 密码读进内存并从环境变量里删掉
+        from cloud.mailer import main as mailer_main
+        keys = mailer_main.prepare(env)
     try:
         cfg = config.load(args, env, need_domain=(args.command == "api"))
     except config.ConfigError as e:
@@ -96,6 +104,8 @@ def main(argv: Optional[Sequence[str]] = None, env=None) -> int:
         return console_server.run(cfg, console_cfg)
     if args.command == "worker":                         # 第 6 批：处理进程（cloud/worker/main.py）
         return worker_main.run(args, cfg, env, keys=keys)
+    if args.command == "mailer":                         # 发邮件那一批：发信进程（cloud/mailer/main.py）
+        return mailer_main.run(args, cfg, env, secret=keys)
     if args.command == "admin" and admin_cli.group_of(args) in admin_cli.COMMANDS:
         return admin_cli.run(args, cfg.data_root, cfg=cfg, env=env)
     name = args.command if args.command != "admin" else f"admin {args.admin_command}"

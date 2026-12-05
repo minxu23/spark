@@ -1,0 +1,29 @@
+# Ops Agent 的配置（发邮件那一批：告警行要进 Cloud Logging）。
+# 【管理员本人】装好 Ops Agent 以后，把这个文件放到 /etc/google-cloud-ops-agent/config.yaml（root 0644），
+# 再重启 Ops Agent。步骤见 README「告警」一节。spark-release 不装这个文件（主机脚本跟云厂商无关）。
+#
+# 做的事：收 systemd 的 journal（Spark 的几个服务都把日志写进 journald），只送 spark- 开头的单元
+# （jsonPayload._SYSTEMD_UNIT =~ "^spark-"），别的（sshd、sudo 这类）不送出主机。
+# 用 include_logs（只收匹配的），不用 exclude_logs：没匹配上的一律不送出主机。
+# 字段名写错时 Spark 的日志也进不去：worker 每小时的心跳（SPARK_HEARTBEAT worker）数不到，缺失告警 2 小时后发邮件。
+#
+# 未验证：
+# - journal 的字段在 Cloud Logging 里叫什么。这里按 jsonPayload._SYSTEMD_UNIT、jsonPayload.MESSAGE 写
+#   （cloud-setup.sh 的日志告警过滤条件也用这两个名字）。装好以后先在 Logs Explorer 核对，再启用告警。
+# - Ops Agent 的 processors 里有没有 include_logs 这个类型、参数是不是 match_any。官方文档的 processor 类型里
+#   我只确认过 exclude_logs；装好重启后看 `sudo systemctl status google-cloud-ops-agent"*"` 有没有配置报错。
+#   报错就改回 exclude_logs 加 `NOT jsonPayload._SYSTEMD_UNIT =~ "^spark-"`（同样要核对）。
+logging:
+  receivers:
+    spark_journald:
+      type: systemd_journald
+  processors:
+    spark_only:
+      type: include_logs
+      match_any:
+        - 'jsonPayload._SYSTEMD_UNIT =~ "^spark-"'
+  service:
+    pipelines:
+      spark:
+        receivers: [spark_journald]
+        processors: [spark_only]

@@ -7,6 +7,13 @@
   同一来源加邮箱 15 分钟内错 5 次（cloud/accounts/ratelimit）。
 - 要算密码哈希的三个接口先过哈希闸门（guard.AuthGate），满了回 503 busy。
 - 改密码：第 4 批会作废这个账号的全部会话，包括当前这个；改完给当前设备另发一个新令牌，放在返回里。
+- 忘记密码（发邮件那一批，cloud/accounts/resets）：
+  - POST /password/forgot：只往库里写一行请求（账号是在用的普通用户时），不生成验证码、不联网；
+    验证码由发信进程 mailer 生成并发出。账号有没有、停用、是管理员，返回都一样：202 加同一句话。
+    cloud.json 的 mail 没开（create_app 的 mail_enabled 为假）时一律回 503 reset_unavailable
+    「现在不能自助找回密码，请联系管理员」，不查账号、不写库。
+  - POST /password/reset：邮箱、验证码、新密码。错一律 400 code_invalid「验证码无效」。成功后作废全部会话，
+    不发新令牌（用新密码登录）。
 """
 
 from __future__ import annotations
@@ -16,7 +23,7 @@ import functools
 from flask import Blueprint, current_app, g, jsonify, request
 
 from core.api_v1.errors import ApiError
-from cloud.accounts import service, sessions
+from cloud.accounts import resets, service, sessions
 from cloud.accounts.common import EmailError
 from cloud.accounts.invites import InviteInvalid
 from cloud.accounts.passwords import PasswordPolicyError
@@ -159,3 +166,45 @@ def change_password():
     except ValueError:                  # 改完以后账号刚被停用
         raise ApiError(401, "unauthorized", "需要有效的令牌", {"WWW-Authenticate": "Bearer"}) from None
     return jsonify({"token": issued.token, "expires_at": issued.expires_at, "sessions_revoked": revoked})
+
+
+def _mail_enabled() -> None:
+    if not current_app.config.get("SPARK_MAIL_ENABLED"):
+        raise ApiError(503, "reset_unavailable", resets.UNAVAILABLE_MESSAGE)
+
+
+@bp.route("/password/forgot", methods=["POST"], provide_automatic_options=False)
+def forgot_password():
+    _mail_enabled()
+    body = _body("email")
+    try:
+        resets.request(db(), body["email"], source=guard.rate_source(g.source))
+    except RateLimited as e:
+        raise _rate_limited(e.retry_after) from None
+    except EmailError:
+        raise ApiError(400, "bad_email", "邮箱格式不对") from None
+    resp = jsonify({"ok": True, "message": resets.FORGOT_MESSAGE})
+    resp.status_code = 202
+    return resp
+
+
+@bp.route("/password/reset", methods=["POST"], provide_automatic_options=False)
+def reset_password():
+    _mail_enabled()
+    body = _body("email", "code", "new_password")
+    return _reset(body)
+
+
+@hashing
+def _reset(body: dict):
+    _count_source()                     # 按来源限流（跟 login 共用）：换着邮箱试的，超过上限在算 scrypt 之前就回 429
+    try:
+        revoked = resets.reset_with_code(db(), body["email"], body["code"], body["new_password"],
+                                         source=guard.rate_source(g.source))
+    except RateLimited as e:
+        raise _rate_limited(e.retry_after) from None
+    except PasswordPolicyError as e:
+        raise ApiError(400, "weak_password", str(e)) from None
+    except resets.CodeInvalid:
+        raise ApiError(400, "code_invalid", resets.CODE_INVALID_MESSAGE) from None
+    return jsonify({"ok": True, "sessions_revoked": revoked})

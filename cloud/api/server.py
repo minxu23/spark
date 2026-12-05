@@ -3,6 +3,8 @@
 - 只听 127.0.0.1（外面由 Caddy 反代）。端口来自配置，默认 8780。没有改监听地址的选项。
 - 启动时：打开数据库并跑迁移；调 passwords.warm_up() 先算好假哈希（免得第一次「邮箱不存在」耗时露馅）。
 - 私有区的总量上限、单个文件上限从 cloud/config.load_private 读，交给 create_app。
+- cloud.json 的 mail 段从 cloud/config.load_mail_file 读（写错就拒绝启动；写了 host 等 SMTP 四项也拒绝），只用 enabled：开了才接忘记密码的请求。
+  改了 mail.enabled 要重启接口进程。接口进程自己不发信（IPAddressDeny=any），发信是 mailer 的事。
 - werkzeug 的线程服务器。它自带的访问日志、出错日志全部换掉：
   访问日志由应用记（cloud/api/app.py，不带网址参数）；服务器层只记一句不带细节的话，
   不记请求行（可能带网址参数）、不记异常堆栈（带主机上的路径）。
@@ -19,7 +21,7 @@ from werkzeug.serving import BaseWSGIServer, WSGIRequestHandler, make_server
 
 from cloud.accounts import passwords
 from cloud.api.app import create_app
-from cloud.config import ConfigError, load_private
+from cloud.config import ConfigError, load_mail_file, load_private
 from cloud.private.files import Limits
 from cloud.db import open_db
 
@@ -59,8 +61,10 @@ def build_server(cfg) -> BaseWSGIServer:
     conn = open_db(cfg.data_root)
     conn.close()
     private = load_private(cfg)
+    mail = load_mail_file(cfg.data_root)
     app = create_app(cfg.data_root, cfg.domain,
-                     private_limits=Limits.from_mb(private.quota_mb, private.file_mb, private.max_entries))
+                     private_limits=Limits.from_mb(private.quota_mb, private.file_mb, private.max_entries),
+                     mail_enabled=mail.enabled)
     srv = make_server(HOST, cfg.port, app, threaded=True, request_handler=QuietHandler)
     srv.log = _server_log
     return srv

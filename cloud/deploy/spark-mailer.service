@@ -1,0 +1,82 @@
+# Spark Server 的发信进程（发邮件那一批）：发忘记密码的验证码邮件。
+# 放到 /etc/systemd/system/spark-mailer.service。不监听端口。
+# 密钥：由单独的 spark-mailer-secrets.service（oneshot，root）取 SMTP 密码，写 /run/spark/mailer.env（0600，root）。
+# 本单元 Requires= 加 After= 它；进程起来以后、停掉以后都删掉这个文件。
+# 跟 worker 分开：worker 的 /run/spark/secrets.env 里没有 SMTP 密码，mailer 的 mailer.env 里没有 OpenRouter 钥匙。
+# cloud.json 的 mail.enabled（只有 enabled、from_addr、from_name）不是 true 时，mailer 照常在跑，只是不发信。
+# 不设个人版的三个目录变量：云端不读个人版的目录和设置。
+
+[Unit]
+Description=Spark Server mailer (password reset codes)
+Documentation=file:/opt/spark/app/cloud/deploy/README.md
+After=network-online.target spark-mailer-secrets.service systemd-resolved.service
+Wants=network-online.target systemd-resolved.service
+# 取密钥失败，mailer 就不起
+Requires=spark-mailer-secrets.service
+# 数据盘没挂上就不起，免得在系统盘的空目录里新建一个库
+RequiresMountsFor=/mnt/spark
+AssertPathIsMountPoint=/mnt/spark
+StartLimitIntervalSec=10min
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=spark
+Group=spark
+WorkingDirectory=/opt/spark/app
+Environment=SPARK_CLOUD_DATA=/mnt/spark
+Environment=TZ=Europe/London
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+# SMTP 往哪儿登录（host、port、security、username）：/etc/spark/mailer.conf，root 所有，spark 用户不能写。
+# 由 systemd（root）读，变量名 SPARK_CLOUD_SMTP_HOST 这类。cloud.json 里写这几项会被拒绝（cloud/config.load_mail_file）。
+# 行首的 -：文件不在也不报错（没开自助找回密码时可以没有；开了却没有，mailer 拒绝启动并提示）
+EnvironmentFile=-/etc/spark/mailer.conf
+# SMTP 密码。行首的 -：文件不在也不报错（ExecStopPost 跑的时候文件已经删了）
+EnvironmentFile=-/run/spark/mailer.env
+ExecStart=/opt/spark/app/venv/bin/python /opt/spark/app/bin/spark-cloud mailer
+ExecStartPost=+/bin/rm -f /run/spark/mailer.env
+ExecStopPost=+/bin/rm -f /run/spark/mailer.env
+Restart=on-failure
+RestartSec=5
+# 2 是配置写错、要登录却没有密码（cloud/mailer/main.py 的 EXIT_USAGE），重启也好不了
+RestartPreventExitStatus=2
+TimeoutStopSec=60
+UMask=0077
+TasksMax=64
+
+# 加固（照 spark-worker.service）
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/mnt/spark
+PrivateTmp=yes
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+# 自己一个 PID 命名空间：看不到 worker、接口进程（同是 spark 用户）。要 systemd 257 以上
+PrivatePIDs=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+# 地址限制：要连公网上的 SMTP 服务器（587 或 465），所以不能 IPAddressDeny=any。
+# 拒绝表跟 spark-worker.service 逐项一样（测试核对）：挡元数据服务器、内网、本机和保留网段。
+IPAddressDeny=0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.168.0.0/16 198.18.0.0/15 224.0.0.0/4 240.0.0.0/4 ::1/128 fc00::/7 fe80::/10 ff00::/8
+# 只放行 systemd-resolved 的本机解析地址。worker 另放行的 127.0.0.2（预留给本机转写服务）mailer 用不到，不放
+IPAddressAllow=127.0.0.53/32
+BindReadOnlyPaths=/run/systemd/resolve/stub-resolv.conf:/etc/resolv.conf
+
+[Install]
+WantedBy=multi-user.target

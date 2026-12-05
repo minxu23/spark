@@ -18,20 +18,30 @@
   调完 seam.process（成功、出错都算）再查一次，前后累计值的差写进 jobs.cost_micros。
   闸门放在 run_sub 里：管理员的「立刻检查」（cloud/worker/requests.py）也走 run_sub，同样被挡。
   查用量失败不让处理停下（方案 6.4 节、8.2 第 6 条）。
+- 告警行（发邮件那一批，cloud/alerts.py；Cloud Monitoring 按日志发邮件）：
+  - 每轮开头查一次数据盘用量，超过 DISK_ALERT_PERCENT（90%）打 SPARK_ALERT kind=disk_full。
+    一天（UTC）最多一次：打过的日子记在 worker_state 的 disk_alert_day，重启也不重复打。
+    先打告警再写标记；标记写不进库时，用进程内的当天标记去重（重启后可能多打一次，不会丢）。
+  - 心跳：每小时打一行 SPARK_HEARTBEAT worker（行首没有前缀）。Cloud Monitoring 2 小时数不到就发邮件，
+    防止字段名写错、Ops Agent 停了让告警悄悄失效。
+  - 同一个订阅的任务连着失败到 JOB_FAIL_STREAK（3）次，打 SPARK_ALERT kind=job_failures。
+    只在正好到 3 次的那一次打（从任务表里数，不另存计数）；中间成功一次就重新数。
 """
 
 from __future__ import annotations
 
 import contextlib
+import datetime
 import fcntl
 import os
+import shutil
 import sqlite3
 import threading
 import time
 from dataclasses import dataclass, field
 from typing import Callable, Iterator, Optional
 
-from cloud import config, db
+from cloud import alerts, config, db
 from cloud.processing import policy as _policy
 from cloud.public import admin_requests, library
 from cloud.public import subscriptions as public_subs
@@ -41,6 +51,9 @@ from cloud.worker import requests as admin_work
 
 LOCK_NAME = "worker.lock"
 POLL_SECONDS = 30
+DISK_ALERT_PERCENT = 90
+DISK_ALERT_KEY = "disk_alert_day"
+JOB_FAIL_STREAK = 3
 
 
 class Busy(RuntimeError):
@@ -91,6 +104,8 @@ class Worker:
         self._log = log or (lambda msg: None)
         self.meter = spend.Meter(settings.usage, log=self.log, secrets=self._secrets())
         self._budget_bad = False
+        self._disk_alert_day: Optional[str] = None      # 进程内的当天标记（库写不进去时去重用）
+        self._last_heartbeat: Optional[float] = None
 
     def _secrets(self) -> list[str]:
         return [s for s in (self.settings.policy.model.api_key, self.settings.policy.asr.api_key) if s]
@@ -131,6 +146,7 @@ class Worker:
             if got.get("error"):
                 jobs.finish(conn, job_id, status="failed", error=seam._scrub(f"检查失败：{got['error']}", secrets))
                 self.log(f"「{name}」检查失败")
+                self.check_failures(conn, sub)
                 return jobs.get(conn, job_id)
             counts["found"] = got.get("new_count") or 0
             if not counts["found"] or self.should_stop():
@@ -165,9 +181,66 @@ class Worker:
             except sqlite3.Error as e:
                 self.log(f"「{name}」花费写不进库：{type(e).__name__}")
         row = jobs.get(conn, job_id)
+        self.check_failures(conn, sub)
         self.log(f"「{name}」新内容 {row['found']} 条，这次处理 {row['selected']} 条：成功 {row['processed']}，"
                  f"失败 {row['failed']}，等转写 {row['waiting']}，等补取 {row['pending_fetch']}")
         return row
+
+    # -------------------------------------------------------------- 告警
+
+    def check_failures(self, conn, sub: dict) -> None:
+        """这个订阅连着失败正好到 JOB_FAIL_STREAK 次时打一行告警。查库出错只记日志。"""
+        try:
+            n = jobs.failure_streak(conn, sub["id"], limit=JOB_FAIL_STREAK + 1)
+        except sqlite3.Error as e:
+            self.log(f"数不了连着失败的次数：{type(e).__name__}")
+            return
+        if n == JOB_FAIL_STREAK:
+            alerts.emit("job_failures", f"订阅「{sub.get('name') or sub['id']}」连着 {n} 次处理失败。"
+                                        "看管理后台的任务页或 journalctl -u spark-worker")
+
+    def check_disk(self, conn, *, usage=shutil.disk_usage, today: Optional[str] = None) -> Optional[int]:
+        """数据盘用量超过 DISK_ALERT_PERCENT 时打告警，一天最多一次。返回用量百分比（查不到返回 None）。"""
+        try:
+            u = usage(self.settings.data_root)
+        except OSError as e:
+            self.log(f"查不了数据盘用量：{type(e).__name__}")
+            return None
+        if not u.total:
+            return None
+        percent = u.used * 100 // u.total
+        if u.used * 100 <= DISK_ALERT_PERCENT * u.total:     # 不超过 90% 不告警
+            return percent
+        day = today or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+        # 先看当天有没有打过：库里的标记，或者进程内的标记（写库失败时靠它去重）
+        if self._disk_alert_day == day:
+            return percent
+        try:
+            if admin_requests.worker_state(conn).get(DISK_ALERT_KEY, {}).get("value") == day:
+                self._disk_alert_day = day
+                return percent
+        except sqlite3.Error as e:
+            self.log(f"磁盘告警的日子读不出来：{type(e).__name__}")
+        # 先打告警，再写标记：库写不进去不能让告警丢掉
+        alerts.emit("disk_full", f"数据盘用了 {percent}%（超过 {DISK_ALERT_PERCENT}%），"
+                                 f"剩 {u.free // (1024 * 1024)} MB")
+        self._disk_alert_day = day
+        try:
+            admin_requests.beat(conn, DISK_ALERT_KEY, day)
+        except sqlite3.Error as e:
+            self.log(f"磁盘告警的日子写不进库：{type(e).__name__}，今天靠进程内的标记去重")
+        self.log(f"数据盘用了 {percent}%，超过 {DISK_ALERT_PERCENT}%")
+        return percent
+
+    def heartbeat(self, now: Optional[float] = None) -> bool:
+        """每小时打一行心跳（alerts.HEARTBEAT_LINE）。第一次调用马上打。打了返回 True。
+        用 monotonic 计时，系统时间跳变不影响。"""
+        t = time.monotonic() if now is None else now
+        if self._last_heartbeat is not None and t - self._last_heartbeat < alerts.HEARTBEAT_EVERY_SECONDS:
+            return False
+        self._last_heartbeat = t
+        alerts.heartbeat()
+        return True
 
     # -------------------------------------------------------------- 一轮
 
@@ -188,6 +261,7 @@ class Worker:
                 self.beat(conn, "round_started")
                 self.beat(conn, "heartbeat")
                 self.meter.begin_round()
+                self.check_disk(conn)
                 n = jobs.interrupt_stale(conn)
                 if n:
                     self.log(f"上次有 {n} 条任务没收尾，记成 interrupted")
@@ -246,6 +320,7 @@ class Worker:
         wait = sleep or (lambda secs: self.stop.wait(secs))
         while not self.should_stop():
             started = time.monotonic()
+            self.heartbeat()
             try:
                 self.run_once()
             except Busy:
@@ -263,5 +338,6 @@ class Worker:
                 waited += chunk
                 if waited >= left or time.monotonic() - started >= self.settings.check_interval:
                     break
+                self.heartbeat()
                 self.poll_requests()
         return 0

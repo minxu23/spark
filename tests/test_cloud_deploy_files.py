@@ -52,7 +52,7 @@ EXPECTED_FILES = {"__init__.py", "README.md", "Caddyfile", "fetch-secrets", "bac
                   "spark-api.service", "spark-worker.service", "spark-console.service", "spark-secrets.service", "spark-db-backup.service",
                   "spark-db-backup.timer", "spark-cloud.env.example", "common.sh", "cloud-setup.sh", "release.sh",
                   "rollback.sh", "console-tunnel.sh", "status.sh", "host-install.sh", "host-release.sh", "gcp.sh",
-                  "ssh-tunnel.sh"}
+                  "ssh-tunnel.sh", "spark-mailer.service", "spark-mailer-secrets.service", "ops-agent.yaml", "mailer.conf.example"}
 
 
 def _files():
@@ -99,6 +99,8 @@ ALLOWED_DOMAIN_SUFFIXES = (
     "openrouter.ai",           # 模型 API 官方地址（文档里提到）
     "googleapis.com",          # gcloud services enable、监控指标名
     "iam.gserviceaccount.com",  # 服务账号的固定后缀
+    "smtp.sendgrid.net",       # 默认发信服务 SendGrid 的 SMTP 服务器（官方文档 2026-12-05 核对过）
+    "dl.google.com",           # Ops Agent 的官方安装脚本（README 照官方文档写）
 )
 
 
@@ -268,7 +270,7 @@ def test_scripts_executable(path):
     assert os.stat(path).st_mode & stat.S_IXUSR, f"{path.name} 没有执行权限"
 
 
-SECRET_VARS = ("secret_value", "openrouter_key", "asr_key")
+SECRET_VARS = ("secret_value", "openrouter_key", "asr_key", "smtp_password")
 
 
 def test_fetch_secrets_never_prints_keys():
@@ -285,7 +287,9 @@ def test_fetch_secrets_never_prints_keys():
     text = _text(FETCH)
     block = re.search(r"\{\n(\s*printf 'SPARK_CLOUD_[^\n]*\n)+\s*\}\s*>\"\$tmp_file\"", text)
     assert block, "写钥匙的 printf 要整块重定向到 $tmp_file"
-    assert len(re.findall(r"printf 'SPARK_CLOUD_", text)) == 2
+    # worker 模式两行，发信模式（--mailer）一行
+    assert len(re.findall(r"printf 'SPARK_CLOUD_", text)) == 3
+    assert re.search(r"\{\n\s*printf 'SPARK_CLOUD_SMTP_PASSWORD=%s\\n' \"\$smtp_password\"\n\s*\}\s*>\"\$tmp_file\"", text)
 
 
 def test_fetch_secrets_umask_before_any_write():
@@ -302,7 +306,8 @@ def test_fetch_secrets_umask_before_any_write():
 def test_fetch_secrets_writes_the_names_policy_reads():
     text = _text(FETCH)
     names = set(re.findall(r"printf '(SPARK_CLOUD_[A-Z_]+)=%s", text))
-    assert names == {policy.ENV_OPENROUTER_KEY, policy.ENV_ASR_KEY}
+    assert names == {policy.ENV_OPENROUTER_KEY, policy.ENV_ASR_KEY, config.ENV_SMTP_PASSWORD}
+    assert "spark-smtp-password" in text and "mailer.env" in text
     assert "/run/spark" in text and "secrets.env" in text
     assert "spark-openrouter-key" in text and "spark-asr-key" in text
     assert "CLOUDSDK_CORE_DISABLE_FILE_LOGGING=1" in text
@@ -435,7 +440,11 @@ HARDENING = {   # 方案 9.2 节第 18 步
 }
 
 
-@pytest.mark.parametrize("path", (API_UNIT, WORKER_UNIT, CONSOLE_UNIT), ids=lambda p: p.name)
+MAILER_UNIT = DEPLOY / "spark-mailer.service"
+MAILER_SECRETS_UNIT = DEPLOY / "spark-mailer-secrets.service"
+
+
+@pytest.mark.parametrize("path", (API_UNIT, WORKER_UNIT, CONSOLE_UNIT, MAILER_UNIT), ids=lambda p: p.name)
 def test_service_units_common(path):
     u = parse_unit(path)
     assert set(u) == {"Unit", "Service", "Install"}
@@ -456,7 +465,8 @@ def test_service_units_common(path):
     assert one(u, "Install", "WantedBy") == "multi-user.target"
 
 
-@pytest.mark.parametrize("path", (API_UNIT, WORKER_UNIT, CONSOLE_UNIT, BACKUP_UNIT), ids=lambda p: p.name)
+@pytest.mark.parametrize("path", (API_UNIT, WORKER_UNIT, CONSOLE_UNIT, BACKUP_UNIT, MAILER_UNIT),
+                         ids=lambda p: p.name)
 def test_units_do_not_set_personal_paths(path):
     text = _text(path)
     for name in ("SPARK_HOME", "SPARK_VAULT", "SPARK_SETTINGS_FILE"):
@@ -818,3 +828,167 @@ def test_make_release_refuses_output_inside_repo():
                        timeout=60)
     assert r.returncode != 0
     assert "仓库里面" in r.stderr
+
+
+# ---------------------------------------------------------------- 发邮件那一批：发信进程和它的密钥
+
+def _nets(text):
+    return {ipaddress.ip_network(x) for x in text.split()}
+
+
+def test_mailer_unit_address_limits_like_worker():
+    m, w = parse_unit(MAILER_UNIT), parse_unit(WORKER_UNIT)
+    # 拒绝表跟 worker 逐项一样（挡元数据服务器、内网、本机）；放行表更紧：只有 127.0.0.53
+    assert _nets(one(m, "Service", "IPAddressDeny")) == _nets(one(w, "Service", "IPAddressDeny"))
+    allow = _nets(one(m, "Service", "IPAddressAllow"))
+    assert allow == {ipaddress.ip_network("127.0.0.53/32")}
+    assert allow <= _nets(one(w, "Service", "IPAddressAllow"))
+    assert one(m, "Service", "BindReadOnlyPaths") == one(w, "Service", "BindReadOnlyPaths")
+    assert one(m, "Service", "RestrictAddressFamilies") == one(w, "Service", "RestrictAddressFamilies")
+    assert one(m, "Service", "SystemCallFilter") == "@system-service"
+    assert one(m, "Service", "PrivatePIDs") == "yes"
+    for key in ("ProtectProc", "PrivateDevices", "RestrictNamespaces", "NoNewPrivileges", "ProtectSystem"):
+        assert one(m, "Service", key) == one(w, "Service", key), key
+
+
+def test_mailer_unit_reads_only_its_own_secret_file():
+    m = parse_unit(MAILER_UNIT)
+    assert one(m, "Unit", "Requires") == "spark-mailer-secrets.service"
+    assert "spark-mailer-secrets.service" in one(m, "Unit", "After").split()
+    # SMTP 往哪儿登录：root 管的 /etc/spark/mailer.conf（spark 用户不能写）；密码：/run/spark/mailer.env
+    assert values(m, "Service", "EnvironmentFile") == ["-/etc/spark/mailer.conf", "-/run/spark/mailer.env"]
+    assert one(m, "Service", "ExecStartPost") == "+/bin/rm -f /run/spark/mailer.env"
+    assert one(m, "Service", "ExecStopPost") == "+/bin/rm -f /run/spark/mailer.env"
+    assert one(m, "Service", "ExecStart") == "/opt/spark/app/venv/bin/python /opt/spark/app/bin/spark-cloud mailer"
+    assert one(m, "Service", "RestartPreventExitStatus") == "2"
+    code = "\n".join(f"{k}={v}" for items in m.values() for k, v in items)
+    for word in ("secrets.env", "OPENROUTER", "ASR", "keys.env"):
+        assert word not in code, word
+    # worker 那边也碰不到 SMTP 密码
+    w = "\n".join(f"{k}={v}" for items in parse_unit(WORKER_UNIT).values() for k, v in items)
+    assert "mailer.env" not in w and "SMTP" not in w
+
+
+def test_mailer_secrets_unit():
+    s = parse_unit(MAILER_SECRETS_UNIT)
+    assert set(s) == {"Unit", "Service"}, "不 enable：没有 [Install]"
+    assert one(s, "Service", "ExecStart") == "/opt/spark/bin/fetch-secrets --mailer"
+    assert one(s, "Service", "Type") == "oneshot" and one(s, "Service", "User") == "root"
+    assert not values(s, "Service", "IPAddressDeny") and not values(s, "Service", "PrivateNetwork")
+    old = parse_unit(DEPLOY / "spark-secrets.service")
+    for key in ("RuntimeDirectory", "RuntimeDirectoryMode", "RuntimeDirectoryPreserve", "UMask"):
+        assert one(s, "Service", key) == one(old, "Service", key), key
+
+
+ALL_SECRETS = f"""
+echo "$*" >> "$(dirname "$0")/asked"
+case "$*" in
+  *--secret=spark-openrouter-key*) printf '%s' '{FAKE_OR}' ;;
+  *--secret=spark-asr-key*) printf '%s' '{FAKE_ASR}' ;;
+  *--secret=spark-smtp-password*) printf '%s' 'fake-smtp-Pq8' ;;
+  *) exit 3 ;;
+esac
+"""
+
+
+def test_fetch_secrets_worker_mode_never_takes_smtp_password(tmp_path):
+    bindir = _fake_gcloud(tmp_path, ALL_SECRETS)
+    r = _run_fetch(tmp_path, bindir)
+    assert r.returncode == 0, r.stderr
+    out = (tmp_path / "run" / "spark" / "secrets.env").read_text()
+    assert out == f"{policy.ENV_OPENROUTER_KEY}={FAKE_OR}\n{policy.ENV_ASR_KEY}={FAKE_ASR}\n"
+    assert "SMTP" not in out and "fake-smtp-Pq8" not in out
+    assert "spark-smtp-password" not in (bindir / "asked").read_text()
+    assert not (tmp_path / "run" / "spark" / "mailer.env").exists()
+
+
+def _run_fetch_mailer(tmp_path, bindir, keys_file=None):
+    env = {"PATH": f"{bindir}:/usr/bin:/bin", "SPARK_SECRETS_DIR": str(tmp_path / "run" / "spark"),
+           "HOME": str(tmp_path), "TMPDIR": str(tmp_path),
+           "SPARK_MAILER_KEYS_FILE": str(keys_file or tmp_path / "no-such-file")}
+    return subprocess.run([_bash(), str(FETCH), "--mailer"], env=env, capture_output=True, text=True, timeout=30)
+
+
+def test_fetch_secrets_mailer_mode_writes_only_smtp_password(tmp_path):
+    bindir = _fake_gcloud(tmp_path, ALL_SECRETS)
+    r = _run_fetch_mailer(tmp_path, bindir)
+    assert r.returncode == 0, r.stderr
+    assert "fake-smtp-Pq8" not in r.stdout + r.stderr
+    out = tmp_path / "run" / "spark" / "mailer.env"
+    assert out.read_text() == f"{config.ENV_SMTP_PASSWORD}=fake-smtp-Pq8\n"
+    assert stat.S_IMODE(os.stat(out).st_mode) == 0o600
+    asked = (bindir / "asked").read_text()
+    assert "spark-openrouter-key" not in asked and "spark-asr-key" not in asked
+    assert not (tmp_path / "run" / "spark" / "secrets.env").exists()
+
+
+def test_fetch_secrets_mailer_key_file_without_password_means_none(tmp_path):
+    bindir = _fake_gcloud(tmp_path, "exit 9\n")              # 有钥匙文件就不调 gcloud
+    keys = tmp_path / "mailer.env"
+    keys.write_text("# 按 IP 授权的发信服务：不要密码\n", encoding="utf-8")
+    keys.chmod(0o600)
+    r = _run_fetch_mailer(tmp_path, bindir, keys)
+    assert r.returncode == 0, r.stderr
+    assert (tmp_path / "run" / "spark" / "mailer.env").read_text() == ""
+    keys.write_text(f"{config.ENV_SMTP_PASSWORD}=fake-smtp-Pq8\n", encoding="utf-8")
+    r = _run_fetch_mailer(tmp_path, bindir, keys)
+    assert r.returncode == 0, r.stderr
+    assert (tmp_path / "run" / "spark" / "mailer.env").read_text() == f"{config.ENV_SMTP_PASSWORD}=fake-smtp-Pq8\n"
+    keys.write_text(f"{policy.ENV_OPENROUTER_KEY}={FAKE_OR}\n", encoding="utf-8")
+    r = _run_fetch_mailer(tmp_path, bindir, keys)
+    assert r.returncode != 0 and FAKE_OR not in r.stdout + r.stderr
+
+
+def test_fetch_secrets_unknown_argument(tmp_path):
+    r = subprocess.run([_bash(), str(FETCH), "--all"], capture_output=True, text=True, timeout=30,
+                       env={"PATH": "/usr/bin:/bin", "SPARK_SECRETS_DIR": str(tmp_path / "run")})
+    assert r.returncode == 2
+
+
+def test_caddy_has_no_new_route_for_mail():
+    """新的两条接口在 /api/v1/auth/ 下，走现有的 /api/v1/* 规则；Caddyfile 里没有为发信加的东西。"""
+    code = _caddy_code()
+    for word in ("mail", "forgot", "reset", "smtp", "password"):
+        assert word not in code.lower(), word
+    assert "path /api/v1/*" in _matcher_body(code, "@api_other")
+    from cloud.api import app as api_app
+    app = api_app.create_app("/nonexistent", "spark.example.com")
+    rules = {r.rule for r in app.url_map.iter_rules()
+             if r.endpoint in ("auth.forgot_password", "auth.reset_password")}
+    assert rules == {"/api/v1/auth/password/forgot", "/api/v1/auth/password/reset"}
+    assert {"auth.forgot_password", "auth.reset_password"} <= api_app.PUBLIC_ENDPOINTS
+
+
+def test_ops_agent_config_collects_journald():
+    text = _text(DEPLOY / "ops-agent.yaml")
+    code = "\n".join(x for x in text.splitlines() if not x.lstrip().startswith("#"))
+    assert "type: systemd_journald" in code and "type: include_logs" in code and "exclude_logs" not in code
+    assert 'jsonPayload._SYSTEMD_UNIT =~ "^spark-"' in code
+    assert "/etc/google-cloud-ops-agent/config.yaml" in text
+
+
+def test_mailer_conf_example_has_only_the_four_smtp_keys_and_no_secret():
+    text = _text(DEPLOY / "mailer.conf.example")
+    kv = dict(line.split("=", 1) for line in text.splitlines() if line.strip() and not line.startswith("#"))
+    assert kv == {"SPARK_CLOUD_SMTP_HOST": "smtp.sendgrid.net", "SPARK_CLOUD_SMTP_PORT": "587",
+                  "SPARK_CLOUD_SMTP_SECURITY": "starttls", "SPARK_CLOUD_SMTP_USERNAME": "apikey"}
+    assert "PASSWORD" not in "\n".join(kv)
+    assert "root" in text and "0644" in text
+
+
+def test_mailer_conf_is_not_written_by_install_or_release_scripts():
+    # 两个主机脚本只提示、只核对，不往 /etc/spark/mailer.conf 写东西
+    for name in ("host-install.sh", "host-release.sh"):
+        for line in _text(DEPLOY / "scripts" / name).splitlines():
+            if "mailer.conf" in line and not line.lstrip().startswith("#"):
+                assert not re.search(r">|\btee\b|\bsed -i\b|\bcp\b|\binstall -", line.split("say ")[0]), line
+    assert "mailer.conf" in _text(DEPLOY / "scripts" / "host-release.sh")
+
+
+def test_worker_prints_heartbeat_line_without_prefix():
+    # 心跳行跟告警行同样行首没有前缀；日志指标按这一行数
+    from cloud import alerts
+    assert alerts.HEARTBEAT_LINE == "SPARK_HEARTBEAT worker"
+    setup = _text(DEPLOY / "scripts" / "gcp" / "cloud-setup.sh")
+    assert f'jsonPayload.MESSAGE = "{alerts.HEARTBEAT_LINE}"' in setup
+    assert 'jsonPayload._SYSTEMD_UNIT = "spark-worker.service"' in setup
