@@ -760,6 +760,42 @@ def test_unavailable_records_refuse(tmp_path, what, how):
     assert pk["records"]["tags"] is None and pk["records"]["excerpts"] == []
 
 
+_STATE_MAIN = '''import Foundation
+let input = try! JSONSerialization.jsonObject(with: FileHandle.standardInput.readDataToEndOfFile()) as! [String]
+let out: [String] = input.map { p in
+    switch VaultPackGather.readState(URL(fileURLWithPath: p)) {
+    case .absent: return "absent"
+    case .ok: return "ok"
+    case .unreadable: return "unreadable"
+    }
+}
+print(String(decoding: try! JSONSerialization.data(withJSONObject: out), as: UTF8.self))
+'''
+
+
+@needs_swiftc
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root 不受权限限制")
+def test_lstat_error_other_than_absent_is_unreadable(tmp_path):
+    """lstat 本身失败、又不是 ENOENT/ENOTDIR（这里是上级目录没有搜索权限，EACCES）：文件可能在，必须是 unreadable。
+    只有这条路径会走到 readState 里按 errno 分类的那一行；chmod 000 的文件 lstat 是成功的，走不到这里。"""
+    if "state" not in _EXE:
+        _EXE["state"] = _compile("vault_state", [os.path.join(IOS, "Spark", "VaultPack.swift"),
+                                                 os.path.join(IOS, "Spark", "VaultPackGather.swift")], _STATE_MAIN)
+    d = tmp_path / "locked"
+    d.mkdir()
+    (d / ".tags.json").write_text("{}", encoding="utf-8")
+    plain = tmp_path / "plain.txt"
+    plain.write_text("x", encoding="utf-8")
+    paths = [str(d / ".tags.json"), str(tmp_path / "nope.json"), str(plain / "under"), str(plain)]
+    os.chmod(d, 0o600)   # 没有 x：进不去，lstat 得 EACCES
+    try:
+        r = subprocess.run([_EXE["state"]], input=json.dumps(paths), capture_output=True, text=True, timeout=300)
+    finally:
+        os.chmod(d, 0o755)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout) == ["unreadable", "absent", "absent", "ok"]
+
+
 @needs_swiftc
 def test_unavailable_manifest_refuses(tmp_path):
     folder = tmp_path / "Spark" / "信息" / "订阅"
