@@ -48,6 +48,9 @@ struct LocalNotes: Sendable {
         return out.sorted { ($0.folder, $0.name) < ($1.folder, $1.name) }
     }
 
+    /// 文件开头 4 KB 的文字（讨论列清单用：只看文件头和开头几行，不读全文）
+    func head(_ rel: String) -> String { rel.contains("..") ? "" : Self.head(url(rel)).text }
+
     private static func head(_ u: URL) -> (text: String, ratio: Double) {
         guard let h = try? FileHandle(forReadingFrom: u) else { return ("", 1.0 / 3) }
         defer { try? h.close() }

@@ -19,23 +19,52 @@ enum DiscussRunner {
 
     // MARK: 一轮问答
 
+    /// 今天（本机时区，yyyy-MM-dd）：交给提检索词的提示词，模型据此换算「今年以来」「最近一个月」
+    static func today(_ now: Date = Date()) -> String {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: now)
+    }
+
     static func ask(question: String, history: [DiscussPrompt.Turn], tag: String, picks: [ReviewRunner.TagPick],
                     lib: LocalNotes, config c: LLM.Config, progress: @escaping Progress) async throws -> Answer {
         progress("想检索词")
-        let raw = try await llm(DiscussPrompt.queryPrompt(question: question, history: history), c, maxTokens: 300)
-        let terms = DiscussPrompt.parseTerms(raw, question: question)
-        progress("在手机上的笔记里找相关内容")
+        let raw = try await llm(DiscussPrompt.queryPrompt(question: question, history: history, today: today()), c, maxTokens: 300)
+        let reply = DiscussPrompt.parseReply(raw, question: question)
+        let terms = reply.terms
+        let dates: Span? = reply.start.isEmpty ? nil : Span(start: reply.start, end: reply.end)
+        let span = DiscussPrompt.dateSpan(reply.start, reply.end)
         let allowed: Set<String>? = tag.isEmpty ? nil : Set(picks.map { "Spark/\($0.path)" })
-        var found = await Task.detached(priority: .userInitiated) { search(lib, terms, allowed: allowed) }.value
+        if reply.full {
+            // 列全：按标题、来源、一句话、标签在全库列清单；一篇都没列出来就退回普通找法
+            progress("在笔记库里列出符合条件的文章\(span)")
+            let listed = await Task.detached(priority: .userInitiated) { list(lib, terms, allowed: allowed, dates: dates) }.value
+            try Task.checkCancellation()
+            if !listed.found.isEmpty {
+                progress("用 \(listed.found.count) 篇材料写回答")
+                let text = try await llm(DiscussPrompt.listPrompt(question: question, history: history, materials: listed.found.map(\.material),
+                                                                   total: listed.total, tag: tag, style: ReviewRunner.style),
+                                         c, maxTokens: DiscussPrompt.listMaxTokens)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                return Answer(text: text, sources: cite(text, listed.found))
+            }
+        }
+        progress("在手机上的笔记里找相关内容\(span)")
+        var found = await Task.detached(priority: .userInitiated) { search(lib, terms, allowed: allowed, dates: dates) }.value
         try Task.checkCancellation()
         if !tag.isEmpty && found.count < DiscussPrompt.tagMinDocs {
             let have = Set(found.map(\.source.path))
+            var links = Set(found.map(\.key).filter { !$0.isEmpty })
             let idx = lib.buildIndex()
             for (pick, row) in zip(picks.prefix(TagReviewPrompt.maxItems), ReviewRunner.tagRows(Array(picks.prefix(TagReviewPrompt.maxItems)), idx, lib)) where found.count < DiscussPrompt.tagFillDocs {
                 let path = "Spark/\(pick.path)"
-                if have.contains(path) || row.tldr.isEmpty { continue }
+                if have.contains(path) || row.tldr.isEmpty || !inSpan(pick.date, dates) { continue }
+                let head = lib.head(path)
+                let key = DiscussPrompt.docLink(front: Clips.frontmatter(head), head: head)
+                if !key.isEmpty && !links.insert(key).inserted { continue }   // 同一原文链接已经有一篇
                 found.append(Found(material: .init(type: row.type, source: row.source, tldr: row.tldr, snippets: []),
-                                   source: .init(n: 0, title: pick.title, path: path, kind: row.type, date: pick.date, source: pick.source)))
+                                   source: .init(n: 0, title: pick.title, path: path, kind: row.type, date: pick.date, source: pick.source),
+                                   key: key))
             }
         }
         if found.isEmpty { return Answer(text: DiscussPrompt.notFound, sources: []) }
@@ -43,16 +72,30 @@ enum DiscussRunner {
         let text = try await llm(DiscussPrompt.answerPrompt(question: question, history: history, materials: found.map(\.material),
                                                              tag: tag, style: ReviewRunner.style), c, maxTokens: 4000)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let sources = DiscussPrompt.cited(text, count: found.count).map { n -> DiscussPrompt.Source in
+        return Answer(text: text, sources: cite(text, found))
+    }
+
+    /// 回答里写到的 [n] → 出处
+    private static func cite(_ text: String, _ found: [Found]) -> [DiscussPrompt.Source] {
+        DiscussPrompt.cited(text, count: found.count).map { n -> DiscussPrompt.Source in
             let s = found[n - 1].source
             return .init(n: n, title: s.title, path: s.path, kind: s.kind, date: s.date, source: s.source)
         }
-        return Answer(text: text, sources: sources)
     }
 
     // MARK: 检索
 
-    struct Found: Sendable { let material: DiscussPrompt.Material; let source: DiscussPrompt.Source }
+    /// 日期筛选：起止都是 yyyy-MM-dd
+    struct Span: Sendable { let start: String; let end: String }
+
+    /// 没有日期筛选都算；有筛选时只认 yyyy-MM-dd 而且落在起止之间的（没有日期的不要；同电脑 discuss._in_span）
+    static func inSpan(_ day: String, _ dates: Span?) -> Bool {
+        guard let dates else { return true }
+        return day.range(of: #"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"#, options: .regularExpression) != nil && dates.start <= day && day <= dates.end
+    }
+
+    /// key：原文链接（DiscussPrompt.docLink），没有是空串
+    struct Found: Sendable { let material: DiscussPrompt.Material; let source: DiscussPrompt.Source; var key = "" }
 
     private static let readCap = 200_000   // 一篇最多读多少字（同 TopicSearch.readCap）
 
@@ -93,8 +136,9 @@ enum DiscussRunner {
         return parts.first == "output" ? "报告" : "笔记库"
     }
 
-    /// 自己写的报告和复盘（output/、Spark/报告/ 下除了简报）不当材料（同电脑端，免得越滚越自我引用）
-    static func search(_ lib: LocalNotes, _ terms: [String], allowed: Set<String>?) -> [Found] {
+    /// 自己写的报告和复盘（output/、Spark/报告/ 下除了简报）不当材料（同电脑端，免得越滚越自我引用）。
+    /// dates：只留这段日期里的；同一原文链接只留得分最高的一篇（去重在取前 maxDocs 篇之前做，重复的不占名额）
+    static func search(_ lib: LocalNotes, _ terms: [String], allowed: Set<String>?, dates: Span? = nil) -> [Found] {
         let low = terms.map { $0.lowercased() }
         guard !low.isEmpty else { return [] }
         let idx = lib.buildIndex()
@@ -103,6 +147,7 @@ enum DiscussRunner {
             if Task.isCancelled { return [] }
             if PathRules.isOwnReport(n.path) { continue }
             if let allowed, !allowed.contains(n.path) { continue }
+            if !inSpan(n.date, dates) { continue }
             guard let text = lib.read(n.path, maxChars: readCap) else { continue }
             let body = text.hasPrefix("---\n") ? String(text[(text.range(of: "\n---\n", range: text.index(text.startIndex, offsetBy: 4)..<text.endIndex)?.upperBound ?? text.startIndex)...]) : text
             // 块的得分：命中几个不同的词，再看一共出现几次
@@ -126,11 +171,64 @@ enum DiscussRunner {
                                      tldr: "", body: "", note: "", updatedAt: "")
             let found = Found(material: .init(type: kind, source: ReviewRunner.source(it), tldr: tldr,
                                               snippets: top.map { DiscussPrompt.cut($0.2, DiscussPrompt.snippetChars) }),
-                              source: .init(n: 0, title: n.title, path: n.path, kind: kind, date: n.date, source: from))
+                              source: .init(n: 0, title: n.title, path: n.path, kind: kind, date: n.date, source: from),
+                              key: DiscussPrompt.docLink(front: Clips.frontmatter(text), head: String(text.prefix(DiscussPrompt.headChars))))
             ranked.append(((top.first?.0 ?? 0, titleHits, top.reduce(0) { $0 + $1.1 }, n.date.isEmpty ? 0 : 1), found))
         }
         ranked.sort { $0.score > $1.score }
-        return ranked.prefix(DiscussPrompt.maxDocs).map(\.found)
+        var links = Set<String>(), out: [Found] = []
+        for r in ranked where out.count < DiscussPrompt.maxDocs {
+            if !r.found.key.isEmpty && !links.insert(r.found.key).inserted { continue }
+            out.append(r.found)
+        }
+        return out
+    }
+
+    private typealias Pick = (date: String, path: String, rank: Int, found: Found)
+
+    /// 列全：任一检索词出现在标题、来源（订阅名、节目名）、一句话或标签里的文章（不看正文），
+    /// 排除同 search，再去掉总览页、索引、摘录（PathRules.annotatable，同电脑的「总览页」）；有标签范围时只留标签内的，
+    /// 有日期筛选时只留这段日期里的；同一原文链接只留一篇（keepRank 小的，同级留日期新的）；新的在前。
+    /// 只读每篇开头 4 KB（文件头和开头几行），不读全文。返回（最多 listMax 篇，去重后一共几篇）
+    static func list(_ lib: LocalNotes, _ terms: [String], allowed: Set<String>?, dates: Span?) -> (found: [Found], total: Int) {
+        let low = terms.map { $0.lowercased() }.filter { !$0.isEmpty }
+        guard !low.isEmpty else { return ([], 0) }
+        let idx = lib.buildIndex()
+        var picked: [Pick] = []
+        for n in lib.scan() {
+            if Task.isCancelled { return ([], 0) }
+            if PathRules.isOwnReport(n.path) || !PathRules.annotatable(n.path) { continue }
+            if let allowed, !allowed.contains(n.path) { continue }
+            if !inSpan(n.date, dates) { continue }
+            let head = lib.head(n.path)
+            let front = Clips.frontmatter(head)
+            let from = origin(n.path, clipSource: PathRules.isClip(n.path) ? front["source"] ?? "" : "")
+            let tldr = front["tldr"] ?? idx.byPath[n.path].flatMap { idx.items[$0] }?.tldr ?? ""
+            let tagText = ["tags", "话题", "标签", "keywords"].compactMap { front[$0] }.joined(separator: " ")
+            let hay = [n.title, from, tldr, tagText].joined(separator: "\n").lowercased()
+            guard low.contains(where: { hay.contains($0) }) else { continue }
+            let kind = kindLabel(n.path)
+            let it = LocalNotes.Item(show: from, folder: "", entry: "", title: n.title, date: n.date.replacingOccurrences(of: "-", with: ""),
+                                     tldr: "", body: "", note: "", updatedAt: "")
+            let found = Found(material: .init(type: kind, source: ReviewRunner.source(it), tldr: tldr, snippets: []),
+                              source: .init(n: 0, title: n.title, path: n.path, kind: kind, date: n.date, source: from),
+                              key: DiscussPrompt.docLink(front: front, head: head))
+            picked.append((n.date, n.path, DiscussPrompt.keepRank(kind), found))
+        }
+        // 新的在前，没有日期的排最后，同一天按路径（同电脑 _neg_day）
+        let newer = { (a: Pick, b: Pick) -> Bool in
+            if a.date.isEmpty != b.date.isEmpty { return !a.date.isEmpty }
+            return a.date != b.date ? a.date > b.date : a.path < b.path
+        }
+        var best: [String: Pick] = [:]
+        var kept: [Pick] = []
+        for p in picked.sorted(by: newer) {
+            if p.found.key.isEmpty { kept.append(p); continue }
+            if let b = best[p.found.key], b.rank <= p.rank { continue }
+            best[p.found.key] = p
+        }
+        kept = (kept + Array(best.values)).sorted(by: newer)
+        return (kept.prefix(DiscussPrompt.listMax).map(\.found), kept.count)
     }
 
     // MARK: 存成复盘

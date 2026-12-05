@@ -974,6 +974,31 @@ class SearchIndex:
         return [{"path": p, "abs": os.path.join(self.vault, *p.split("/")), "title": t, "kind": k, "date": d, "later": v}
                 for p, k, t, d, v, _m in sorted(rows, key=key, reverse=True)]
 
+    def doc_rows(self, paths: Optional[Iterable[str]] = None) -> list[dict]:
+        """索引里每篇的字段：[{path, kind, title, date, summary, tags, meta}]（core/discuss 列清单、按日期筛用）。
+        date 是文件自己的日期（文件名开头、文件头），没有就是空串，不拿修改时间补；meta 是文件头原文。
+        paths 给了只取这几篇。"""
+        self.maybe_refresh()
+        conn = self._reader()
+        cols = "path, kind, title, date, summary, tags, meta"
+        try:
+            if paths is None:
+                rows = conn.execute(f"SELECT {cols} FROM docs").fetchall()
+            else:
+                want, rows = list(paths), []
+                for i in range(0, len(want), 500):
+                    part = want[i:i + 500]
+                    rows += conn.execute(f"SELECT {cols} FROM docs WHERE path IN ({','.join('?' * len(part))})",
+                                         part).fetchall()
+        except sqlite3.Error as e:
+            if _is_corrupt(e):
+                self.mark_broken()
+            raise IndexUnavailable(f"索引查询出错：{e}") from e
+        finally:
+            conn.close()
+        return [{"path": p, "kind": k or "", "title": t or "", "date": d or "", "summary": s or "", "tags": g or "",
+                 "meta": m or ""} for p, k, t, d, s, g, m in rows]
+
     def search_docs(self, query: str, limit: int = 60, kinds: Optional[Iterable[str]] = None) -> list[dict]:
         """按文件归并：[{path, abs, title, kind, date, snippet, hits, score, tier}]。
         排序：文件名或标题里有全部词的在前（tier 0）；再按相关度（最好那块的 bm25，命中块多的再加一点，

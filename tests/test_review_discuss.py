@@ -1,5 +1,6 @@
 """复盘里的「讨论」（core/discuss.py）：检索词解析和退路、材料的选取规则、标签范围、一个都没找到时不调回答的模型、
 多轮历史进提示词、出处和 sources 对得上、存成复盘（结构、列表、继续追问、非法输入），
+列全（按标题、来源、一句话、标签列清单，不按正文；上限和「共 M 篇」；0 篇退回普通找法）、日期筛选、按原文链接去重，
 以及手机提示词和存盘格式（apps/mobile-ios/Spark/DiscussPrompt.swift）和电脑逐字一致。
 笔记库用临时目录，全文索引也放临时目录，模型是假的，不碰真实笔记库。"""
 
@@ -18,6 +19,7 @@ from core import discuss, review, search_index
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 SWIFT_SRC = os.path.join(ROOT, "apps", "mobile-ios", "Spark", "DiscussPrompt.swift")
+CASES = os.path.join(ROOT, "tests", "fixtures", "discuss_query_cases.json")
 
 
 def _write(path, text):
@@ -266,7 +268,10 @@ def test_save的非法输入都是400(lib):
     assert post(turns=[{"q": "长" * 501, "a": "a", "sources": []}]) == 400
     assert post(turns=[{"q": "q", "a": "长" * 30001, "sources": []}]) == 400
     assert post(turns=[{"q": "q", "a": "a", "sources": "x"}]) == 400
-    assert post(turns=[{"q": "q", "a": "a", "sources": [src] * 13}]) == 400
+    assert post(turns=[{"q": "q", "a": "a", "sources": [src] * 13}]) == 200   # 列全的回答出处可以多到 LIST_MAX 条
+    assert post(turns=[{"q": "q", "a": "a", "sources": [dict(src, n=k) for k in range(1, discuss.LIST_MAX + 1)]}]) == 200
+    assert post(turns=[{"q": "q", "a": "a", "sources": [src] * (discuss.LIST_MAX + 1)}]) == 400
+    assert post(turns=[{"q": "q", "a": "a", "sources": [dict(src, n=discuss.LIST_MAX + 1)]}]) == 400
     assert post(turns=[{"q": "q", "a": 3, "sources": []}]) == 400
     assert post(turns=["x"]) == 400
     for bad in ({"path": "../../etc/passwd.md"}, {"path": "/etc/passwd.md"}, {"path": "Spark/../x.md"}, {"path": "Spark/.hidden/x.md"},
@@ -357,6 +362,160 @@ def test_讨论和生成复盘互不挡住(lib):
             srv.JOBS.pop("x", None)
 
 
+# ---------------------------------------------------------------- 列全、日期、按原文链接去重
+
+def test_检索词回答的解析用例():
+    cases = json.load(open(CASES, encoding="utf-8"))
+    for c in cases["replies"]:
+        assert discuss.parse_reply(c["raw"], c["question"]) == c["want"], c["raw"]
+    for c in cases["links"]:
+        assert discuss.link_key(c["raw"]) == c["want"], c["raw"]
+
+
+def test_检索词提示词带今天_说明列全和日期的写法():
+    p = discuss.query_prompt("今年以来 a16z 都投了谁", [], "2026-12-05")
+    assert "今天是 2026-12-05。" in p and "变成 3 到 6 个检索词" in p
+    assert "列全：是" in p and "日期：起始日期..结束日期" in p and "「今年以来」是今年 1 月 1 日到今天" in p
+    assert "只输出一行" not in p
+    for bad in ("作者认为", "文章指出", "这篇文章", "播客"):
+        assert bad not in p and bad not in discuss.list_prompt("q", [], [], 0, "", "")
+
+
+def _file(v, rel, text):
+    _write(str(v / rel), text)
+
+
+def _a16z_three(v, with_article=True, utm=False):
+    """a16z 的一篇存了几份：单集小结（文件头 链接）、整理稿和文字记录（正文里「- 链接：」），新格式文章（文件头 url）。"""
+    url = "https://www.a16z.news/p/welcome-andy-baker"
+    d = "Spark/信息/a16z"
+    _file(v, f"{d}/notes/20261102 Welcome Andy Baker.md",
+          f'---\n节目: "[[a16z]]"\n播出: 2026-11-02\n话题: ["任命公告"]\n链接: "{url}"\n---\n\n# Welcome Andy Baker\n\n'
+          "> a16z 请来 Andy Baker 负责全球事务。\n\n### 本期要点\n- Andy Baker 加入。\n")
+    for sub, head in (("speech", "## 演讲稿"), ("transcripts", "## 文字记录")):
+        _file(v, f"{d}/{sub}/20261102_Welcome Andy Baker.md",
+              f"# Welcome Andy Baker\n\n- 所属节目：a16z\n- 链接：{url}{'/' if sub == 'speech' else ''}\n- 播出时间：2026-11-02\n\n{head}\n\nAndy Baker joins a16z.\n")
+    if with_article:
+        _file(v, f"{d}/20261102_Welcome Andy Baker.md",
+              f'---\ntitle: "Welcome Andy Baker"\nsource: "a16z"\nurl: "{url}{"?utm_source=rss" if utm else ""}"\npublished: 2026-11-02\n'
+              f'tldr: "Andy Baker 加入 a16z。"\n---\n\n# Welcome Andy Baker\n\n## 正文\n\nAndy Baker joins a16z.\n')
+
+
+def test_去重_一篇三份只算一篇_留新格式(lib):
+    v, calls, _ = lib
+    _a16z_three(v, utm=True)
+    _file(v, "Spark/信息/a16z/a16z.md", "# a16z\n\n总览页：Welcome Andy Baker\n")   # 总览页不当材料
+    _clip(v, "无链接1", "Andy 无链接甲", "Andy Baker 的另一篇。", source="a16z")   # 没有链接的不去重
+    _clip(v, "无链接2", "Andy 无链接乙", "Andy Baker 的又一篇。", source="a16z")
+    _index(v)
+    mats, total = discuss.gather_list(["a16z"])
+    andy = [m for m in mats if m["title"] == "Welcome Andy Baker"]
+    assert len(andy) == 1 and andy[0]["kind"] == "信息文章" and andy[0]["path"] == "Spark/信息/a16z/20261102_Welcome Andy Baker.md"
+    assert total == len(mats) == 3 and not any(m["path"].endswith("a16z/a16z.md") for m in mats)
+    got = discuss.gather(["Andy"])
+    assert len([m for m in got if m["title"] == "Welcome Andy Baker"]) == 1 and len(got) == 3
+
+
+def test_去重_没有新格式时留单集小结(lib):
+    v, calls, _ = lib
+    _a16z_three(v, with_article=False)
+    _index(v)
+    mats, total = discuss.gather_list(["a16z"])
+    assert total == 1 and mats[0]["kind"] == "单集小结" and mats[0]["source"] == "《Welcome Andy Baker》（a16z，2026-11-02）"
+
+
+def test_日期筛选_两种找法都用_没有日期的不要(lib):
+    v, calls, _ = lib
+    _clip(v, "旧", "英伟达旧文", "讲英伟达。", day="2025-12-01")
+    _clip(v, "新", "英伟达新文", "讲英伟达。", day="2026-02-01")
+    _file(v, "Spark/剪藏/无日期_英伟达.md", '---\ntitle: "英伟达无日期"\nsource: "新智元"\n---\n\n# 英伟达无日期\n\n## 正文\n\n讲英伟达。\n')
+    _index(v)
+    span = ("2026-01-01", "2026-12-05")
+    assert {m["title"] for m in discuss.gather(["英伟达"])} == {"英伟达旧文", "英伟达新文", "英伟达无日期"}
+    assert [m["title"] for m in discuss.gather(["英伟达"], dates=span)] == ["英伟达新文"]
+    mats, total = discuss.gather_list(["英伟达"], dates=span)
+    assert [m["title"] for m in mats] == ["英伟达新文"] and total == 1
+    mats, total = discuss.gather_list(["英伟达"])
+    assert [m["title"] for m in mats] == ["英伟达新文", "英伟达旧文", "英伟达无日期"]   # 新的在前，没有日期的最后
+
+
+def test_日期筛选时普通找法先多取片段_还能凑够材料(lib):
+    v, calls, _ = lib
+    for n in range(1, 101):   # 100 篇旧的，正文更贴题，排在前面
+        _clip(v, f"旧{n:03d}", f"旧文{n:03d}", "英伟达英伟达英伟达。" * 3, day="2025-06-01")
+    for n in range(1, 4):
+        _clip(v, f"新{n}", f"新文{n}", "提到一次英伟达。", day=f"2026-03-0{n}")
+    _index(v)
+    got = [m["title"] for m in discuss.gather(["英伟达"], dates=("2026-01-01", "2026-12-31"))]
+    assert sorted(got) == ["新文1", "新文2", "新文3"]
+
+
+def test_列全只按标题来源一句话标签_不按正文(lib):
+    v, calls, _ = lib
+    _clip(v, "正文", "只有正文提到", "这里讲 a16z 的事。", source="新智元", tldr="别的事")
+    _clip(v, "标签", "标签里有", "别的事。", tag="a16z", source="新智元", tldr="别的事")
+    _clip(v, "一句话", "一句话里有", "别的事。", source="新智元", tldr="a16z 投了一家公司")
+    _clip(v, "标题", "A16Z 标题里有", "别的事。", source="新智元", tldr="别的事")
+    _clip(v, "来源", "来源是它", "别的事。", source="a16z", tldr="别的事")
+    _write(str(v / "output" / "复盘" / "复盘_a16z_202601010000.md"), "# a16z 复盘\n\na16z\n")
+    _index(v)
+    mats, total = discuss.gather_list(["a16z"])
+    assert {m["title"] for m in mats} == {"标签里有", "一句话里有", "A16Z 标题里有", "来源是它"} and total == 4
+    assert all(m["snippets"] == [] for m in mats)
+    assert {m["title"] for m in discuss.gather_list(["a16z"], "线")[0]} == {"一句话里有", "A16Z 标题里有", "来源是它"}
+    assert discuss.gather_list([]) == ([], 0)
+
+
+def test_列全上限150篇_提示词写共M篇(lib):
+    v, calls, _ = lib
+    for n in range(1, 156):
+        _clip(v, f"甲{n:03d}", f"甲公司第{n:03d}篇", "正文。", day=f"2026-{(n - 1) // 28 + 1:02d}-{(n - 1) % 28 + 1:02d}",
+              tldr="很长的一句话" * 30)
+    _index(v)
+    mats, total = discuss.gather_list(["甲公司"])
+    assert total == 155 and len(mats) == discuss.LIST_MAX == 150
+    assert mats[0]["title"] == "甲公司第155篇" and mats[-1]["title"] == "甲公司第006篇"   # 新的在前
+    p = discuss.list_prompt("甲公司都写了什么", [], mats, total, "", review._STYLE)
+    assert "共 155 篇，下面是最新的 150 篇" in p and "\n[150] 剪藏　《甲公司第006篇》" in p and "[151]" not in p
+    assert "逐篇都要写进回答，不要只挑几篇" in p and "摘录" not in p
+    line = p.split("\n[1] ", 1)[1].split("\n", 1)[0]
+    assert line.startswith("剪藏　《甲公司第155篇》（新智元，2026-06-15）　一句话：") and line.endswith("……")
+    assert len(line.split("一句话：")[1]) == discuss.LIST_TLDR_CHARS + 2
+    small = discuss.list_prompt("q", [], mats[:3], 3, "", review._STYLE)
+    assert "这是按条件从笔记库里列出的全部 3 篇。" in small and "===== 材料（共 3 篇）=====" in small and "下面是最新的" not in small
+
+
+def test_列全走列清单_0篇时退回普通找法(lib, monkeypatch):
+    v, calls, replies = lib
+    tokens = []
+    real = review._llm
+
+    def spy(prompt, max_tokens=8000):
+        tokens.append(max_tokens)
+        return real(prompt, max_tokens)
+    monkeypatch.setattr(review, "_llm", spy)
+    _clip(v, "甲", "英伟达年报", "讲英伟达的算力。", day="2026-03-01")
+    _clip(v, "乙", "别的标题", "正文也讲英伟达。", day="2026-04-01", tldr="别的事")
+    _index(v)
+    stages = []
+    replies["terms"] = "英伟达\n列全：是\n日期：2026-01-01..2026-12-05"
+    r = discuss.ask("今年以来英伟达的文章有哪些", [], "", stages.append, today="2026-12-05")
+    assert r["full"] is True and r["dates"] == ["2026-01-01", "2026-12-05"]
+    assert "在笔记库里列出符合条件的文章（2026-01-01 到 2026-12-05）" in stages
+    answer = _answers(calls)[-1]
+    assert "下面是按条件从我笔记库里列出的文章" in answer and "全部 1 篇" in answer and "别的标题" not in answer
+    assert tokens[-1] == discuss.LIST_MAX_TOKENS
+    assert "今天是 2026-12-05。" in calls[0]
+    # 标题、来源、一句话、标签都没有这个词：列不出来，退回普通找法（按正文找）
+    calls.clear(); stages.clear()
+    replies["terms"] = "算力\n列全：是"
+    r = discuss.ask("算力的文章有哪些", [], "", stages.append)
+    assert r["full"] is False and r["dates"] is None
+    assert stages[1:3] == ["在笔记库里列出符合条件的文章", "在笔记库里找相关内容"]
+    answer = _answers(calls)[-1]
+    assert "下面是我笔记库里的材料" in answer and "摘录：" in answer and tokens[-1] == 4000
+
+
 # ---------------------------------------------------------------- 手机提示词和存盘格式逐字一致
 
 MAIN = """import Foundation
@@ -364,7 +523,20 @@ typealias D = DiscussPrompt
 let cases = try! JSONSerialization.jsonObject(with: FileHandle.standardInput.readDataToEndOfFile()) as! [String: Any]
 func turns(_ a: [[String: String]]) -> [D.Turn] { a.map { D.Turn(q: $0["q"]!, a: $0["a"]!) } }
 var out: [String: Any] = [:]
-out["query"] = (cases["query"] as! [[String: Any]]).map { D.queryPrompt(question: $0["question"] as! String, history: turns($0["history"] as! [[String: String]])) }
+out["query"] = (cases["query"] as! [[String: Any]]).map { D.queryPrompt(question: $0["question"] as! String, history: turns($0["history"] as! [[String: String]]), today: $0["today"] as! String) }
+func mats(_ a: Any?) -> [D.Material] { (a as! [[String: Any]]).map { D.Material(type: $0["type"] as! String, source: $0["source"] as! String, tldr: $0["tldr"] as! String, snippets: $0["snippets"] as! [String]) } }
+out["list"] = (cases["list"] as! [[String: Any]]).map { c -> String in
+    D.listPrompt(question: c["question"] as! String, history: turns(c["history"] as! [[String: String]]), materials: mats(c["mats"]), total: c["total"] as! Int, tag: c["tag"] as! String, style: c["style"] as! String)
+}
+out["replies"] = (cases["replies"] as! [[String: Any]]).map { c -> [String: Any] in
+    let r = D.parseReply(c["raw"] as! String, question: c["question"] as! String)
+    return ["terms": r.terms, "full": r.full, "start": r.start, "end": r.end]
+}
+out["links"] = (cases["links"] as! [String]).map { D.linkKey($0) }
+out["body"] = (cases["body"] as! [String]).map { D.bodyLink($0) }
+out["doc"] = (cases["doc"] as! [[String: Any]]).map { D.docLink(front: $0["front"] as! [String: String], head: $0["head"] as! String) }
+out["rank"] = (cases["rank"] as! [String]).map { D.keepRank($0) }
+out["span"] = (cases["span"] as! [[String]]).map { D.dateSpan($0[0], $0[1]) }
 out["answer"] = (cases["answer"] as! [[String: Any]]).map { c -> String in
     let mats = (c["mats"] as! [[String: Any]]).map { D.Material(type: $0["type"] as! String, source: $0["source"] as! String, tldr: $0["tldr"] as! String, snippets: $0["snippets"] as! [String]) }
     return D.answerPrompt(question: c["question"] as! String, history: turns(c["history"] as! [[String: String]]), materials: mats, tag: c["tag"] as! String, style: c["style"] as! String)
@@ -393,11 +565,24 @@ def test_两端提示词和存盘格式逐字一致(tmp_path, monkeypatch):
     assert r.returncode == 0, r.stderr
 
     hist = [{"q": f"第{i}问", "a": f"第{i}答 [3][12]\n\n\n\n后面" + "长" * 900} for i in range(1, 9)]
+    fixture = json.load(open(CASES, encoding="utf-8"))
     mats = [{"type": "剪藏", "source": "《甲》（新智元，2026-03-01）", "tldr": "一句话", "snippets": ["摘录一", "摘录二\n\n\n\n有空行"]},
             {"type": "单集小结", "source": "《乙》（某播客，日期不详）", "tldr": "", "snippets": []},
             {"type": "论文", "source": "《丙》（arXiv，2026-01-02）", "tldr": "只有一句话", "snippets": []}]
     cases = {
-        "query": [{"question": "英伟达怎么样", "history": []}, {"question": "它呢？", "history": hist[:2]}, {"question": "还有", "history": hist}],
+        "query": [{"question": "英伟达怎么样", "history": [], "today": "2026-12-05"}, {"question": "它呢？", "history": hist[:2], "today": "2026-01-01"},
+                  {"question": "还有", "history": hist, "today": "2026-12-05"}],
+        "list": [{"question": "a16z 都投了谁", "history": [], "mats": mats, "total": 3, "tag": "", "style": review._STYLE},
+                 {"question": "列全", "history": hist[:2], "mats": mats[:2] + [dict(mats[0], tldr="长" * 100 + "\n第二行")], "total": 155,
+                  "tag": "AI", "style": review._STYLE}],
+        "replies": [c for c in fixture["replies"]],
+        "links": [c["raw"] for c in fixture["links"]],
+        "body": ["# T\n\n- 所属节目：a16z\n- 链接：https://www.a16z.news/p/x\n- 时长：1", "- 原文链接：<https://a.com/b>", "- 视频链接: https://youtu.be/abc ",
+                 "链接：https://a.com", "---\n链接: \"https://a.com\"\n---\n", "前言\n- 链接：\n下一行", ""],
+        "doc": [{"front": {"url": "https://A.com/x/"}, "head": "- 链接：https://b.com"}, {"front": {"链接": "https://b.com/y"}, "head": ""},
+                {"front": {"url": "不是网址"}, "head": "# T\n- 链接：https://c.com/z?utm_source=1"}, {"front": {}, "head": "没有链接"}],
+        "rank": ["剪藏", "信息文章", "单集小结", "整理稿", "文字记录", "会议资料", ""],
+        "span": [["2026-01-01", "2026-12-05"], ["", ""]],
         "answer": [{"question": "英伟达怎么样", "history": [], "mats": mats, "tag": "", "style": review._STYLE},
                    {"question": "它呢", "history": hist, "mats": mats[:1], "tag": "AI \"芯片\"", "style": review._STYLE}],
         "terms": [["英伟达 算力，GPU、gpu\n别的行", "问"], ["", "英伟达的算力，怎么样？"], ["？ ，", "RSI 走到哪了"], ["\n\n a1 b2 c3 d4 e5 f6 g7", "问"],
@@ -409,7 +594,14 @@ def test_两端提示词和存盘格式逐字一致(tmp_path, monkeypatch):
                  {"tag": "", "generated": "g", "turns": [{"q": "长" * 40 + "/问:题", "a": "答", "sources": TURNS[0]["sources"]}]}],
     }
     want = {
-        "query": [discuss.query_prompt(c["question"], c["history"]) for c in cases["query"]],
+        "query": [discuss.query_prompt(c["question"], c["history"], c["today"]) for c in cases["query"]],
+        "list": [discuss.list_prompt(c["question"], c["history"], c["mats"], c["total"], c["tag"], c["style"]) for c in cases["list"]],
+        "replies": [c["want"] for c in fixture["replies"]],
+        "links": [c["want"] for c in fixture["links"]],
+        "body": [discuss.body_link(t) for t in cases["body"]],
+        "doc": [discuss.doc_link(c["front"], c["head"]) for c in cases["doc"]],
+        "rank": [discuss.keep_rank(k) for k in cases["rank"]],
+        "span": [discuss.date_span(a, b) for a, b in cases["span"]],
         "answer": [discuss.answer_prompt(c["question"], c["history"], c["mats"], c["tag"], c["style"]) for c in cases["answer"]],
         "terms": [discuss.parse_terms(a, b) for a, b in cases["terms"]],
         "cited": [discuss.cited(c["text"], c["count"]) for c in cases["cited"]],
