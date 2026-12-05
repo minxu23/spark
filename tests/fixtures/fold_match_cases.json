@@ -828,6 +828,50 @@
      "fold": null
     }
    ]
+  },
+  {
+   "name": "paid_只有信息文章能命中_剪藏和播客传paid也不命中",
+   "rules_text": "{\n \"version\": 1,\n \"rules\": [\n  {\n   \"id\": \"0000000000b1\",\n   \"kind\": \"fold\",\n   \"name\": \"全部付费文章\",\n   \"where\": {\n    \"paid\": true\n   },\n   \"created_at\": 1796400001\n  }\n ]\n}",
+   "rows": [
+    {
+     "path": "剪藏/20261105_x.md",
+     "title": "t",
+     "paid": true
+    },
+    {
+     "path": "播客/节目/20261106_ep.md",
+     "title": "t",
+     "paid": true
+    },
+    {
+     "path": "信息/writer/20261107_Deep.md",
+     "title": "t",
+     "paid": true
+    }
+   ],
+   "expect": [
+    {
+     "type": "clip",
+     "source": "",
+     "host": "",
+     "fold": null
+    },
+    {
+     "type": "episode",
+     "source": "节目",
+     "host": "",
+     "fold": null
+    },
+    {
+     "type": "track",
+     "source": "writer",
+     "host": "",
+     "fold": {
+      "id": "0000000000b1",
+      "name": "全部付费文章"
+     }
+    }
+   ]
   }
  ],
  "where": [
@@ -2498,6 +2542,58 @@
       "paid": true
      }
     }
+   }
+  },
+  {
+   "name": "paid_fold_数字1_报错",
+   "plan": {
+    "action": "fold",
+    "where": {
+     "folder": "信息/writer",
+     "paid": 1
+    },
+    "name": "付费"
+   },
+   "expect": {
+    "error": "paid 只能是 true"
+   }
+  },
+  {
+   "name": "paid_query_数字1_报错",
+   "plan": {
+    "action": "query",
+    "where": {
+     "paid": 1
+    }
+   },
+   "expect": {
+    "error": "paid 只能是 true"
+   }
+  },
+  {
+   "name": "paid_fold_字符串_报错",
+   "plan": {
+    "action": "fold",
+    "where": {
+     "folder": "信息/writer",
+     "paid": "true"
+    },
+    "name": "付费"
+   },
+   "expect": {
+    "error": "paid 只能是 true"
+   }
+  },
+  {
+   "name": "paid_query_字符串_报错",
+   "plan": {
+    "action": "query",
+    "where": {
+     "paid": "true"
+    }
+   },
+   "expect": {
+    "error": "paid 只能是 true"
    }
   }
  ],
