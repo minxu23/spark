@@ -15,3 +15,4 @@ python-docx==1.2.0
 python-pptx==1.0.2
 mistune==3.3.4         # apps/read 把 Markdown 渲染成网页
 tinycss2==1.5.1        # apps/read 导入 Typora / Obsidian 主题时解析 CSS
+cryptography==51.0.1   # core/vault_box 保险箱的 AES-256-GCM

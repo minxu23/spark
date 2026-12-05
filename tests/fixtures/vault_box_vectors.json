@@ -1,0 +1,83 @@
+{
+  "_说明": "保险箱跨端测试向量（docs/方案-保险箱.md §3）。二进制为标准 base64。password 先 NFC 规范化再取 UTF-8；wrapping_key = PBKDF2-HMAC-SHA256(password, salt, iterations, 32)；vault_json.wrapped_key = AES-256-GCM(wrapping_key, nonce, data_key, AAD=\"SPKVAULT1\")；blob = \"SPKENC1\" + nonce + 密文 + 16 字节标签，AAD = \"SPKENC1\" + file_id 的 UTF-8。",
+  "vectors": [
+    {
+      "name": "中文",
+      "password": "保险箱密码-测试1",
+      "iterations": 1000,
+      "salt": "AAECAwQFBgcICQoLDA0ODw==",
+      "wrapping_key": "3XgEbr8jKn0WP4I3tqbRRB8tvqACFYknItdrOrrmLvo=",
+      "data_key": "dNcN73jBLJ40rk9lR4qeHhBICcxX4fbkW150aAXsM2o=",
+      "vault_json": {
+        "version": 1,
+        "kdf": {
+          "algorithm": "pbkdf2-sha256",
+          "iterations": 1000,
+          "salt": "AAECAwQFBgcICQoLDA0ODw=="
+        },
+        "wrapped_key": {
+          "nonce": "oKGio6Slpqeoqaqr",
+          "ciphertext": "eAX9efC4mU9sSUmboCJVnWjsZNgO4HbjqzgygCnU1mA=",
+          "tag": "q7EyP42ob2snqUr6Umvtgg=="
+        }
+      },
+      "file_id": "15c27816b4154159",
+      "nonce": "EBESExQVFhcYGRob",
+      "plaintext": "---\ntitle: 测试文章\n---\n\n# 标题\n\n正文里有中文，还有标点。\n",
+      "plaintext_b64": "LS0tCnRpdGxlOiDmtYvor5Xmlofnq6AKLS0tCgojIOagh+mimAoK5q2j5paH6YeM5pyJ5Lit5paH77yM6L+Y5pyJ5qCH54K544CCCg==",
+      "blob": "U1BLRU5DMRAREhMUFRYXGBkaG8ZzeX19LRQEQcZNdz9WUbZmlRycGkXOZq69hV1wj2uaj61gWK+uLReVOONjKNa1TngLNj/L+kn6rCfhZ0XkQF32phwmMPGuFr24ewjDvmqYpuCiFZ/IU87652TF"
+    },
+    {
+      "name": "emoji",
+      "password": "pässwörd 🔐",
+      "iterations": 1000,
+      "salt": "EBESExQVFhcYGRobHB0eHw==",
+      "wrapping_key": "2lvnmHgbMf60JsWYHDwOZA1NuAwbuYiP0v5rsoBDJFw=",
+      "data_key": "zFTSmslSKI2XirZEtqAa061XP3hwNQv9p9EO9M5SAqQ=",
+      "vault_json": {
+        "version": 1,
+        "kdf": {
+          "algorithm": "pbkdf2-sha256",
+          "iterations": 1000,
+          "salt": "EBESExQVFhcYGRobHB0eHw=="
+        },
+        "wrapped_key": {
+          "nonce": "rK2ur7CxsrO0tba3",
+          "ciphertext": "V4B6X7VJ0sCe6vCQ4fEpcGsXhS93+2j8GKWFtdSZU1s=",
+          "tag": "zgKt4TGYVCoOnMRnFAed1w=="
+        }
+      },
+      "file_id": "c2bb3ccfff6a5dec",
+      "nonce": "HB0eHyAhIiMkJSYn",
+      "plaintext": "Hello 👋 world 🌍🚀\n",
+      "plaintext_b64": "SGVsbG8g8J+RiyB3b3JsZCDwn4yN8J+agAo=",
+      "blob": "U1BLRU5DMRwdHh8gISIjJCUmJ6FOTTuvLooIIqovmOSYZS0pqy5KuXYI82WAwvrBKTzaNmHj11JDvrevHQ=="
+    },
+    {
+      "name": "空明文，密码是 NFD 形式（要先 NFC 规范化）",
+      "password": "café",
+      "iterations": 1000,
+      "salt": "ICEiIyQlJicoKSorLC0uLw==",
+      "wrapping_key": "C9NyV9S/enPA5cin2yhpc9i9Imitbc4ZModeb3ersdI=",
+      "data_key": "V6V2w3TrDnQ2jWwXsNrADPpr+kJDGSzMT3x8QND00MI=",
+      "vault_json": {
+        "version": 1,
+        "kdf": {
+          "algorithm": "pbkdf2-sha256",
+          "iterations": 1000,
+          "salt": "ICEiIyQlJicoKSorLC0uLw=="
+        },
+        "wrapped_key": {
+          "nonce": "uLm6u7y9vr/AwcLD",
+          "ciphertext": "q+KYan5oJkLWu0WTNb9jilbzKqT78W0rWFPXYPIDvNs=",
+          "tag": "GTyMiHfmk62F2u2nwmQnog=="
+        }
+      },
+      "file_id": "69453e62c1eea568",
+      "nonce": "KCkqKywtLi8wMTIz",
+      "plaintext": "",
+      "plaintext_b64": "",
+      "blob": "U1BLRU5DMSgpKissLS4vMDEyM77HNzBOVhlCJgyCwKcLXpw="
+    }
+  ]
+}
