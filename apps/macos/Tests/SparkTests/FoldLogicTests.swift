@@ -117,6 +117,13 @@ final class ArticleMenuLogicTests: XCTestCase {
         XCTAssertNil(ArticleMenuLogic.fillTitle(fill: nil, needs: nil))
         XCTAssertEqual(ArticleMenuLogic.fillTitle(fill: nil, needs: true), "补摘要和翻译")   // 旧服务没有 fill
     }
+
+    func testShowsResummarize() {
+        XCTAssertTrue(ArticleMenuLogic.showsResummarize(legacy: nil, resummarize: true))
+        XCTAssertTrue(ArticleMenuLogic.showsResummarize(legacy: nil, resummarize: nil))     // 旧服务没有字段
+        XCTAssertFalse(ArticleMenuLogic.showsResummarize(legacy: nil, resummarize: false))  // 短文、订阅预告
+        XCTAssertFalse(ArticleMenuLogic.showsResummarize(legacy: true, resummarize: nil))   // 旧写法
+    }
 }
 
 final class CoverImageTests: XCTestCase {

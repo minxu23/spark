@@ -637,7 +637,8 @@ private struct ReaderPane: View {
                                     if let title = ArticleMenuLogic.fillTitle(fill: item.fill, needs: item.needs) {
                                         Button(title) { model.fill([item.id]) }.disabled(model.filling)
                                     }
-                                    if item.legacy != true {
+                                    // 很短的文章、订阅源预告不写摘要（服务给 resummarize: false），不放这一项
+                                    if ArticleMenuLogic.showsResummarize(legacy: item.legacy, resummarize: item.resummarize) {
                                         Button("重写摘要") { model.fill([item.id], mode: "resummarize") }.disabled(model.filling)
                                     }
                                 }

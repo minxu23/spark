@@ -12,4 +12,9 @@ enum ArticleMenuLogic {
         default: return needs == true ? "补摘要和翻译" : nil
         }
     }
+
+    /// 「更多」里放不放「重写摘要」：旧写法不放；服务说不能（false）不放；旧服务没有这个字段照旧放（同手机）
+    static func showsResummarize(legacy: Bool?, resummarize: Bool?) -> Bool {
+        legacy != true && resummarize != false
+    }
 }

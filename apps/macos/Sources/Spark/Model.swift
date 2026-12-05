@@ -63,6 +63,8 @@ struct Item: Codable, Identifiable, Hashable {
     var needs: Bool?
     /// 缺的是哪样："summary"、"translate"、"both"（服务 clip_capture.fill_parts）；「更多」菜单按它给补的那一项起名
     var fill: String?
+    /// 能不能重写摘要（服务端 _clip_text_flags）：很短的文章、订阅源预告不写摘要，为 false；旧服务没有这个字段
+    var resummarize: Bool?
     /// 星标（能做笔记的都能加：一期节目记在小结上）、置顶（只有剪藏）：文件头 starred / pinned，跟手机同一份
     var starred: Bool?
     var pinned: Bool?
