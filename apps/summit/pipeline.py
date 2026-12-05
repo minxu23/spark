@@ -2776,13 +2776,15 @@ def _raw_chunk_text(chunk: str) -> str:
 def _script_from_chunks(entry: dict, chunks: list[str], prompt_tpl: str, speaker_note: str,
                         lang_name: str, speaker_instruction: str, *, max_tokens: int, timeout: int,
                         backend: str, api_key: str, model: str, api_base: str,
-                        cache_dir: str = "", stop_flag=None, check=None, min_ratio: float = 0) -> str:
+                        cache_dir: str = "", stop_flag=None, check=None, min_ratio: float = 0,
+                        only: Optional[set] = None) -> str:
     """check(原文块, 输出) 返回一句提醒（不合格）或 None（合格）：不合格就把提醒附在提示词末尾
     再整理一次，还不合格就报错，不把错的内容写进整理稿。
     min_ratio：中文原文整理成中文时，输出汉字数不到原文的这个比例就当成被压缩了，提醒后重来一次，
     取两次里更长的（本地小模型常把"整理"做成"摘要"）。
     模型拒绝整理（looks_like_refusal）：带上说明再来一次，还拒绝就拆成两半分别整理，
-    哪一半还是拒绝就留下那一半的原文。"""
+    哪一半还是拒绝就留下那一半的原文。
+    only：只整理这些序号（从 1 起）的块，提示词里的「第 k/n 部分」仍按全部块算，和整篇生成时逐字相同。"""
     n = len(chunks)
 
     def ask(prompt, force=False):
@@ -2844,14 +2846,15 @@ def _script_from_chunks(entry: dict, chunks: list[str], prompt_tpl: str, speaker
             out = max(out, again, key=lambda t: len(_CJK_CHAR_RE.findall(t)))
         return _CHUNK_EDGE_NOTE.sub("", out).strip()
 
-    return "\n\n".join(p for p in _map_parallel(run, list(enumerate(chunks, start=1))) if p)
+    todo = [(k, c) for k, c in enumerate(chunks, start=1) if only is None or k in only]
+    return "\n\n".join(p for p in _map_parallel(run, todo) if p)
 
 
 def _generate_original_language_script(entry: dict, chunks: list[str], speaker_note: str,
                                         speaker_mode: Optional[str], lang_name: str,
                                         backend: str, api_key: str, model: str, api_base: str,
                                         cache_dir: str = "", stop_flag=None,
-                                        speaker_names: list[str] = ()) -> str:
+                                        speaker_names: list[str] = (), only: Optional[set] = None) -> str:
     """按原语言整理演讲稿正文（不翻译）。bilingual 模式先靠这一步拿到干净的原文，
     再单独一步翻译，避免让模型在同一次输出里既要"保持原文"又要"翻译成中文"，
     容易顾此失彼、把正文本身也写成了中文。
@@ -2861,7 +2864,7 @@ def _generate_original_language_script(entry: dict, chunks: list[str], speaker_n
     text = _script_from_chunks(entry, chunks, SPEECH_SCRIPT_PROMPT_MONO, speaker_note, lang_name,
                                speaker_instruction, max_tokens=8000, timeout=600, backend=backend,
                                api_key=api_key, model=model, api_base=api_base,
-                               cache_dir=cache_dir, stop_flag=stop_flag, check=_check_kept_language)
+                               cache_dir=cache_dir, stop_flag=stop_flag, check=_check_kept_language, only=only)
     return normalize_speaker_labels(text, speaker_names)
 
 
@@ -3065,6 +3068,38 @@ def bilingual_article_text(paragraphs: list[tuple[float, str]], sub_lang: str,
     translations = _translate_speech_paragraphs(
         paras, _lang_display_name(sub_lang), backend, api_key, model, api_base,
         cache_dir=cache_dir, stop_flag=stop_flag)
+    return _interleave_bilingual(paras, translations)
+
+
+def speech_chunks(paragraphs: list[tuple[float, str]], speakers: Optional[list[str]],
+                  speaker_mode: Optional[str]) -> list[str]:
+    """原文/对照整理稿（bilingual、original）分给模型的那几块，和 generate_speech_script 用的完全一样。"""
+    return build_transcript_chunks(paragraphs, speakers, speaker_mode, SPEECH_CHUNK_CHARS["original"])
+
+
+def regenerate_original_chunk(entry: dict, paragraphs: list[tuple[float, str]],
+                              speakers: Optional[list[str]], speaker_mode: Optional[str],
+                              sub_lang: str, k: int, backend: str, api_key: str, model: str,
+                              api_base: str = "", cache_dir: str = "", stop_flag=None) -> str:
+    """只重新整理第 k 块（从 1 起），提示词和 generate_speech_script 的原文步骤逐字相同。
+    返回这一块整理后的原文段落（不含译文）。"""
+    chunks = speech_chunks(paragraphs, speakers, speaker_mode)
+    if not 1 <= k <= len(chunks):
+        raise SummarizeError(f"没有第 {k} 块（一共 {len(chunks)} 块）")
+    speaker_note = f"演讲者：{speakers[0]}" if speaker_mode == "single" and speakers else ""
+    names = _speech_speaker_names(speakers) if speaker_mode == "multi" else []
+    return _generate_original_language_script(
+        entry, chunks, speaker_note, speaker_mode, _lang_display_name(sub_lang),
+        backend, api_key, model, api_base, cache_dir=cache_dir, stop_flag=stop_flag,
+        speaker_names=names, only={k})
+
+
+def translate_original_paragraphs(paras: list[str], sub_lang: str, backend: str, api_key: str, model: str,
+                                  api_base: str = "", cache_dir: str = "", stop_flag=None) -> str:
+    """把几段原文配上中文译文，拼成对照稿（和 generate_speech_script 的 bilingual 分支同一条路）。"""
+    translations = _translate_speech_paragraphs(
+        paras, _lang_display_name(sub_lang), backend, api_key, model, api_base,
+        cache_dir=cache_dir, stop_flag=stop_flag) if paras else {}
     return _interleave_bilingual(paras, translations)
 
 

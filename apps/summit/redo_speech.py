@@ -14,6 +14,9 @@
     python3 -m apps.summit.redo_speech --file <speech.md>   # 重做一篇
     python3 -m apps.summit.redo_speech --all                # 重做全部被截断的
     python3 -m apps.summit.redo_speech --mark-complete <speech.md>  # 人工核对过是完整的，以后别再列出来
+    python3 -m apps.summit.redo_speech --file <speech.md> --only-refused --dry-run   # 只列出被模型拒绝的段落和里面的划线
+    python3 -m apps.summit.redo_speech --file <speech.md> --only-refused --backup-dir <库外目录>
+                                                            # 只重做被拒绝的段落（见 redo_refused.py），其余逐字节不变
 默认用本机 claude CLI 的 sonnet（--backend / --model 可改）。
 """
 from __future__ import annotations
@@ -30,6 +33,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
 from . import pipeline
+from . import redo_refused
 from core import llm as core_llm
 from core import manifest as core_manifest
 from core import llm_config
@@ -311,6 +315,56 @@ def redo(item: dict, backend: str, model: str, api_key: str = "", api_base: str 
     return result
 
 
+def _run_only_refused(items: list[dict], args) -> int:
+    """--only-refused：逐篇查拒绝块；--dry-run 只列出，不调模型、不拿闸门、不写文件。"""
+    if args.dry_run:
+        for item in items:
+            try:
+                p = redo_refused.plan(item)
+            except pipeline.SummarizeError as e:
+                print(f"⚠️ {item['row']['entry']['title']}：{e}")
+                continue
+            if p["blocks"] or p["problems"]:
+                print(redo_refused.format_plan(p))
+        return 0
+    use = {"backend": args.backend, "model": args.model, "api_key": "", "api_base": ""}
+    if args.backend != "cli":
+        model = "" if args.model == "sonnet" else args.model
+        try:
+            cfg = llm_config.resolve({"backend": args.backend, "model": model}, default_backend=args.backend)
+        except llm_config.ConfigError as e:
+            print(f"⛔ {e}", file=sys.stderr)
+            return 1
+        use.update(backend=cfg["backend"], api_key=cfg["api_key"], api_base=cfg.get("api_base", ""),
+                   model=cfg["model"] or model)
+    from core import llm_gate
+    bad = 0
+    with llm_gate.hold_for(use["backend"], use["api_base"],
+                           on_wait=lambda: print(f"⏳ {llm_gate.WAIT_MESSAGE}", flush=True)):
+        for item in items:
+            try:
+                r = redo_refused.redo_refused(item, use["backend"], use["model"], backup_dir=args.backup_dir,
+                                              api_key=use["api_key"], api_base=use["api_base"])
+            except Exception as e:  # noqa: BLE001  一篇失败不影响别的
+                print(f"⚠️ {item['row']['entry']['title']}：{e}", flush=True)
+                bad += 1
+                continue
+            if not (r["blocks"] or r["problems"]):
+                continue
+            print(f"{r['title']}：换掉 {len(r['replaced'])} 处，仍被拒绝 {len(r['still_refused'])} 处，"
+                  f"没法对应 {len(r['problems'])} 处" + (f"，备份 {r['backup']}" if r["backup"] else ""))
+            for q in r["still_refused"]:
+                print(f"  仍被拒绝（保留原段）：第 {q['first']}-{q['last']} 段：{q['reason']}")
+            for q in r["problems"]:
+                print(f"  没法对应（没动）：第 {q['index'] + 1} 段：{q['reason']}")
+            for mk in r["missed_marks"]:
+                print(f"  划线没找回：第 {mk['paragraph']} 段 {mk['text']!r}{mk['refs']}")
+            if r["lost_refs"]:
+                print(f"  批注号不在新段落里了（脚注还在文末）：{', '.join(r['lost_refs'])}")
+            bad += len(r["still_refused"]) + len(r["problems"])
+    return 0 if not bad else 2
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     p = argparse.ArgumentParser(description="重做被截断的整理稿")
     g = p.add_mutually_exclusive_group(required=True)
@@ -325,7 +379,22 @@ def main(argv: Optional[list[str]] = None) -> int:
     p.add_argument("--fallback", default="", help="额度用完时换用的后端，如 api（Anthropic API Key）")
     p.add_argument("--fallback-model", default=core_llm.DEFAULT_ANTHROPIC_MODEL)
     p.add_argument("--skip-show", action="append", default=[], help="跳过这个节目/大会文件夹（可以写多次）")
+    p.add_argument("--only-refused", action="store_true", help="只重做被模型拒绝的段落（配 --file 或 --all）")
+    p.add_argument("--dry-run", action="store_true", help="配 --only-refused：只列出会重做的段落和里面的划线，不调模型、不写文件")
+    p.add_argument("--backup-dir", default="", help="配 --only-refused：写文件前把原文件复制到这里（必填，不能在笔记库里）")
     args = p.parse_args(argv)
+    if (args.dry_run or args.backup_dir) and not args.only_refused:
+        p.error("--dry-run、--backup-dir 要和 --only-refused 一起用")
+    if args.only_refused and (args.scan or args.mark_complete):
+        p.error("--only-refused 要配 --file 或 --all")
+    if args.only_refused and not args.dry_run and not args.backup_dir:
+        p.error("--only-refused 要给 --backup-dir（库外目录）")
+    if args.backup_dir:
+        try:
+            redo_refused.check_backup_dir(args.backup_dir)
+        except ValueError as e:
+            print(f"⛔ {e}", file=sys.stderr)
+            return 1
 
     items = scan(core_vault.spark_dir())
     if args.mark_complete:
@@ -343,6 +412,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         if not items:
             print("找不到这篇整理稿（要是 speech/ 里、manifest 里记着的文件）", file=sys.stderr)
             return 1
+    elif args.only_refused:
+        pass   # --all：每一篇都查有没有被拒绝的块
     else:
         items = [i for i in items if i["truncated"]]
         if args.skip_show:
@@ -355,6 +426,9 @@ def main(argv: Optional[list[str]] = None) -> int:
             print(f"{i['coverage']:.0%}\t{os.path.relpath(i['speech_path'], core_vault.spark_dir())}")
         print(f"共 {len(items)} 篇")
         return 0
+
+    if args.only_refused:
+        return _run_only_refused(items, args)
 
     failed = []
     limit_hit = threading.Event()
