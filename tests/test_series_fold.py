@@ -252,6 +252,34 @@ def test_folder_outside_vault_does_nothing(vault, tmp_path):
     assert sf.run(str(other), "x", ask_series(calls=calls), now=NOW)["asked"] == 0 and calls == []
 
 
+def test_folder_outside_spark_with_articles_never_asks_or_writes(vault, tmp_path):
+    """订阅文件夹不在笔记库的 Spark/ 下（库外、库内但不在 Spark/、Spark/ 外一层）：
+    文章再多也不调模型、不建规则、不写 series-fold 记录。"""
+    spots = [
+        tmp_path / "elsewhere" / "Spark" / "信息" / "mitchellh.com",   # 库外，也叫 Spark/信息
+        os.path.join(vault, "信息", "mitchellh.com"),                    # 库内，不在 Spark/ 下
+        os.path.join(vault, "mitchellh.com"),                            # 库根下一层
+        os.path.join(vault, "Spark", "..", "mitchellh.com"),            # 经 .. 绕出 Spark/
+    ]
+    rules_file = os.path.join(vault, ".organize-rules.json")
+    for spot in spots:
+        folder = str(spot)
+        os.makedirs(folder, exist_ok=True)
+        for i, t in enumerate(GHOSTTY):
+            with open(os.path.join(folder, f"2026110{i % 9 + 1}_{i:03d}.md"), "w", encoding="utf-8") as f:
+                f.write(f"# {t}\n\n- 来源：mitchellh\n\n## 小结\n\n正文\n")
+    store = sf.store_path()
+    for spot in spots:
+        calls = []
+        res = sf.run(str(spot), "mitchellh", ask_series(calls=calls), first=True, now=NOW)
+        assert res == {"created": [], "suggested": [], "asked": 0, "error": ""}
+        assert calls == []
+        assert not os.path.exists(rules_file)
+        assert organize_rules.load(vault) == []
+        assert sf.notices(vault) == []
+        assert not os.path.exists(store)
+
+
 def test_parse_reply():
     assert sf.parse_reply('```json\n{"groups": [{"id": 1, "is_series": true, "name": "很长很长很长很长很长很长很长很长的组名"},'
                           ' {"id": "2", "is_series": false}, {"id": 9, "is_series": true, "name": "x"}]}\n```', 2) == \
