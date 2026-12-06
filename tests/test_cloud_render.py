@@ -425,3 +425,22 @@ def test_页面里也有csp_meta_和响应头一致(vault):
     # meta 在任何样式、脚本之前
     i = page.index("Content-Security-Policy")
     assert i < page.index("<link") and i < page.index("<script") and i < page.index("<title>")
+
+
+@pytest.mark.parametrize("url", [
+    "http://127.1:8760/x", "http://2130706433/x", "http://0x7f000001/x", "http://017700000001/x",
+    "http://0x7f.1/x", "http://0177.0.0.1/x", "https://127.1/x", "http://169.254.43518/x",
+])
+def test_IP简写和整数写法也降成纯文字(vault, url):
+    # ipaddress 不认、浏览器会规整成 127.0.0.1 的写法（集成 12-06 指出）：页面里一个 href 都不能留
+    from apps.read import server as reader
+    assert reader._cloud_local_host(url)
+    page = _page(f"[点我]({url})\n\n<{url}>\n")
+    assert not [v for t, k, v in _scan(page).attrs if t == "a" and k == "href"], url
+    assert "点我" in page
+
+
+def test_正常域名和公网IP链接仍保留(vault):
+    page = _page("[a](https://example.com/x) [b](http://8.8.8.8/x) [c](https://xn--fiq228c.com/) [d](https://a-b.co/)")
+    hrefs = [v for t, k, v in _scan(page).attrs if t == "a" and k == "href"]
+    assert hrefs == ["https://example.com/x", "http://8.8.8.8/x", "https://xn--fiq228c.com/", "https://a-b.co/"]

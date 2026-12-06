@@ -4457,7 +4457,10 @@ def _cloud_local_host(u: str) -> bool:
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
-        return False
+        # ipaddress 不认、但浏览器和系统解析器（inet_aton）会当成 IP 的简写：127.1、2130706433、0x7f000001、
+        # 017700000001、0x7f.1。最后一段不以字母开头的一律当本机降成文字（同 cloud/processing/policy.py）
+        last = host.rsplit(".", 1)[-1]
+        return not re.fullmatch(r"[a-z][a-z0-9-]*", last)
     if getattr(ip, "ipv4_mapped", None):
         ip = ip.ipv4_mapped
     return ip.is_loopback or ip.is_unspecified
