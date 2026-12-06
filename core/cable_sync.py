@@ -422,6 +422,9 @@ def sha_cached(rel: str, src: str, st: os.stat_result, sha_cache: dict) -> str:
     return sha
 
 
+SIDECARS = frozenset({RESULTS, MANIFEST, SUBS_COPY, READLOG_COPY, PREFS_COPY})   # sync_device 每次重新写进 staging 的文件
+
+
 def _prune_empty_dirs(staging: str) -> None:
     """staging 里删空了的文件夹也删掉（staging 本身留着）。笔记库搬家（分层）以后旧位置的文件都删了，
     空文件夹留着会原样推到手机上，书架上冒出一堆空的老文件夹。从最深的往上删，删不掉（又放进了文件）就算了。"""
@@ -434,9 +437,10 @@ def _prune_empty_dirs(staging: str) -> None:
             pass
 
 
-def stage(root: str, staging: str, sha_cache: dict) -> dict[str, list]:
+def stage(root: str, staging: str, sha_cache: dict, removed: Optional[dict] = None) -> dict[str, list]:
     """把要同步的文件硬链接到 staging（同一个盘上不占空间，修改时间也跟原文件一样，
-    devicectl 据此跳过没变的），返回 {相对路径: [sha, 大小]}。staging 里多出来的旧文件删掉。"""
+    devicectl 据此跳过没变的），返回 {相对路径: [sha, 大小]}。staging 里多出来的旧文件删掉。
+    removed 给了就把删掉的旧文件记进去：{相对路径: blob sha}（sha 算法同清单 files）。见 record_removed。"""
     files: dict[str, list] = {}
     keep: set[str] = set()
     for rel, src, st in sync_files(root):
@@ -460,11 +464,59 @@ def stage(root: str, staging: str, sha_cache: dict) -> dict[str, list]:
         for name in filenames:
             rel = os.path.relpath(os.path.join(dirpath, name), staging).replace(os.sep, "/")
             if rel not in keep and rel != RESULTS:   # 清单不放在这里：笔记库拷完了再单独推（见 sync_device）
-                os.remove(os.path.join(dirpath, name))
+                full = os.path.join(dirpath, name)
+                if removed is not None and rel not in SIDECARS:   # 边车文件每次删了又重写，不算被删
+                    try:
+                        removed[rel] = blob_sha(full)
+                    except OSError:
+                        pass
+                os.remove(full)
     _prune_empty_dirs(staging)
     for k in [k for k in sha_cache if k not in keep]:
         del sha_cache[k]
     return files
+
+
+REMOVED_FILE = "cable-removed.json"
+REMOVED_KEEP_SECONDS = 60 * 86400   # 删掉的旧路径记 60 天
+
+
+def _load_removed(path: str) -> dict:
+    """读 cable-removed.json 里的 removed 表。读不出来、格式不对都当空表，只记一行 warning，不挡同步。"""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        table = data["removed"]
+        if not isinstance(table, dict):
+            raise ValueError("removed 不是对象")
+        return {p: e for p, e in table.items()
+                if isinstance(p, str) and isinstance(e, dict) and isinstance(e.get("sha"), str)
+                and isinstance(e.get("at"), (int, float)) and not isinstance(e.get("at"), bool)}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        print(f"[cable] warning: {REMOVED_FILE} 读不出来，当作空表：{error}", file=sys.stderr)
+        return {}
+
+
+def record_removed(home: str, newly_removed: dict, files: dict, now: Optional[float] = None) -> dict[str, str]:
+    """记下这次从 staging 删掉的旧路径，返回清单要带的 removed：{路径: blob sha}，只含没过期的。
+    存在 SPARK_HOME/cable-removed.json：{"version":1,"removed":{路径: {"sha": "...", "at": 秒级时间戳}}}。
+    保留 REMOVED_KEEP_SECONDS；过期的每次写入时清掉。路径又出现在 files 里（文件回来了）就从表里去掉。
+    手机只靠清单对比删除，错过旧清单的手机（App 没开着）靠这张表也能删旧路径。now 供测试注入。"""
+    now = time.time() if now is None else now
+    path = os.path.join(home, REMOVED_FILE)
+    table = _load_removed(path)
+    before = json.dumps(table, sort_keys=True)
+    for rel, sha in newly_removed.items():
+        table[rel] = {"sha": sha, "at": int(now)}
+    table = {p: e for p, e in table.items() if p not in files and now - e["at"] <= REMOVED_KEEP_SECONDS}
+    if json.dumps(table, sort_keys=True) != before:
+        try:
+            atomic.write_json(path, {"version": 1, "removed": table})
+        except OSError as error:
+            print(f"[cable] warning: {REMOVED_FILE} 写不进去：{error}", file=sys.stderr)
+    return {p: e["sha"] for p, e in table.items()}
 
 
 # ---------------------------------------------------------------- 手机发来的任务
@@ -1178,11 +1230,16 @@ def sync_device(device: dict, *, transport: Optional[Transport] = None) -> dict:
                     sha_cache = json.load(f)
             except (OSError, ValueError):
                 sha_cache = {}
-            files = stage(root, staging, sha_cache)
+            gone: dict[str, str] = {}
+            files = stage(root, staging, sha_cache, gone)
+            removed = record_removed(home, gone, files)
             atomic.write_json(cache_path, sha_cache)
             now = datetime.now().astimezone().isoformat(timespec="seconds")   # 2026-11-02T10:05:00+08:00，手机端按 ISO 8601 读
+            # removed（手机端照这个读）：{相对路径: blob sha}，sha 算法同 files[路径][0]。电脑上改名、搬家后删掉的旧路径，
+            # 保留 60 天；路径又出现在 files 里就不放。手机上这个路径的文件 blob sha 相同才删（不同说明手机上改过，留着）。
+            # 旧版手机不认这个字段，照旧只靠 files 对比。
             manifest = {"version": 1, "generated_at": now, "device": device.get("name"), "files": files,
-                        "deleted": deleted_versions(root, files)}
+                        "deleted": deleted_versions(root, files), "removed": removed}
             atomic.write_json(os.path.join(staging, RESULTS), book.results())
             atomic.write_json(os.path.join(staging, SUBS_COPY), {"subscriptions": export_subscriptions(root)})
             # 电脑上的阅读记录（含之前收到的手机记录）带给手机：手机上自己做阅读复盘时用

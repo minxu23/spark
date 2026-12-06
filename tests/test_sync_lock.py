@@ -120,10 +120,10 @@ def test_cable_sync_and_github_sync_are_mutually_exclusive_on_vault(tmp_path: Pa
 
     real_stage = cable_sync.stage
 
-    def slow_stage(r, staging, sha_cache):
+    def slow_stage(r, staging, sha_cache, *rest):
         cable_in_vault.set()
         assert release_cable.wait(timeout=5)
-        return real_stage(r, staging, sha_cache)
+        return real_stage(r, staging, sha_cache, *rest)
 
     real_git = github_sync._git
 

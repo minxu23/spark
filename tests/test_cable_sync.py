@@ -94,6 +94,76 @@ def test_staging_drops_deleted_files_and_uses_hardlinks(env, tmp_path):
     assert result["files"] == 2 and not (staging / "output" / "报告.md").exists()
 
 
+def _manifest(phone):
+    return json.loads((phone / cs.DEST / cs.MANIFEST).read_text())
+
+
+def _removed_file(tmp_path):
+    return tmp_path / "_spark_settings" / cs.REMOVED_FILE
+
+
+def test_manifest_removed_has_old_path_after_rename(env):
+    """改名后旧路径进清单 removed，sha 是旧文件的 blob sha；新路径在 files 里。"""
+    v, tr, phone, _ = env
+    old, new = v / "output" / "报告.md", v / "output" / "新报告.md"
+    cs.sync_device(_device(), transport=tr)
+    assert _manifest(phone)["removed"] == {}
+    old_sha = cs.blob_sha(str(old))
+    os.rename(old, new)
+    cs.sync_device(_device(), transport=tr)
+    m = _manifest(phone)
+    assert m["removed"] == {"output/报告.md": old_sha}
+    assert "output/新报告.md" in m["files"] and "output/报告.md" not in m["files"]
+    # 下一次同步（staging 里已经没有旧文件）还在
+    cs.sync_device(_device(), transport=tr)
+    assert _manifest(phone)["removed"] == {"output/报告.md": old_sha}
+
+
+def test_removed_dropped_when_file_returns(env):
+    v, tr, phone, _ = env
+    src = v / "output" / "报告.md"
+    cs.sync_device(_device(), transport=tr)
+    saved = src.read_bytes()
+    os.remove(src)
+    cs.sync_device(_device(), transport=tr)
+    assert "output/报告.md" in _manifest(phone)["removed"]
+    src.write_bytes(saved)
+    cs.sync_device(_device(), transport=tr)
+    m = _manifest(phone)
+    assert m["removed"] == {} and "output/报告.md" in m["files"]
+
+
+def test_removed_expires_after_60_days(env, tmp_path, monkeypatch):
+    v, tr, phone, _ = env
+    home = str(tmp_path / "_spark_settings")
+    os.makedirs(home, exist_ok=True)
+    t0 = 1_800_000_000.0
+    cs.record_removed(home, {"a.md": "s1"}, {}, now=t0)
+    cs.record_removed(home, {"b.md": "s2"}, {}, now=t0 + 30 * 86400)
+    assert cs.record_removed(home, {}, {}, now=t0 + 59 * 86400) == {"a.md": "s1", "b.md": "s2"}
+    assert cs.record_removed(home, {}, {}, now=t0 + 61 * 86400) == {"b.md": "s2"}
+    on_disk = json.loads(_removed_file(tmp_path).read_text())
+    assert on_disk["version"] == 1 and set(on_disk["removed"]) == {"b.md"}
+    assert on_disk["removed"]["b.md"]["sha"] == "s2" and on_disk["removed"]["b.md"]["at"] == int(t0 + 30 * 86400)
+    # 整条同步链路里也用同一个时钟
+    monkeypatch.setattr(cs.time, "time", lambda: t0 + 200 * 86400)
+    cs.sync_device(_device(), transport=tr)
+    assert _manifest(phone)["removed"] == {}
+
+
+@pytest.mark.parametrize("junk", ["{坏", "[]", '{"version":1,"removed":[1]}', '{"removed":"x"}', ""])
+def test_corrupt_removed_file_does_not_block_sync(env, tmp_path, junk, capsys):
+    v, tr, phone, _ = env
+    cs.sync_device(_device(), transport=tr)
+    _write(str(_removed_file(tmp_path)), junk)
+    os.remove(v / "output" / "报告.md")
+    result = cs.sync_device(_device(), transport=tr)
+    assert result["ok"]
+    assert list(_manifest(phone)["removed"]) == ["output/报告.md"]
+    assert json.loads(_removed_file(tmp_path).read_text())["version"] == 1
+    assert "warning" in capsys.readouterr().err
+
+
 def test_outbox_tasks_received_once_and_validated(env):
     _v, tr, phone, outbox = env
     _write(str(outbox / "a1.json"), json.dumps({"id": "a1", "title": "检查订阅：量子位",
