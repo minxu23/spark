@@ -25,7 +25,8 @@ var steps: [[Any]] = []
 func typed(_ new: String) {
     let old = text
     text = new
-    if let t = g.change(old: old, new: new) { text = t; steps.append([text, g.rejected]); let o2 = new; text = t; _ = g.change(old: o2, new: t) }
+    // 退回触发的那次 change 之后再记：提示必须还在（去掉 reverting 跳过时这里会变 false）
+    if let t = g.change(old: old, new: new) { text = t; _ = g.change(old: new, new: t); steps.append([text, g.rejected]) }
     else { steps.append([text, g.rejected]) }
 }
 typed("ab"); typed("ab中"); typed("abc"); typed("")
