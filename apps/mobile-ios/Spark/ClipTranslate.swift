@@ -32,6 +32,14 @@ enum ClipTranslate {
         var original = ""      // 文件里的原文
         var plain = false      // 图片、代码、表格：原样留着
         var translated: String?
+        var dupOf: Int?        // 以前补译叠出来的重复译文行：它属于 out 里哪一段原文（原样留着，不再翻译）
+    }
+
+    /// 只看英文字母和数字（不分大小写）一样，而且有字母：标点、破折号、空格不算
+    static func sameLetters(_ a: String, _ b: String) -> Bool {
+        func keep(_ s: String) -> String { String(s.lowercased().unicodeScalars.filter { ($0.value >= 97 && $0.value <= 122) || ($0.value >= 48 && $0.value <= 57) }) }
+        let ka = keep(a)
+        return ka.unicodeScalars.contains { $0.value >= 97 && $0.value <= 122 } && ka == keep(b)
     }
 
     private static func pieces(_ markdown: String) -> [Piece] {
@@ -58,6 +66,22 @@ enum ClipTranslate {
                 let marker = out[last].marker
                 out[last].translated = !marker.isEmpty && tr.hasPrefix(marker) ? String(tr.dropFirst(marker.count)) : tr
                 continue
+            }
+            // 译出来跟原文一样、不带汉字的译文（人名、署名：「– Devon Eriksen」译成「> ——Devon Eriksen」）：
+            // 只比字母和数字，跟前面那段原文一样就是它的译文，不当成新的英文引用再送去翻译。
+            // 前面那段已经有译文了，这一段是以前补译叠出来的重复（12-06 一篇剪藏的署名叠到 8 行）：原样留着，不再翻译
+            if b.hasPrefix("> "), let last = out.indices.last {
+                let owner = out[last].dupOf ?? last
+                if !out[owner].plain, sameLetters(String(b.dropFirst(2)), out[owner].source) {
+                    if out[owner].translated == nil {
+                        let tr = String(b.dropFirst(2))
+                        let marker = out[owner].marker
+                        out[owner].translated = !marker.isEmpty && tr.hasPrefix(marker) ? String(tr.dropFirst(marker.count)) : tr
+                    } else {
+                        out.append(Piece(original: b, plain: true, dupOf: owner))
+                    }
+                    continue
+                }
             }
             // 图片、代码、表格、单独成行的公式不翻译
             if b.hasPrefix("![") || b.hasPrefix("```") || b.hasPrefix("|") || b.hasPrefix("$$") || b.range(of: #"[A-Za-z]{2}"#, options: .regularExpression) == nil {
