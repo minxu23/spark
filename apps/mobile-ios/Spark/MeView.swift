@@ -120,6 +120,9 @@ struct MeView: View {
                     action("断开连接并删除手机上的笔记", destructive: true) { confirmWipe = true }
                 }
 
+                // Spark Cloud：登录后书架多一个「云端」页签（公共内容，只读）
+                CloudSettingsCard()
+
                 // 电脑服务端（设备入口）：数据线同步时配对，只在家里局域网直连
                 card("电脑服务端", footer: "只在家里同一个 Wi-Fi 下直连电脑。用数据线同步一次就会配对。") {
                     HStack {

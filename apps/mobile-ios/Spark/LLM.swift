@@ -150,6 +150,7 @@ enum LLM {
         var req = URLRequest(url: url, timeoutInterval: timeout)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("Spark/1.0", forHTTPHeaderField: "User-Agent")     // 对外请求只写这个：不带设备、系统、版本或身份信息
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         do {

@@ -1,0 +1,409 @@
+import Foundation
+import Observation
+import Security
+import UIKit
+
+/// Spark Cloud 客户端（公共这一侧）：令牌、会话、联网、缓存。纯逻辑在 CloudCore.swift。
+///
+/// 令牌只在三个地方出现：钥匙串（CloudTokenStore）、内存里这一次请求的局部变量、Authorization 请求头。
+/// 不进 UserDefaults、文件、日志、崩溃记录、网址。UserDefaults 里只有服务器地址、邮箱、令牌到期时刻（都不是秘密）。
+/// 样例库模式（Fixture.isOn）：钥匙串换成内存、联网换成 CloudFixtureStub（DEBUG 构建），不发真实请求。
+
+// MARK: 钥匙串
+
+/// 令牌的钥匙串。service 独立，account = 服务器地址（域名）；只在这台设备上、第一次解锁后可读，不进 iCloud 钥匙串
+enum CloudTokenStore {
+    static let service = "spark.cloud.token"
+    private static let lock = NSLock()
+    private static var memory: [String: String] = [:]   // 样例库模式：不碰钥匙串，只在内存里
+
+    private static func query(_ account: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
+    }
+
+    /// 钥匙串暂时读不了（设备第一次解锁前后台启动，errSecInteractionNotAllowed）要跟「没有令牌」分开：前者不清资料
+    enum Lookup: Equatable { case token(String), missing, unavailable }
+
+    static func lookup(account: String) -> Lookup {
+        if Fixture.isOn { lock.lock(); defer { lock.unlock() }; return memory[account].map { .token($0) } ?? .missing }
+        var q = query(account)
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var out: CFTypeRef?
+        let status = SecItemCopyMatching(q as CFDictionary, &out)
+        if status == errSecInteractionNotAllowed { return .unavailable }
+        guard status == errSecSuccess, let d = out as? Data, let t = String(data: d, encoding: .utf8) else { return .missing }
+        return .token(t)
+    }
+
+    @discardableResult
+    static func write(_ token: String, account: String) -> Bool {
+        if Fixture.isOn { lock.lock(); defer { lock.unlock() }; memory[account] = token; return true }
+        SecItemDelete(query(account) as CFDictionary)
+        var q = query(account)
+        q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        q[kSecValueData as String] = Data(token.utf8)
+        return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
+    }
+
+    /// 这个 service 下的全部条目（App 删了重装，钥匙串里会留着旧令牌）
+    static func deleteAll() {
+        if Fixture.isOn { lock.lock(); defer { lock.unlock() }; memory = [:]; return }
+        SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service] as CFDictionary)
+    }
+
+    static func delete(account: String) {
+        if Fixture.isOn { lock.lock(); defer { lock.unlock() }; memory[account] = nil; return }
+        SecItemDelete(query(account) as CFDictionary)
+    }
+}
+
+// MARK: 缓存（公共内容，不是秘密）
+
+/// Caches/spark-cloud/<域名>/ 下的文章、图片和第一页的列表。退出登录、换服务器、登录过期时整个 spark-cloud 文件夹删掉
+enum CloudCache {
+    private static var root: URL { Fixture.caches(URL.cachesDirectory).appending(path: "spark-cloud", directoryHint: .isDirectory) }
+
+    private static func folder(_ endpointID: String) -> URL {
+        let safe = endpointID.map { $0.isLetter || $0.isNumber || $0 == "." || $0 == "-" ? $0 : "_" }
+        return root.appending(path: String(safe), directoryHint: .isDirectory)
+    }
+
+    static func read(_ endpointID: String, _ key: String) -> Data? {
+        try? Data(contentsOf: folder(endpointID).appending(path: key, directoryHint: .notDirectory))
+    }
+
+    static func write(_ endpointID: String, _ key: String, _ data: Data) {
+        let dir = folder(endpointID)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? data.write(to: dir.appending(path: key, directoryHint: .notDirectory), options: .atomic)
+    }
+
+    static func clearAll() { try? FileManager.default.removeItem(at: root) }
+}
+
+// MARK: 联网
+
+// MARK: 会话
+
+/// 登录状态和地址。设置页、书架的云端页签都读这一份
+@MainActor
+@Observable
+final class CloudSession {
+    static let shared = CloudSession()
+
+    private enum Key {
+        static let host = "cloud.host", email = "cloud.email", expires = "cloud.expires"
+    }
+
+    private(set) var endpoint: CloudEndpoint?
+    private(set) var email = ""
+    private(set) var expiresAt: Date?
+    private(set) var loggedIn = false
+    /// 设置页和云端页签上的提示（登录过期）
+    private(set) var notice: String?
+    /// 地址、登录状态变一次加 1：正在飞的请求回来时发现变了就丢掉结果
+    private(set) var generation = 0
+
+    /// 钥匙串暂时读不了：资料留着，这次不加载令牌（retryKeychain 再试）
+    private(set) var keychainLocked = false
+
+    private init() {
+        let d = UserDefaults.standard
+        email = d.string(forKey: Key.email) ?? ""
+        let t = d.double(forKey: Key.expires)
+        expiresAt = t > 0 ? Date(timeIntervalSince1970: t) : nil
+        if let raw = d.string(forKey: Key.host), case .success(let ep) = CloudAddress.normalize(raw) {
+            endpoint = ep
+            applyLookup(CloudTokenStore.lookup(account: ep.id))
+        } else {
+            // 没有服务器地址（比如 App 重装，UserDefaults 空了）：钥匙串里这个 service 下留着的旧令牌全删，不会自动登录
+            CloudTokenStore.deleteAll()
+            forgetProfile()
+        }
+    }
+
+    private func applyLookup(_ r: CloudTokenStore.Lookup) {
+        switch r {
+        case .token: loggedIn = true; keychainLocked = false
+        case .unavailable: loggedIn = false; keychainLocked = true
+        case .missing: loggedIn = false; keychainLocked = false; forgetProfile()
+        }
+    }
+
+    /// 钥匙串之前读不了：再试一次（回到设置页、书架时调）
+    func retryKeychain() {
+        guard keychainLocked, let ep = endpoint else { return }
+        applyLookup(CloudTokenStore.lookup(account: ep.id))
+        if loggedIn { generation += 1 }
+    }
+
+    var deviceName: String { CloudRequest.deviceName(UIDevice.current.model) }
+
+    // MARK: 地址
+
+    /// 改服务器地址（登录前后都能改）。地址变了：旧地址的令牌、云端缓存、邮箱和到期时间全清，要重新登录
+    func setAddress(_ raw: String) -> CloudAddress.Problem? {
+        switch CloudAddress.normalize(raw) {
+        case .failure(let p): return p
+        case .success(let ep):
+            if ep == endpoint { return nil }
+            clearAll(keepNotice: false)
+            CloudTokenStore.delete(account: ep.id)    // 新地址下钥匙串里可能留着旧令牌（重装、以前登录过）：不让它生效
+            endpoint = ep
+            UserDefaults.standard.set(ep.id, forKey: Key.host)
+            generation += 1
+            return nil
+        }
+    }
+
+    // MARK: 登录、注册、退出
+
+    func login(email: String, password: String) async throws {
+        let ep = try needEndpoint()
+        let spec = try CloudRequest.make(ep, method: "POST", path: "/auth/login",
+                                         json: ["email": email, "password": password, "device_name": deviceName])
+        try await finishAuth(ep, spec)
+    }
+
+    func register(invite: String, email: String, password: String) async throws {
+        if let p = CloudPassword.problem(password) { throw CloudFormError(p) }
+        let ep = try needEndpoint()
+        let spec = try CloudRequest.make(ep, method: "POST", path: "/auth/register",
+                                         json: ["invite_code": invite, "email": email, "password": password, "device_name": deviceName])
+        try await finishAuth(ep, spec)
+    }
+
+    private func needEndpoint() throws -> CloudEndpoint {
+        guard let ep = endpoint else { throw CloudFormError("还没填服务器地址") }
+        return ep
+    }
+
+    private func finishAuth(_ ep: CloudEndpoint, _ spec: CloudRequestSpec) async throws {
+        let gen = generation
+        let r = try await CloudRace.guarded(isCurrent: { gen == generation && ep == endpoint }) { try await CloudHTTP.send(spec) }
+        guard (200..<300).contains(r.status) else {
+            throw CloudText.parseError(status: r.status, body: r.body, retryAfter: r.headers["retry-after"])
+        }
+        let auth = try CloudParse.auth(r.body)
+        guard CloudTokenStore.write(auth.token, account: ep.id) else { throw CloudFormError("令牌存不进钥匙串") }
+        email = auth.email
+        expiresAt = auth.expiresAt
+        let d = UserDefaults.standard
+        d.set(email, forKey: Key.email)
+        d.set(auth.expiresAt.timeIntervalSince1970, forKey: Key.expires)
+        loggedIn = true
+        notice = nil
+        generation += 1
+    }
+
+    /// 先取出令牌、立刻清本机（令牌、缓存、界面状态），再在后台请服务端作废这个令牌；后台那一步失败不管
+    func logout() {
+        var spec: CloudRequestSpec?
+        if let ep = endpoint, case .token(let token) = CloudTokenStore.lookup(account: ep.id) {
+            spec = try? CloudRequest.make(ep, method: "POST", path: "/auth/logout", token: token)
+        }
+        clearAll(keepNotice: false)
+        generation += 1
+        if let spec { Task.detached { _ = try? await CloudHTTP.send(spec) } }
+    }
+
+    /// 401：令牌没用了。清令牌、缓存、界面状态，提示重新登录
+    func expire() {
+        guard loggedIn else { return }
+        clearAll(keepNotice: true)
+        notice = CloudError.unauthorized.text
+        generation += 1
+    }
+
+    private func clearAll(keepNotice: Bool) {
+        if let ep = endpoint { CloudTokenStore.delete(account: ep.id) }
+        CloudCache.clearAll()
+        CloudStore.shared.reset()
+        forgetProfile()
+        loggedIn = false
+        if !keepNotice { notice = nil }
+    }
+
+    private func forgetProfile() {
+        email = ""
+        expiresAt = nil
+        let d = UserDefaults.standard
+        d.removeObject(forKey: Key.email)
+        d.removeObject(forKey: Key.expires)
+    }
+
+    // MARK: 带令牌的请求
+
+    /// 取令牌、发请求、按状态码分类。401：清掉本机登录。
+    /// 等的时候登录状态或地址变了：成功还是失败（超时、证书、401）都丢掉（CancellationError），不碰新状态
+    func authed(maxBytes: Int = 8_000_000, _ make: (CloudEndpoint, String) throws -> CloudRequestSpec) async throws -> CloudResponse {
+        guard let ep = endpoint else { throw CloudError.unauthorized }
+        let token: String
+        switch CloudTokenStore.lookup(account: ep.id) {
+        case .token(let t): token = t
+        case .missing: throw CloudError.unauthorized
+        case .unavailable: keychainLocked = true; throw CloudError.network     // 钥匙串暂时读不了：这次不加载，不当成登录过期
+        }
+        let gen = generation
+        let spec = try make(ep, token)
+        let r = try await CloudRace.guarded(isCurrent: { gen == generation && ep == endpoint }) { try await CloudHTTP.send(spec, maxBytes: maxBytes) }
+        if r.status == 401 {
+            expire()
+            throw CloudError.unauthorized
+        }
+        guard (200..<300).contains(r.status) else {
+            throw CloudText.parseError(status: r.status, body: r.body, retryAfter: r.headers["retry-after"])
+        }
+        return r
+    }
+}
+
+/// 表单上的错（本地检查没过、钥匙串存不进）：直接显示这句话
+struct CloudFormError: Error, LocalizedError {
+    let text: String
+    init(_ t: String) { text = t }
+    var errorDescription: String? { text }
+}
+
+/// 把任何错误换成给人看的一句话
+func cloudMessage(_ error: Error) -> String {
+    if let e = error as? CloudError { return e.text }
+    if let e = error as? CloudFormError { return e.text }
+    if error is CloudRequest.BuildError { return "客户端出错了，请更新 App" }
+    return "出错了，请再试一次"
+}
+
+// MARK: 数据
+
+/// 云端页签和阅读页的数据。只在内存和 Caches/spark-cloud 里；不进 Vault、不进搜索、不进「最新」页
+@MainActor
+@Observable
+final class CloudStore {
+    static let shared = CloudStore()
+
+    private(set) var latest: [CloudLatestItem] = []
+    private(set) var nextBefore: String?
+    private(set) var latestLoaded = false
+    private(set) var latestLoading = false
+    private(set) var latestError: String?
+    private(set) var offline = false
+    private(set) var catalog: [CloudCatalogItem] = []
+    private(set) var catalogLoaded = false
+    private(set) var catalogError: String?
+    /// 关注开关拨失败时的提示
+    private(set) var followNote: String?
+    private var inFlight = Set<String>()
+
+    func reset() {
+        latest = []; nextBefore = nil; latestLoaded = false; latestLoading = false; latestError = nil; offline = false
+        catalog = []; catalogLoaded = false; catalogError = nil; followNote = nil
+    }
+
+    private func fail(_ e: Error, _ set: (String) -> Void) {
+        if e is CancellationError { return }
+        set(cloudMessage(e))
+    }
+
+    /// 第一页（下拉刷新、第一次进页签）。网络不通时显示缓存的上一次内容
+    func reloadLatest() async {
+        guard !latestLoading else { return }
+        latestLoading = true
+        defer { latestLoading = false }
+        let session = CloudSession.shared
+        do {
+            let r = try await session.authed { try CloudRequest.latest($0, token: $1, before: nil) }
+            let page = try CloudParse.latest(r.body)
+            latest = page.items; nextBefore = page.nextBefore; latestError = nil; offline = false; latestLoaded = true
+            if let ep = session.endpoint { CloudCache.write(ep.id, "latest.json", r.body) }
+        } catch {
+            fail(error) { latestError = $0 }
+            if case CloudError.network = error, let ep = session.endpoint, let d = CloudCache.read(ep.id, "latest.json"),
+               let page = try? CloudParse.latest(d) {
+                latest = page.items; nextBefore = nil; offline = true; latestLoaded = true; latestError = nil
+            }
+        }
+    }
+
+    /// 往下滚到底取下一页（next_before 原样放进 before）
+    func loadMore() async {
+        guard let before = nextBefore, !latestLoading else { return }
+        latestLoading = true
+        defer { latestLoading = false }
+        do {
+            let r = try await CloudSession.shared.authed { try CloudRequest.latest($0, token: $1, before: before) }
+            let page = try CloudParse.latest(r.body)
+            let seen = Set(latest.map(\.path))
+            latest += page.items.filter { !seen.contains($0.path) }
+            nextBefore = page.nextBefore
+            latestError = nil
+        } catch { fail(error) { latestError = $0 } }
+    }
+
+    func reloadCatalog() async {
+        let session = CloudSession.shared
+        do {
+            let r = try await session.authed { ep, t in try CloudRequest.make(ep, method: "GET", path: "/catalog", token: t) }
+            catalog = try CloudParse.catalog(r.body)
+            catalogError = nil; catalogLoaded = true
+            if let ep = session.endpoint { CloudCache.write(ep.id, "catalog.json", r.body) }
+        } catch {
+            fail(error) { catalogError = $0 }
+            if case CloudError.network = error, let ep = session.endpoint, let d = CloudCache.read(ep.id, "catalog.json"),
+               let list = try? CloudParse.catalog(d) { catalog = list; catalogLoaded = true; catalogError = nil }
+        }
+    }
+
+    /// 拨开关：先改界面，失败拨回去并提示
+    func setFollow(_ id: String, on: Bool) async {
+        guard !inFlight.contains(id), let i = catalog.firstIndex(where: { $0.id == id }) else { return }
+        inFlight.insert(id)
+        defer { inFlight.remove(id) }
+        let before = catalog[i].following
+        catalog[i].following = on
+        followNote = nil
+        do {
+            let r = try await CloudSession.shared.authed { try CloudRequest.follow($0, id: id, on: on, token: $1) }
+            let now = try CloudParse.following(r.body)
+            if let j = catalog.firstIndex(where: { $0.id == id }) { catalog[j].following = now }
+            // 关注变了，「最新」要重新取
+            latestLoaded = false
+        } catch is CancellationError {
+            return      // 等的时候换了服务器或退出了：新状态里的 catalog 不是这一份，不碰
+        } catch {
+            if let j = catalog.firstIndex(where: { $0.id == id }) { catalog[j].following = before }
+            followNote = "没改成：" + cloudMessage(error)
+        }
+    }
+
+    // MARK: 文章和图片
+
+    /// 一篇文章的正文。先问服务端；连不上时用看过的缓存。path 先过客户端的检查（服务端会拒的写法不发）
+    func article(_ path: String) async throws -> (text: String, fromCache: Bool) {
+        guard CloudPath.valid(path) else { throw CloudError.api(status: 400, code: "bad_path", message: "", retryAfter: nil) }
+        let session = CloudSession.shared
+        let key = CloudPath.cacheName(path) + ".md"
+        do {
+            let r = try await session.authed { try CloudRequest.publicFile($0, path: path, token: $1) }
+            if let ep = session.endpoint { CloudCache.write(ep.id, key, r.body) }
+            return (String(decoding: r.body, as: UTF8.self), false)
+        } catch CloudError.network {
+            if let ep = session.endpoint, let d = CloudCache.read(ep.id, key) { return (String(decoding: d, as: UTF8.self), true) }
+            throw CloudError.network
+        }
+    }
+
+    /// 文章里的一张图：路径已经过 CloudPath.imagePath。缓存里有就用；取不到返回 nil（显示占位）
+    func image(_ path: String) async -> Data? {
+        guard CloudPath.valid(path), CloudPath.imageExtensions.contains((path as NSString).pathExtension.lowercased()) else { return nil }
+        let session = CloudSession.shared
+        guard let ep = session.endpoint else { return nil }
+        let key = CloudPath.cacheName(path) + ".img"
+        if let d = CloudCache.read(ep.id, key) { return d }
+        // 声明的长度超过 20 MB 直接放弃，不下完（CloudHTTP.send 看到响应头就停）
+        guard let r = try? await session.authed(maxBytes: 20_000_000, { try CloudRequest.publicFile($0, path: path, token: $1, image: true) }),
+              (r.headers["content-type"] ?? "").lowercased().hasPrefix("image/") else { return nil }
+        CloudCache.write(ep.id, key, r.body)
+        return r.body
+    }
+}

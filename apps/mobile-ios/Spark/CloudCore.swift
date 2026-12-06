@@ -1,0 +1,473 @@
+import CryptoKit
+import Foundation
+import ImageIO
+
+/// Spark Cloud（公共这一侧）的纯逻辑：地址规范化、请求拼装、错误文案、返回体解析、路径检查。
+/// 只依赖 Foundation 和 CryptoKit：tests/test_cloud_client_ios.py 用 swiftc 单独编出来，拿真实服务端的返回体对照。
+/// 这个文件不发请求、不碰钥匙串、不碰 UserDefaults；联网在 CloudClient.swift。
+
+// MARK: 服务器地址
+
+/// 规范化后的服务器地址。普通域名一律 https；只有回环地址（127.0.0.1、::1、localhost）用 http，且可以带端口（给本机测试用）
+struct CloudEndpoint: Equatable {
+    let host: String
+    let port: Int?
+    var isLoopback: Bool { CloudAddress.loopbackHosts.contains(host) }
+    /// 存进 UserDefaults、当钥匙串 account 和缓存文件夹名的写法
+    var id: String { (host.contains(":") ? "[\(host)]" : host) + (port.map { ":\($0)" } ?? "") }
+    var scheme: String { isLoopback ? "http" : "https" }
+    var base: URL? {
+        var c = URLComponents()
+        c.scheme = scheme
+        c.host = host.contains(":") ? "[\(host)]" : host
+        c.port = port
+        return c.url
+    }
+}
+
+enum CloudAddress {
+    static let loopbackHosts: Set<String> = ["127.0.0.1", "::1", "localhost"]
+
+
+    enum Problem: Error, Equatable {
+        case empty, notHTTPS, hasPath, hasPort, isIP, badChars
+        var message: String {
+            switch self {
+            case .empty: return "还没填服务器地址"
+            case .notHTTPS: return "只支持 https 开头的地址"
+            case .hasPath: return "只填域名，后面不要带路径"
+            case .hasPort: return "只填域名，不要带端口"
+            case .isIP: return "请填域名，不要填 IP 地址"
+            case .badChars: return "地址里有不能用的字符，只填域名，例如 cloud.example.com"
+            }
+        }
+    }
+
+    /// 只填域名。去掉首尾空白、https://、末尾斜杠和末尾的点，转小写。
+    /// 不收：端口、路径、查询、账号密码、非回环的 IP、中文等非 ASCII 字符。回环地址收 http 开头和端口（测试用）
+    static func normalize(_ raw: String) -> Result<CloudEndpoint, Problem> {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.isEmpty { return .failure(.empty) }
+        var sawHTTP = false
+        if let r = s.range(of: "://") {
+            // 只认 https；http 只给回环地址（下面再查）。别的协议一律不收
+            switch s[s.startIndex..<r.lowerBound].lowercased() {
+            case "https": break
+            case "http": sawHTTP = true
+            default: return .failure(.notHTTPS)
+            }
+            s = String(s[r.upperBound...])
+        }
+        while s.hasSuffix("/") { s.removeLast() }
+        if s.isEmpty { return .failure(.empty) }
+        // 空白、控制字符、非 ASCII、反斜杠、账号密码、查询、片段：一律不收
+        for u in s.unicodeScalars {
+            if u.value <= 0x20 || u.value >= 0x7f { return .failure(.badChars) }
+        }
+        if s.contains("\\") || s.contains("@") || s.contains("?") || s.contains("#") || s.contains("%") { return .failure(.badChars) }
+        if s.contains("/") { return .failure(.hasPath) }
+        s = s.lowercased()
+        // 方括号写法的 IPv6：只收 [::1]，可带端口
+        var host = s
+        var port: Int?
+        if s.hasPrefix("[") {
+            guard let close = s.firstIndex(of: "]") else { return .failure(.badChars) }
+            host = String(s[s.index(after: s.startIndex)..<close])
+            let rest = String(s[s.index(after: close)...])
+            if !rest.isEmpty {
+                guard rest.hasPrefix(":"), let p = parsePort(String(rest.dropFirst())) else { return .failure(.badChars) }
+                port = p
+            }
+            guard host == "::1" else { return .failure(loopbackHosts.contains(host) ? .badChars : .isIP) }
+        } else if s.contains(":") {
+            let parts = s.split(separator: ":", omittingEmptySubsequences: false)
+            guard parts.count == 2 else { return .failure(.badChars) }   // 没带方括号的 IPv6 等
+            host = String(parts[0])
+            guard let p = parsePort(String(parts[1])) else { return .failure(.hasPort) }
+            port = p
+        }
+        if host.hasSuffix(".") { host.removeLast() }
+        if host.isEmpty { return .failure(.badChars) }
+        if loopbackHosts.contains(host) { return .success(CloudEndpoint(host: host, port: port)) }
+        if sawHTTP { return .failure(.notHTTPS) }
+        if port != nil { return .failure(.hasPort) }
+        if looksLikeIP(host) { return .failure(.isIP) }
+        guard validDomain(host) else { return .failure(.badChars) }
+        return .success(CloudEndpoint(host: host, port: nil))
+    }
+
+    private static func parsePort(_ s: String) -> Int? {
+        guard !s.isEmpty, s.count <= 5, s.allSatisfy({ $0.isASCII && $0.isNumber }), let p = Int(s), (1...65535).contains(p) else { return nil }
+        return p
+    }
+
+    /// 按 IP 拒绝：每一段都像数字（十进制、0x 十六进制、0 开头的八进制），或者最后一段含 0x。
+    /// 覆盖 8.8.8.8、1.2.3、2130706433、0x7f.1、0177.0.0.1 这些写法（系统解析器会把它们当成 IP）
+    private static func looksLikeIP(_ h: String) -> Bool {
+        let labels = h.split(separator: ".", omittingEmptySubsequences: false)
+        func numeric(_ l: Substring) -> Bool {
+            if l.isEmpty { return false }
+            if l.hasPrefix("0x") { return l.dropFirst(2).allSatisfy { $0.isASCII && $0.isHexDigit } }
+            return l.allSatisfy { $0.isASCII && $0.isNumber }
+        }
+        if let last = labels.last, last.contains("0x") { return true }
+        return labels.allSatisfy(numeric)
+    }
+
+    /// 至少两段；每段 1–63 个字母、数字、连字符，不以连字符开头或结尾；最后一段不能全是数字；全长不超过 253
+    private static func validDomain(_ h: String) -> Bool {
+        guard h.count <= 253 else { return false }
+        let labels = h.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.count >= 2 else { return false }
+        for l in labels {
+            guard (1...63).contains(l.count), !l.hasPrefix("-"), !l.hasSuffix("-"),
+                  l.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }) else { return false }
+        }
+        return !(labels.last!.allSatisfy { $0.isNumber })
+    }
+}
+
+// MARK: 密码长度
+
+enum CloudPassword {
+    static let minLength = 10
+    static let maxLength = 1024
+    /// 照服务端的算法：先做 NFC，再数 Unicode 码点（不是 String.count，也不是 UTF-16 长度）
+    static func length(_ pw: String) -> Int { pw.precomposedStringWithCanonicalMapping.unicodeScalars.count }
+    /// 注册时本地先查；nil 是通过
+    static func problem(_ pw: String) -> String? {
+        let n = length(pw)
+        if n < minLength { return "密码太短，至少要 \(minLength) 个字符" }
+        if n > maxLength { return "密码太长，最多 \(maxLength) 个字符" }
+        return nil
+    }
+}
+
+// MARK: 路径
+
+enum CloudPath {
+    static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp"]
+    static let maxLength = 1024
+
+    /// 网址里放值时的编码：只留 RFC 3986 的非保留字符，其余（含 / + & = 空格 中文）一律百分号编码
+    static func encode(_ s: String) -> String {
+        var out = ""
+        for b in s.utf8 {
+            if (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x5a) || (b >= 0x61 && b <= 0x7a) || b == 0x2d || b == 0x2e || b == 0x5f || b == 0x7e {
+                out.append(Character(UnicodeScalar(b)))
+            } else {
+                out += String(format: "%%%02X", b)
+            }
+        }
+        return out
+    }
+
+    /// 发给 /public/file 的路径：客户端先自己拦一遍服务端会拒的写法（空、过长、绝对、~、盘符、反斜杠、控制字符、空段、点开头的段）
+    static func valid(_ p: String) -> Bool {
+        guard !p.isEmpty, p.count <= maxLength, !p.hasPrefix("/"), !p.hasPrefix("~"), !p.contains("\\") else { return false }
+        for u in p.unicodeScalars where u.value < 0x20 || u.value == 0x7f { return false }
+        let segs = p.split(separator: "/", omittingEmptySubsequences: false)
+        for s in segs {
+            if s.isEmpty || s.hasPrefix(".") { return false }
+        }
+        // 盘符（C:）：第一段第二个字符是冒号
+        if let first = segs.first, first.count >= 2, first[first.index(after: first.startIndex)] == ":" { return false }
+        return true
+    }
+
+    /// 文章里的相对图片地址换成公共库里的路径。拒绝：有协议、// 开头、绝对路径、带 ? 或 #、
+    /// 解码后出现 ..、点开头的段、空段、反斜杠、控制字符；扩展名不在图片白名单里。
+    /// 百分号编码只解一次，解完再查（%2e%2e、..%2f 解完就露出来被拒）
+    static func imagePath(article: String, src: String) -> String? {
+        guard valid(article), !src.isEmpty, !src.hasPrefix("/"), !src.contains("://"), !src.contains("?"), !src.contains("#"),
+              !src.contains(":") else { return nil }
+        guard let decoded = src.removingPercentEncoding else { return nil }
+        guard !decoded.hasPrefix("/"), !decoded.contains(":"), !decoded.contains("\\"), !decoded.contains("?"), !decoded.contains("#") else { return nil }
+        for u in decoded.unicodeScalars where u.value < 0x20 || u.value == 0x7f { return nil }
+        let segs = decoded.split(separator: "/", omittingEmptySubsequences: false)
+        for s in segs where s.isEmpty || s.hasPrefix(".") { return nil }
+        let dir = article.split(separator: "/", omittingEmptySubsequences: false).dropLast().joined(separator: "/")
+        let joined = (dir.isEmpty ? "" : dir + "/") + segs.joined(separator: "/")
+        guard valid(joined) else { return nil }
+        let ext = (joined as NSString).pathExtension.lowercased()
+        guard imageExtensions.contains(ext) else { return nil }
+        return joined
+    }
+
+    /// 缓存文件名：路径的 SHA-256。不把服务端给的路径直接当文件名
+    static func cacheName(_ path: String) -> String {
+        SHA256.hash(data: Data(path.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+// MARK: 请求
+
+/// 拼好的请求（还没发）。不含 URLRequest：发请求只在 CloudClient.swift，过 NetGate
+struct CloudRequestSpec: Equatable {
+    var url: URL
+    var method: String
+    var headers: [String: String]
+    var body: Data?
+}
+
+enum CloudRequest {
+    static let apiPrefix = "/api/v1"
+    static let timeout: TimeInterval = 30
+
+    enum BuildError: Error, Equatable { case badBase, forbiddenQuery }
+
+    /// path 是 /api/v1 之后的部分（如 "/latest"）。query 的值会做百分号编码；叫 token 或 access_token 的参数一律拒绝。
+    /// 令牌只放 Authorization 头
+    static func make(_ ep: CloudEndpoint, method: String, path: String, query: [(String, String)] = [], token: String? = nil,
+                     json: [String: Any]? = nil, accept: String = "application/json") throws -> CloudRequestSpec {
+        guard let base = ep.base else { throw BuildError.badBase }
+        var qs = ""
+        for (k, v) in query {
+            if ["token", "access_token"].contains(k.lowercased()) { throw BuildError.forbiddenQuery }
+            qs += (qs.isEmpty ? "?" : "&") + CloudPath.encode(k) + "=" + CloudPath.encode(v)
+        }
+        guard let url = URL(string: base.absoluteString + apiPrefix + path + qs) else { throw BuildError.badBase }
+        var h = ["Accept": accept, "User-Agent": "Spark/1.0"]
+        if let token { h["Authorization"] = "Bearer " + token }
+        var body: Data?
+        if let json {
+            body = try JSONSerialization.data(withJSONObject: json, options: [.sortedKeys])
+            h["Content-Type"] = "application/json"
+        }
+        return CloudRequestSpec(url: url, method: method, headers: h, body: body)
+    }
+
+    /// 设备名：只传设备型号名，不传别的
+    static func deviceName(_ name: String) -> String { String(name.prefix(64)) }
+
+    static func publicFile(_ ep: CloudEndpoint, path: String, token: String, image: Bool = false) throws -> CloudRequestSpec {
+        try make(ep, method: "GET", path: "/public/file", query: [("path", path)], token: token, accept: image ? "image/*" : "text/markdown, */*")
+    }
+
+    static func latest(_ ep: CloudEndpoint, token: String, before: String?, limit: Int = 50) throws -> CloudRequestSpec {
+        var q = [("limit", String(limit))]
+        if let before { q.append(("before", before)) }
+        return try make(ep, method: "GET", path: "/latest", query: q, token: token)
+    }
+
+    static func follow(_ ep: CloudEndpoint, id: String, on: Bool, token: String) throws -> CloudRequestSpec {
+        // id 整段是 . 或 .. 时，把点也编成 %2E：不让网址里出现 /follows/.. 这样的路径段
+        let enc = id.allSatisfy({ $0 == "." }) && (id == "." || id == "..") ? id.replacingOccurrences(of: ".", with: "%2E") : CloudPath.encode(id)
+        return try make(ep, method: on ? "PUT" : "DELETE", path: "/follows/" + enc, token: token)
+    }
+}
+
+// MARK: 错误
+
+enum CloudError: Error, Equatable {
+    case unauthorized
+    case api(status: Int, code: String, message: String, retryAfter: Int?)
+    case network
+    case tls
+    case redirect
+    case badResponse
+    case offlineFixture
+
+    var isUnauthorized: Bool { self == .unauthorized }
+
+    /// 给人看的中文。不含令牌、密码、网址
+    var text: String {
+        switch self {
+        case .unauthorized: return "登录过期了，请重新登录"
+        case .api(let status, let code, let message, let retry): return CloudText.message(status: status, code: code, message: message, retryAfter: retry)
+        case .network: return "连不上服务器，请检查网络和服务器地址"
+        case .tls: return "服务器的证书不对，已拒绝连接"
+        case .redirect: return "服务器要求跳转到别处，已拒绝连接"
+        case .badResponse: return "服务器返回的内容看不懂"
+        case .offlineFixture: return "样例库模式不联网"
+        }
+    }
+}
+
+enum CloudText {
+    /// 错误码 → 中文（docs/cloud-api.md「错误」表里第一版会遇到的）
+    static let byCode: [String: String] = [
+        "login_failed": "邮箱或密码不对",
+        "invite_invalid": "邀请码无效",
+        "weak_password": "密码不合要求，至少要 10 个字符",
+        "bad_email": "邮箱格式不对",
+        "unauthorized": "登录过期了，请重新登录",
+        "busy": "服务器正忙，过一会儿再试",
+        "public_unavailable": "服务器还没准备好内容，过一会儿再试",
+        "subscriptions_unavailable": "服务器还没准备好内容，过一会儿再试",
+        "not_found": "没找到这个内容，可能已经下架",
+        "bad_path": "文章的路径不对",
+        "bad_cursor": "翻页出错了，下拉刷新再试",
+        "bad_request": "请求不对，请检查填的内容",
+        "bad_host": "服务器地址不对，请检查设置里的域名",
+        "token_in_url": "客户端出错了，请更新 App",
+        "method_not_allowed": "客户端出错了，请更新 App",
+        "payload_too_large": "请求太大，服务器没收",
+        "internal_error": "服务器出错了，过一会儿再试",
+        "code_invalid": "验证码无效",
+        "wrong_password": "旧密码不对",
+        "reset_unavailable": "现在不能自助找回密码，请联系管理员",
+        "private_unavailable": "服务器还没准备好，过一会儿再试",
+    ]
+
+    static func message(status: Int, code: String, message: String, retryAfter: Int?) -> String {
+        if code == "rate_limited" || status == 429 {
+            if let s = retryAfter, s > 0 { return "试得太频繁了，请 \(s) 秒后再试" }
+            return "试得太频繁了，请稍后再试"
+        }
+        if let t = byCode[code] { return t }
+        if status >= 500 { return "服务器出错了，过一会儿再试" }
+        return "服务器没接受这个请求（\(status)）"
+    }
+
+    /// 从错误响应取 error.code 和 message。取不到 code 时是空串
+    static func parseError(status: Int, body: Data, retryAfter: String?) -> CloudError {
+        let obj = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
+        let err = obj?["error"] as? [String: Any]
+        let code = err?["code"] as? String ?? ""
+        let msg = err?["message"] as? String ?? ""
+        if status == 401 && (code == "unauthorized" || code.isEmpty) { return .unauthorized }
+        let retry = retryAfter.flatMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+        return .api(status: status, code: code, message: msg, retryAfter: retry)
+    }
+}
+
+// MARK: 返回体
+
+struct CloudAuth: Equatable {
+    let token: String
+    let expiresAt: Date
+    let email: String
+}
+
+struct CloudCatalogItem: Equatable, Identifiable {
+    let id: String
+    let name: String
+    let kind: String
+    let description: String
+    var following: Bool
+    let removed: Bool
+}
+
+struct CloudLatestItem: Equatable, Identifiable {
+    let subID: String
+    let subName: String
+    let kind: String
+    let title: String
+    let date: String
+    let path: String
+    var id: String { path }
+}
+
+struct CloudLatestPage: Equatable {
+    let items: [CloudLatestItem]
+    let nextBefore: String?
+}
+
+enum CloudParse {
+    private static func object(_ data: Data) throws -> [String: Any] {
+        guard let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { throw CloudError.badResponse }
+        return o
+    }
+
+    /// /auth/register、/auth/login 的返回
+    static func auth(_ data: Data) throws -> CloudAuth {
+        let o = try object(data)
+        guard let token = o["token"] as? String, !token.isEmpty, let exp = (o["expires_at"] as? NSNumber)?.doubleValue,
+              let acct = o["account"] as? [String: Any], let email = acct["email"] as? String
+        else { throw CloudError.badResponse }
+        return CloudAuth(token: token, expiresAt: Date(timeIntervalSince1970: exp), email: email)
+    }
+
+    /// /auth/session 的返回：邮箱和令牌到期时刻
+    static func session(_ data: Data) throws -> (email: String, expiresAt: Date) {
+        let o = try object(data)
+        guard let acct = o["account"] as? [String: Any], let email = acct["email"] as? String,
+              let exp = (o["expires_at"] as? NSNumber)?.doubleValue else { throw CloudError.badResponse }
+        return (email, Date(timeIntervalSince1970: exp))
+    }
+
+    static func catalog(_ data: Data) throws -> [CloudCatalogItem] {
+        let o = try object(data)
+        guard let list = o["subscriptions"] as? [[String: Any]] else { throw CloudError.badResponse }
+        return try list.map { s in
+            guard let id = s["id"] as? String, let name = s["name"] as? String else { throw CloudError.badResponse }
+            return CloudCatalogItem(id: id, name: name, kind: s["kind"] as? String ?? "", description: s["description"] as? String ?? "",
+                                    following: s["following"] as? Bool ?? false, removed: s["removed"] as? Bool ?? false)
+        }
+    }
+
+    static func latest(_ data: Data) throws -> CloudLatestPage {
+        let o = try object(data)
+        guard let list = o["items"] as? [[String: Any]] else { throw CloudError.badResponse }
+        let items = try list.map { x -> CloudLatestItem in
+            guard let path = x["path"] as? String, let title = x["title"] as? String else { throw CloudError.badResponse }
+            return CloudLatestItem(subID: x["sub_id"] as? String ?? "", subName: x["sub_name"] as? String ?? "", kind: x["kind"] as? String ?? "",
+                                   title: title, date: x["date"] as? String ?? "", path: path)
+        }
+        return CloudLatestPage(items: items, nextBefore: o["next_before"] as? String)
+    }
+
+    /// PUT/DELETE /follows/<id> 的返回里的 following
+    static func following(_ data: Data) throws -> Bool {
+        guard let f = try object(data)["following"] as? Bool else { throw CloudError.badResponse }
+        return f
+    }
+
+    /// 「2026-12-01」→「12月1日」。空串、写法不对返回空串
+    static func dayLabel(_ date: String) -> String {
+        let p = date.split(separator: "-")
+        guard p.count == 3, let m = Int(p[1]), let d = Int(p[2]) else { return "" }
+        return "\(m)月\(d)日"
+    }
+}
+
+// MARK: 竞态
+
+enum CloudRace {
+    /// 跑一次请求。请求回来（成功或任何错误）时，先看这次请求是不是还算数（地址、登录状态没变）：
+    /// 不算数一律抛 CancellationError（调用处静默丢弃），算数才把结果或错误原样交出去。
+    /// 为的是换服务器、退出登录以后，旧请求的超时、证书错误不会写进新服务器的界面状态
+    @MainActor
+    static func guarded<T>(isCurrent: @MainActor () -> Bool, _ op: () async throws -> T) async throws -> T {
+        do {
+            let r = try await op()
+            guard isCurrent() else { throw CancellationError() }
+            return r
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            guard isCurrent() else { throw CancellationError() }
+            throw error
+        }
+    }
+}
+
+// MARK: 图片
+
+enum CloudImage {
+    /// 像素上限：超过的直接不解（文件很小、宽高写得极大的图会解出 GB 级位图）
+    static let maxPixels = 80_000_000
+
+    static func allowed(width: Int, height: Int) -> Bool {
+        width > 0 && height > 0 && width <= maxPixels / height
+    }
+
+    /// 按目标宽度（像素）缩小着解码（ImageIO 缩略图，同笔记库图片 ImageThumb.downsample 的做法），不把原图整张解成位图。
+    /// 不是图片、像素超限返回 nil。比目标窄的不放大
+    static func thumbnail(_ data: Data, width: Int) -> CGImage? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+              let w = props[kCGImagePropertyPixelWidth] as? Int, let h = props[kCGImagePropertyPixelHeight] as? Int,
+              allowed(width: w, height: h) else { return nil }
+        let longest = max(w, h)
+        let maxPixel = w > width ? Int((Double(longest) * Double(width) / Double(w)).rounded(.up)) : longest
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
+    }
+}
