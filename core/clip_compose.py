@@ -627,6 +627,13 @@ def _pieces(markdown: str) -> list[dict]:
             continue
         # 已经译过的（补译时）：带汉字的「> 」段紧跟在原文后面，就是它的译文，留着不再送去翻译
         prev = out[-1] if out else None
+        owner = prev.get("dup_of", prev) if prev else None
+        # 前面那段原文已经有译文，这一段「> 」跟那段译文一样（不看空白和 * _ 强调符号）：
+        # 是以前补译叠出来的重复译文（12-06 两篇论文的参考文献叠了 34 段），原样留着，不再送去翻译
+        if (b.startswith("> ") and owner and not owner["plain"] and owner.get("translated")
+                and _same_text(b[2:], owner["marker"] + owner["translated"], owner["translated"])):
+            out.append({"original": b, "plain": True, "dup_of": owner})
+            continue
         if (b.startswith("> ") and re.search(r"[\u4e00-\u9fff]", b) and prev and not prev["plain"]
                 and not prev.get("translated")):
             tr = b[2:]
@@ -635,8 +642,9 @@ def _pieces(markdown: str) -> list[dict]:
         # 译出来跟原文一样、不带汉字的译文（人名、署名：「– Devon Eriksen」译成「> ——Devon Eriksen」）：
         # 只比字母和数字，跟前面那段原文一样就是它的译文，不当成新的英文引用再送去翻译。
         # 前面那段已经有译文了，这一段是以前补译叠出来的重复（12-06 一篇剪藏的署名叠到 8 行）：原样留着，不再翻译
-        owner = prev.get("dup_of", prev) if prev else None
-        if b.startswith("> ") and owner and not owner["plain"] and _same_letters(b[2:], owner["source"]):
+        # 原文以「33. 」这类编号开头时 source 去掉了编号，译文还带着：连编号一起也比一次
+        if (b.startswith("> ") and owner and not owner["plain"]
+                and (_same_letters(b[2:], owner["source"]) or _same_letters(b[2:], owner["marker"] + owner["source"]))):
             if not owner.get("translated"):
                 tr = b[2:]
                 owner["translated"] = tr[len(owner["marker"]):] if owner["marker"] and tr.startswith(owner["marker"]) else tr
@@ -656,6 +664,14 @@ def _pieces(markdown: str) -> list[dict]:
         source = re.sub(r"\[\^note-\d+\]", "", line[len(marker):])
         out.append({"marker": marker, "source": source, "original": b, "plain": False})
     return out
+
+
+def _same_text(a: str, *others: str) -> bool:
+    """去掉空白和 * _ 强调符号以后，a 跟 others 里某一个完全一样（汉字也要一样），而且不是空的。"""
+    def k(s: str) -> str:
+        return re.sub(r"[\s*_]", "", s)
+    ka = k(a)
+    return bool(ka) and any(ka == k(o) for o in others)
 
 
 def _same_letters(a: str, b: str) -> bool:

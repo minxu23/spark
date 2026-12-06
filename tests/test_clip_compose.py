@@ -1025,3 +1025,53 @@ def test_只有一行旧重复_也不送去翻译():
     sent = []
     out, missed = cc.translate(md, lambda p, **kw: sent.append(p) or "")
     assert out == md and missed == 0 and not sent
+
+
+def test_带汉字的重复译文_原样留着_不再翻译():
+    """12-06：两篇论文的参考文献，同一段中文译文连着出现两三遍；补译时第二遍被当成新段落送去翻译，又叠一遍。"""
+    md = ("Reynolds, R. et al. A systematic review of chronic disease management.\n\n"
+          "> Reynolds, R. 等. A systematic review of chronic disease management. 载于期刊。\n\n"
+          "> Reynolds, R. 等. A systematic review of chronic disease management. 载于期刊。\n\n"
+          "> Reynolds, R. 等. A systematic review of chronic disease management. 载于期刊。")
+    sent = []
+    out, missed = cc.translate(md, lambda p, **kw: sent.append(p) or "")
+    assert out == md and missed == 0 and not sent
+    assert [bool(p.get("dup_of")) for p in cc._pieces(md)] == [False, True, True]
+
+
+def test_重复译文只差粗斜体_也算重复():
+    # 原文的「In:」译成「载于」：只比字母对不上，要靠跟译文比
+    md = ("B. Wernerfelt. A resource-based view of the firm. In: Strategic Management Journal, 1984.\n\n"
+          "> B. Wernerfelt. A resource-based view of the firm. 载于Strategic Management Journal，1984年。\n\n"
+          "> B. Wernerfelt. A resource-based view of the firm. 载于***Strategic Management Journal***，1984年。")
+    sent = []
+    out, missed = cc.translate(md, lambda p, **kw: sent.append(p) or "")
+    assert out == md and missed == 0 and not sent
+
+
+def test_编号开头的原文_译文叠出来的重复_不再翻译():
+    """原文「33. 34. …」开头被当成列表编号，source 去掉了「33. 」，译文带着，以前比不上。"""
+    md = ("33. 34. 35. Almond, S. et al. Safety netting in primary care. Br. J. Gen. Pract. 59 (2009).\n\n"
+          "> 33. 34. 35. Almond, S. et al. Safety netting in primary care. Br. J. Gen. Pract. 59 (2009).\n\n"
+          "> 33. 34. 35. Almond, S. et al. Safety netting in primary care. Br. J. Gen. Pract. 59 (2009).")
+    sent = []
+    out, missed = cc.translate(md, lambda p, **kw: sent.append(p) or "")
+    assert out == md and missed == 0 and not sent
+    ps = cc._pieces(md)
+    assert ps[0].get("translated") and [bool(p.get("dup_of")) for p in ps] == [False, True]
+
+
+def test_中文文章里英文字母相同的两段引语_不算重复():
+    """12-06 误报：两段不同的中文引语只有「Facebook」一样，不能当成重复译文。"""
+    md = ("Facebook ads are impulse ads, you see it and buy it.\n\n> Facebook广告本质上是冲动消费型的广告。\n\n"
+          "> 对于Facebook来讲，这是很大的钱。")
+    assert not any(p.get("dup_of") for p in cc._pieces(md))
+
+
+def test_原文本身是引用_后面跟一样的译文_是一对不是重复():
+    """原文就是引用的命令行（Vector Sets 那篇），译文照抄一遍：这是正常的一对，不标重复。"""
+    md = ("The data model is the interesting part of vector sets.\n\n> 数据模型是向量集合最有意思的部分。\n\n"
+          "> VADD mykey FP32 blob item1\n\n> VADD mykey FP32 blob item1")
+    ps = cc._pieces(md)
+    assert not any(p.get("dup_of") for p in ps)
+    assert ps[-1]["original"] == "> VADD mykey FP32 blob item1" and ps[-1].get("translated")
