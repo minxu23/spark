@@ -57,6 +57,26 @@ enum VaultLogic {
         return "约 \((seconds + 59) / 60) 分钟后自动锁"
     }
 
+    /// 解锁失败后给人看的诊断（12-06 排查：终端核对密码对、App 里却回「密码不对」）。
+    /// 只说长度和来源，不含密码本身，也不写日志。bulkMax：输入过程中一次多出来的最多字符数（>1 说明不是逐个敲的：自动填充或粘贴）
+    static func fieldDiagnosis(_ text: String, bulkMax: Int) -> String {
+        var parts = ["这次发出 \(text.unicodeScalars.count) 个字符"]
+        if bulkMax > 1 { parts.append("其中有一次一下子多了 \(bulkMax) 个字符（不是逐个敲的，可能是自动填充或粘贴）") }
+        if let f = text.unicodeScalars.first, let l = text.unicodeScalars.last,
+           CharacterSet.whitespacesAndNewlines.contains(f) || CharacterSet.whitespacesAndNewlines.contains(l) { parts.append("开头或结尾有空格") }
+        let nonASCII = text.unicodeScalars.filter { !$0.isASCII }.count
+        if nonASCII > 0 { parts.append("有 \(nonASCII) 个不是英文键盘的字符（全角或中文输入法）") }
+        return parts.joined(separator: "；") + "。跟你的密码长度对一下。"
+    }
+
+    /// 输入时就提醒：框里有不是英文键盘的字符（12-06 用户实测：中文输入法往密码框里混进了一个字符，App 里怎么输都不对）。
+    /// 只看有没有、有几个，不含密码本身；没有返回 nil
+    static func imeWarning(_ texts: String...) -> String? {
+        let n = texts.reduce(0) { $0 + $1.unicodeScalars.filter { !$0.isASCII }.count }
+        guard n > 0 else { return nil }
+        return "刚输入的内容里有 \(n) 个不是英文键盘的字符，可能开着中文输入法。切到英文输入（ABC）再输一遍。"
+    }
+
     /// 输错太多、退避中：按钮上的倒计时
     static func retryHint(_ seconds: Int) -> String {
         seconds >= 60 ? "\(seconds / 60) 分 \(seconds % 60) 秒后再试" : "\(seconds) 秒后再试"

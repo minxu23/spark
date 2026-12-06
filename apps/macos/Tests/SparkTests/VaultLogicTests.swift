@@ -61,4 +61,22 @@ final class VaultLogicTests: XCTestCase {
         XCTAssertFalse(Place.latest.isWideStage)
         XCTAssertTrue(Place.directory(.track).isWideStage)
     }
+
+    func testFieldDiagnosisNoSecrets() {
+        let d = VaultLogic.fieldDiagnosis("abc12345", bulkMax: 1)
+        XCTAssertTrue(d.contains("8 个字符"))
+        XCTAssertFalse(d.contains("abc12345"))
+        XCTAssertFalse(d.contains("一下子"))
+        XCTAssertTrue(VaultLogic.fieldDiagnosis("xx", bulkMax: 12).contains("一下子多了 12 个字符"))
+        XCTAssertTrue(VaultLogic.fieldDiagnosis(" ab", bulkMax: 1).contains("开头或结尾有空格"))
+        XCTAssertTrue(VaultLogic.fieldDiagnosis("ab，", bulkMax: 1).contains("有 1 个不是英文键盘的字符"))
+        XCTAssertTrue(VaultLogic.fieldDiagnosis("é", bulkMax: 1).contains("1 个字符"))
+    }
+
+    func testImeWarning() {
+        XCTAssertNil(VaultLogic.imeWarning("abc123!@#", ""))
+        XCTAssertNotNil(VaultLogic.imeWarning("abc，"))
+        XCTAssertTrue(VaultLogic.imeWarning("a", "ｂ", "中")!.contains("有 2 个"))
+        XCTAssertFalse(VaultLogic.imeWarning("secret中")!.contains("secret"))
+    }
 }
