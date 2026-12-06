@@ -1,8 +1,14 @@
 # Spark Server 的 Caddy 配置（云端第 1 步方案 5.1、5.3 节，9.2 节第 19 步）。
 # 放到 /etc/caddy/Caddyfile。
 #
-# 对外域名不写在这个文件里：从环境变量 SPARK_DOMAIN 读，由 caddy 单元的附加配置给
-# （/etc/systemd/system/caddy.service.d/spark.conf，见 README.md）。没给就解析失败，Caddy 不起。
+# 对外域名不写在这个文件里。站点设置只放在 /etc/spark/site.env（主域名 SPARK_CLOUD_DOMAIN、旧域名 SPARK_CLOUD_DOMAIN_ALIASES、
+# 部署名 SPARK_DEPLOY_NAME）。站点的地址行（主域名加旧域名）由主机上的 spark-release 从它生成，写进
+# /etc/caddy/spark-sites.caddy（switch 和 set-domain 都会重写；不要手改）。内容是一个站点块：
+#   <主域名> <旧域名>… {
+#   	import spark_site
+#   }
+# 这样旧域名为空时不会出现空的站点地址（用环境变量展开空值做站点地址，Caddy 怎么处理未验证，所以不这样写）。
+# 站点块的内容在下面的片段 spark_site 里。文件不在就解析失败，Caddy 不起。
 #
 # 做的事：
 # - 只把 /api/v1/* 转到 127.0.0.1:8780，其余路径一律 404。分两个 handle（第 2 步第 9 批）：
@@ -40,7 +46,7 @@
 	}
 }
 
-{$SPARK_DOMAIN} {
+(spark_site) {
 	tls {
 		issuer acme {
 			disable_http_challenge
@@ -158,3 +164,6 @@
 		}
 	}
 }
+
+# 站点：主域名和旧域名（host 侧生成，见文件开头的说明）
+import /etc/caddy/spark-sites.caddy

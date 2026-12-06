@@ -49,7 +49,7 @@ def test_文件里的值生效(tmp_path):
 
 
 def test_环境变量盖过文件(tmp_path):
-    _file(tmp_path, domain="file.example.com", port=9001, model="m-file", check_interval=120)
+    _file(tmp_path, port=9001, model="m-file", check_interval=120)
     env = {"SPARK_CLOUD_DOMAIN": "env.example.com", "SPARK_CLOUD_PORT": "9002",
            "SPARK_CLOUD_MODEL": "m-env", "SPARK_CLOUD_CHECK_INTERVAL": "240"}
     c = config.load(_args(data_root=str(tmp_path)), env)
@@ -65,6 +65,36 @@ def test_命令行盖过环境变量和文件(tmp_path):
     c = config.load(a, env)
     assert (c.domain, c.port, c.model, c.check_interval) == ("cli.example.com", 9003, "m-cli", 360)
     assert {c.sources[k] for k in ("domain", "port", "model", "check_interval")} == {"cli"}
+
+
+def test_站点设置的域名和cloud_json对不上_拒绝(tmp_path):
+    _file(tmp_path, domain="file.example.com")
+    with pytest.raises(config.ConfigError) as e:
+        config.load(_args(data_root=str(tmp_path)), {"SPARK_CLOUD_DOMAIN": "env.example.com"})
+    assert "对不上" in str(e.value) and "site.env" in str(e.value)
+
+
+def test_cloud_json的域名是别名之一_不算对不上(tmp_path):
+    _file(tmp_path, domain="old.example.com")
+    c = config.load(_args(data_root=str(tmp_path)),
+                    {"SPARK_CLOUD_DOMAIN": "new.example.com", "SPARK_CLOUD_DOMAIN_ALIASES": "old.example.com  x.example.com"})
+    assert c.domain == "new.example.com" and c.aliases == ("old.example.com", "x.example.com")
+    # cloud.json 的域名跟主域名一样，也行
+    _file(tmp_path, domain="new.example.com")
+    assert config.load(_args(data_root=str(tmp_path)), {"SPARK_CLOUD_DOMAIN": "new.example.com"}).aliases == ()
+
+
+def test_没有站点设置时_cloud_json的域名照旧生效(tmp_path):
+    _file(tmp_path, domain="file.example.com")
+    c = config.load(_args(data_root=str(tmp_path)), {})
+    assert c.domain == "file.example.com" and c.aliases == ()
+
+
+def test_别名写错_拒绝(tmp_path):
+    _file(tmp_path)
+    with pytest.raises(config.ConfigError):
+        config.load(_args(data_root=str(tmp_path)), {"SPARK_CLOUD_DOMAIN": "a.example.com",
+                                                      "SPARK_CLOUD_DOMAIN_ALIASES": "ok.example.com bad_name"})
 
 
 def test_每一项各自找来源(tmp_path):

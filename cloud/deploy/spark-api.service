@@ -1,6 +1,7 @@
 # Spark Server 的接口进程（云端第 1 步方案 5.1、9.2 节第 18 步）。
 # 放到 /etc/systemd/system/spark-api.service。只听 127.0.0.1:8780，外面由 Caddy 反代。
-# 这个进程不需要钥匙：没有 EnvironmentFile，不读取钥匙的那个文件。
+# 这个进程不需要钥匙：不读取钥匙的文件。EnvironmentFile 只有站点设置 /etc/spark/site.env（不保密：主域名、旧域名、部署名），
+# 由 systemd 以 root 读（/etc/spark 是 root 0700，spark 用户进不去）。域名和旧域名在 site.env 里改（spark-release set-domain）。
 # 不设个人版的三个目录变量：云端不读个人版的目录和设置。
 
 [Unit]
@@ -19,6 +20,9 @@ User=spark
 Group=spark
 WorkingDirectory=/opt/spark/app
 Environment=SPARK_CLOUD_DATA=/mnt/spark
+# 行首的 -：site.env 不在也不报错。从 v0.1.1 首次升级时，旧的 spark-release 会在 caddy validate 处停下，那时 site.env 还没有；
+# 没有 - 的话接口进程一重启就起不来。没有 site.env 时 config.load 退回用 cloud.json 的 domain。
+EnvironmentFile=-/etc/spark/site.env
 Environment=TZ=Europe/London
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONDONTWRITEBYTECODE=1

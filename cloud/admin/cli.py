@@ -18,6 +18,8 @@
   管理后台会话）作废。管理员只能用这条命令或 account add --role admin 设，管理后台里没有这个功能。
 - follow apply-defaults（云端第 2 步第 1 批）：给一个已有账号套一次默认关注。取消过的不重新套上。
   只按 public_catalog 现在的内容套，不读 subscriptions.json。
+- mail set / mail check：改 cloud.json 的 mail 段、核对发信配置（cloud/admin/mail.py）。
+- site sync-domain：把 cloud.json 的 domain 改成新主域名（cloud/admin/site.py；spark-release set-domain 调它）。
 """
 
 from __future__ import annotations
@@ -44,6 +46,8 @@ COMMANDS = {
     "subscription": "公共订阅（简写 sub）：add 加、list 列出、remove 拿掉、check 立刻检查有没有新内容（不处理）",
     "job": "任务：list 列出最近的任务和条数",
     "follow": "关注：apply-defaults 给一个账号套一次默认关注",
+    "site": "站点：sync-domain 把 cloud.json 的 domain 改成新主域名（站点设置本身在 /etc/spark/site.env）",
+    "mail": "发信：set 改 cloud.json 的 mail 段（核对后原子写，记审计）、check 核对发信配置（只读）",
 }
 ALIASES = {"sub": "subscription"}
 
@@ -152,6 +156,30 @@ def add_parsers(asub, add_common: Callable) -> None:
     add_common(x)
     x.add_argument("email")
 
+    p = asub.add_parser("site", help=COMMANDS["site"])
+    add_common(p)
+    s = p.add_subparsers(dest="action", metavar="动作")
+    s.required = True
+    x = s.add_parser("sync-domain", help="把 cloud.json 的 domain 改成 --domain（cloud.json 里没有 domain 就什么都不做）")
+    add_common(x)
+
+    p = asub.add_parser("mail", help=COMMANDS["mail"])
+    add_common(p)
+    s = p.add_subparsers(dest="action", metavar="动作")
+    s.required = True
+    x = s.add_parser("set", help="改 cloud.json 的 mail 段（没给的项保持原值；核对不过就不写）")
+    add_common(x)
+    x.add_argument("--from-addr", dest="from_addr", help="发件地址（要在发信服务认证过的域名下）")
+    x.add_argument("--from-name", dest="from_name", help="发件人名字")
+    g = x.add_mutually_exclusive_group()
+    g.add_argument("--enable", dest="mail_enabled", action="store_const", const=True, default=None, help="开发信")
+    g.add_argument("--disable", dest="mail_enabled", action="store_const", const=False, help="关发信")
+    x = s.add_parser("check", help="核对发信配置：cloud.json 的 mail 段加 /etc/spark/mailer.conf（只读，不连 SMTP）")
+    add_common(x)
+    x.add_argument("--mailer-conf", dest="mailer_conf", default=None,
+                   help="mailer.conf 的路径（默认 config.MAILER_CONF）。写 - 从标准输入读："
+                   "sudo cat /etc/spark/mailer.conf | spark-admin mail check --mailer-conf -")
+
 
 def _read_password(args, stdin=None) -> str:
     if getattr(args, "password_stdin", False):
@@ -176,6 +204,13 @@ def run(args, data_root: str, out=None, err=None, stdin=None, *, cfg=None, env=N
             return 2
         return init.run(args, cfg, out, err, env)
     action = args.action
+    if group == "site":
+        from cloud.admin import site
+        return site.run_sync_domain(args, data_root, out, err)
+    if group == "mail":
+        from cloud.admin import mail
+        return (mail.run_set(args, data_root, out, err) if action == "set"
+                else mail.run_check(args, data_root, out, err, stdin, cfg))
     if group == "subscription":
         return _subscription(args, action, data_root, out, err, cfg, env)
     try:

@@ -30,6 +30,8 @@ ADMIN_COMMANDS = {
     "subscription": admin_cli.COMMANDS["subscription"],
     "job": admin_cli.COMMANDS["job"],
     "follow": admin_cli.COMMANDS["follow"],
+    "mail": admin_cli.COMMANDS["mail"],
+    "site": admin_cli.COMMANDS["site"],
 }
 
 

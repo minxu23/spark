@@ -12,7 +12,7 @@
 #   5. 在主机上装这个发布（解包、建虚拟环境、装依赖）。还不切换，正在跑的服务不受影响。
 #      主机上核对包的 SHA-256 跟这里算的一样。
 #   6. 切换（加 --no-switch 就停在第 5 步）：
-#      - 这个发布有新的数据库迁移：主机上先导出一次数据库（backup-db），再停三个服务（worker、接口、管理后台），打一个数据盘快照 spark-data-before-<提交号前12位>，再切换。
+#      - 这个发布有新的数据库迁移：主机上先导出一次数据库（backup-db），再停三个服务（worker、接口、管理后台），打一个数据盘快照 <部署名>-data-before-<提交号前12位>，再切换。
 #      - 没有新迁移：直接切换（主机上先停 worker，当前这一条做完才退）。
 #   7. 主机上的 /opt/spark/bin/spark-release 跟这个发布里的 host-release.sh 不一样（第 2 步第 9 批）：
 #      第 6 步是旧的 spark-release 跑的，它会顺手装上新版本，但它不认识新加的单元（比如 spark-console）。
@@ -148,7 +148,7 @@ if [ "$HOST_STATE" = fresh ]; then
 	say "登上主机："
 	say "  gcloud --project=${SPARK_PROJECT} compute ssh ${VM_NAME} --zone=${SPARK_ZONE} --tunnel-through-iap"
 	say "在主机上先预览，再加 --apply（Python 源码包的 SHA-256 从 python.org 这个版本的发布页抄）："
-	say "  sudo bash ~/spark-deploy/host-install.sh --domain ${SPARK_DOMAIN} --data-device ${DATA_DEVICE} --upstream-dns ${GCE_DNS} --python-sha256 <SHA-256>"
+	say "  $(host_install_cmd "$SPARK_DOMAIN" "$SPARK_NAME")"
 	say "做完回到这里，再跑一次同样的 release.sh 命令。"
 	finish
 	exit 0
@@ -191,7 +191,7 @@ else
 	say "（apply 时比较主机上现在的发布和这个发布的 cloud/db/migrations/。有新迁移就先停服务、打快照）"
 fi
 
-SNAP="spark-data-before-${SHORT}"
+SNAP="$(rname data-before)-${SHORT}"
 if [ "$NEW_MIGRATIONS" = yes ] || [ "$APPLY" != 1 ]; then
 	[ "$APPLY" = 1 ] || say "有新迁移时："
 	say "警告：这次带新的数据库迁移。切过去以后旧代码起不来（库的版本比它认得的新）。要回滚只能恢复"

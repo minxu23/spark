@@ -28,6 +28,10 @@ Environment=SPARK_CLOUD_DATA=/mnt/spark
 Environment=TZ=Europe/London
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONDONTWRITEBYTECODE=1
+# 站点设置（主域名 SPARK_CLOUD_DOMAIN、旧域名、部署名）：/etc/spark/site.env，不保密，systemd 以 root 读。
+# 验证码邮件里的找回密码网页地址默认是 https://<主域名>/account/reset。
+# 行首的 -：site.env 不在也不报错（从 v0.1.1 首次升级、旧 spark-release 中途停下时还没有它）；没有时邮件里的网页地址不写，除非 mailer.conf 配了 SPARK_CLOUD_PUBLIC_URL
+EnvironmentFile=-/etc/spark/site.env
 # SMTP 往哪儿登录（host、port、security、username）：/etc/spark/mailer.conf，root 所有，spark 用户不能写。
 # 由 systemd（root）读，变量名 SPARK_CLOUD_SMTP_HOST 这类。cloud.json 里写这几项会被拒绝（cloud/config.load_mail_file）。
 # 行首的 -：文件不在也不报错（没开自助找回密码时可以没有；开了却没有，mailer 拒绝启动并提示）

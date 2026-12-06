@@ -268,7 +268,7 @@ def _identities(app, root):
     out.append(("降级的管理员", dict(b.jar)))
     # 拿接口令牌（kind=api）当 Cookie
     admin_id = conn.execute("SELECT id FROM accounts WHERE email = ?", (ADMIN,)).fetchone()["id"]
-    issued = sessions.issue(conn, admin_id, "api")        # 管理员不能从接口登录了，直接发一个 api 会话
+    issued = sessions.issue(conn, admin_id, "测试", kind="api")        # 管理员不能从接口登录了，直接发一个 api 会话
     out.append(("接口令牌当Cookie", {guard.SESSION_COOKIE: issued.token}))
     # 停用的管理员：先登录，再停用
     store.set_status(conn, OFF, "active")

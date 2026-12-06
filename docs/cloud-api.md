@@ -36,7 +36,7 @@
 
 | 接口 | 要登录 | 请求 | 返回 |
 |---|---|---|---|
-| `GET /health` | 否 | | `{"ok": true}` |
+| `GET /health` | 否 | | `{"ok": true, "api": 1}`。`api` 是整数，接口兼容版本（`cloud/api/app.py` 的 `API_COMPAT_VERSION`）；接口有不兼容的改动时才加 1，不放提交号和别的版本字符串 |
 | `POST /auth/register` | 否 | `invite_code`、`email`、`password`、`device_name`（可选） | 201，`{"token", "expires_at", "account": {"id", "email", "role"}}` |
 | `POST /auth/login` | 否 | `email`、`password`、`device_name`（可选） | `{"token", "expires_at", "account"}`。管理员账号不能用接口登录，只能用管理后台和主机上的命令：密码对也回 401 `login_failed`，跟密码错逐字节相同，也照样算哈希、计入限速 |
 | `POST /auth/logout` | 是 | | `{"ok": true}`，当前令牌作废 |

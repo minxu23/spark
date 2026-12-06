@@ -51,7 +51,7 @@ PAGE_LINE = "也可以直接在网页上重设：{url}\n"
 
 
 def reset_page_line(mail: config.MailConfig) -> str:
-    """邮件里写找回密码网页地址的那一行（带结尾换行）。cloud.json 的 mail.public_url 没配就返回空串。"""
+    """邮件里写找回密码网页地址的那一行（带结尾换行）。没有主域名、mailer.conf 也没配 SPARK_CLOUD_PUBLIC_URL 就返回空串（默认是 https://<主域名>）。"""
     return PAGE_LINE.format(url=mail.public_url + RESET_PAGE_PATH) if mail.public_url else ""
 
 
@@ -203,7 +203,7 @@ def run(args, cfg: config.CloudConfig, env: Optional[Mapping[str, str]] = None, 
     if secret is None:
         secret = prepare(env)
     try:
-        mail = config.load_mail(cfg.data_root, env)
+        mail = config.load_mail(cfg.data_root, env, domain=cfg.domain)
         check(mail, secret)
     except config.ConfigError as e:
         print(f"spark-cloud mailer：配置有误：{e}", file=sys.stderr)

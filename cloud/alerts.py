@@ -7,7 +7,7 @@
 - 种类只能是 KINDS 里的几个。说明里的换行、控制字符换成空格，最长 MAX_TEXT 个字符。
 - 不写钥匙、邮箱、验证码：调用方只传固定的话加数字、订阅名。
 
-只用标准库。不发邮件、不联网：发告警邮件的是 GCP 的 Cloud Monitoring（通道 spark-alert-email）。
+只用标准库。不发邮件、不联网：发告警邮件的是 GCP 的 Cloud Monitoring（通道 <部署名>-alert-email）。
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ KINDS = (
 MAX_TEXT = 300
 
 # 心跳：worker 每小时打一行，固定的一句，行首没有前缀（同 SPARK_ALERT）。
-# cloud-setup.sh --monitoring 的日志指标 spark-worker-heartbeat 数它；2 小时数不到就发邮件：
+# cloud-setup.sh --monitoring 的日志指标 <部署名>-worker-heartbeat 数它；2 小时数不到就发邮件：
 # 防止字段名写错、Ops Agent 停了或 worker 没在跑，导致告警悄悄失效。
 HEARTBEAT_LINE = "SPARK_HEARTBEAT worker"
 HEARTBEAT_EVERY_SECONDS = 3600

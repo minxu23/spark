@@ -36,14 +36,14 @@ TOKEN_QUERY_NAMES = ("token", "access_token")
 _BEARER = re.compile(r"^Bearer ([A-Za-z0-9_\-]{1,256})$", re.IGNORECASE)
 
 
-def host_ok(host_header: Optional[str], domain: str) -> bool:
-    """Host 头等于对外域名。只认域名本身，不认带端口、带用户信息的写法。"""
+def host_ok(host_header: Optional[str], domain: str, aliases=()) -> bool:
+    """Host 头等于对外域名，或等于旧域名（别名，SPARK_CLOUD_DOMAIN_ALIASES）。只认域名本身，不认带端口、带用户信息的写法。"""
     if not isinstance(host_header, str) or not domain:
         return False
     host = host_header.strip().lower()
     if host.endswith("."):
         host = host[:-1]
-    return host == domain.lower()
+    return host == domain.lower() or host in {a.lower() for a in aliases}
 
 
 def _parse_ip(text: str):

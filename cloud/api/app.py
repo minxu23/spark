@@ -1,7 +1,7 @@
 """Spark Server 接口进程的 Flask 应用（云端第 1 步方案 5.1–5.3 节；约定见 docs/cloud-api.md）。
 
 create_app(data_root, domain) 做出应用。每个请求按这个顺序检查：
-1. Host 必须是对外域名，不对回 400（不看路径）；
+1. Host 必须是对外域名或旧域名（别名），不对回 400（不看路径）；
 2. 网址参数里带 token、access_token，回 400（令牌只能放在 Authorization 头里）；
 3. 路径不在 5.2 节的清单里回 404，方法不对回 405；
 4. 除了 /health、/auth/register、/auth/login、/auth/password/forgot、/auth/password/reset，一律要有效的 Bearer 令牌，没有回 401。
@@ -34,6 +34,8 @@ PREFIX = "/api/v1"
 SERVER_NAME = "Spark Server"
 SERVER_VERSION = "0.1.0"
 FORMAT_VERSION = 1
+# 接口兼容版本：GET /health 回 {"ok": true, "api": <它>}。接口有不兼容的改动时才加 1；不放提交号或别的版本字符串。只在这里定义。
+API_COMPAT_VERSION = 1
 MAX_BODY_BYTES = 64 * 1024
 
 # 不登录也能用的接口（endpoint 名）。别的全要令牌。
@@ -63,7 +65,7 @@ def db() -> sqlite3.Connection:
     return conn
 
 
-def create_app(data_root: str, domain: str, *, source_limiter: guard.SourceLimiter | None = None,
+def create_app(data_root: str, domain: str, *, aliases=(), source_limiter: guard.SourceLimiter | None = None,
                auth_gate: guard.AuthGate | None = None,
                private_limits: private_files.Limits | None = None,
                private_write_gate: guard.AuthGate | None = None,
@@ -73,7 +75,7 @@ def create_app(data_root: str, domain: str, *, source_limiter: guard.SourceLimit
     private_limits：私有区的总量上限、单个文件上限、条目数上限（cloud/config.load_private 换算来的）；
     不给用默认的 2048 MB、8 MB、50000 个。private_write_gate：PUT /private/file 写盘的并发闸门（测试用；默认同时 4 个）。
     private_read_gate：PUT /private/file 读请求体的并发闸门（测试用；默认同时 8 个）。
-    mail_enabled：cloud.json 的 mail.enabled（cloud/config.load_mail_file）。假时忘记密码的两个接口回 503。"""
+    aliases：旧域名，Host 检查也认。mail_enabled：cloud.json 的 mail.enabled（cloud/config.load_mail_file）。假时忘记密码的两个接口回 503。"""
     if not data_root or not domain:
         raise ValueError("要给数据根目录和对外域名")
     app = Flask(__name__, static_folder=None)
@@ -81,6 +83,7 @@ def create_app(data_root: str, domain: str, *, source_limiter: guard.SourceLimit
         MAX_CONTENT_LENGTH=MAX_BODY_BYTES,
         SPARK_DATA_ROOT=data_root,
         SPARK_DOMAIN=domain.lower(),
+        SPARK_DOMAIN_ALIASES=tuple(a.lower() for a in aliases),
         PROPAGATE_EXCEPTIONS=False,
         TRAP_HTTP_EXCEPTIONS=False,
         SPARK_MAIL_ENABLED=bool(mail_enabled),
@@ -101,7 +104,8 @@ def create_app(data_root: str, domain: str, *, source_limiter: guard.SourceLimit
     @app.before_request
     def _check():
         g.source = guard.client_ip(request.remote_addr, request.headers.get("X-Forwarded-For"))
-        if not guard.host_ok(request.headers.get("Host"), app.config["SPARK_DOMAIN"]):
+        if not guard.host_ok(request.headers.get("Host"), app.config["SPARK_DOMAIN"],
+                             app.config["SPARK_DOMAIN_ALIASES"]):
             return error_response(400, "bad_host", "请求的域名不对")
         if guard.token_in_query(request.args):
             return error_response(400, "token_in_url", "令牌只能放在 Authorization 头里，不能放在网址里")
@@ -154,7 +158,7 @@ def create_app(data_root: str, domain: str, *, source_limiter: guard.SourceLimit
         return error_response(500, "internal_error", "服务端出错")
 
     def health():
-        return jsonify({"ok": True})
+        return jsonify({"ok": True, "api": API_COMPAT_VERSION})
 
     def info():
         return jsonify({"server": SERVER_NAME, "version": SERVER_VERSION, "format_version": FORMAT_VERSION})

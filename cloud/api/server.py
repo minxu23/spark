@@ -62,7 +62,7 @@ def build_server(cfg) -> BaseWSGIServer:
     conn.close()
     private = load_private(cfg)
     mail = load_mail_file(cfg.data_root)
-    app = create_app(cfg.data_root, cfg.domain,
+    app = create_app(cfg.data_root, cfg.domain, aliases=cfg.aliases,
                      private_limits=Limits.from_mb(private.quota_mb, private.file_mb, private.max_entries),
                      mail_enabled=mail.enabled)
     srv = make_server(HOST, cfg.port, app, threaded=True, request_handler=QuietHandler)

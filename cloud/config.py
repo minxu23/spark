@@ -6,6 +6,7 @@
 |---|---|---|---|---|
 | 数据根目录 | --data-root | SPARK_CLOUD_DATA | 不能写（文件本身就在这个目录里） | 无，必填 |
 | 对外域名 | --domain | SPARK_CLOUD_DOMAIN | domain | 无，api 必填 |
+| 旧域名（别名） | 无 | SPARK_CLOUD_DOMAIN_ALIASES（空格分隔） | 不能写 | 空 |
 | 接口端口 | --port | SPARK_CLOUD_PORT | port | 8780 |
 | 模型名 | --model | SPARK_CLOUD_MODEL | model | 空（第 6 批再定） |
 | 检查间隔（秒） | --check-interval | SPARK_CLOUD_CHECK_INTERVAL | check_interval | 3600 |
@@ -65,7 +66,7 @@ EnvironmentFile 进 mailer 的环境变量，只有 mailer 读：
 | SPARK_CLOUD_SMTP_PORT | 只能是 587 或 465（GCE 挡 25 端口） | 跟 security 配对 |
 | SPARK_CLOUD_SMTP_SECURITY | starttls（配 587）或 ssl（配 465） | starttls |
 | SPARK_CLOUD_SMTP_USERNAME | SMTP 用户名；空表示不登录 | 空 |
-| SPARK_CLOUD_PUBLIC_URL | 可选。形如 https://spark.example.com：只认 https 加小写域名，不带端口、路径。配了，验证码邮件里写找回密码网页的地址（<它>/account/reset）；没配就不写 | 空 |
+| SPARK_CLOUD_PUBLIC_URL | 可选的覆盖项。形如 https://spark.example.com：只认 https 加小写域名，不带端口、路径。验证码邮件里写找回密码网页的地址（<它>/account/reset）；没配就用 https://<主域名>（site.env 的 SPARK_CLOUD_DOMAIN） | 主域名 |
 
 cloud.json 的 mail 里出现 host、port、security、username、public_url：拒绝启动，提示改到 /etc/spark/mailer.conf。
 SMTP 密码也不放 cloud.json：只从 mailer 的环境变量 SPARK_CLOUD_SMTP_PASSWORD 读。mail 里写了 password 这类不认识的项，报错。
@@ -118,6 +119,12 @@ FILE_KEYS = (("domain", "port", "model", "check_interval") + WORKER_FILE_KEYS + 
 
 ENV_DATA_ROOT = "SPARK_CLOUD_DATA"
 ENV_DOMAIN = "SPARK_CLOUD_DOMAIN"
+# 站点设置在主机上只放 /etc/spark/site.env（root 0644，不保密）：主域名、旧域名（别名）、部署名。
+# caddy、spark-api、spark-mailer 用 EnvironmentFile 读它（systemd 以 root 读，/etc/spark 保持 root 0700）。
+# cloud.json 的 domain 只是 admin init 写下的旧记录：以 site.env 为准。两边都有又对不上时，load 拒绝（见 load）。
+ENV_DOMAIN_ALIASES = "SPARK_CLOUD_DOMAIN_ALIASES"
+ENV_DEPLOY_NAME = "SPARK_DEPLOY_NAME"
+SITE_ENV = "/etc/spark/site.env"
 ENV_PORT = "SPARK_CLOUD_PORT"
 ENV_MODEL = "SPARK_CLOUD_MODEL"
 ENV_CHECK_INTERVAL = "SPARK_CLOUD_CHECK_INTERVAL"
@@ -143,6 +150,7 @@ class ConfigError(ValueError):
 class CloudConfig:
     data_root: str = ""
     domain: str = ""
+    aliases: tuple = ()          # 旧域名：Host 检查和 Caddy 也认它们（SPARK_CLOUD_DOMAIN_ALIASES）
     port: int = DEFAULT_PORT
     model: str = ""
     check_interval: int = DEFAULT_CHECK_INTERVAL
@@ -179,6 +187,18 @@ def _domain(value, where: str) -> str:
     if not ok:
         raise ConfigError(f"{where}：要写域名（如 spark.example.com），不带协议、端口、路径，也不能是 IP。收到 {value!r}")
     return text
+
+
+def _aliases(value, where: str) -> tuple:
+    """空格分隔的旧域名。每个都要是域名；去重，保持顺序。"""
+    if not value:
+        return ()
+    out = []
+    for part in str(value).split():
+        d = _domain(part, where)
+        if d not in out:
+            out.append(d)
+    return tuple(out)
 
 
 def _text(value, where: str) -> str:
@@ -243,12 +263,22 @@ def load(args=None, env: Optional[Mapping[str, str]] = None, *, need_domain: boo
         return default
 
     domain = pick("domain", ENV_DOMAIN, "", _domain)
+    aliases = _aliases(envv(ENV_DOMAIN_ALIASES), f"环境变量 {ENV_DOMAIN_ALIASES}")
+    env_domain = envv(ENV_DOMAIN)
+    file_domain = file.get("domain")
+    if env_domain and file_domain not in (None, "") and cli("domain") is None:     # 命令行给了 --domain：以它为准，不做这条检查
+        # site.env 和 cloud.json 都有域名：cloud.json 的只能是主域名或别名之一，否则拒绝（站点设置只在 site.env 里改）
+        known = {_domain(env_domain, f"环境变量 {ENV_DOMAIN}")} | set(aliases)
+        if _domain(file_domain, f"{FILE_NAME} 的 domain") not in known:
+            raise ConfigError(f"{FILE_NAME} 的 domain（{file_domain}）跟站点设置 {SITE_ENV} 的 {ENV_DOMAIN}（{env_domain}）"
+                              f"对不上，也不在 {ENV_DOMAIN_ALIASES} 里。站点设置只在 {SITE_ENV} 里改："
+                              f"用 spark-release set-domain 改域名（它会顺手把 {FILE_NAME} 的 domain 同步成新的）")
     port = pick("port", ENV_PORT, DEFAULT_PORT, _port)
     model = pick("model", ENV_MODEL, "", _text)
     interval = pick("check_interval", ENV_CHECK_INTERVAL, DEFAULT_CHECK_INTERVAL, _interval)
     if need_domain and not domain:
         raise ConfigError(f"缺对外域名。用 --domain、环境变量 {ENV_DOMAIN}，或在 {os.path.join(root, FILE_NAME)} 里写 domain")
-    return CloudConfig(data_root=root, domain=domain, port=port, model=model, check_interval=interval, sources=sources)
+    return CloudConfig(data_root=root, domain=domain, aliases=aliases, port=port, model=model, check_interval=interval, sources=sources)
 
 
 # ---------------------------------------------------------------- 处理进程的几项（第 6 批）
@@ -458,7 +488,7 @@ class MailConfig:
     username: str = ""
     from_addr: str = ""
     from_name: str = DEFAULT_MAIL_FROM_NAME
-    public_url: str = ""          # 可选：形如 https://spark.example.com。有就在验证码邮件里写找回密码网页的地址。只由 load_mail 从 mailer.conf 读
+    public_url: str = ""          # 找回密码网页的地址前缀，形如 https://spark.example.com。默认是 https://<主域名>；mailer.conf 的 SPARK_CLOUD_PUBLIC_URL 可覆盖。由 load_mail 填
 
     @property
     def login(self) -> bool:
@@ -522,9 +552,10 @@ def load_mail_file(data_root: str) -> MailConfig:
     return MailConfig(enabled=enabled, from_addr=from_addr, from_name=from_name)
 
 
-def load_mail(data_root: str, env: Optional[Mapping[str, str]] = None) -> MailConfig:
+def load_mail(data_root: str, env: Optional[Mapping[str, str]] = None, domain: str = "") -> MailConfig:
     """mailer 用：cloud.json 的 mail 段（load_mail_file）加 /etc/spark/mailer.conf 经环境变量给的 SMTP 四项。
-    env 不给就读 os.environ。没开发信（enabled 为假）时不核对 SMTP 四项。写错抛 ConfigError。"""
+    env 不给就读 os.environ。没开发信（enabled 为假）时不核对 SMTP 四项。写错抛 ConfigError。
+    找回密码网页地址：mailer.conf 的 SPARK_CLOUD_PUBLIC_URL 是可选的覆盖项；没写就用 https://<domain>（主域名）。"""
     base = load_mail_file(data_root)
     if not base.enabled:
         return base
@@ -556,5 +587,7 @@ def load_mail(data_root: str, env: Optional[Mapping[str, str]] = None) -> MailCo
                           f"（文件不存在时照 cloud/deploy/mailer.conf.example 建一个）")
     username = get(ENV_SMTP_USERNAME)
     public_url = _public_url(get(ENV_PUBLIC_URL), f"{where} 的 {ENV_PUBLIC_URL}")
+    if not public_url and domain:
+        public_url = f"https://{_domain(domain, '主域名')}"
     return MailConfig(enabled=True, host=host, port=port, security=security, username=username,
                       from_addr=base.from_addr, from_name=base.from_name, public_url=public_url)

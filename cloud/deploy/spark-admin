@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# 主机上的管理命令（spark-cloud admin）的包装。装在 /opt/spark/bin/spark-admin（root:root 0755），
+# 由 spark-release switch 从发布里装上（host-release.sh 的 ADMIN_BIN）。
+# 用法：spark-admin <admin 的子命令和选项>，例如 spark-admin account list。
+# 它跑的就是 README 第 3.7 节的旧写法：在 / 下，以 spark 用户，指定数据根目录 /mnt/spark。
+# 输密码的命令（account add）要有终端：ssh 加 -t。
+cd / && exec sudo -u spark /opt/spark/app/venv/bin/python /opt/spark/app/bin/spark-cloud admin --data-root /mnt/spark "$@"

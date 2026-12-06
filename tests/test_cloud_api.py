@@ -164,7 +164,11 @@ def test_方法不对回405_不回数据(client):
 # ---------------------------------------------------------------- 不登录只能用三个
 
 def test_不登录_三个开放接口能用(client, root):
-    assert client.call("GET", "/api/v1/health").get_json() == {"ok": True}
+    body = client.call("GET", "/api/v1/health").get_json()
+    assert body == {"ok": True, "api": 1}              # 只有这两个键：不放提交号，也不放别的版本字符串
+    assert set(body) == {"ok", "api"} and body["ok"] is True and type(body["api"]) is int
+    from cloud.api import app as app_module
+    assert app_module.API_COMPAT_VERSION == 1
     assert client.login().status_code == 200
     code = _invite(root, "new@example.com")
     r = client.call("POST", "/api/v1/auth/register", body={"invite_code": code, "email": "new@example.com",
@@ -779,7 +783,7 @@ def test_真实监听_只绑127_0_0_1_日志不带网址参数(root, caplog):
             return resp.status, data, hdrs
 
         status, data, hdrs = get("/api/v1/health", {"Host": DOMAIN})
-        assert status == 200 and json.loads(data) == {"ok": True}
+        assert status == 200 and json.loads(data) == {"ok": True, "api": 1}
         assert hdrs["Server"] == "Spark"
         status, _, _ = get("/api/v1/health", {"Host": f"127.0.0.1:{srv.server_port}"})
         assert status == 400

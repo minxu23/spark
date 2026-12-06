@@ -53,7 +53,7 @@ EXPECTED_FILES = {"__init__.py", "README.md", "Caddyfile", "fetch-secrets", "bac
                   "spark-db-backup.timer", "spark-cloud.env.example", "common.sh", "cloud-setup.sh", "release.sh",
                   "rollback.sh", "console-tunnel.sh", "status.sh", "host-install.sh", "host-release.sh", "gcp.sh",
                   "ssh-tunnel.sh", "spark-mailer.service", "spark-mailer-secrets.service", "ops-agent.yaml", "mailer.conf.example",
-                  "first-deploy.sh"}
+                  "first-deploy.sh", "spark-admin"}
 
 
 def _files():
@@ -311,9 +311,11 @@ def test_fetch_secrets_writes_the_names_policy_reads():
     text = _text(FETCH)
     names = set(re.findall(r"printf '(SPARK_CLOUD_[A-Z_]+)=%s", text))
     assert names == {policy.ENV_OPENROUTER_KEY, policy.ENV_ASR_KEY, config.ENV_SMTP_PASSWORD}
-    assert "spark-smtp-password" in text and "mailer.env" in text
+    # 密钥名 = <部署名>-<后缀>：后缀写在这里，部署名从 site.env 读（默认 spark）
+    for suffix in ("smtp-password", "openrouter-key", "asr-key"):
+        assert f'secret_name {suffix}' in text, suffix
+    assert "mailer.env" in text and "SPARK_DEPLOY_NAME" in text
     assert "/run/spark" in text and "secrets.env" in text
-    assert "spark-openrouter-key" in text and "spark-asr-key" in text
     assert "CLOUDSDK_CORE_DISABLE_FILE_LOGGING=1" in text
     # gcloud 的临时配置目录（会有访问令牌）建在 root 的 0700 目录里，不跟着单元给的 TMPDIR 落到数据盘
     assert re.search(r'mktemp -d "\$OUT_DIR/', text)
@@ -480,7 +482,9 @@ def test_units_do_not_set_personal_paths(path):
 def test_api_unit_has_no_secrets():
     u = parse_unit(API_UNIT)
     text = _text(API_UNIT)
-    assert not values(u, "Service", "EnvironmentFile")
+    # EnvironmentFile 只有站点设置 site.env（不保密：主域名、旧域名、部署名）；没有钥匙文件
+    # 行首的 -：site.env 不在也能起（从 v0.1.1 首次升级、旧 spark-release 中途停下时还没有它）
+    assert values(u, "Service", "EnvironmentFile") == ["-/etc/spark/site.env"]
     assert not values(u, "Service", "ExecStartPre")
     assert "secrets" not in text and "fetch-secrets" not in text
     assert "OPENROUTER" not in text and "ASR_API_KEY" not in text
@@ -492,7 +496,7 @@ def test_api_unit_has_no_secrets():
 
 
 # 接口单元里跟进程本身有关、管理后台可以不一样的键；其余的键（加固项、重启策略、挂载条件）两个单元要一样
-_API_ONLY_KEYS = {("Unit", "Description"), ("Service", "ExecStart")}
+_API_ONLY_KEYS = {("Unit", "Description"), ("Service", "ExecStart"), ("Service", "EnvironmentFile")}
 
 
 def _unit_pairs(unit: dict) -> set:
@@ -605,8 +609,10 @@ def test_caddy_only_proxies_api_v1():
     assert other == ["path /api/v1/*", "not {", *PRIVATE_PUT_LINES, "}"], other
     tail = code.split("\n\thandle {", 1)[1]
     assert re.match(r"\s*respond 404\s*\}", tail)
-    for word in ("php_fastcgi", "redir", "route", "import"):
+    for word in ("php_fastcgi", "redir", "route"):
         assert not re.search(rf"^\s*{word}\b", code, re.M), word
+    # import 只有一条：主域名加旧域名的站点块，由主机上的 spark-release 从 site.env 生成（见 Caddyfile 开头的说明）
+    assert re.findall(r"^\s*import\s+(\S+)", code, re.M) == ["/etc/caddy/spark-sites.caddy"]
     # file_server 只在找回密码网页那一段里（见 test_caddy_reset_page_*）
     assert len(re.findall(r"^\s*file_server\b", code, re.M)) == 1
     assert "file_server" in _handle_block(code, "@reset_page")
@@ -727,7 +733,9 @@ def test_caddy_hsts_logs_and_admin():
     assert "resp_headers delete" in code
     assert "request>uri" in code
     assert "header_up X-Forwarded-For {remote_host}" in code
-    assert "{$SPARK_DOMAIN}" in code
+    # 域名不写在 Caddyfile 里：站点块是片段 spark_site，站点地址在生成的 /etc/caddy/spark-sites.caddy 里
+    assert re.search(r"^\(spark_site\) \{$", code, re.M)
+    assert "{$SPARK_DOMAIN}" not in code and "{$SPARK_CLOUD" not in code
     assert "disable_http_challenge" in code
 
 
@@ -743,8 +751,12 @@ def test_caddy_validate_if_installed(tmp_path):
     caddy = shutil.which("caddy")
     if not caddy:
         pytest.skip("本机没装 caddy：在主机上核对")
-    env = dict(os.environ, SPARK_DOMAIN="spark.example.com", HOME=str(tmp_path), XDG_DATA_HOME=str(tmp_path))
-    r = subprocess.run([caddy, "adapt", "--config", str(CADDYFILE), "--adapter", "caddyfile"],
+    env = dict(os.environ, HOME=str(tmp_path), XDG_DATA_HOME=str(tmp_path))
+    sites = tmp_path / "spark-sites.caddy"
+    sites.write_text("spark.example.com old.example.com {\n\timport spark_site\n}\n", encoding="utf-8")
+    cf = tmp_path / "Caddyfile"
+    cf.write_text(_text(CADDYFILE).replace("/etc/caddy/spark-sites.caddy", str(sites)), encoding="utf-8")
+    r = subprocess.run([caddy, "adapt", "--config", str(cf), "--adapter", "caddyfile"],
                        env=env, capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
 
@@ -863,7 +875,9 @@ def test_mailer_unit_reads_only_its_own_secret_file():
     assert one(m, "Unit", "Requires") == "spark-mailer-secrets.service"
     assert "spark-mailer-secrets.service" in one(m, "Unit", "After").split()
     # SMTP 往哪儿登录：root 管的 /etc/spark/mailer.conf（spark 用户不能写）；密码：/run/spark/mailer.env
-    assert values(m, "Service", "EnvironmentFile") == ["-/etc/spark/mailer.conf", "-/run/spark/mailer.env"]
+    # 站点设置 site.env（主域名，不保密）在前；mailer.conf、mailer.env 行首的 - 表示文件不在也不报错
+    assert values(m, "Service", "EnvironmentFile") == ["-/etc/spark/site.env", "-/etc/spark/mailer.conf",
+                                                       "-/run/spark/mailer.env"]
     assert one(m, "Service", "ExecStartPost") == "+/bin/rm -f /run/spark/mailer.env"
     assert one(m, "Service", "ExecStopPost") == "+/bin/rm -f /run/spark/mailer.env"
     assert one(m, "Service", "ExecStart") == "/opt/spark/app/venv/bin/python /opt/spark/app/bin/spark-cloud mailer"

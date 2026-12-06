@@ -551,3 +551,16 @@ def test_登录成功_限速记录和令牌在同一个事务里删和发(conn):
     _account(conn)
     service.login(conn, "u@example.com", PW, source="s", now=T0)
     assert conn.execute("SELECT COUNT(*) FROM login_attempts").fetchone()[0] == 0
+
+
+def test_登录_核对密码之后账号被改成管理员_事务内复核拒绝_不生成会话(conn, monkeypatch):
+    _account(conn)
+    real = service._verify_or_fail
+
+    def verify_then_promote(row, password):
+        real(row, password)                                   # 核对通过：这时它还是普通用户
+        conn.execute("UPDATE accounts SET role = 'admin' WHERE id = ?", (row["id"],))   # 核对之后、进事务之前被改成管理员
+    monkeypatch.setattr(service, "_verify_or_fail", verify_then_promote)
+    with pytest.raises(service.LoginFailed):
+        service.login(conn, "u@example.com", PW, "phone", "1.2.3.4")
+    assert conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 0

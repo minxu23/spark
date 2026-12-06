@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 主机的首次安装（云端第 1 步方案 9.2 节第 10、13、14、19 步）。在主机上用 root 跑。
 #
-#   sudo bash ~/spark-deploy/host-install.sh --domain <域名> --data-device <数据盘设备> \
+#   sudo bash ~/spark-deploy/host-install.sh --domain <域名> [--deploy-name <部署名>] --data-device <数据盘设备> \
 #       [--upstream-dns <IP>] [--python-sha256 <SHA-256>] [--python-version 3.15.2] [--apply]
 #
 # 跟云厂商无关：只假设是 Debian 系 Linux 加 systemd。不调 gcloud，不连元数据服务器。
@@ -22,7 +22,8 @@
 #   7. 目录 /opt/spark、/opt/spark/releases、/opt/spark/bin、/etc/spark（root 0700，放钥匙文件 keys.env、
 #      发信密码文件 mailer.env、发信服务器配置 mailer.conf 用；后两者本脚本不建、不写真实值）；
 #      装 /opt/spark/bin/spark-release
-#   8. Caddy：日志目录；单元附加配置写域名（SPARK_DOMAIN），清掉 ExecReload
+#   8. 站点设置 /etc/spark/site.env（root 0644，不保密：SPARK_CLOUD_DOMAIN、SPARK_CLOUD_DOMAIN_ALIASES、SPARK_DEPLOY_NAME）；
+#      已有就不改（换域名用 spark-release set-domain）。Caddy：日志目录；单元附加配置有 EnvironmentFile（读 site.env）和 Environment=SPARK_DOMAIN（兼容回滚），清掉 ExecReload
 #
 # 不做的：装发布、切换、起服务。这些由 spark-release（host-release.sh）做，release.sh 会调它。
 # 也不装 Google 的 Ops Agent（把日志送进 Cloud Logging，告警要用）：本脚本跟云厂商无关，官方安装脚本要从网上
@@ -35,6 +36,8 @@ HERE="$(cd "$(dirname -- "$0")" && pwd -P)"
 
 APPLY=0
 SITE_DOMAIN=""
+DEPLOY_NAME="spark"
+SITE_ENV="/etc/spark/site.env"
 PY_VER="3.15.2"
 PY_SHA=""
 DATA_DEV=""
@@ -93,8 +96,9 @@ write_file() {
 
 usage() {
 	cat <<'EOF'
-用法：sudo bash host-install.sh --domain <域名> [--python-sha256 <SHA-256>] [--python-version <版本>] [--apply]
-  --domain <域名>           对外域名，写进 Caddy 的单元附加配置
+用法：sudo bash host-install.sh --domain <域名> [--deploy-name <部署名>] [--python-sha256 <SHA-256>] [--python-version <版本>] [--apply]
+  --domain <域名>           对外域名，写进站点设置 /etc/spark/site.env（已有 site.env 就不改）
+  --deploy-name <部署名>    部署名（默认 spark），写进 site.env；密钥名按它拼（要跟配置里的 SPARK_NAME 一样）
   --data-device <路径>      数据盘的设备路径，最好用 /dev/disk/by-id/ 下的名字（各家云的写法见 README）
   --upstream-dns <IP>       systemd-resolved 的上游 DNS（各家云的值见 README）。不给就用 DHCP 拿到的
   --python-sha256 <值>      Python 源码包的 SHA-256，从 python.org 这个版本的发布页抄（要编译 Python 时必填）
@@ -109,6 +113,11 @@ while [ "$#" -gt 0 ]; do
 	--domain)
 		[ "$#" -ge 2 ] || die "--domain 后面要跟域名"
 		SITE_DOMAIN="$2"
+		shift
+		;;
+	--deploy-name)
+		[ "$#" -ge 2 ] || die "--deploy-name 后面要跟部署名"
+		DEPLOY_NAME="$2"
 		shift
 		;;
 	--python-sha256)
@@ -135,13 +144,15 @@ while [ "$#" -gt 0 ]; do
 		usage
 		exit 0
 		;;
-	*) die "不认识的参数 $1（--help 看用法）" ;;
+	*) die "不认识的参数 ${1}（--help 看用法）" ;;
 	esac
 	shift
 done
 
 re='^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$'
 [[ $SITE_DOMAIN =~ $re ]] || die "--domain 要是小写域名，不带 https:// 和路径"
+re='^[a-z][a-z0-9-]{1,25}[a-z0-9]$'
+[[ $DEPLOY_NAME =~ $re ]] || die "--deploy-name 要是 3 到 27 个字符：小写字母开头，只有小写字母、数字、连字符，不以连字符结尾"
 re='^/dev/[A-Za-z0-9/._:-]+$'
 if [ -n "$DATA_DEV" ]; then
 	[[ $DATA_DEV =~ $re ]] && [[ $DATA_DEV != *..* ]] || die "--data-device 要是 /dev/ 下的路径"
@@ -387,16 +398,45 @@ else
 fi
 
 # ------------------------------------------------------------------ 8. Caddy
-step "8. Caddy 的日志目录和域名"
+# 附加配置里 Environment=SPARK_DOMAIN 用的域名：site.env 已经有，就取它里面的主域名（重跑时 --domain 不能把它改掉；
+# 要换域名用 spark-release set-domain）；没有 site.env 才用 --domain。用法：dropin_domain <site.env 路径> <--domain 的值>
+dropin_domain() {
+	local v=""
+	if [ -f "$1" ]; then
+		v="$(sed -n 's/^SPARK_CLOUD_DOMAIN=//p' "$1" | tail -n 1)"
+	fi
+	printf '%s' "${v:-$2}"
+}
+
+step "8. 站点设置 /etc/spark/site.env，Caddy 的日志目录和附加配置"
+DROPIN_DOMAIN="$(dropin_domain "$SITE_ENV" "$SITE_DOMAIN")"
+SITE_CONTENT="# Spark 站点设置（host-install.sh 写的初始值；以后用 spark-release set-domain 改，不要手改）。不保密。
+SPARK_CLOUD_DOMAIN=${SITE_DOMAIN}
+SPARK_CLOUD_DOMAIN_ALIASES=
+SPARK_DEPLOY_NAME=${DEPLOY_NAME}
+"
+if [ "$APPLY" = 1 ] && [ -e "$SITE_ENV" ]; then
+	say "已有：${SITE_ENV}，不改（换域名用 spark-release set-domain）"
+	if ! grep -Fxq "SPARK_CLOUD_DOMAIN=${SITE_DOMAIN}" "$SITE_ENV"; then
+		say "警告：$SITE_ENV 里的主域名跟这次的 --domain ${SITE_DOMAIN} 不一样。以 $SITE_ENV 为准（附加配置里的 SPARK_DOMAIN 也取它）；要换域名用 spark-release set-domain"
+	fi
+	if ! grep -Fxq "SPARK_DEPLOY_NAME=${DEPLOY_NAME}" "$SITE_ENV"; then
+		say "警告：$SITE_ENV 里的部署名跟这次的 --deploy-name ${DEPLOY_NAME} 不一样。密钥名按 site.env 里的部署名拼；核对配置里的 SPARK_NAME"
+	fi
+else
+	write_file "$SITE_ENV" 0644 "$SITE_CONTENT" || true
+fi
 if [ "$APPLY" = 1 ] && [ -d /var/log/caddy ]; then
 	say "已有：/var/log/caddy"
 else
 	run install -d -o caddy -g caddy -m 0750 /var/log/caddy
 fi
 install_dir /etc/systemd/system/caddy.service.d
+# 附加配置：EnvironmentFile（读 site.env）、Environment=SPARK_DOMAIN（兼容 v0.1.1 的 Caddyfile，回滚用；跟 spark-release 写的逐行一样）、ExecReload=。
 # ExecReload= 清空：Caddyfile 关了管理接口，reload 用不了，改配置一律 restart
 if write_file /etc/systemd/system/caddy.service.d/spark.conf 0644 "[Service]
-Environment=SPARK_DOMAIN=${SITE_DOMAIN}
+EnvironmentFile=${SITE_ENV}
+Environment=SPARK_DOMAIN=${DROPIN_DOMAIN}
 ExecReload=
 "; then
 	run systemctl daemon-reload
@@ -407,7 +447,7 @@ say "回到开发机，再跑一次 gcp/release.sh --apply <提交>：它会装�
 say "（不用 gcp/release.sh 时：把发布包传到主机，跑 sudo spark-release install 和 switch，见 spark-release --help。）"
 say "第一次切换时数据根目录还没建，服务先不起；照它打印的命令跑 admin init，再切换一次。"
 say "钥匙：用 Secret Manager，或者【管理员本人】把钥匙写进 /etc/spark/keys.env（README「钥匙的两种来源」）。"
-say "发信（忘记密码的验证码）：SMTP 密码放 Secret Manager 的 spark-smtp-password，或者【管理员本人】写进 /etc/spark/mailer.env（README「发信」）。"
+say "发信（忘记密码的验证码）：SMTP 密码放 Secret Manager 的 <部署名>-smtp-password，或者【管理员本人】写进 /etc/spark/mailer.env（README「发信」）。"
 if [ "$APPLY" = 1 ] && [ ! -e /etc/spark/mailer.conf ]; then
 	say "发信服务器（host、端口、用户名）：/etc/spark/mailer.conf 还不存在。要开自助找回密码时，【管理员本人】照 cloud/deploy/mailer.conf.example 建（root 所有，0644 或 0640；本脚本不写真实值）。"
 else

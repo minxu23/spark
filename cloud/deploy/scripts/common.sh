@@ -70,7 +70,7 @@ usage_common() {
 	cat <<'EOF'
 通用选项：
   --apply           真的执行（不加只预览，打印将要执行的命令）
-  --config <路径>   配置文件（默认 $SPARK_DEPLOY_CONFIG，再默认 ~/.config/spark-cloud/spark-cloud.env）
+  --config <路径>   配置文件（默认 ${SPARK_DEPLOY_CONFIG}，再默认 ~/.config/spark-cloud/spark-cloud.env）
   -h, --help        显示说明
 EOF
 }
@@ -98,7 +98,7 @@ parse_common() {
 }
 
 # 配置文件认的键。可选的键不写就用默认值。
-CONFIG_KEYS="SPARK_PROJECT SPARK_REGION SPARK_ZONE SPARK_DOMAIN SPARK_ALERT_EMAIL SPARK_MACHINE_TYPE SPARK_ACCELERATOR SPARK_ACCELERATOR_COUNT SPARK_SSH_TARGET"
+CONFIG_KEYS="SPARK_PROJECT SPARK_REGION SPARK_ZONE SPARK_DOMAIN SPARK_ALERT_EMAIL SPARK_NAME SPARK_MACHINE_TYPE SPARK_ACCELERATOR SPARK_ACCELERATOR_COUNT SPARK_SSH_TARGET"
 
 # 核对一个键的值
 check_key() {
@@ -124,6 +124,11 @@ check_key() {
 		re='^[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+\.)+[A-Za-z]{2,24}$'
 		[[ $val =~ $re ]] || die "SPARK_ALERT_EMAIL 不是邮箱的格式（还是占位符？）"
 		;;
+	SPARK_NAME)
+		# 部署名：规则和长度上限的理由见 gcp/gcp.sh 的 DEPLOY_NAME_RE（服务账号 id 最长 30，<部署名>-vm → 最长 27）
+		re='^[a-z][a-z0-9-]{1,25}[a-z0-9]$'
+		[[ $val =~ $re ]] || die "SPARK_NAME 要是 3 到 27 个字符：小写字母开头，只有小写字母、数字、连字符，不以连字符结尾（不写就是 spark）"
+		;;
 	SPARK_MACHINE_TYPE)
 		re='^[a-z][a-z0-9]*-[a-z0-9-]+$'
 		[[ $val =~ $re ]] || die "SPARK_MACHINE_TYPE 不是机型的格式，例如 e2-standard-2"
@@ -148,6 +153,7 @@ check_key() {
 # 用法：load_config <必填的键…>
 load_config() {
 	local f="${CONFIG_FILE:-${SPARK_DEPLOY_CONFIG:-$HOME/.config/spark-cloud/spark-cloud.env}}"
+	CONFIG_PATH="$f"
 	[ ! -L "$f" ] || die "配置文件 $f 是符号链接。放一个普通文件在仓库外面（免得链接指进仓库、被提交）"
 	[ -f "$f" ] || die "找不到配置文件 ${f}。照 cloud/deploy/spark-cloud.env.example 抄一份放在仓库外面，换掉占位符"
 	local dir
@@ -187,7 +193,8 @@ load_config() {
 		printf -v "$key" '%s' "$val"
 	done <"$f"
 
-	# 默认值：机型用方案里的 e2-standard-2；不写显卡就不要显卡
+	# 默认值：部署名 spark；机型用方案里的 e2-standard-2；不写显卡就不要显卡
+	[ -n "$SPARK_NAME" ] || SPARK_NAME="spark"
 	[ -n "$SPARK_MACHINE_TYPE" ] || SPARK_MACHINE_TYPE="e2-standard-2"
 	if [ -n "$SPARK_ACCELERATOR" ] && [ -z "$SPARK_ACCELERATOR_COUNT" ]; then SPARK_ACCELERATOR_COUNT=1; fi
 
@@ -215,6 +222,25 @@ load_config() {
 	else
 		say "模式：只预览。下面的命令一条都没有执行。核对无误后加 --apply 再跑一遍"
 	fi
+}
+
+# 改配置文件里一个键的值：只改这一行，别的原样留着；写同目录的临时文件再换名（原子）。
+# 用法：config_set_key <键> <值>。要在 load_config 之后调用（它记下了文件路径 CONFIG_PATH）
+config_set_key() {
+	local key="$1" val="$2" tmp line found=0 name
+	[ -n "${CONFIG_PATH:-}" ] || die "内部错误：还没读配置文件"
+	tmp="$(umask 077 && mktemp "$CONFIG_PATH.XXXXXX")" || die "建不了临时文件（配置文件所在的目录不能写？）"
+	while IFS= read -r line || [ -n "$line" ]; do
+		name="${line%%=*}"
+		if [ "$name" = "$key" ] && [[ $line == *=* ]]; then
+			printf '%s=%s\n' "$key" "$val" >>"$tmp"
+			found=1
+		else
+			printf '%s\n' "$line" >>"$tmp"
+		fi
+	done <"$CONFIG_PATH"
+	[ "$found" = 1 ] || printf '%s=%s\n' "$key" "$val" >>"$tmp"
+	mv -f -- "$tmp" "$CONFIG_PATH"
 }
 
 finish() {

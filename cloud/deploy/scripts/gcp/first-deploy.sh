@@ -200,32 +200,92 @@ finish() {
 
 run_wizard() {
 
+# open_url 重新定义（模板库里的版本不看 SPARK_NO_BROWSER）：SPARK_NO_BROWSER 不为空时只打印网址，不打开浏览器。
+# 测试、CI、没有桌面的机器都靠它：向导里 open_url 的调用点都在这个函数后面才会跑到。
+open_url() {
+  local url="$1"
+  if [[ -n "${SPARK_NO_BROWSER:-}" ]]; then
+    printf '  %s↗ 网址（SPARK_NO_BROWSER 已设，不打开浏览器）%s %s\n' "$GREEN" "$RESET" "$url"
+    return 0
+  fi
+  printf '  %s↗ opening%s %s\n' "$GREEN" "$RESET" "$url"
+  { if   command -v wslview     >/dev/null 2>&1; then wslview "$url"
+    elif command -v explorer.exe >/dev/null 2>&1; then explorer.exe "$url"
+    elif command -v xdg-open    >/dev/null 2>&1; then xdg-open "$url"
+    elif command -v open        >/dev/null 2>&1; then open "$url"
+    else false; fi
+  } >/dev/null 2>&1 || warn "couldn't open a browser, so visit it manually: $url"
+}
+
 # 密钥不得进入 shell 跟踪输出。
 set +x
 set +a
 unset OPENROUTER_KEY SMTP_KEY
 
-TOTAL_STAGES=16
+# 每步一个固定的英文 id。状态文件记已完成的 id，--from 认 id 也认步号（步号 = 在这个表里的位置）。
+# 加一步：在这里插 id，写一个 st_<id> 函数，在函数上面写 "# README x.y"。已有步的 id 不改名。
+STAGE_IDS=(prereq iam config pysha cloud dns keys upload hostinstall switch init start admin monitoring mail finish)
+TOTAL_STAGES=${#STAGE_IDS[@]}
+STATE_FORMAT=2
 
 # ── 向导用的固定值和小工具 ─────────────────────────────────────────────────
 # 警告：向导不用模板的 write_env，也不往仓库里写 .env。配置文件在仓库外面。
 # ENV_FILE 指到 /dev/null：ask_secret 就不会去读当前目录里的 .env。
 ENV_FILE=/dev/null
 
-DEFAULT_REF="cloud-v0.1.1"
 REF=""
 REF_EXPLICIT=0
+REF_SOURCE=""        # explicit（--ref）、state（状态文件）、default（当前检出提交所在的最新 cloud-v* 标签）
 FROM=""
+FROM_IDX=""
 CONFIG_FILE_ARG=""
 CONFIG="${SPARK_DEPLOY_CONFIG:-$HOME/.config/spark-cloud/spark-cloud.env}"
 STATE_FILE=""
 SELF="cloud/deploy/scripts/gcp/first-deploy.sh"
 GCP_DIR="cloud/deploy/scripts/gcp"
+HOST_DIR="cloud/deploy/scripts"
+README_FILE="cloud/deploy/README.md"
 CUR_STAGE=0
+CUR_ID=""
 DONE_NOW=()          # 这一趟做完的步
 OPENROUTER_KEY=""
 SMTP_KEY=""
-trap 'unset OPENROUTER_KEY SMTP_KEY' EXIT
+# 临时文件：登记在 TMP_FILES，EXIT 时统一删（出错、Ctrl-C、被 kill 也删）。
+# INT、TERM 先转成 exit，EXIT 陷阱才一定会跑。
+TMP_FILES=()
+# 用法：mk_tmp <名字前缀> <变量名>。文件名放进变量。不能写成 f="$(mk_tmp …)"：命令替换在子 shell 里跑，登记不到 TMP_FILES
+mk_tmp() {
+  local f
+  f="$(mktemp "${TMPDIR:-/tmp}/$1.XXXXXX")" || return 1
+  TMP_FILES+=("$f")
+  printf -v "$2" '%s' "$f"
+}
+cleanup_wizard() {
+  local f
+  unset OPENROUTER_KEY SMTP_KEY
+  for f in ${TMP_FILES[@]+"${TMP_FILES[@]}"}; do rm -f -- "$f"; done
+}
+trap cleanup_wizard EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# 要上线的版本里必须有的文件（git cat-file -e <提交>:<路径>）。向导读这些文件的常量，或者要主机用到它们。
+# 加了新的底层文件、向导要用时，在这里加一行。
+NEED_FILES=(
+  cloud/deploy/spark-admin
+  cloud/admin/mail.py
+  cloud/admin/site.py
+  cloud/deploy/scripts/host-install.sh
+  cloud/deploy/scripts/host-release.sh
+  cloud/deploy/scripts/gcp/gcp.sh
+  cloud/deploy/scripts/gcp/release.sh
+  cloud/deploy/scripts/gcp/change-domain.sh
+  cloud/deploy/fetch-secrets
+  cloud/deploy/Caddyfile
+  cloud/deploy/mailer.conf.example
+  cloud/deploy/README.md
+  cloud/config.py
+)
 
 RE_PROJECT='^[a-z][a-z0-9-]{4,28}[a-z0-9]$'
 RE_DOMAIN='^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$'
@@ -235,25 +295,69 @@ RE_SHA256='^[0-9a-fA-F]{64}$'
 RE_MODEL='^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,100}$'
 RE_KEY='^[A-Za-z0-9._~+/=-]+$'
 RE_FROM_NAME='^[A-Za-z0-9][A-Za-z0-9 ._-]{0,60}$'
+RE_NAME='^[a-z][a-z0-9-]{1,25}[a-z0-9]$'    # 部署名：3 到 27 个字符（理由见 gcp.sh 的 DEPLOY_NAME_RE）
 RE_REF='^[A-Za-z0-9][A-Za-z0-9._/-]{0,100}$'
 
+# 步 id 对应的步号。不认识的 id 返回 1
+stage_no() {
+  local i=1 x
+  for x in "${STAGE_IDS[@]}"; do
+    if [ "$x" = "$1" ]; then printf '%s' "$i"; return 0; fi
+    i=$((i + 1))
+  done
+  return 1
+}
+
+# 提示里提到某一步：写「第 N 步（id）」。步号从 STAGE_IDS 算，加一步不会错位
+sref() {
+  local n
+  n="$(stage_no "$1")" || { printf '内部错误：没有这个步 id：%s\n' "$1" >&2; exit 2; }
+  printf '第 %s 步（%s）' "$n" "$1"
+}
+
+# --from 的值（id 或步号）变成步号。认不出返回 1
+resolve_stage() {
+  local v="$1"
+  if [[ $v =~ ^[0-9]+$ ]]; then
+    v=$((10#$v))
+    if [ "$v" -ge 1 ] && [ "$v" -le "$TOTAL_STAGES" ]; then printf '%s' "$v"; return 0; fi
+    return 1
+  fi
+  stage_no "$v"
+}
+
 usage() {
-  say "用法：$SELF [--from <步号 1-$TOTAL_STAGES>] [--ref <提交或标签>] [--config <路径>]"
-  say "  --from <步号>    从这一步接着做（前面的步当作已经做完）"
-  say "  --ref <提交>     要上线的提交、分支或标签（默认 ${DEFAULT_REF}）"
+  local i=1 x
+  say "用法：$SELF [--from <步 id 或步号>] [--ref <提交或标签>] [--config <路径>]"
+  say "  --from <步>      从这一步接着做（前面的步当作已经做完）。步号和 id："
+  for x in "${STAGE_IDS[@]}"; do
+    say "                     $i  $x"
+    i=$((i + 1))
+  done
+  say "  --ref <提交>     要上线的提交、分支或标签（默认：当前检出提交所在的最新 cloud-v* 标签；取不到就必须给）"
   say "  --config <路径>  配置文件（默认 ~/.config/spark-cloud/spark-cloud.env）"
   say "要在仓库根目录跑。向导不能代替 README 第 3 节：手工做的人照 README。"
 }
 
+# 默认版本：当前检出提交所在的最新 cloud-v* 标签。取不到就停，要求管理员用 --ref 指定。
+default_ref() {
+  command -v git >/dev/null 2>&1 || { warn "没有 git，取不到默认版本。用 --ref <提交或标签> 指定。"; exit 1; }
+  REF="$(git describe --tags --match 'cloud-v*' --abbrev=0 HEAD 2>/dev/null)" || REF=""
+  if ! [[ $REF =~ $RE_REF ]]; then
+    warn "当前检出提交的祖先里没有 cloud-v* 标签，取不到默认版本。用 --ref <提交或标签> 指定。"
+    exit 1
+  fi
+}
+
 # fail_stage "原因"：停下，写清楚失败在哪一步、怎么接着跑
 fail_stage() {
-  printf '\n  %s✗ 第 %s 步（共 %s 步）停下了。%s\n' "$BOLD" "$CUR_STAGE" "$TOTAL_STAGES" "$RESET"
+  printf '\n  %s✗ 第 %s 步（%s，共 %s 步）停下了。%s\n' "$BOLD" "$CUR_STAGE" "$CUR_ID" "$TOTAL_STAGES" "$RESET"
   say "$1"
   say "修好原因后，从这一步接着跑："
   if [ -n "$CONFIG_FILE_ARG" ]; then
-    say "  $SELF --from $CUR_STAGE --config $CONFIG_FILE_ARG"
+    say "  $SELF --from ${CUR_ID:-prereq} --config $CONFIG_FILE_ARG"
   else
-    say "  $SELF --from $CUR_STAGE"
+    say "  $SELF --from ${CUR_ID:-prereq}"
   fi
   exit 1
 }
@@ -315,11 +419,41 @@ state_set() {
   mv -f "$tmp" "$STATE_FILE"
 }
 
+state_unset() {
+  local tmp
+  [ -f "$STATE_FILE" ] || return 0
+  tmp="$(umask 077 && mktemp "$STATE_FILE.XXXXXX")"
+  grep -v "^$1=" "$STATE_FILE" >"$tmp" || true
+  mv -f "$tmp" "$STATE_FILE"
+}
+
+# 已完成的步记成 id 集合（DONE_IDS=id,id,…）
+done_has() {
+  case ",$(state_get DONE_IDS)," in *",$1,"*) return 0 ;; esac
+  return 1
+}
+
+add_done() {
+  local cur
+  cur="$(state_get DONE_IDS)"
+  done_has "$1" || state_set DONE_IDS "${cur:+$cur,}$1"
+}
+
 mark_done() {
-  local prev
-  prev="$(state_get DONE)"
-  if ! [[ ${prev:-0} =~ ^[0-9]+$ ]] || [ "${prev:-0}" -lt "$CUR_STAGE" ]; then state_set DONE "$CUR_STAGE"; fi
+  add_done "$CUR_ID"
   DONE_NOW+=("$1")
+}
+
+# 要重跑的步先从集合里拿掉：没做完的步不算做完
+unmark_done() {
+  local cur new="" k old_ifs="$IFS"
+  cur="$(state_get DONE_IDS)"
+  IFS=,
+  for k in $cur; do
+    [ "$k" = "$1" ] || new="${new:+$new,}$k"
+  done
+  IFS="$old_ifs"
+  state_set DONE_IDS "$new"
 }
 
 # 跳过的项：记进状态文件和收尾清单
@@ -380,44 +514,134 @@ cfg_write() {
 }
 
 load_cfg() {
-  load_consts
-  P="$(cfg_read SPARK_PROJECT)"
-  R="$(cfg_read SPARK_REGION)"
-  Z="$(cfg_read SPARK_ZONE)"
-  D="$(cfg_read SPARK_DOMAIN)"
-  AEMAIL="$(cfg_read SPARK_ALERT_EMAIL)"
-  [ -f "$CONFIG" ] || fail_stage "找不到配置文件 ${CONFIG}。先做第 3 步。"
-  [[ $P =~ $RE_PROJECT ]] || fail_stage "配置文件里的 SPARK_PROJECT 不对（还是占位符？）。先做第 3 步。"
-  [[ $D =~ $RE_DOMAIN ]] || fail_stage "配置文件里的 SPARK_DOMAIN 不对（还是占位符？）。先做第 3 步。"
-  [[ $AEMAIL =~ $RE_EMAIL ]] || fail_stage "配置文件里的 SPARK_ALERT_EMAIL 不对（还是占位符？）。先做第 3 步。"
-  [[ $R =~ ^[a-z]+-[a-z]+[0-9]+$ ]] || fail_stage "配置文件里的 SPARK_REGION 不对。"
-  [[ $Z =~ ^[a-z]+-[a-z]+[0-9]+-[a-z]$ ]] || fail_stage "配置文件里的 SPARK_ZONE 不对。"
-  local target="$P/$Z/$D" previous_target
-  previous_target="$(state_get TARGET)"
-  if [ -n "$previous_target" ] && [ "$previous_target" != "$target" ]; then
-    fail_stage "项目、可用区或域名已改变。请使用另一份配置文件重新部署。"
-  fi
-  state_set TARGET "$target"
-  SUB_CFG=(--config "$CONFIG")
+	load_consts
+	P="$(cfg_read SPARK_PROJECT)"
+	R="$(cfg_read SPARK_REGION)"
+	Z="$(cfg_read SPARK_ZONE)"
+	D="$(cfg_read SPARK_DOMAIN)"
+	AEMAIL="$(cfg_read SPARK_ALERT_EMAIL)"
+	[ -f "$CONFIG" ] || fail_stage "找不到配置文件 ${CONFIG}。先做$(sref config)。"
+	[[ $P =~ $RE_PROJECT ]] || fail_stage "配置文件里的 SPARK_PROJECT 不对（还是占位符？）。先做$(sref config)。"
+	[[ $D =~ $RE_DOMAIN ]] || fail_stage "配置文件里的 SPARK_DOMAIN 不对（还是占位符？）。先做$(sref config)。"
+	[[ $AEMAIL =~ $RE_EMAIL ]] || fail_stage "配置文件里的 SPARK_ALERT_EMAIL 不对（还是占位符？）。先做$(sref config)。"
+	[[ $R =~ ^[a-z]+-[a-z]+[0-9]+$ ]] || fail_stage "配置文件里的 SPARK_REGION 不对。"
+	[[ $Z =~ ^[a-z]+-[a-z]+[0-9]+-[a-z]$ ]] || fail_stage "配置文件里的 SPARK_ZONE 不对。"
+	# 目标 = 项目/可用区/部署名。域名可以换（change-domain.sh），不在里面。
+	# TARGET 只在 cloud 那一步 --apply 成功以后才写（st_cloud）：云资源建出来以前，改配置不算换了部署。
+	local target="$P/$Z/$NAME" previous_target
+	previous_target="$(state_get TARGET)"
+	if [ -n "$previous_target" ] && [ "$previous_target" != "$target" ]; then
+		fail_stage "项目、可用区或部署名已改变（云资源已按 ${previous_target} 建过）。请使用另一份配置文件重新部署。"
+	fi
+	state_set DEPLOY_NAME "$NAME"
+	SUB_CFG=(--config "$CONFIG")
 }
 
-# 固定的资源名从 gcp.sh 读，不在这里再写一遍。用法：gcp_const 变量名 gcp.sh里的名字
-gcp_const() {
-  local v
-  v="$(sed -n "s/^$2=\"\\(.*\\)\".*\$/\\1/p" "$GCP_DIR/gcp.sh" | head -n 1)"
-  [ -n "$v" ] || fail_stage "读不到 $GCP_DIR/gcp.sh 里的 $2。"
+# 固定值只在定义它的文件里写一次，向导从那里读；读不到就停，不猜。
+# 一律从要上线的版本（SRC_SHA）里读（git show <提交>:<路径>），不读工作区：
+# 主机上跑的版本和向导读到的常量、README 是同一份。
+SRC_SHA=""
+src_sha() {
+  [ -n "$SRC_SHA" ] && return 0
+  SRC_SHA="$(git rev-parse --verify --quiet "$REF^{commit}" 2>/dev/null || true)"
+  [ -n "$SRC_SHA" ] || fail_stage "找不到要上线的版本 ${REF}（git 里没有这个提交）。用 --ref <标签或提交> 指定，并从$(sref prereq)开始。"
+}
+# 读版本里的一个文件，原样打印。读不到返回 1
+src_file() {
+  src_sha
+  git show "$SRC_SHA:$1" 2>/dev/null
+}
+
+# const_from 变量名 文件 名字：读文件里「名字=值」「名字="值"」「名字 = "值"」那一行（文件取自版本 SRC_SHA）。
+# 值里的 $BASE 换成同一个文件里的 BASE。
+const_from() {
+  local line v
+  src_sha
+  line="$(src_file "$2" | grep -m 1 -E "^$3[[:space:]]*=")" || true
+  v="${line#*=}"
+  v="${v#"${v%%[![:space:]]*}"}"
+  case "$v" in
+  \"*) v="${v#\"}"; v="${v%%\"*}" ;;
+  \'*) v="${v#\'}"; v="${v%%\'*}" ;;
+  *) v="${v%%[[:space:]]*}" ;;
+  esac
+  [ -n "$v" ] || fail_stage "读不到版本 ${REF} 里 $2 的 ${3}。"
+  case "$v" in
+  *'$BASE'*)
+    const_from CONST_BASE "$2" BASE
+    v="${v//\$BASE/$CONST_BASE}"
+    ;;
+  esac
   printf -v "$1" '%s' "$v"
 }
 
+# 用法：gcp_const 变量名 gcp.sh里的名字
+gcp_const() { const_from "$1" "$GCP_DIR/gcp.sh" "$2"; }
+# 用法：host_const 变量名 主机脚本文件名 脚本里的名字（例：host_const PY_VER host-install.sh PY_VER）
+host_const() { const_from "$1" "$HOST_DIR/$2" "$3"; }
+# 用法：config_const 变量名 cloud/config.py里的名字
+config_const() { const_from "$1" cloud/config.py "$2"; }
+
 load_consts() {
-  gcp_const VM VM_NAME
-  gcp_const IPNAME IP_NAME
-  gcp_const DATA_DEV DATA_DEVICE
-  gcp_const GCE_DNS_IP GCE_DNS
+  # 部署名：配置文件里的 SPARK_NAME，不写就是 spark。资源名 = <部署名>-<后缀>，后缀在 gcp.sh 里（跟 gcp.sh 的 rname 同一条规则，tests 核对）
+  NAME="$(cfg_read SPARK_NAME)"
+  [ -n "$NAME" ] || NAME=spark
+  [[ $NAME =~ $RE_NAME ]] || fail_stage "配置文件里的 SPARK_NAME 不对（3 到 27 个字符，小写字母开头，只有小写字母、数字、连字符）。先做$(sref config)。"
+  gcp_const VM_SUFFIX VM_SUFFIX
+  gcp_const IP_SUFFIX IP_SUFFIX
+  gcp_const OPENROUTER_SUFFIX OPENROUTER_SUFFIX
+  gcp_const ASR_SUFFIX ASR_SUFFIX
+  gcp_const SMTP_SUFFIX SMTP_SUFFIX
+  gcp_const SECRET_SUFFIXES_RAW SECRET_SUFFIXES
+  VM="${NAME}-${VM_SUFFIX}"
+  IPNAME="${NAME}-${IP_SUFFIX}"
+  OPENROUTER_SECRET="${NAME}-${OPENROUTER_SUFFIX}"
+  ASR_SECRET="${NAME}-${ASR_SUFFIX}"
+  SMTP_SECRET="${NAME}-${SMTP_SUFFIX}"
+  host_const PY_VER host-install.sh PY_VER
+  host_const ADMIN_BIN host-release.sh ADMIN_BIN
+  host_const DATA_ROOT host-release.sh DATA
+  host_const APP_LINK host-release.sh APP
+  host_const MAILER_CONF host-release.sh MAILER_CONF
+  ADMIN_CMD="$ADMIN_BIN"
+}
+
+# 主机首次安装的命令：只有 gcp.sh 的 host_install_cmd 拼它（release.sh 第 4 步也用它）。
+# 在子 shell 里读版本里的 gcp.sh（git show 到临时文件），不污染向导。用法：host_install_line <域名> [<SHA-256>]
+host_install_line() {
+  local f out rc=0
+  f="$(mktemp "${TMPDIR:-/tmp}/spark-wizard-gcp.XXXXXX")" || fail_stage "建不了临时文件。"
+  src_file "$GCP_DIR/gcp.sh" >"$f" || { rm -f -- "$f"; fail_stage "读不到版本 ${REF} 里的 $GCP_DIR/gcp.sh。"; }
+  out="$( ( . "$f" && host_install_cmd "$1" "$NAME" "${2:-}" ) )" || rc=$?
+  rm -f -- "$f"
+  [ "$rc" -eq 0 ] || fail_stage "跑不了 $GCP_DIR/gcp.sh 的 host_install_cmd。"
+  printf '%s\n' "$out"
+}
+
+# README 的一个小节：从「### <小节号> 」那行起，到下一个 ## 或 ### 标题之前
+readme_section() {
+  src_sha
+  awk -v n="$1" '
+    /^##+ / { if (on) exit; if (index($0, "### " n " ") == 1) on = 1 }
+    on { print }
+  ' < <(src_file "$README_FILE")
+}
+
+# 小节里从含「关键词」的那行起，到第一个代码块结束；代码块的围栏行不打印。
+# 读完整个输入再退出：提前退出会让上游的 readme_section 收到 SIGPIPE，在 pipefail 下算失败。
+readme_block() {
+  readme_section "$1" | awk -v k="$2" '
+    !on && index($0, k) { on = 1 }
+    done { next }
+    on && /^```/ { fences++; if (fences == 2) { ok = 1; done = 1 } ; next }
+    on { print }
+    END { exit ok ? 0 : 1 }
+  '
 }
 
 # ── 经 IAP 在主机上跑命令 ─────────────────────────────────────────────
-ADMIN_CMD="cd / && sudo -u spark /opt/spark/app/venv/bin/python /opt/spark/app/bin/spark-cloud admin --data-root /mnt/spark"
+# 主机上的管理命令：发布里的包装 spark-admin（路径和内容见 host-release.sh、cloud/deploy/spark-admin）
+ADMIN_CMD=""
 
 host_ssh() {
   gcloud --project="$P" compute ssh "$VM" --zone="$Z" --tunnel-through-iap --command="$1"
@@ -527,7 +751,7 @@ fi
 while [ "$#" -gt 0 ]; do
   case "$1" in
   --from)
-    [ "$#" -ge 2 ] || { warn "--from 后面要跟步号"; exit 1; }
+    [ "$#" -ge 2 ] || { warn "--from 后面要跟步 id 或步号"; exit 1; }
     FROM="$2"
     shift
     ;;
@@ -562,10 +786,10 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 if [ -n "$FROM" ]; then
-  if ! [[ $FROM =~ ^[0-9]+$ ]] || [ "$FROM" -lt 1 ] || [ "$FROM" -gt "$TOTAL_STAGES" ]; then
-    warn "--from 要是 1 到 $TOTAL_STAGES 的整数"
+  FROM_IDX="$(resolve_stage "$FROM")" || {
+    warn "--from 要是步 id（${STAGE_IDS[*]}）或 1 到 $TOTAL_STAGES 的步号"
     exit 1
-  fi
+  }
 fi
 if [ -n "$REF" ] && ! [[ $REF =~ $RE_REF ]]; then
   warn "--ref 的格式不对（只能有字母、数字和 . _ / -，不能以 - 开头）"
@@ -588,37 +812,52 @@ if [ "$(git -C "$(dirname "$CONFIG")" rev-parse --is-inside-work-tree 2>/dev/nul
   warn "配置和状态文件必须放在仓库外面。"
   exit 1
 fi
-[ -z "$FROM" ] || FROM=$((10#$FROM))
-if [ "$REF_EXPLICIT" = 1 ]; then
-  if [ -n "$FROM" ] && [ "$FROM" -gt 1 ]; then
-    warn "指定 --ref 时请从第 1 步开始，确保所有步骤使用同一版本。"
+# 状态文件的格式：新建的写 WIZARD_FORMAT=2。没有这一行的是旧格式（DONE 存步号）。
+# 旧格式不自动换算步号（步的编号可能已经变了）：要管理员用 --from 指定从哪一步接着做。
+if [ -f "$STATE_FILE" ] && [ -z "$(state_get WIZARD_FORMAT)" ]; then
+  if [ -z "$FROM_IDX" ] && [ "$REF_EXPLICIT" != 1 ]; then
+    warn "状态文件 $STATE_FILE 是旧格式（记的是步号，上次的 DONE=$(state_get DONE)）。"
+    warn "向导不自动换算。用 --from <步 id 或步号> 指定从哪一步接着做。步 id：${STAGE_IDS[*]}"
     exit 1
   fi
-  FROM=1
+  state_set WIZARD_FORMAT "$STATE_FORMAT"
+  state_unset DONE
+elif [ ! -f "$STATE_FILE" ]; then
+  state_set WIZARD_FORMAT "$STATE_FORMAT"
 fi
-[ -n "$REF" ] || REF="$(state_get REF)"
-[ -n "$REF" ] || REF="$DEFAULT_REF"
-if ! [[ $REF =~ $RE_REF ]]; then REF="$DEFAULT_REF"; fi
-# 第 1 步成功后才保存新版本；启动前中断不能把旧进度搭配新版本。
-
-# 发布包和本地部署脚本必须来自同一提交；允许无关目录有改动。
-verify_deploy_version() {
-  local pinned
-  pinned="$(git rev-parse --verify --quiet "$REF^{commit}" || true)"
-  [ -n "$pinned" ] && [ "$REF" = "$pinned" ] ||
-    fail_stage "版本尚未固定为提交。请从第 1 步重新开始。"
-  git diff --quiet "$pinned" -- cloud/deploy ||
-    fail_stage "本地 cloud/deploy 与固定版本不一致。请恢复该版本的部署脚本后续跑。"
-}
+if [ "$REF_EXPLICIT" = 1 ]; then
+  if [ -n "$FROM_IDX" ] && [ "$FROM_IDX" -gt 1 ]; then
+    warn "指定 --ref 时请从$(sref prereq)开始，确保所有步骤使用同一版本。"
+    exit 1
+  fi
+  FROM_IDX=1
+  REF_SOURCE=explicit
+else
+  REF="$(state_get REF)"
+  if [[ $REF =~ $RE_REF ]]; then
+    REF_SOURCE=state
+  else
+    default_ref
+    REF_SOURCE=default
+    if [ -n "$FROM_IDX" ] && [ "$FROM_IDX" -gt 1 ]; then
+      warn "没有给 --ref，状态文件里也没有记版本，默认版本（${REF}）没有在前面的步骤里核对过。"
+      warn "从$(sref prereq)开始（不要给 --from），或者先给 --ref <标签或提交>，并从$(sref prereq)开始。"
+      exit 1
+    fi
+  fi
+fi
+state_set REF "$REF"
 
 # ══════════════════════════════════════════════════════════════════════
-# 16 个 stage。每一步都能重复跑：底层脚本先查后建。
+# 16 个 stage（STAGE_IDS）。每一步都能重复跑：底层脚本先查后建。
+# 每个 st_<id> 函数上面写 "# README x.y"：对应 README 的哪一节。tests/test_cloud_deploy_scripts.py 核对。
 # ══════════════════════════════════════════════════════════════════════
 
-st01() {
+# README 1.2
+st_prereq() {
 stage "检查前提"
 say "这一步只查，不改任何东西。"
-local ok=1 toplevel sha
+local ok=1 toplevel sha head_sha
 if command -v gcloud >/dev/null 2>&1; then
   say "有  gcloud"
 else
@@ -629,9 +868,9 @@ for t in git curl; do
   if command -v "$t" >/dev/null 2>&1; then say "有  $t"; else warn "没有 $t"; ok=0; fi
 done
 if command -v dig >/dev/null 2>&1 || command -v host >/dev/null 2>&1; then
-  say "有  dig 或 host（第 6 步查 DNS 用）"
+  say "有  dig 或 host（$(sref dns)查 DNS 用）"
 else
-  warn "没有 dig 也没有 host。第 6 步要你自己确认 DNS 生效。"
+  warn "没有 dig 也没有 host。$(sref dns)要你自己确认 DNS 生效。"
 fi
 if [ "$ok" = 1 ]; then
   if [ -n "$(gcloud auth list --filter=status:ACTIVE --format='value(account)' 2>/dev/null)" ]; then
@@ -649,24 +888,42 @@ else
   ok=0
 fi
 if [ "$ok" = 1 ]; then
-  if [ "$REF" = "$DEFAULT_REF" ]; then
-    sha="$(git rev-parse --verify --quiet "refs/tags/$DEFAULT_REF^{commit}" || true)"
-    [ -n "$sha" ] || { warn "找不到标签 ${DEFAULT_REF}。要上线别的版本，加 --ref <提交或标签>。"; ok=0; }
-  else
-    sha="$(git rev-parse --verify --quiet "$REF^{commit}" || true)"
-    [ -n "$sha" ] || { warn "找不到提交或标签 $REF"; ok=0; }
+  sha="$(git rev-parse --verify --quiet "$REF^{commit}" || true)"
+  [ -n "$sha" ] || { warn "找不到提交或标签 $REF"; ok=0; }
+fi
+if [ "$ok" = 1 ]; then
+  # 向导要的文件，这个版本里都得有：缺一个就是版本比向导旧（默认版本取最新的 cloud-v* 标签，可能比向导旧）
+  local need missing=""
+  for need in "${NEED_FILES[@]}"; do
+    git cat-file -e "$sha:$need" 2>/dev/null || missing="$missing $need"
+  done
+  if [ -n "$missing" ]; then
+    warn "这个版本（${REF}）比向导旧，缺这些文件：${missing# }"
+    warn "这个版本比向导旧，请用 --ref 指定更新的版本，并从$(sref prereq)开始。"
+    ok=0
   fi
 fi
 [ "$ok" = 1 ] || fail_stage "前提不满足。看上面的警告，改好再跑。"
+SRC_SHA="$sha"
 say "要上线的版本：${REF}（${sha}）"
+case "$REF_SOURCE" in
+default) note "没有给 --ref：取当前检出提交所在的最新 cloud-v* 标签。" ;;
+state) note "沿用状态文件里记的版本。要换版本，用 --ref <标签或提交>，并从$(sref prereq)开始。" ;;
+esac
+head_sha="$(git rev-parse --verify --quiet HEAD || true)"
+if [ -n "$head_sha" ] && [ "$head_sha" != "$sha" ]; then
+  warn "当前检出比这个版本新 $(git rev-list --count "$sha..HEAD" 2>/dev/null || echo '?') 个提交。这些提交不会上线：上线的只有 ${REF} 里已提交的内容。"
+fi
 note "release.sh 只打包已提交的内容。"
+confirm "上线这个版本？" || fail_stage "你选了不上线这个版本。用 --ref <标签或提交> 指定别的版本，并从$(sref prereq)开始。"
 REF="$sha"
 state_set REF "$REF"
 mark_done "检查前提（版本 ${REF}）"
 pause "按 Enter 进入下一步"
 }
 
-st02() {
+# README 1.1
+st_iam() {
 stage "核对 Google Cloud 权限"
 say "项目负责人要先在项目里给你这 11 个角色（README 1.1 节）："
 local r
@@ -676,7 +933,7 @@ if [ -f "$CONFIG" ] && [[ "$(cfg_read SPARK_PROJECT)" =~ $RE_PROJECT ]]; then
   note "自动核对项目的授权表："
   check_roles
 else
-  note "配置文件还没有项目 id，自动核对放到第 3 步之后。"
+  note "配置文件还没有项目 id，自动核对放到$(sref config)之后。"
 fi
 printf '\n'
 if ! confirm "项目负责人已经给了这 11 个角色？"; then
@@ -686,7 +943,8 @@ mark_done "确认 Google Cloud 权限"
 pause "按 Enter 进入下一步"
 }
 
-st03() {
+# README 1.3
+st_config() {
 stage "配置文件"
 local existed=0 change=1 cur v
 mkdir -p "$(dirname "$CONFIG")"
@@ -697,7 +955,7 @@ if [ -f "$CONFIG" ]; then
   existed=1
   say "已有配置文件：$CONFIG"
   note "现有的值："
-  for v in SPARK_PROJECT SPARK_DOMAIN SPARK_ALERT_EMAIL SPARK_REGION SPARK_ZONE; do
+  for v in SPARK_PROJECT SPARK_DOMAIN SPARK_ALERT_EMAIL SPARK_NAME SPARK_REGION SPARK_ZONE; do
     say "  $v = $(cfg_read "$v")"
   done
   if [[ "$(cfg_read SPARK_PROJECT)" =~ $RE_PROJECT ]] && [[ "$(cfg_read SPARK_DOMAIN)" =~ $RE_DOMAIN ]] &&
@@ -709,27 +967,31 @@ else
   (umask 077 && cp cloud/deploy/spark-cloud.env.example "$CONFIG")
 fi
 if [ "$change" = 1 ]; then
-  say "问三个值。区域和可用区不用改（伦敦）。"
+  say "问四个值。区域和可用区不用改（伦敦）。"
   cur="$(cfg_read SPARK_PROJECT)"; [[ $cur =~ $RE_PROJECT ]] || cur=""
   ask_val NEW_PROJECT "项目 id（不是项目名，也不是项目编号）" "$cur" "$RE_PROJECT" "不是项目 id 的格式"
   cur="$(cfg_read SPARK_DOMAIN)"; [[ $cur =~ $RE_DOMAIN ]] || cur=""
   ask_val NEW_DOMAIN "对外域名（小写，不带 https:// 和路径）" "$cur" "$RE_DOMAIN" "不是域名的格式（小写，不带 https:// 和路径）"
   cur="$(cfg_read SPARK_ALERT_EMAIL)"; [[ $cur =~ $RE_EMAIL ]] || cur=""
   ask_val NEW_EMAIL "告警邮箱" "$cur" "$RE_EMAIL" "不是邮箱的格式"
+  cur="$(cfg_read SPARK_NAME)"; [[ $cur =~ $RE_NAME ]] || cur="spark"
+  note "部署名：一个 Google Cloud 项目里放多套部署时，每套一个名字，云资源名都带它（<部署名>-server 这样）。只有一套就用 spark。建好云资源以后不要再改。"
+  ask_val NEW_NAME "部署名（3 到 27 个字符，小写字母开头，只有小写字母、数字、连字符）" "$cur" "$RE_NAME" "不合规：小写字母开头，只有小写字母、数字、连字符，3 到 27 个字符"
   local previous_target
   previous_target="$(state_get TARGET)"
-  if [ -n "$previous_target" ] && [ "$previous_target" != "$NEW_PROJECT/$(cfg_read SPARK_ZONE)/$NEW_DOMAIN" ]; then
-    fail_stage "目标部署已锁定。请为另一个项目或域名另建配置。现有配置未修改。"
+  if [ -n "$previous_target" ] && [ "$previous_target" != "$NEW_PROJECT/$(cfg_read SPARK_ZONE)/$NEW_NAME" ]; then
+    fail_stage "云资源已按 ${previous_target} 建过。请为另一个项目或部署名另建配置。现有配置未修改。"
   fi
   cfg_write SPARK_PROJECT "$NEW_PROJECT"
   cfg_write SPARK_DOMAIN "$NEW_DOMAIN"
   cfg_write SPARK_ALERT_EMAIL "$NEW_EMAIL"
+  cfg_write SPARK_NAME "$NEW_NAME"
   say "已写入 ${CONFIG}（权限 0600，在仓库外面）。"
 fi
 load_cfg
 if [ "$ROLES_CHECKED" = 0 ]; then
   printf '\n'
-  note "现在有项目 id 了，补做第 2 步的自动核对："
+  note "现在有项目 id 了，补做$(sref iam)的自动核对："
   check_roles
 fi
 [ "$existed" = 1 ] || note "新文件：区域 ${R}，可用区 ${Z}。"
@@ -737,13 +999,15 @@ mark_done "配置文件 $CONFIG"
 pause "按 Enter 进入下一步"
 }
 
-st04() {
+# README 1.6
+st_pysha() {
 stage "Python 源码包的 SHA-256"
-say "主机上要从源码编译 Python 3.15.2。要核对源码包的 SHA-256。"
-open_url "https://www.python.org/downloads/release/python-3152/"
-step "在发布页的 Files 表里，找到 Python-3.15.2.tgz 那一行。"
+load_consts
+say "主机上要从源码编译 Python ${PY_VER}（版本取自 host-install.sh）。要核对源码包的 SHA-256。"
+open_url "https://www.python.org/downloads/release/python-${PY_VER//./}/"
+step "在发布页的 Files 表里，找到 Python-${PY_VER}.tgz 那一行。"
 step "复制它的 SHA-256 列（64 位十六进制）。"
-note "网址未验证。打不开就到 python.org 的 Downloads 页，找 3.15.2 的发布页。"
+note "网址未验证。打不开就到 python.org 的 Downloads 页，找 ${PY_VER} 的发布页。"
 local cur
 cur="$(state_get PYTHON_SHA256)"; [[ $cur =~ $RE_SHA256 ]] || cur=""
 ask_val PY_SHA "粘贴 SHA-256" "$cur" "$RE_SHA256" "要是 64 位十六进制"
@@ -754,7 +1018,8 @@ mark_done "Python 源码包的 SHA-256"
 pause "按 Enter 进入下一步"
 }
 
-st05() {
+# README 3.1
+st_cloud() {
 stage "建云资源"
 load_cfg
 say "先预览：cloud-setup.sh 只打印命令，不执行。"
@@ -772,18 +1037,21 @@ IP="$(gcloud --project="$P" compute addresses describe "$IPNAME" --region="$R" -
 [[ $IP =~ $RE_IPV4 ]] || fail_stage "固定 IP 的格式不对：$IP"
 state_set IP "$IP"
 say "固定 IP：$IP"
+# 云资源建出来了：从这里起锁定项目、可用区、部署名（load_cfg 核对）
+state_set TARGET "$P/$Z/$NAME"
 mark_done "建云资源，固定 IP $IP"
 pause "按 Enter 进入下一步"
 }
 
-st06() {
+# README 3.2
+st_dns() {
 stage "DNS"
 load_cfg
 local ip got key=""
 ip="$(state_get IP)"
 if ! [[ $ip =~ $RE_IPV4 ]]; then
     ip="$(gcloud --project="$P" compute addresses describe "$IPNAME" --region="$R" --format='value(address)')" ||
-    fail_stage "查不到固定 IP。先做第 5 步。"
+    fail_stage "查不到固定 IP。先做$(sref cloud)。"
   [[ $ip =~ $RE_IPV4 ]] || fail_stage "固定 IP 的格式不对：$ip"
   state_set IP "$ip"
 fi
@@ -795,7 +1063,7 @@ if ! command -v dig >/dev/null 2>&1 && ! command -v host >/dev/null 2>&1; then
   if confirm "A 记录已经生效？"; then
     mark_done "DNS（手工确认）"
   else
-    skip_item dns "DNS 没确认生效。第 12 步的证书申请会失败，等 DNS 生效后再跑 --from 12。"
+    skip_item dns "DNS 没确认生效。$(sref start)的证书申请会失败，等 DNS 生效后再跑 --from start。"
     mark_done "DNS（跳过）"
   fi
   pause "按 Enter 进入下一步"
@@ -815,8 +1083,8 @@ while :; do
   key=""
   read -r -s -n 1 -t 10 key || true
   if [ "$key" = s ] || [ "$key" = S ]; then
-    warn "你跳过了 DNS 检查。DNS 没生效，第 12 步的证书申请会失败。"
-    skip_item dns "DNS 没确认生效。DNS 生效后再跑 --from 12。"
+    warn "你跳过了 DNS 检查。DNS 没生效，$(sref start)的证书申请会失败。"
+    skip_item dns "DNS 没确认生效。DNS 生效后再跑 --from start。"
     mark_done "DNS（跳过）"
     break
   fi
@@ -824,10 +1092,15 @@ done
 pause "按 Enter 进入下一步"
 }
 
-st07() {
+# README 3.3
+st_keys() {
 stage "放钥匙（Secret Manager）"
 load_cfg
 local rc
+# 密钥名 = <部署名>-<后缀>，后缀来自 gcp.sh。SECRET_SUFFIXES 多了别的密钥，向导不会放它：停下，先改向导
+# shellcheck disable=SC2016  # 比的是 gcp.sh 里的原文，不是变量的值
+[ "$SECRET_SUFFIXES_RAW" = '$OPENROUTER_SUFFIX $ASR_SUFFIX' ] ||
+  fail_stage "gcp.sh 的 SECRET_SUFFIXES 变了（现在是：${SECRET_SUFFIXES_RAW}）。向导只会放 OPENROUTER_SUFFIX 和 ASR_SUFFIX 两条，先改向导。"
 warn "先去 OpenRouter 后台，给服务器用的这把钥匙设硬额度（credit limit）。"
 say "预算闸门查不到用量时会放行，只有硬额度兜底（README 1.5 节、4.3 节「预算」）。"
 open_url "https://openrouter.ai/"
@@ -835,12 +1108,12 @@ note "具体页面以 OpenRouter 后台显示的为准。"
 pause "额度设好了按 Enter"
 
 say "钥匙不显示、不写文件、不放进命令行参数。"
-if secret_has_value spark-openrouter-key; then
-  say "spark-openrouter-key 已经有值。"
+if secret_has_value "$OPENROUTER_SECRET"; then
+  say "$OPENROUTER_SECRET 已经有值。"
   if confirm "再放一个新版本，覆盖它？旧版本不会被删，但 worker 会用新的。"; then
     read_key OPENROUTER_KEY "粘贴 OpenRouter 钥匙（不回显）："
     rc=0
-    printf '%s' "$OPENROUTER_KEY" | gcloud --project="$P" secrets versions add spark-openrouter-key --data-file=- || rc=$?
+    printf '%s' "$OPENROUTER_KEY" | gcloud --project="$P" secrets versions add "$OPENROUTER_SECRET" --data-file=- || rc=$?
     unset OPENROUTER_KEY
     [ "$rc" -eq 0 ] || fail_stage "放钥匙失败（退出码 ${rc}）。钥匙没有保存。"
     say "已放新版本。"
@@ -848,53 +1121,44 @@ if secret_has_value spark-openrouter-key; then
     say "保留现有的值。"
   fi
 else
-  confirm "现在向 Secret Manager 写入 OpenRouter 钥匙？" || fail_stage "你选了不写入钥匙。"
   read_key OPENROUTER_KEY "粘贴 OpenRouter 钥匙（不回显）："
   rc=0
-  printf '%s' "$OPENROUTER_KEY" | gcloud --project="$P" secrets versions add spark-openrouter-key --data-file=- || rc=$?
+  printf '%s' "$OPENROUTER_KEY" | gcloud --project="$P" secrets versions add "$OPENROUTER_SECRET" --data-file=- || rc=$?
   unset OPENROUTER_KEY
   [ "$rc" -eq 0 ] || fail_stage "放钥匙失败（退出码 ${rc}）。钥匙没有保存。"
-  say "已放 spark-openrouter-key。"
+  say "已放 ${OPENROUTER_SECRET}。"
 fi
 
 printf '\n'
-say "Spark Cloud 暂不转写。spark-asr-key 放一个占位值，只为让 worker 起得来。"
-if secret_has_value spark-asr-key; then
-  say "spark-asr-key 已经有值。"
+say "Spark Cloud 暂不转写。$ASR_SECRET 放一个占位值，只为让 worker 起得来。"
+if secret_has_value "$ASR_SECRET"; then
+  say "$ASR_SECRET 已经有值。"
   if confirm "再放一个占位值，覆盖它？旧版本不会被删。（一般回答 n）"; then
     rc=0
-    printf '%s' "placeholder-asr-key-unused" | gcloud --project="$P" secrets versions add spark-asr-key --data-file=- || rc=$?
+    printf '%s' "placeholder-unused-value" | gcloud --project="$P" secrets versions add "$ASR_SECRET" --data-file=- || rc=$?
     [ "$rc" -eq 0 ] || fail_stage "放占位值失败（退出码 ${rc}）。"
     say "已放占位值。"
   fi
 else
-  confirm "现在向 Secret Manager 写入 ASR 占位值？" || fail_stage "你选了不写入占位值。"
   rc=0
-  printf '%s' "placeholder-asr-key-unused" | gcloud --project="$P" secrets versions add spark-asr-key --data-file=- || rc=$?
+  printf '%s' "placeholder-unused-value" | gcloud --project="$P" secrets versions add "$ASR_SECRET" --data-file=- || rc=$?
   [ "$rc" -eq 0 ] || fail_stage "放占位值失败（退出码 ${rc}）。"
   say "已放占位值。"
 fi
 
 printf '\n'
-say "核对两条密钥都有值（status.sh 只看有没有版本，不读值）："
-STATUS_OUT="$(mktemp "${TMPDIR:-/tmp}/spark-wizard-status.XXXXXX")"
-rc=0
-"$GCP_DIR/status.sh" "${SUB_CFG[@]}" --apply 2>&1 | tee "$STATUS_OUT" || rc=$?
-if [ "$rc" -ne 0 ]; then
-  note "status.sh 退出码 ${rc}。服务还没起来，主机和健康检查报错是正常的（第一次连主机也可能失败）。只看密钥两行。"
-fi
-if grep -q '^spark-openrouter-key：有值' "$STATUS_OUT" && grep -q '^spark-asr-key：有值' "$STATUS_OUT"; then
-  rm -f "$STATUS_OUT"
+say "核对两条密钥都有值（只看有没有可用版本，不读值）："
+if secret_has_value "$OPENROUTER_SECRET" && secret_has_value "$ASR_SECRET"; then
   say "两条密钥都有值。"
 else
-  rm -f "$STATUS_OUT"
-  fail_stage "status.sh 没有报两条密钥都「有值」。往上看输出，补放缺的那条。"
+  fail_stage "两条密钥没有都放上值。往上看输出，补放缺的那条。"
 fi
-mark_done "放钥匙（spark-openrouter-key；spark-asr-key 为占位值）"
+mark_done "放钥匙（${OPENROUTER_SECRET}；$ASR_SECRET 为占位值）"
 pause "按 Enter 进入下一步"
 }
 
-st08() {
+# README 3.4
+st_upload() {
 stage "上传版本"
 load_cfg
 say "第一次跑：release.sh 打包、上传，然后在「主机还没首次安装」处停下。这是预期的。"
@@ -903,19 +1167,20 @@ call "$GCP_DIR/release.sh" "${SUB_CFG[@]}" "$REF"
 printf '\n'
 note "第一次连主机时，gcloud 会在你本机生成 SSH 密钥，并登记到你的 OS Login 账号。"
 confirm "预览没问题？现在上传版本 ${REF}（--apply）" || fail_stage "你选了不上传。"
-RELEASE_OUT="$(mktemp "${TMPDIR:-/tmp}/spark-wizard-release.XXXXXX")"
+mk_tmp spark-wizard-release RELEASE_OUT || fail_stage "建不了临时文件。"
 call_tee "$RELEASE_OUT" "$GCP_DIR/release.sh" "${SUB_CFG[@]}" --apply "$REF"
-HOST_INSTALL_PREFIX="sudo bash ~/spark-deploy/host-install.sh --domain $D --data-device $DATA_DEV --upstream-dns $GCE_DNS_IP"
-local printed
-printed="$(grep -F 'sudo bash ~/spark-deploy/host-install.sh' "$RELEASE_OUT" | head -n 1 | sed 's/^ *//; s/ --python-sha256.*$//')" || true
-rm -f "$RELEASE_OUT"
+local expected key printed
+expected="$(host_install_line "$D")"
+key="${expected%% --*}"
+printed="$(sed 's/^ *//' "$RELEASE_OUT" | grep -F -- "$key" | head -n 1)" || true
+rm -f "$RELEASE_OUT"      # 出错或 Ctrl-C 时由 EXIT 陷阱删（cleanup_wizard）
 if [ -n "$printed" ]; then
-  if [ "$printed" = "$HOST_INSTALL_PREFIX" ]; then
-    say "核对：release.sh 打印的首次安装命令，跟第 9 步用的参数一致。"
+  if [ "$printed" = "$expected" ]; then
+    say "核对：release.sh 打印的首次安装命令，跟$(sref hostinstall)用的一样（都来自 gcp.sh 的 host_install_cmd）。"
   else
-    warn "release.sh 打印的首次安装命令，跟第 9 步用的参数不一样："
+    warn "release.sh 打印的首次安装命令，跟$(sref hostinstall)用的不一样："
     say "  release.sh：$printed"
-    say "  向导：      $HOST_INSTALL_PREFIX"
+    say "  向导：      $expected"
     fail_stage "两条命令不一样。以 release.sh 打印的为准，手工照 README 3.5 节做首次安装。"
   fi
 else
@@ -925,17 +1190,18 @@ mark_done "上传版本 $REF"
 pause "按 Enter 进入下一步"
 }
 
-st09() {
+# README 3.5
+st_hostinstall() {
 stage "主机首次安装"
 load_cfg
 local sha cmd
 sha="$(state_get PYTHON_SHA256)"
 if ! [[ $sha =~ $RE_SHA256 ]]; then
-  ask_val PY_SHA "没有记下 SHA-256。粘贴 Python-3.15.2.tgz 的 SHA-256" "" "$RE_SHA256" "要是 64 位十六进制"
+  ask_val PY_SHA "没有记下 SHA-256。粘贴 Python-${PY_VER}.tgz 的 SHA-256" "" "$RE_SHA256" "要是 64 位十六进制"
   sha="$(printf '%s' "$PY_SHA" | tr 'A-F' 'a-f')"
   state_set PYTHON_SHA256 "$sha"
 fi
-cmd="sudo bash ~/spark-deploy/host-install.sh --domain $D --data-device $DATA_DEV --upstream-dns $GCE_DNS_IP --python-sha256 $sha"
+cmd="$(host_install_line "$D" "$sha")"
 say "先在主机上预览，不改任何东西："
 call host_ssh "$cmd"
 printf '\n'
@@ -948,29 +1214,39 @@ mark_done "主机首次安装"
 pause "按 Enter 进入下一步"
 }
 
-st10() {
+# README 3.6
+st_switch() {
 stage "装版本并切换"
 load_cfg
 say "再跑一次 release.sh --apply ${REF}。这次它在主机上装发布，再切换。"
 say "数据根目录还没建，所以服务先不起。"
 confirm "现在装版本并切换？" || fail_stage "你选了不装。"
 call "$GCP_DIR/release.sh" "${SUB_CFG[@]}" --apply "$REF"
+# release.sh 返回 0 不等于切换成功：查主机上 $APP_LINK 确实指向这个版本，再记完成
+local link want="releases/${REF:0:12}"
+link="$(host_ssh "readlink $APP_LINK" 2>/dev/null)" || fail_stage "连不上主机，或查不了 ${APP_LINK}。"
+[ "$link" = "$want" ] ||
+  fail_stage "主机上 ${APP_LINK} 指向 ${link:-（没有）}，应该是 ${want}。切换没成功：看 release.sh 的输出，修好后从这一步接着跑。"
+say "主机上 ${APP_LINK} → ${link}"
 mark_done "装版本并切换"
 pause "按 Enter 进入下一步"
 }
 
-st11() {
+# README 3.7
+st_init() {
 stage "建数据根目录"
 load_cfg
 local model_default model cmd
-if host_yesno "if sudo test -e /mnt/spark/cloud.json; then echo yes; else echo no; fi"; then
-  say "/mnt/spark/cloud.json 已经有了，数据根目录建过。跳过这一步。"
+host_yesno "if test -x $ADMIN_BIN; then echo yes; else echo no; fi" ||
+  fail_stage "主机上没有 ${ADMIN_BIN}。$(sref switch)没装好，或装的版本太旧（没有 spark-admin）。"
+if host_yesno "if sudo test -e $DATA_ROOT/cloud.json; then echo yes; else echo no; fi"; then
+  say "$DATA_ROOT/cloud.json 已经有了，数据根目录建过。跳过这一步。"
   note "admin init 遇到已有内容会停下，不覆盖。要改模型名，手工改 cloud.json。"
   mark_done "建数据根目录（已有，跳过）"
   pause "按 Enter 进入下一步"
   return 0
 fi
-say "模型名写进 /mnt/spark/cloud.json。钥匙不写。"
+say "模型名写进 $DATA_ROOT/cloud.json。钥匙不写。"
 note "README 和 cloud/config.py 没有写推荐的模型名。请你自己决定。"
 note "模型名用 OpenRouter 的写法，例如 厂商/模型名。以 OpenRouter 网站显示的为准。"
 model_default="$(state_get MODEL)"; [[ $model_default =~ $RE_MODEL ]] || model_default=""
@@ -986,7 +1262,8 @@ mark_done "建数据根目录（模型 ${model}，每次最多 5 条）"
 pause "按 Enter 进入下一步"
 }
 
-st12() {
+# README 3.8
+st_start() {
 stage "起服务"
 load_cfg
 local code tries=0 more=1
@@ -1013,10 +1290,11 @@ while [ "$more" = 1 ]; do
   say "查看：$GCP_DIR/status.sh --apply"
   confirm "再等 5 分钟？" || more=0
 done
-fail_stage "健康检查一直不回 200。先跑 status.sh --apply 看原因，修好后 --from 12。"
+fail_stage "健康检查一直不回 200。先跑 status.sh --apply 看原因，修好后 --from start。"
 }
 
-st13() {
+# README 3.13
+st_admin() {
 stage "建第一个管理员"
 load_cfg
 local email_default email list account
@@ -1029,7 +1307,6 @@ if [ -n "$account" ]; then
   [ "$account" = "admin active" ] || fail_stage "这个邮箱已有账号，但不是启用的管理员。请按 README 3.13 节处理。"
   say "账号 $email 已经是启用的管理员。跳过创建。"
 else
-  confirm "现在创建管理员账号 ${email}？" || fail_stage "你选了不创建管理员。"
   warn "密码在主机的终端里输入，向导看不到。命令会问两次，不回显。"
   host_ssh_tty "$ADMIN_CMD account add '$email' --role admin" ||
     fail_stage "建账号失败。看上面的输出。"
@@ -1039,24 +1316,17 @@ mark_done "建管理员账号 $email"
 pause "按 Enter 进入下一步"
 }
 
-st14() {
+# README 3.11
+st_monitoring() {
 stage "日志代理和告警"
 load_cfg
-say "日志要进 Cloud Logging，日志告警才有东西可匹配。要装 Ops Agent。"
-warn "官方安装脚本要从网上下载直接跑，核对不了 SHA-256。向导不自动下载执行。"
-warn "你本人先看过脚本，再跑它。"
-say "在主机上，一行一行跑（README 3.11 节）："
-warn "先临时屏蔽代理单元，再安装。安装器若报启动失败，先核对软件包已装好；放好配置后解除屏蔽并启动。"
-warn "仅用于首次安装。已有日志代理时，请保留配置并人工合并；不要覆盖其他应用的日志配置。"
+local block
+say "日志要进 Cloud Logging，日志告警才有东西可匹配。要先在主机上装 Ops Agent。"
+say "照 README 3.11 节「装 Ops Agent」那一段做。向导从 README 里截取原文，原样打印在下面："
+block="$(readme_block 3.11 "装 Ops Agent")" ||
+  fail_stage "从 $README_FILE 截不到 3.11 节「装 Ops Agent」那一段（小节标题或这段的开头改了？）。手工照 README 3.11 节做，再用 --from monitoring 接着跑。"
 printf '\n'
-say "  curl -A Spark/1.0 -fsSO https://dl.google.com/cloudagents/add-google-cloud-ops-agent-repo.sh"
-say "  less add-google-cloud-ops-agent-repo.sh        # 先看一遍，按 q 退出"
-say "  sudo systemctl mask google-cloud-ops-agent.service google-cloud-ops-agent-fluent-bit.service google-cloud-ops-agent-opentelemetry-collector.service"
-say "  sudo bash add-google-cloud-ops-agent-repo.sh --also-install"
-say "  sudo install -o root -g root -m 0644 /opt/spark/app/cloud/deploy/ops-agent.yaml /etc/google-cloud-ops-agent/config.yaml"
-say "  sudo systemctl unmask google-cloud-ops-agent.service google-cloud-ops-agent-fluent-bit.service google-cloud-ops-agent-opentelemetry-collector.service"
-say "  sudo systemctl restart google-cloud-ops-agent\"*\""
-say "  sudo systemctl status google-cloud-ops-agent\"*\" --no-pager"
+printf '%s\n' "$block" | sed 's/^/    /'
 printf '\n'
 say "跑完输入 exit 回到向导。"
 if confirm "现在登上主机？（已经装好了就回答 n）"; then
@@ -1099,14 +1369,15 @@ mark_done "日志代理和告警（邮箱确认由你本人做）"
 pause "按 Enter 进入下一步"
 }
 
-st15() {
+# README 3.14
+st_mail() {
 stage "发信（SendGrid，可跳过）"
 load_cfg
-local from_addr from_name rc py remote
+local from_addr from_name rc remote example_rel conf_sed
 say "发信用于「忘记密码」的验证码邮件（README 3.14 节）。"
 if ! confirm "现在配发信？（回答 n 跳过）"; then
   warn "跳过发信。忘记密码暂时不能用。"
-  skip_item sendgrid "发信没配：忘记密码暂时不能用。以后照 README 3.14 节补做，或跑 --from 15。"
+  skip_item sendgrid "发信没配：忘记密码暂时不能用。以后照 README 3.14 节补做，或跑 --from mail。"
   mark_done "发信（跳过）"
   pause "按 Enter 进入下一步"
   return 0
@@ -1129,12 +1400,12 @@ pause "认证通过以后按 Enter"
 say "三、建只有 Mail Send 权限的 API 钥匙。"
 step "在 SendGrid 后台建一把 API 钥匙。权限选「Restricted Access」，只开 Mail Send。"
 step "不要用全权限的钥匙。钥匙只显示一次。"
-if secret_has_value spark-smtp-password; then
-  say "spark-smtp-password 已经有值。"
+if secret_has_value "$SMTP_SECRET"; then
+  say "$SMTP_SECRET 已经有值。"
   if confirm "再放一个新版本，覆盖它？旧版本不会被删。"; then
     read_key SMTP_KEY "粘贴 SendGrid 钥匙（不回显）："
     rc=0
-    printf '%s' "$SMTP_KEY" | gcloud --project="$P" secrets versions add spark-smtp-password --data-file=- || rc=$?
+    printf '%s' "$SMTP_KEY" | gcloud --project="$P" secrets versions add "$SMTP_SECRET" --data-file=- || rc=$?
     unset SMTP_KEY
     [ "$rc" -eq 0 ] || fail_stage "放钥匙失败（退出码 ${rc}）。钥匙没有保存。"
     say "已放新版本。"
@@ -1142,41 +1413,38 @@ if secret_has_value spark-smtp-password; then
 else
   read_key SMTP_KEY "粘贴 SendGrid 钥匙（不回显）："
   rc=0
-  printf '%s' "$SMTP_KEY" | gcloud --project="$P" secrets versions add spark-smtp-password --data-file=- || rc=$?
+  printf '%s' "$SMTP_KEY" | gcloud --project="$P" secrets versions add "$SMTP_SECRET" --data-file=- || rc=$?
   unset SMTP_KEY
   [ "$rc" -eq 0 ] || fail_stage "放钥匙失败（退出码 ${rc}）。钥匙没有保存。"
-  say "已放 spark-smtp-password。"
+  say "已放 ${SMTP_SECRET}。"
 fi
 
 printf '\n'
-say "四、写 /etc/spark/mailer.conf（root 所有，0644）。这个文件里没有密码。"
-local conf_body
-conf_body="SPARK_CLOUD_SMTP_HOST=smtp.sendgrid.net
-SPARK_CLOUD_SMTP_PORT=587
-SPARK_CLOUD_SMTP_SECURITY=starttls
-SPARK_CLOUD_SMTP_USERNAME=apikey
-SPARK_CLOUD_PUBLIC_URL=https://$D"
-printf '%s\n' "$conf_body" | sed 's/^/    /'
-if host_yesno "if sudo test -e /etc/spark/mailer.conf; then echo yes; else echo no; fi"; then
-  warn "主机上已经有 /etc/spark/mailer.conf。现在的内容："
+say "四、写 ${MAILER_CONF}（root 所有，0644）。这个文件里没有密码。"
+note "内容在主机上从发布里的样例生成：去掉注释和空行。找回密码网页地址默认是 https://${D}，不用写；要覆盖才在 ${MAILER_CONF} 里加网页地址那一项（README 3.14 节（a））。"
+example_rel="cloud/deploy/mailer.conf.example"
+conf_sed='/^#/d;/^[[:space:]]*$/d'
+note "预览（${REF} 版本里的样例）："
+src_file "$example_rel" | sed "$conf_sed" | sed 's/^/    /' || fail_stage "读不到版本 ${REF} 里的 ${example_rel}。"
+if host_yesno "if sudo test -e $MAILER_CONF; then echo yes; else echo no; fi"; then
+  warn "主机上已经有 ${MAILER_CONF}。"
   say "请在主机上核对现有配置。向导不打印文件内容。"
-  confirm "用上面的内容覆盖它？" || fail_stage "你选了不覆盖。手工改 /etc/spark/mailer.conf 后，用 --from 15 接着做。"
+  confirm "用上面的内容覆盖它？" || fail_stage "你选了不覆盖。手工改 ${MAILER_CONF} 后，用 --from mail 接着做。"
 else
   confirm "在主机上写这个文件？" || fail_stage "你选了不写。"
 fi
-remote="printf '%s\\n' 'SPARK_CLOUD_SMTP_HOST=smtp.sendgrid.net' 'SPARK_CLOUD_SMTP_PORT=587' 'SPARK_CLOUD_SMTP_SECURITY=starttls' 'SPARK_CLOUD_SMTP_USERNAME=apikey' 'SPARK_CLOUD_PUBLIC_URL=https://$D' | sudo sh -c 'umask 022 && cat > /etc/spark/mailer.conf.new && chown root:root /etc/spark/mailer.conf.new && chmod 0644 /etc/spark/mailer.conf.new && mv -f /etc/spark/mailer.conf.new /etc/spark/mailer.conf' && sudo stat -c '%U:%G %a' /etc/spark/mailer.conf"
+remote="set -e; t=\$(mktemp); trap \"rm -f \$t\" EXIT; sed '$conf_sed' $APP_LINK/$example_rel > \"\$t\"; test -s \"\$t\"; sudo install -o root -g root -m 0644 \"\$t\" $MAILER_CONF.new; sudo mv -f $MAILER_CONF.new $MAILER_CONF; sudo stat -c '%U:%G %a' $MAILER_CONF"
 call host_ssh "$remote"
 
 printf '\n'
-say "五、在 cloud.json 的 mail 段写 enabled、from_addr、from_name。"
-note "README 没有给现成命令。向导用 python 的 json 模块读、改、写：只换 mail 段，别的项原样保留。"
+say "五、在 cloud.json 的 mail 段写 enabled、from_addr、from_name。用主机上的 spark-admin mail set：核对不过就不写，写进审计。"
 ask_val from_addr "发件地址（要在第二步认证过的域名下）" "" "$RE_EMAIL" "不是邮箱的格式"
 ask_val from_name "发件人名字" "Spark Cloud" "$RE_FROM_NAME" "名字只能有英文字母、数字、空格和 . _ -"
-py='import json,os,sys;p="/mnt/spark/cloud.json";d=json.load(open(p,encoding="utf-8"));d["mail"]={"enabled":True,"from_addr":sys.argv[1],"from_name":sys.argv[2]};t=p+".new";fd=os.open(t,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600);f=os.fdopen(fd,"w",encoding="utf-8");json.dump(d,f,ensure_ascii=False,indent=2);f.write("\n");f.flush();os.fsync(f.fileno());f.close();os.chmod(t,os.stat(p).st_mode&0o777);os.replace(t,p)'
-remote="cd / && sudo -u spark /opt/spark/app/venv/bin/python -c '$py' '$from_addr' '$from_name'"
-confirm "把 mail 段写进 /mnt/spark/cloud.json？" || fail_stage "你选了不写。"
-call host_ssh "$remote"
-say "已更新 mail 段。"
+confirm "把 mail 段写进 $DATA_ROOT/cloud.json？" || fail_stage "你选了不写。"
+call host_ssh "$ADMIN_CMD mail set --from-addr '$from_addr' --from-name '$from_name' --enable"
+say "核对发信配置（cloud.json 的 mail 段加 ${MAILER_CONF}，不连 SMTP，不看密码）："
+note "${MAILER_CONF} 在 root 0700 的 /etc/spark 里，spark 用户读不到：用 root 读，经标准输入交给 mail check。"
+call host_ssh "sudo cat $MAILER_CONF | $ADMIN_CMD mail check --mailer-conf -"
 
 printf '\n'
 say "六、重启 spark-api 和 spark-mailer。接口进程只在启动时读 mail.enabled。"
@@ -1187,7 +1455,8 @@ mark_done "发信（SendGrid，发件地址 ${from_addr}）"
 pause "按 Enter 进入下一步"
 }
 
-st16() {
+# README 4.3, 6
+st_finish() {
 stage "收尾"
 load_cfg
 say "管理后台只听主机的 127.0.0.1:8781，从外网连不到。先开隧道，再登录（README 4.3 节）。"
@@ -1198,13 +1467,14 @@ say "  8781 被占了就加：--local-port 18781"
 say "二、用单独的浏览器配置打开 http://127.0.0.1:8781/"
 step "新建一个浏览器配置，只用来开管理后台。不装扩展，不登录浏览器账号。"
 step "这个配置里不打开别的 127.0.0.1、localhost 页面。"
-step "用第 13 步建的管理员账号登录。用完点「退出」，再关隧道。"
+step "用$(sref admin)建的管理员账号登录。用完点「退出」，再关隧道。"
 printf '\n'
 say "三、核对主机清单：README 第 6 节「要在主机上核对的」。上线时要跑一遍。"
 say "四、别忘了："
 step "OpenRouter 后台，服务器用的钥匙已设硬额度。"
 step "告警邮箱里，Google 的确认邮件已点。"
 step "做一次恢复演练（README 3.12 节、4.5 节）。"
+step "以后换域名：$GCP_DIR/change-domain.sh <新域名>（README 4.8 节）。"
 mark_done "收尾"
 pause "按 Enter 看总结"
 }
@@ -1212,45 +1482,60 @@ pause "按 Enter 看总结"
 # ── 主流程 ────────────────────────────────────────────────────────────
 banner "Spark Cloud 首次部署"
 
-DONE_BEFORE="$(state_get DONE)"
-[[ ${DONE_BEFORE:-0} =~ ^[0-9]+$ ]] || DONE_BEFORE=0
-if [ -z "$FROM" ]; then
-  if [ "$DONE_BEFORE" -ge 1 ] && [ "$DONE_BEFORE" -lt "$TOTAL_STAGES" ]; then
-    if confirm "上次做到第 $DONE_BEFORE 步。从第 $((DONE_BEFORE + 1)) 步接着做？（n 从第 1 步重来）"; then
-      FROM=$((DONE_BEFORE + 1))
-    else
-      FROM=1
+if [ -z "$FROM_IDX" ]; then
+  # 没给 --from：从第一个还没做完的步接着做
+  done_count=0
+  first_open=""
+  idx=1
+  for id in "${STAGE_IDS[@]}"; do
+    if done_has "$id"; then
+      done_count=$((done_count + 1))
+    elif [ -z "$first_open" ]; then
+      first_open=$idx
     fi
-  else
-    FROM=1
+    idx=$((idx + 1))
+  done
+  FROM_IDX=1
+  if [ "$done_count" -ge 1 ] && [ -n "$first_open" ]; then
+    say "状态文件记着已完成：$(state_get DONE_IDS)"
+    if confirm "从$(sref "${STAGE_IDS[$((first_open - 1))]}")接着做？（n 从$(sref prereq)重来）"; then
+      FROM_IDX=$first_open
+    fi
   fi
 fi
 
 # 从中间开始时，别的步用到的值先备好
-if [ "$FROM" -gt 1 ]; then
-  CUR_STAGE="$FROM"
-  verify_deploy_version
-fi
-if [ "$FROM" -gt 1 ] && [ -f "$CONFIG" ]; then
+CUR_STAGE=$FROM_IDX
+CUR_ID="${STAGE_IDS[$((FROM_IDX - 1))]}"
+if [ "$FROM_IDX" -gt 1 ] && [ -f "$CONFIG" ]; then
   [[ "$(cfg_read SPARK_PROJECT)" =~ $RE_PROJECT ]] && load_cfg
 fi
 
+# --from 跳过的步当作已经做完（向导没有验证它们）：记进已完成的集合，下次默认续跑才不会退回第 1 步
+n=1
+while [ "$n" -lt "$FROM_IDX" ]; do
+  CUR_ID="${STAGE_IDS[$((n - 1))]}"
+  add_done "$CUR_ID"
+  n=$((n + 1))
+done
+CUR_ID="${STAGE_IDS[$((FROM_IDX - 1))]}"
+
 n=1
 while [ "$n" -le "$TOTAL_STAGES" ]; do
-  if [ "$n" -ge "$FROM" ]; then
+  if [ "$n" -ge "$FROM_IDX" ]; then
     CUR_STAGE=$n
-    if [ "$n" -gt 1 ]; then verify_deploy_version; fi
-    state_set DONE "$((n - 1))"
+    CUR_ID="${STAGE_IDS[$((n - 1))]}"
+    unmark_done "$CUR_ID"
     _STAGE_INDEX=$((n - 1))
-    "st$(printf '%02d' "$n")"
+    "st_$CUR_ID"
   fi
   n=$((n + 1))
 done
 
 # 总结：先让 finish 清屏并列出没做的事，再列做了什么
 finish
-if [ "$FROM" -gt 1 ]; then
-  note "第 1 到 $((FROM - 1)) 步这一趟没有跑（当作之前已经做完）。"
+if [ "$FROM_IDX" -gt 1 ]; then
+  note "第 1 到 $((FROM_IDX - 1)) 步这一趟没有跑（当作之前已经做完；向导没有验证过它们）。"
 fi
 if [ "${#DONE_NOW[@]}" -gt 0 ]; then
   say "这一趟做了："

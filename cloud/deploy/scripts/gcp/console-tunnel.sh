@@ -35,7 +35,7 @@ while [ "$#" -gt 0 ]; do
 		shift
 		;;
 	--local-port=*) LOCAL_PORT="${1#--local-port=}" ;;
-	*) die "不认识的参数 $1（--help 看用法）" ;;
+	*) die "不认识的参数 ${1}（--help 看用法）" ;;
 	esac
 	shift
 done

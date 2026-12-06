@@ -18,19 +18,21 @@
 |---|---|---|
 | `spark-cloud.env.example` | 开发机 | 配置文件的样子。抄一份到仓库外面再填 |
 | `scripts/gcp/cloud-setup.sh` | 开发机 | 建 Google Cloud 资源：API、服务账号、固定 IP、防火墙、数据盘、主机、空密钥、快照计划、存活检查 |
-| `scripts/gcp/first-deploy.sh` | 开发机 | 首次部署向导：按第 3 节的顺序，一步一步带你做完。可用 `--from <步号>` 接着做，`--ref <提交或标签>` 改要上线的版本（默认 `cloud-v0.1.1`） |
+| `scripts/gcp/first-deploy.sh` | 开发机 | 首次部署向导：按第 3 节的顺序，一步一步带你做完。可用 `--from <步 id 或步号>` 接着做，`--ref <提交或标签>` 改要上线的版本（默认：当前检出提交所在的最新 `cloud-v*` 标签） |
 | `scripts/gcp/release.sh` | 开发机 | 打包、经 IAP 上传、在主机上装好、切换到一个发布 |
 | `scripts/gcp/rollback.sh` | 开发机 | 切回上一个（或指定的）发布 |
 | `scripts/gcp/console-tunnel.sh` | 开发机 | 经 IAP 打开管理后台的隧道（本机 127.0.0.1:8781） |
+| `scripts/gcp/change-domain.sh` | 开发机 | 换域名：查 DNS、在主机上改站点设置、等新域名的 HTTPS、改本机配置、换存活检查（第 4.8 节） |
 | `scripts/gcp/status.sh` | 开发机 | 看主机、密钥、服务、健康检查（只读） |
 | `scripts/gcp/gcp.sh` | 开发机 | gcp/ 下脚本共用的部分，不单独跑 |
 | `scripts/ssh-tunnel.sh` | 开发机 | 用普通 `ssh -L` 打开管理后台的隧道（跟厂商无关） |
 | `scripts/common.sh` | 开发机 | 开发机脚本共用的部分（预览、配置文件），不单独跑 |
-| `scripts/host-install.sh` | 主机 | 首次安装：系统包、Python 3.15、用户、数据盘、目录、Caddy 的域名 |
-| `scripts/host-release.sh` | 主机，装成 `/opt/spark/bin/spark-release` | 装发布、切换发布、重启服务 |
+| `scripts/host-install.sh` | 主机 | 首次安装：系统包、Python 3.15、用户、数据盘、目录、站点设置 `/etc/spark/site.env`、Caddy 的附加配置 |
+| `scripts/host-release.sh` | 主机，装成 `/opt/spark/bin/spark-release` | 装发布、切换发布、重启服务、改域名（`set-domain`） |
 | `make-release.sh` | 开发机（release.sh 调它） | 用 `git archive` 打发布包 |
-| `fetch-secrets` | 主机 `/opt/spark/bin/` | 取两把钥匙（钥匙文件或 Secret Manager），写 `/run/spark/secrets.env`；带 `--mailer` 时只取 SMTP 密码，写 `/run/spark/mailer.env` |
+| `fetch-secrets` | 主机 `/opt/spark/bin/` | 取两把钥匙（钥匙文件或 Secret Manager；密钥名 `<部署名>-…`，部署名读 `site.env`），写 `/run/spark/secrets.env`；带 `--mailer` 时只取 SMTP 密码，写 `/run/spark/mailer.env` |
 | `backup-db` | 主机 `/opt/spark/bin/` | 用 SQLite 在线备份导出数据库 |
+| `spark-admin` | 主机 `/opt/spark/bin/` | 管理命令的包装：在 `/` 下以 spark 用户跑 `spark-cloud admin --data-root /mnt/spark`。`spark-release switch` 装它（root 所有，0755） |
 | `spark-api.service` | 主机 `/etc/systemd/system/` | 接口进程，只听 `127.0.0.1:8780`，不往外连 |
 | `spark-worker.service` | 主机 `/etc/systemd/system/` | 处理进程。连不了元数据服务器和内网 |
 | `spark-console.service` | 主机 `/etc/systemd/system/` | 管理后台，只听 `127.0.0.1:8781`，不往外连，经隧道访问（第 2 步） |
@@ -40,7 +42,7 @@
 | `mailer.conf.example` | 主机 `/etc/spark/mailer.conf`（管理员本人照它建） | SMTP 往哪儿登录（host、端口、加密方式、用户名）的示例，默认 SendGrid。root 所有，spark 用户不能写 |
 | `ops-agent.yaml` | 主机 `/etc/google-cloud-ops-agent/config.yaml` | Ops Agent 的配置：把 Spark 服务的日志送进 Cloud Logging（告警要用）。【管理员本人】放，见第 3.11 节 |
 | `spark-db-backup.service`、`.timer` | 主机 `/etc/systemd/system/` | 每天 02:15（伦敦）导出数据库 |
-| `Caddyfile` | 主机 `/etc/caddy/Caddyfile` | 只把 `/api/v1/*` 转给接口进程；另外只发找回密码网页（`GET`、`HEAD` 的 `/account/reset`，文件在发布里的 `cloud/web/reset/`），其余 404。没有通向管理后台的规则 |
+| `Caddyfile` | 主机 `/etc/caddy/Caddyfile` | 站点块是片段 `spark_site`，主域名加旧域名的站点地址由 `spark-release` 从 `site.env` 生成到 `/etc/caddy/spark-sites.caddy`（第 4.8 节）。只把 `/api/v1/*` 转给接口进程；另外只发找回密码网页（`GET`、`HEAD` 的 `/account/reset`，文件在发布里的 `cloud/web/reset/`），其余 404。没有通向管理后台的规则 |
 
 主机上的目录：
 
@@ -50,7 +52,9 @@
 ├── releases/<提交号前12位>/     每个发布一个目录（root 所有，spark 只读），带自己的 venv/
 ├── app -> releases/<…>          当前发布（软链接）
 ├── app.prev -> releases/<…>     上一个发布（回滚用）
-└── bin/spark-release、fetch-secrets、backup-db
+└── bin/spark-release、spark-admin、fetch-secrets、backup-db
+/etc/spark/site.env              站点设置：主域名、旧域名（别名）、部署名（root 0644，不保密；只在这里改，用 spark-release set-domain；systemd 以 root 读，/etc/spark 保持 root 0700）
+/etc/caddy/spark-sites.caddy     Caddy 的站点块（主域名加旧域名），spark-release 从 site.env 生成，不要手改
 /etc/spark/keys.env              钥匙文件（不用 Secret Manager 时；root 0600）
 /etc/spark/mailer.env            发信的 SMTP 密码文件（不用 Secret Manager 时；root 0600）
 /etc/spark/mailer.conf           发信服务器：host、端口、加密方式、用户名（root 所有，0644 或 0640；示例 mailer.conf.example；管理员本人建）
@@ -94,6 +98,7 @@
    ```
 
 2. 换掉三个占位符：项目 id、域名、告警邮箱。区域、可用区一般不改（伦敦）。
+   - `SPARK_NAME`（可选，默认 `spark`）：**部署名**。一个 Google Cloud 项目里放多套部署时，每套一个名字，云上的资源名都是 `<部署名>-<后缀>`（见第 4.9 节）。3 到 27 个字符：小写字母开头，只有小写字母、数字、连字符，不以连字符结尾。上限 27 是这样算的：服务账号 id 最长 30 个字符，名字是 `<部署名>-vm`，所以部署名最长 27；最短 3，因为服务账号 id 至少 6 个字符。不写就是 `spark`，名字跟以前逐字一样。建好云资源以后不要改它。
 3. 主机规格（可选）：
    - `SPARK_MACHINE_TYPE`：机型。不写就用方案里的 `e2-standard-2`（2 核、8 GB）。
    - `SPARK_ACCELERATOR`、`SPARK_ACCELERATOR_COUNT`：显卡型号和块数。留空就是不要显卡（默认）。带显卡的主机维护时要停机，要选有这种显卡的可用区，项目要有显卡配额。
@@ -135,15 +140,18 @@
 
 ```bash
 cloud/deploy/scripts/gcp/first-deploy.sh
-# 中断后接着做，例如从第 9 步开始：
-cloud/deploy/scripts/gcp/first-deploy.sh --from 9
+# 中断后接着做，例如从主机首次安装（hostinstall）开始。步 id 和步号见 --help；
+# 向导每步有固定的英文 id，--from 认 id，也认步号：
+cloud/deploy/scripts/gcp/first-deploy.sh --from hostinstall
 # 用另一份配置部署：
 cloud/deploy/scripts/gcp/first-deploy.sh --config /仓库外的目录/spark-cloud.env
 ```
 
-向导有 16 步。每次更改云资源或主机前会要求确认。SendGrid 可跳过。首次运行默认部署 `cloud-v0.1.1`；第 1 步把版本解析为固定提交，续跑仍部署同一提交。要换版本，使用 `--ref <标签或提交>` 并从第 1 步开始。第 2 步起，向导会核对本地 `cloud/deploy/` 与固定提交一致；续跑前切换过版本或修改过部署脚本时，必须先恢复匹配版本，避免混用脚本。其他目录的改动不受影响。
+向导有 16 步。每次更改云资源或主机前会要求确认。SendGrid 可跳过。首次运行默认部署当前检出提交所在的最新 `cloud-v*` 标签（`git describe --tags --match 'cloud-v*' --abbrev=0 HEAD`），取不到就要求你用 `--ref` 指定。第 1 步显示将用的版本，要你确认，并把它解析为固定提交，续跑仍部署同一提交。要换版本，使用 `--ref <标签或提交>` 并从第 1 步开始。
 
-向导把非敏感的进度写在配置文件旁的 `<配置文件>.wizard.state`，权限为 0600。钥匙只通过隐藏输入送入 Secret Manager，不写入进度文件。每份配置的进度独立；部署后不能用同一份配置切换项目、可用区或域名。请为另一个部署另建配置。`--from` 跳过之前的步骤，不代表向导验证过它们。不要并行运行同一份配置的向导。
+向导把非敏感的进度写在配置文件旁的 `<配置文件>.wizard.state`，权限为 0600。进度按步 id 记（`DONE_IDS=`），文件里有 `WIZARD_FORMAT=2`；旧版本向导留下的状态文件（记步号、没有这一行）不会自动换算，向导会要你用 `--from` 指定从哪一步接着做。钥匙只通过隐藏输入送入 Secret Manager，不写入进度文件。每份配置的进度独立。云资源建好以后（第 5 步 `cloud` 的 `--apply` 成功），状态文件记下 `TARGET=<项目>/<可用区>/<部署名>`，不能再用同一份配置换项目、可用区或部署名，请为另一个部署另建配置；域名不在里面，可以换（第 4.8 节）。`TARGET` 在云资源建好以前不写，所以前面的步骤里改配置不受限制。`--from` 跳过之前的步骤，不代表向导验证过它们。不要并行运行同一份配置的向导。
+
+向导的常量（资源名后缀、密钥名后缀、Python 版本、路径）、README 的小节、发信样例，都从**要上线的提交**里读（`git show <提交>:<路径>`），不读工作区：主机上跑的版本和向导读到的是同一份。默认版本（最新的 `cloud-v*` 标签）比向导旧、缺向导要的文件时（`spark-admin`、`cloud/admin/mail.py`、`cloud/admin/site.py`、`change-domain.sh` 等），第 1 步停下，要你用 `--ref` 指定更新的版本。没给 `--ref`、状态文件里也没有版本时，不能用 `--from` 跳过第 1 步。向导的临时文件在退出、出错、Ctrl-C 时都会删。
 
 向导会在 DNS、告警和发信认证处停下等你操作。主机编译 Python 需要 20–40 分钟。安装后仍须执行第 6 节核对清单，并做恢复演练。手工部署照下面的步骤。
 
@@ -156,7 +164,7 @@ cloud/deploy/scripts/gcp/cloud-setup.sh            # 预览
 cloud/deploy/scripts/gcp/cloud-setup.sh --apply
 ```
 
-它建这些（名字固定）：
+它建这些（下面写的是默认部署名 `spark` 时的名字；配置里的 `SPARK_NAME` 不是 `spark` 时，名字开头的 `spark` 换成部署名，见第 4.9 节。数据盘挂到主机时的设备名固定是 `spark-data`，不跟部署名走）：
 
 - 开 API：Compute、Secret Manager、Monitoring、Logging、IAP、OS Login。
 - 服务账号 `spark-vm`：只能写日志、写监控指标，另外只能读两条密钥。
@@ -233,10 +241,12 @@ gcloud --project=<项目id> compute ssh spark-server --zone=europe-west2-a --tun
 在主机上先预览，再加 `--apply`（第 3.4 步打印的就是这条，参数已经填好）：
 
 ```bash
-sudo bash ~/spark-deploy/host-install.sh --domain <你的域名> \
+sudo bash ~/spark-deploy/host-install.sh --domain <你的域名> --deploy-name <部署名> \
   --data-device /dev/disk/by-id/google-spark-data --upstream-dns 169.254.169.254 --python-sha256 <SHA-256>
 # 核对无误后在末尾加 --apply 再跑
 ```
+
+`--deploy-name` 是配置里的 `SPARK_NAME`（默认 `spark`），写进站点设置 `/etc/spark/site.env`。fetch-secrets 按它拼密钥名，所以要跟配置里的 `SPARK_NAME` 一样。
 
 两个跟云厂商有关的参数：
 
@@ -253,7 +263,7 @@ sudo bash ~/spark-deploy/host-install.sh --domain <你的域名> \
 6. 数据盘：警告：盘完全空白才格式化成 ext4；已经是 ext4 就跳过；有别的东西就停下；`/mnt/spark` 已经挂着盘就不碰。按 UUID 写进 `/etc/fstab`（改之前存一份 `/etc/fstab.spark-orig`），挂到 `/mnt/spark`，归 spark，0700。
    数据根目录必须在本地盘上（像这里的挂载盘），不能放在 NFS、Filestore 这类网络盘上：私有区的写锁靠 `flock`，网络盘上不可靠。
 7. 建 `/opt/spark` 的目录和 `/etc/spark`（root 0700），装 `/opt/spark/bin/spark-release`。
-8. Caddy：建日志目录；把域名写进 caddy 单元的附加配置。
+8. 站点设置：写 `/etc/spark/site.env`（root 0644，不保密）：`SPARK_CLOUD_DOMAIN=<域名>`、`SPARK_CLOUD_DOMAIN_ALIASES=`（旧域名，空格分隔，一开始为空）、`SPARK_DEPLOY_NAME=<部署名>`。已经有 `site.env` 就不改它（换域名用 `spark-release set-domain`，第 4.8 节）。Caddy：建日志目录；单元附加配置有 `EnvironmentFile=/etc/spark/site.env`、`Environment=SPARK_DOMAIN=<域名>`（兼容 v0.1.1 的 Caddyfile，回滚用）和 `ExecReload=`。接口进程（`spark-api`）和发信进程（`spark-mailer`）也用 `EnvironmentFile` 读它：systemd 以 root 读，`/etc/spark` 保持 root 0700，不用放宽权限。
 
 主机上的脚本不调 gcloud，不连元数据服务器（上游 DNS 除外，那是 systemd-resolved 在连）。
 
@@ -265,22 +275,21 @@ sudo bash ~/spark-deploy/host-install.sh --domain <你的域名> \
 cloud/deploy/scripts/gcp/release.sh --apply HEAD
 ```
 
-这次它在主机上装发布（解包、建虚拟环境、装依赖），再切换：放好 `fetch-secrets`、`backup-db`、六个 systemd 单元和 Caddyfile。数据根目录还没建，所以服务先不起。它打印第 3.7 步的命令。
+这次它在主机上装发布（解包、建虚拟环境、装依赖），再切换：放好 `fetch-secrets`、`backup-db`、`spark-admin`、六个 systemd 单元和 Caddyfile。数据根目录还没建，所以服务先不起。它打印第 3.7 步的命令。
 
 不用 gcp/release.sh 时（比如换了云）：把 `make-release.sh` 打的包传到主机，在主机上跑 `sudo spark-release install <提交号前12位> --sha256 <包的SHA-256> --from <目录> --apply`，再跑 `sudo spark-release switch <提交号前12位> --apply`。
 
 ### 3.7 建数据根目录
 
-在主机上，照第 3.6 步打印的命令跑（先预览，再加 `--apply`）。模型名写进 `/mnt/spark/cloud.json`，钥匙不写：
+在主机上，照第 3.6 步打印的命令跑（先预览，再加 `--apply`）。模型名写进 `/mnt/spark/cloud.json`，钥匙不写。`spark-admin` 是 `spark-release switch`（第 3.6 步）装在 `/opt/spark/bin/spark-admin` 的包装（root 所有，0755，内容见 `cloud/deploy/spark-admin`），它自己用 `sudo -u spark` 跑 `spark-cloud admin`，不用再 sudo。`/opt/spark/bin` 不在登录用户的 PATH 里，所以命令写全路径：
 
 ```bash
-cd / && sudo -u spark /opt/spark/app/venv/bin/python /opt/spark/app/bin/spark-cloud admin --data-root /mnt/spark \
-  init --domain <你的域名> --model '<模型名>' --max-items 5
+/opt/spark/bin/spark-admin init --domain <你的域名> --model '<模型名>' --max-items 5
 ```
 
 Spark Cloud 暂不转写，不用给 `--asr-api-base`、`--asr-model`；给了也不出错，只提示一句「转写配置被忽略」，不写进 `cloud.json`。检查间隔默认 3600 秒，要改加 `--check-interval`。
 
-以后在主机上跑管理命令，可以先定义一个简写：
+以后在主机上跑管理命令都用 `/opt/spark/bin/spark-admin`（下面各节同）。它等于下面这一行（旧写法，没有 `spark-admin` 的老主机上可以先定义成函数用）：
 
 ```bash
 spark_admin() { (cd / && sudo -u spark /opt/spark/app/venv/bin/python /opt/spark/app/bin/spark-cloud admin --data-root /mnt/spark "$@"); }
@@ -297,7 +306,7 @@ spark_admin() { (cd / && sudo -u spark /opt/spark/app/venv/bin/python /opt/spark
 在主机上发邀请码。邀请码只显示这一次，不要贴进聊天：
 
 ```bash
-spark_admin invite create '<测试账号邮箱>'
+/opt/spark/bin/spark-admin invite create '<测试账号邮箱>'
 ```
 
 在你自己的电脑上注册。邮箱、邀请码、密码用 `read` 读，不回显，不进命令历史，不出现在命令行参数里。警告：macOS 默认是 zsh，先输入 `bash` 回车进到 bash 里再粘贴（理由见第 3.3 步），做完输入 `exit`：
@@ -319,9 +328,9 @@ unset SPARK_EMAIL SPARK_CODE SPARK_PW
 在主机上：
 
 ```bash
-spark_admin subscription add '<RSS 地址>' --kind podcast
-spark_admin subscription list
-spark_admin job list
+/opt/spark/bin/spark-admin subscription add '<RSS 地址>' --kind podcast
+/opt/spark/bin/spark-admin subscription list
+/opt/spark/bin/spark-admin job list
 sudo systemctl restart spark-worker      # worker 一起来就先检查一轮
 sudo journalctl -u spark-worker -f
 ```
@@ -385,6 +394,7 @@ sudo systemd-run --unit=spark-alert-test --wait /bin/echo 'SPARK_ALERT kind=disk
 2. worker 起来一小时内，搜 `jsonPayload.MESSAGE = "SPARK_HEARTBEAT worker"` 要看到心跳行（每小时一行）。
 3. 字段名不对：同时改 `cloud/deploy/ops-agent.yaml` 和 `cloud/deploy/scripts/gcp/cloud-setup.sh` 里的 `ALERT_FILTER`、`HEARTBEAT_FILTER`，重新放配置、重启 Ops Agent；告警策略已经建过的，在控制台里把过滤条件改成同样的（脚本遇到同名的会跳过，不会改它）。
 4. `systemctl status google-cloud-ops-agent"*"` 不应报配置错；使用支持 `systemd_journald` 和 `exclude_logs` 的 Ops Agent。不要删除过滤器来绕过错误。
+5. 同一个项目里放多套部署时，日志告警和心跳指标的过滤条件都带本部署的主机名：`labels."compute.googleapis.com/resource_name"="<部署名>-server"`（`cloud-setup.sh` 的 `ALERT_FILTER`、`HEARTBEAT_FILTER`），别的部署的日志不算。这个字段名**未验证**：在 Logs Explorer 里点开 worker 的一行日志，看 `labels` 里有没有 `compute.googleapis.com/resource_name`、值是不是主机名；查询 `labels."compute.googleapis.com/resource_name"="<部署名>-server"` 要能搜到 worker 的日志。字段名不对就跟第 3 条一样改两处过滤条件。
 
 核对完以后才算启用：字段名对了，心跳在 Logs Explorer 里每小时有一行，`spark-worker-heartbeat-missing` 才不会误报；之后停掉 Ops Agent 2 小时多，应收到缺失告警邮件，可以拿它测一次。
 
@@ -400,21 +410,21 @@ sudo systemd-run --unit=spark-alert-test --wait /bin/echo 'SPARK_ALERT kind=disk
 
 管理员账号只能在主机上用命令建，管理后台里没有建管理员、改角色、重设密码的功能（第 2 步方案 4.3 节）。
 
-1. 在主机上建账号（`spark_admin` 见第 3.7 步）。命令会问两次密码，不回显，不进命令历史：
+1. 在主机上建账号（`spark-admin` 见第 3.7 步）。命令会问两次密码，不回显，不进命令历史：
 
    ```bash
-   spark_admin account add '<你的邮箱>' --role admin
-   spark_admin account list
+   /opt/spark/bin/spark-admin account add '<你的邮箱>' --role admin
+   /opt/spark/bin/spark-admin account list
    ```
 
-   已经用邀请码注册过的账号，也可以改成管理员：`spark_admin account set-role '<你的邮箱>' admin`。改角色会作废这个账号的全部会话（手机、电脑上要重新登录）。
+   已经用邀请码注册过的账号，也可以改成管理员：`/opt/spark/bin/spark-admin account set-role '<你的邮箱>' admin`。改角色会作废这个账号的全部会话（手机、电脑上要重新登录）。
 2. 在你的电脑上开隧道，用单独的浏览器配置打开管理后台，用这个账号登录。步骤见第 4.3 节。
 
 ### 3.14 发信（忘记密码的验证码）
 
-用户在客户端点「忘记密码」，接口进程只往库里记一行请求；发信进程 `spark-mailer` 生成 8 位验证码、库里只存加盐的散列，经 SMTP 发出去。验证码 15 分钟内有效、只能用一次、错 5 次作废。管理员账号不能用这个功能，仍用主机上的 `spark_admin account reset-password`。
+用户在客户端点「忘记密码」，接口进程只往库里记一行请求；发信进程 `spark-mailer` 生成 8 位验证码、库里只存加盐的散列，经 SMTP 发出去。验证码 15 分钟内有效、只能用一次、错 5 次作废。管理员账号不能用这个功能，仍用主机上的 `/opt/spark/bin/spark-admin account reset-password`。
 
-管理员账号不能用接口（`/api/v1`）登录或改密码，只能用管理后台和主机上的 `spark_admin` 命令。管理员用对的密码从接口登录，也回「邮箱或密码不对」，并计入限速。
+管理员账号不能用接口（`/api/v1`）登录或改密码，只能用管理后台和主机上的 `spark-admin` 命令。管理员用对的密码从接口登录，也回「邮箱或密码不对」，并计入限速。
 
 **已知代价：第一封邮件的验证码可能已经作废。** 有两种情况会让用户收到多封邮件，输第一封的码时看到「验证码无效」：
 
@@ -440,7 +450,7 @@ sudo systemd-run --unit=spark-alert-test --wait /bin/echo 'SPARK_ALERT kind=disk
 
 然后配两处（发件地址换成第 2 步认证过的域名下的地址）。
 
-**（a）【管理员本人】建 `/etc/spark/mailer.conf`**（root 所有，0644 或 0640；spark 用户不能写）。示例在 `cloud/deploy/mailer.conf.example`，默认就是 SendGrid。`host-install.sh`、`spark-release` 不建它、不写真实值，文件不存在只提示：
+**（a）【管理员本人】建 `/etc/spark/mailer.conf`**（root 所有，0644 或 0640；spark 用户不能写）。示例在 `cloud/deploy/mailer.conf.example`，默认就是 SendGrid：去掉注释行，剩下的就是 SendGrid 的默认值（首次部署向导就是这样生成的）。找回密码网页的地址默认是 `https://<主域名>`，不用写 `SPARK_CLOUD_PUBLIC_URL`。`host-install.sh`、`spark-release` 不建它、不写真实值，文件不存在只提示：
 
 ```bash
 sudo install -o root -g root -m 0644 /opt/spark/app/cloud/deploy/mailer.conf.example /etc/spark/mailer.conf
@@ -458,17 +468,21 @@ SPARK_CLOUD_SMTP_USERNAME=apikey
 
 `spark-mailer.service` 用 `EnvironmentFile=-/etc/spark/mailer.conf` 读它（systemd 以 root 读，只有 mailer 进程拿到这几个变量，接口进程和 worker 拿不到）。`spark-release` 每次起 mailer 前核对：文件在不在、是不是 root 所有、group/other 能不能写（只提示，不改）。
 
-**（b）主机的 `/mnt/spark/cloud.json` 里加 `mail` 段**，只有这三项：
+**（b）主机的 `/mnt/spark/cloud.json` 里加 `mail` 段**，只有 `enabled`、`from_addr`、`from_name` 三项。用管理命令写，不要手改：它先按 `cloud/config.py` 的校验核对，核对不过就不写；原子写，保留文件权限和 cloud.json 里的其他项；写一条审计（`mail.set`）：
 
-```json
-"mail": {
-  "enabled": true,
-  "from_addr": "<发件地址>",
-  "from_name": "Spark Cloud"
-}
+```bash
+/opt/spark/bin/spark-admin mail set --from-addr '<发件地址>' --from-name 'Spark Cloud' --enable
 ```
 
-- **邮件里的找回密码网页地址（可选）**：在第（a）步的 `/etc/spark/mailer.conf` 里加一行 `SPARK_CLOUD_PUBLIC_URL=https://<你的域名>`。只认 https 加小写域名，不带端口、路径（结尾的 `/` 也不要）、查询串。配了，验证码邮件里多一行「也可以直接在网页上重设：`<它>/account/reset`」；没配就不写这一行，邮件正文跟以前一样。只有 mailer 读它，接口进程不读。写错了 mailer 拒绝启动。**它不放 `cloud.json`**：spark 用户能改 `cloud.json`，被攻破时可以把邮件里的网址改成钓鱼站；放在 root 管的 `mailer.conf`，spark 用户改不了。`cloud.json` 的 `mail` 里写 `public_url`，接口进程和 mailer 都拒绝启动，并提示改到 `/etc/spark/mailer.conf`。改完重启 mailer：`sudo systemctl restart spark-mailer`。
+没给的项保持原值；`--disable` 关发信。`cloud.json` 的 `mail` 里已经有 `host` 这类项时，命令报错、不写（先删掉那几项，改到 `mailer.conf`）。写完核对（只读：读 `cloud.json` 的 `mail` 段加 `/etc/spark/mailer.conf`，打印生效的值，不连 SMTP，不看密码）：
+
+```bash
+sudo cat /etc/spark/mailer.conf | /opt/spark/bin/spark-admin mail check --mailer-conf -
+```
+
+`/etc/spark` 是 root 0700，spark 用户读不到 `mailer.conf`，所以由 root 读出来，经标准输入交给 `mail check`（`--mailer-conf -`）。不这样跑，读不到时它报错并提示这条命令。`mail set` 不能以 root 跑（它往数据根目录写文件，root 跑会被符号链接利用）：用 `spark-admin`，它以 spark 身份跑。`mail set` 的顺序：开事务、写审计、原子换名、提交；提交失败时用原内容把 `cloud.json` 还原，没有审计。
+
+- **邮件里的找回密码网页地址**：默认是 `https://<主域名>/account/reset`（主域名取自 `/etc/spark/site.env` 的 `SPARK_CLOUD_DOMAIN`，换域名后自动跟着变）。验证码邮件里多一行「也可以直接在网页上重设：`<地址>/account/reset`」。要覆盖默认值（比如网页放在别的域名下）：在第（a）步的 `/etc/spark/mailer.conf` 里加一行 `SPARK_CLOUD_PUBLIC_URL=https://<域名>`（可选的覆盖项）。只认 https 加小写域名，不带端口、路径（结尾的 `/` 也不要）、查询串。写错了 mailer 拒绝启动。**它不放 `cloud.json`**：spark 用户能改 `cloud.json`，被攻破时可以把邮件里的网址改成钓鱼站；放在 root 管的 `mailer.conf`，spark 用户改不了。`cloud.json` 的 `mail` 里写 `public_url`，接口进程和 mailer 都拒绝启动，并提示改到 `/etc/spark/mailer.conf`。改完重启 mailer：`sudo systemctl restart spark-mailer`。
 
 - `username` 就写 `apikey` 这几个字母，不是钥匙本身；密码是第 3 步的钥匙。这几个值按 SendGrid 官方文档 2026-12-05 核对过（服务器 `smtp.sendgrid.net`，587 走 TLS、465 走 SSL，用户名 `apikey`，密码是 API 钥匙，钥匙要有 Mail Send 权限）。
 - 要用 465：`SPARK_CLOUD_SMTP_PORT=465`、`SPARK_CLOUD_SMTP_SECURITY=ssl`。端口和加密方式要配对，写错了 mailer 拒绝启动。
@@ -504,7 +518,7 @@ SPARK_CLOUD_SMTP_USERNAME=apikey
 - worker 拿不到 SMTP 密码，mailer 拿不到 OpenRouter 钥匙：两个单元各有自己的取密钥单元和环境文件（`/run/spark/secrets.env`、`/run/spark/mailer.env`）。
 - 发失败会换新码重试，一共 3 次，之后标失败并打告警行 `mail_failed`（第 3.11 节）。重发有上限：mailer 领到已发满 3 次的请求（比如发到一半进程被杀、租约过期后又被领）时，直接标失败、打 `mail_failed`，不再发。
 
-**已知代价（知道受害人邮箱的人能干扰）**：每个邮箱每天最多 5 次找回申请、每个码最多错 5 次。所以知道某人邮箱的人，可以在当天用掉这个邮箱的 5 次申请名额（受害人当天就申请不了新码），或者连错 5 次，把受害人手上那个码作废。账号不会因此被盗（验证码仍然只发到邮箱里），管理员仍可在主机上用 `spark_admin account reset-password` 重设。这是限速要换的安全：不限速，8 位码就能被猜。
+**已知代价（知道受害人邮箱的人能干扰）**：每个邮箱每天最多 5 次找回申请、每个码最多错 5 次。所以知道某人邮箱的人，可以在当天用掉这个邮箱的 5 次申请名额（受害人当天就申请不了新码），或者连错 5 次，把受害人手上那个码作废。账号不会因此被盗（验证码仍然只发到邮箱里），管理员仍可在主机上用 `/opt/spark/bin/spark-admin account reset-password` 重设。这是限速要换的安全：不限速，8 位码就能被猜。
 
 **找回密码网页**：`https://<你的域名>/account/reset`，两步：填邮箱点「发验证码」；收到邮件后填验证码和新密码两遍，点「重设密码」。网页是三个静态文件（`cloud/web/reset/` 的 `index.html`、`reset.js`、`reset.css`），由 Caddy 直接发，不经接口进程；网页用同源的 `POST /api/v1/auth/password/forgot` 和 `/reset` 两条接口。
 
@@ -531,7 +545,7 @@ cloud/deploy/scripts/gcp/release.sh --apply HEAD
 1. 打包（包已经有就不重打）。
 2. 主机上没有这个发布就上传、装好。还不切换，正在跑的服务不受影响。
 3. 比较主机上现在的发布和新发布的 `cloud/db/migrations/`：
-   - 有新迁移：先提醒你回滚的限制（见第 4.2 节），然后在主机上先导出一次数据库（backup-db；导出失败就不往下做），再停三个服务（worker、接口、管理后台），打一个数据盘快照 `spark-data-before-<提交号前12位>`（已有同名的就不再打），最后切换。接口大约停 1 分钟。
+   - 有新迁移：先提醒你回滚的限制（见第 4.2 节），然后在主机上先导出一次数据库（backup-db；导出失败就不往下做），再停三个服务（worker、接口、管理后台），打一个数据盘快照 `<部署名>-data-before-<提交号前12位>`（已有同名的就不再打），最后切换。接口大约停 1 分钟。
    - 没有新迁移：直接切换。
 4. 切换时先核对单元没有被 mask（`systemctl mask` 过的单元会被装单元悄悄盖掉，所以碰到就停下报错，什么都不停、不装；是有意停用的先弄清原因，要恢复就 `sudo systemctl unmask <单元>` 再跑）。然后停 worker（当前这一条做完才退，最长 10 分钟）和管理后台，改链接、重装脚本和单元（内容变了才装）、重启服务、核对。管理后台最后起：它起不来时脚本报错，但 worker、接口、Caddy 已经起来了。
 5. 主机上原来的 `spark-release` 跟这个发布里的不一样时（第 4 步装上了新的），对同一个发布自动再切换一次：只装文件、起服务。不这样的话，旧版本的 `spark-release` 不认识新加的单元，装不上。
@@ -543,6 +557,46 @@ cloud/deploy/scripts/gcp/release.sh --apply HEAD
 - 用 `gcp/release.sh`：上面第 5 条会自动再切换一次。看输出里有「再跑一次切换」。
 - 不用 `gcp/release.sh`（自己在主机上切）：切完对同一个发布再跑一次 `sudo /opt/spark/bin/spark-release switch <提交号前12位> --apply`。
 - 两种都要核对：`systemctl is-active spark-console` 是 `active`，`systemctl is-enabled spark-console` 是 `enabled`。
+
+**从 v0.1.1（提交 `3267d93`）升级到 v0.2（站点设置 site.env）**
+
+v0.1.1 主机的实际状态：caddy 单元附加配置 `/etc/systemd/system/caddy.service.d/spark.conf` 是 `[Service]`、`Environment=SPARK_DOMAIN=<域名>`、`ExecReload=`；`/mnt/spark/cloud.json` 有 `domain`、`port`、`model`、`check_interval`、`max_items`（可能还有 `mail`）；`/opt/spark/bin` 里只有 `spark-release`、`fetch-secrets`、`backup-db`，没有 `spark-admin`；八个单元（api、worker、console、secrets、db-backup 加 timer、mailer、mailer-secrets）都不读 site.env；没有 `/etc/spark/site.env`。
+
+升级前核对（都只读）：
+
+1. `gcp/status.sh --apply`：现在是 v0.1.1 的发布，服务都在跑，`https://<域名>/api/v1/health` 回 200。
+2. 在主机上：`sudo cat /etc/systemd/system/caddy.service.d/spark.conf`（`SPARK_DOMAIN` 是对的域名）、`sudo cat /mnt/spark/cloud.json`（`domain` 跟它一样；不一样时迁移会停下，先改成一样）。
+3. 密钥名：Secret Manager 里是 `spark-openrouter-key` 等（部署名 `spark`，v0.2 迁移默认就是 `spark`）。不是这个名字的，先在迁移后把 `site.env` 的 `SPARK_DEPLOY_NAME` 改成对的，再起服务。
+4. 这一版带不带数据库迁移（`release.sh` 自动判断，有就先导出、停服务、打快照）。
+
+升级命令（开发机上，先预览，再 `--apply`）：
+
+```bash
+cloud/deploy/scripts/gcp/release.sh <v0.2 的提交>             # 预览
+cloud/deploy/scripts/gcp/release.sh --apply <v0.2 的提交>
+```
+
+`spark-release switch` 在改发布链接、停 worker **之前**做迁移，顺序固定，每步先查后做，**可以重复跑**：
+
+1. 没有 `site.env` 就生成：主域名取自 caddy 附加配置的 `SPARK_DOMAIN`，没有就取 `cloud.json` 的 `domain`；两处都有又不一样就停下（什么都没改）。旧域名为空，部署名 `spark`。写法：同目录临时文件、`chmod`、`mv` 原子换名（root 0644）。
+2. 重写 caddy 附加配置和 `/etc/caddy/spark-sites.caddy`。改之前把原文件备份到同目录，名字带时间戳（`spark.conf.bak-YYYYmmddHHMMSS`），再原子换名。
+3. 用 caddy 用户对新发布的 Caddyfile 跑 `caddy validate`。**过了才往下走**（后面才停 worker、改链接、装脚本和单元、装 `spark-admin`、重启 caddy 等）。**不过**：把这一趟改过的文件全部还原（有备份的用备份，新建的删掉），停下，写明「发布链接没动，服务没动」，修好后再跑同一条命令。
+4. `cloud.json` 的 `domain` 不删、不改。
+
+升级后核对：
+
+- `sudo cat /etc/spark/site.env`：`SPARK_CLOUD_DOMAIN` 是原来的域名，`SPARK_CLOUD_DOMAIN_ALIASES=` 空，`SPARK_DEPLOY_NAME=spark`；`ls -l` 是 `root root 0644`。
+- `sudo cat /etc/systemd/system/caddy.service.d/spark.conf`：`EnvironmentFile=/etc/spark/site.env`、`Environment=SPARK_DOMAIN=<域名>`、`ExecReload=`；旁边有一个 `spark.conf.bak-<时间戳>`，是 v0.1.1 的原文件。
+- `sudo cat /etc/caddy/spark-sites.caddy`：`<域名> { import spark_site }`。
+- `ls -l /opt/spark/bin/spark-admin` 存在（root 0755）。
+- `curl -sS https://<域名>/api/v1/health` 回 `{"ok":true,"api":1}`；`systemctl is-active spark-api spark-worker spark-mailer caddy spark-console` 都是 active。
+- 第二次跑同一条 `release.sh --apply` 不改任何文件，不产生新备份。
+
+**第一次升级会停一次，要马上重跑同一条命令。** 主机上还是 v0.1.1 的 `spark-release`：它装好新发布的脚本和单元以后，核对新 Caddyfile 时因为 `/etc/caddy/spark-sites.caddy` 还不存在而停下（预期的，未在真主机上验证）。`/opt/spark/bin/spark-release` 这时已经是新的了，**马上再跑一次同一条命令**（`gcp/release.sh --apply <提交>`，或在主机上 `sudo /opt/spark/bin/spark-release switch <提交号前12位> --apply`），这次的迁移照上面的顺序做。停下到重跑之间：worker、管理后台、发信进程都是停着的（旧脚本在核对之前已经停了它们），接口进程还在用旧代码的内存镜像跑；**这段时间不要重启主机**，也不要手动重启 spark-api、spark-mailer、caddy。万一重启了：新单元的 `EnvironmentFile=-/etc/spark/site.env` 带 `-`，`site.env` 还没有也不报错，接口进程退回用 `cloud.json` 的 `domain`，所以接口和发信进程仍起得来；只是 Caddy 的新 Caddyfile 还没装，用的是旧的。
+
+回滚到 v0.1.1：`gcp/rollback.sh --apply <v0.1.1 的提交号前12位>`（带了数据库迁移的升级要照第 4.2 节从导出或快照恢复）。`site.env`、`spark-sites.caddy` 留在主机上，对 v0.1.1 没有影响：它的单元不读 `site.env`，它的 Caddyfile 读 `{$SPARK_DOMAIN}`，而 caddy 附加配置里还有 `Environment=SPARK_DOMAIN=<域名>`，所以 Caddy 照样拿得到域名（旧域名别名在 v0.1.1 下不生效，只服务主域名）。`switch` 回旧发布时仍会核对 Caddyfile，用 `SPARK_DOMAIN` 给旧写法。
+
+升级后以 `cloud.json` 的 `domain` 跟 `site.env` 对不上（也不在旧域名里）为由，接口进程拒绝启动并写明原因：别手改 `cloud.json` 的 `domain`，用第 4.8 节的 `set-domain`。
 
 升级前先核对三件事：
 
@@ -663,7 +717,7 @@ sudo journalctl -u spark-console -n 50 --no-pager      # 管理后台（日志�
 sudo journalctl -u spark-mailer-secrets -u spark-mailer -n 50 --no-pager   # 发信（日志里没有邮箱和验证码）
 sudo journalctl -u caddy -n 50 --no-pager              # 证书
 sudo tail -n 20 /var/log/caddy/spark-access.log        # 访问日志（不记请求头和查询串）
-spark_admin job list
+/opt/spark/bin/spark-admin job list
 systemctl list-timers --no-pager
 ```
 
@@ -722,6 +776,58 @@ gcloud --project=<项目id> compute disks delete spark-restore-test --zone=europ
 
 `/opt/spark/releases` 留最近 5 个。删之前核对不是 `app` 和 `app.prev` 指着的那两个。脚本不删发布目录。
 
+### 4.8 换域名
+
+站点设置（主域名、旧域名、部署名）只放在主机的 `/etc/spark/site.env`。换域名用开发机上的脚本，它先预览，再 `--apply`：
+
+```bash
+cloud/deploy/scripts/gcp/change-domain.sh <新域名>             # 预览：列出每一步
+cloud/deploy/scripts/gcp/change-domain.sh <新域名> --apply
+```
+
+它做这些，每一步失败都停下，写明停在哪一步，修好原因后再跑同一条命令（每一步先查后做）：
+
+1. 查新域名的 DNS：A 记录要指到部署的固定 IP。没指到就停下，写明要加的 A 记录。`--skip-dns-check` 只警告（证书申请会失败，直到 DNS 生效）。
+2. 经 IAP 在主机上跑 `sudo /opt/spark/bin/spark-release set-domain <新> --keep-alias <旧> --apply`：新域名成为主域名，旧域名留作别名，**新旧都能用**。主机上它做：改 `site.env`（原子写，root 0644）、重写 `/etc/caddy/spark-sites.caddy`、`caddy validate`（不过就还原）、把 `cloud.json` 的 `domain` 同步成新的、重启 caddy、spark-api、spark-mailer，再在本机用新 Host 头核对 `http://127.0.0.1:8780/api/v1/health`。
+3. 从本机循环访问 `https://<新域名>/api/v1/health`，等它回 200（Caddy 要先申请证书），最多等 5 分钟。
+4. 改本机部署配置的 `SPARK_DOMAIN`（原子写，只改这一行）。
+5. 存活检查换到新域名：先试原地改 host（`gcloud monitoring uptime update`，**参数未验证**）；失败就新建一个带新域名的检查 `<部署名>-health-<新域名，点换成连字符>`，并提示你在控制台里把告警策略 `<部署名>-health-failing` 的条件换成新检查、删掉旧检查。脚本照规矩不删云资源。
+6. 提示：确认新域名没问题（浏览器、手机端、告警邮件）以后，去掉旧域名：
+
+```bash
+cloud/deploy/scripts/gcp/change-domain.sh <新域名> --drop-old --apply
+```
+
+它读主机上 `site.env` 的旧域名，对每个跑 `set-domain <新> --drop-alias <旧>`。旧域名去掉以后，用它访问接口回 400（Host 不对），Caddy 也不再为它服务。
+
+要点：
+
+- 客户端（手机、电脑端）里填的服务器地址要换成新域名；发信邮件里的网页地址自动跟主域名走（`mailer.conf` 里写过 `SPARK_CLOUD_PUBLIC_URL` 的要手工改）。
+- `set-domain` 也可以直接在主机上跑：`sudo /opt/spark/bin/spark-release set-domain <新域名> [--keep-alias <旧域名>]... [--drop-alias <旧域名>]... [--apply]`，不加 `--apply` 只预览。现在的主域名不会自动变成别名：要留着它就写 `--keep-alias <它>`。
+- `site.env` 以后只在这里改（`set-domain`），不要手改；`cloud.json` 的 `domain` 跟 `site.env` 对不上（也不在旧域名里），接口进程拒绝启动并写明原因。
+- Caddy 的站点地址是主机上从 `site.env` 生成的 `/etc/caddy/spark-sites.caddy`：`<主域名> <旧域名>… { import spark_site }`。不用环境变量展开做站点地址，是因为旧域名为空时空值怎么处理没法在开发机上验证；生成文件的写法永远不会出现空地址。这个写法本身（Caddyfile 里的片段 `spark_site`、`import` 一个生成的文件）也没在真 Caddy 上跑过，见第 6 节。
+
+### 4.9 一个项目放多套部署
+
+一个 Google Cloud 项目里可以放多套部署：在配置文件里给每套一个不同的 `SPARK_NAME`（第 1.3 节），每套用自己的一份配置文件（`--config`）。云上的资源名都是 `<部署名>-<后缀>`；`SPARK_NAME=spark`（默认）时跟以前逐字一样，现有部署不受影响。
+
+| 资源 | 名字 |
+|---|---|
+| 服务账号 | `<部署名>-vm` |
+| 固定 IP | `<部署名>-ip` |
+| 主机、网络标签 | `<部署名>-server` |
+| 数据盘 | `<部署名>-data`（挂到主机时的设备名固定是 `spark-data`，主机侧 `/dev/disk/by-id/google-spark-data` 不变；一台主机只有一套部署） |
+| 密钥 | `<部署名>-openrouter-key`、`<部署名>-asr-key`、`<部署名>-smtp-password` |
+| 防火墙规则 | `<部署名>-allow-https`、`<部署名>-allow-iap-ssh`、`<部署名>-deny-other-ingress` |
+| 快照计划 | `<部署名>-data-daily`、`<部署名>-boot-weekly`；上线前的快照 `<部署名>-data-before-<提交号前12位>` |
+| 监控 | 存活检查 `<部署名>-health`、告警通道 `<部署名>-alert-email`、告警策略 `<部署名>-health-failing`、`<部署名>-alert-lines`、`<部署名>-worker-heartbeat-missing`、日志指标 `<部署名>-worker-heartbeat` |
+
+- 部署名的规则和上限在第 1.3 节（3 到 27 个字符）。
+- 主机侧只有一份站点设置 `site.env`，里面的 `SPARK_DEPLOY_NAME` 决定 `fetch-secrets` 取哪几条密钥：`<部署名>-openrouter-key` 等。每台主机一套部署，部署名要跟配置里的 `SPARK_NAME` 一样（`host-install.sh --deploy-name`）。
+- 名字拼接的规则在三处：`gcp/gcp.sh`（`rname`）、首次部署向导、主机上的 `fetch-secrets`。测试核对三处在几个部署名下拼出同一个名字。
+- 其余写死的地方（有意的）：数据盘的设备名 `spark-data`（主机侧固定）、systemd 单元名 `spark-*.service`（一台主机一套）、主机上的目录 `/opt/spark`、`/mnt/spark`、`/etc/spark`、用户 `spark`。
+- 4.2 节的恢复步骤里的资源名，部署名不是 `spark` 时也按这张表换。
+
 ## 5. 安全设计要点
 
 - **对公网只开 443。** 22 只对 IAP 开，其余入站一律拒。80 不开：证书走 TLS-ALPN 验证。
@@ -741,6 +847,15 @@ gcloud --project=<项目id> compute disks delete spark-restore-test --zone=europ
 这一节也是第 2 步第 10 批和上线时要跑的清单。语法检查只在主机上做：开发机上不装 caddy，测试里只做静态核对。
 
 - `systemd-analyze verify` 八个单元文件不报错（`spark-release switch` 会跑）。
+- 站点设置 `site.env`（都还没有验证）：
+  - systemd 以 root 读 `EnvironmentFile=/etc/spark/site.env`，`/etc/spark` 是 root 0700 也读得到：`sudo systemctl restart spark-api` 起得来；`sudo cat /proc/$(systemctl show -p MainPID --value spark-api)/environ | tr '\0' '\n' | grep '^SPARK_CLOUD_DOMAIN'` 看得到主域名（只看域名，不看别的变量）。值里有空格的 `SPARK_CLOUD_DOMAIN_ALIASES=<旧域名1> <旧域名2>` 被当成一个值（systemd 的 EnvironmentFile 对没加引号的值保留中间的空格；没在实机上验证）。
+  - `sudo ls -l /etc/spark/site.env` 是 `root root 0644`；`ls -ld /etc/spark` 仍是 `drwx------ root root`。
+  - Caddyfile 写法（片段 `spark_site`、`import /etc/caddy/spark-sites.caddy`、生成的站点块里 `import spark_site`）：`runuser -u caddy -- caddy validate` 通过（`switch` 和 `set-domain` 都会跑）；没验证过的是这种写法本身，开发机上没有 caddy。
+  - 带别名时两个域名都能访问：`curl -sS https://<主域名>/api/v1/health` 和 `https://<旧域名>/api/v1/health` 都回 200，两个域名的证书都申请得到；去掉旧域名以后旧域名不再回 200。
+  - 用别名访问接口进程：`curl -H 'Host: <旧域名>' http://127.0.0.1:8780/api/v1/health` 回 200；去掉别名以后回 400。
+  - `cloud.json` 的 `domain` 跟 `site.env` 对不上时接口进程拒绝启动（`journalctl -u spark-api` 里写明原因）；`set-domain` 以后 `cloud.json` 的 `domain` 是新主域名。
+  - `fetch-secrets` 在 `SPARK_DEPLOY_NAME` 不是 `spark` 时取的是 `<部署名>-…` 的密钥（`sudo systemctl start spark-secrets` 成功）。
+  - `gcloud monitoring uptime update` 能不能原地改存活检查的 host：未验证（不行时 change-domain.sh 改为新建一个检查）。
 - 发信进程在加固下能起来并连上 SMTP：`systemctl is-active spark-mailer` 是 active；按第 3.14 节的核对发一封，收到验证码；mailer 起来以后 `sudo ls /run/spark/mailer.env` 报不存在（ExecStartPost 删掉了）。
 - worker 的环境里没有 SMTP 密码：`sudo cat /proc/$(systemctl show -p MainPID --value spark-worker)/environ | tr '\0' '\n' | cut -d= -f1` 里没有 `SPARK_CLOUD_SMTP_PASSWORD`（只看变量名，不看值）。
 - mailer 的地址限制生效：`sudo systemd-run --pty -p IPAddressDeny=169.254.0.0/16 curl -m 5 http://169.254.169.254/` 要失败（同 worker 那一条）；mailer 照常连得上 587 或 465。
