@@ -35,7 +35,9 @@ Spark 阅读：在浏览器里直接读笔记库 Spark/ 目录下生成的 Markd
 from __future__ import annotations
 
 import html
+import ipaddress
 import json
+import secrets
 import os
 import re
 import threading
@@ -90,10 +92,16 @@ def _csp_for_path(path: str):
     # 论文的 PDF 原件是阅读页自己用 iframe 嵌进来的，只有它允许被同源页面嵌入
     if path == "/api/paper_pdf":
         return {"frame-ancestors": "'self'"}
+    # 云端文章（Mac 的 WKWebView 显示，内容不可信）：图片只认 Mac 端的 spark-cloud-img: 协议和本站样式资源，
+    # 不许内联脚本（script-src 'self' 是默认）、不许嵌框架、不许发请求
+    if path == "/api/cloud/render":
+        return {"img-src": "spark-cloud-img: 'self'", "frame-src": "'none'", "connect-src": "'none'",
+                "form-action": "'none'"}
     return None
 
 
-web_guard.install(app, csp={"img-src": "'self' data: https:"}, csp_for_path=_csp_for_path)
+_APP_CSP = {"img-src": "'self' data: https:"}
+web_guard.install(app, csp=_APP_CSP, csp_for_path=_csp_for_path)
 
 
 def _root() -> str:
@@ -216,7 +224,10 @@ _CODE_OR_MATH_RE = re.compile(
     re.S | re.M)
 _MATHY_RE = re.compile(r"[\\^_={]")
 _SHORT_VAR_RE = re.compile(r"[A-Za-z0-9 ,+\-*/<>()|.']{1,10}")
-_MATH_KEY_RE = re.compile(r"SPARKMATH(\d+)X")
+# 占位符带一段每个进程随机的前缀：正文（尤其是云端不可信的正文）里手写的「SPARKMATH0X」认不成占位符，
+# 不会被换成标签、也不会因编号越界抛异常。每次渲染换前缀要改 _take_math / _put_math 的签名，用进程级随机已够（正文看不到它）。
+_PH = secrets.token_hex(8)
+_MATH_KEY_RE = re.compile(rf"SPARKMATH{_PH}_(\d+)X")
 
 
 def _looks_math(tex: str) -> bool:
@@ -244,7 +255,7 @@ def _take_math(body: str) -> tuple[str, list[tuple[bool, str]]]:
         if not tex.strip() or "\n\n" in tex or (block is None and not _looks_math(tex)):
             return m.group(0)
         maths.append((block is not None, tex.strip()))
-        key = f"SPARKMATH{len(maths) - 1}X"
+        key = f"SPARKMATH{_PH}_{len(maths) - 1}X"
         # 单独成行的 $$…$$ 自成一段
         return f"\n\n{key}\n\n" if block is not None and alone(m) else key
 
@@ -256,18 +267,21 @@ def _put_math(out: str, maths: list[tuple[bool, str]]) -> str:
         return out
 
     def sub(m):
-        display, tex = maths[int(m.group(1))]
+        i = int(m.group(1))
+        if i >= len(maths):   # 对不上的编号：原样留着
+            return m.group(0)
+        display, tex = maths[i]
         if display:
             return f'<div class="math">$${html.escape(tex)}$$</div>'
         return f'<span class="math">\\({html.escape(tex)}\\)</span>'
 
     # 自成一段的公式块不要再套一层 <p>
-    out = re.sub(r"<p>(SPARKMATH\d+X)</p>", lambda m: m.group(1), out)
+    out = re.sub(rf"<p>(SPARKMATH{_PH}_\d+X)</p>", lambda m: m.group(1), out)
     return _MATH_KEY_RE.sub(sub, out)
 
 
 _FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n", re.S)
-_WIKILINK_RE = re.compile(r"\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\]")
+_WIKILINK_RE = re.compile(r"\[\[((?:(?!\[\[)[^\]|#])+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\]")
 # 整理稿的双语结构：原文一段（或标题），紧跟一个只装译文的引用块
 _PAIR_RE = re.compile(
     r"(<(p|h[1-6])>(?:(?!</\2>).)*</\2>)\n<blockquote>\n((?:(?!</?blockquote>).)*)</blockquote>", re.S)
@@ -317,19 +331,21 @@ def _wikilink_target(name: str, here_dir: str) -> str | None:
     return cand if cand and os.path.isfile(cand) else None
 
 
-def _wikilink_html(m: re.Match, here_dir: str) -> str:
-    target = _wikilink_target(m.group(1), here_dir)
+def _wikilink_html(m: re.Match, here_dir: str | None) -> str:
     label = html.escape((m.group(2) or m.group(1)).strip())
+    if here_dir is None:   # 云端文章：不查本机笔记库，一律纯文字
+        return label
+    target = _wikilink_target(m.group(1), here_dir)
     if not target:
         return label
     return f'<a href="{html.escape(_link(target))}">{label}</a>'
 
 
-def _inline(value: object, here_dir: str) -> str:
+def _inline(value: object, here_dir: str | None) -> str:
     if isinstance(value, list):
         return "".join(f'<span class="chip">{_inline(v, here_dir)}</span>' for v in value)
     text = str(value)
-    if re.match(r"https?://", text):
+    if re.match(r"https?://", text) and not (here_dir is None and _cloud_local_host(text)):   # 云端文章：本机地址不做链接
         e = html.escape(text)
         return f'<a href="{e}" target="_blank" rel="noopener">{e}</a>'
     out, pos = [], 0
@@ -345,7 +361,7 @@ def _inline(value: object, here_dir: str) -> str:
 # 页面上脚注号换成一个不带字的小气泡（选字、找原文都不受影响），文末那几行不显示，点气泡看、改、删。
 _NOTE_DEF_RE = re.compile(r"^\[\^note-(\d+)\]:[ \t]?(.*)$", re.M)
 _NOTE_REF_RE = re.compile(r"\[\^note-(\d+)\](?!:)")
-_NOTE_KEY_RE = re.compile(r"SPARKNOTE(\d+)X")
+_NOTE_KEY_RE = re.compile(rf"SPARKNOTE{_PH}_(\d+)X")
 
 
 def _note_defs(text: str) -> dict[int, str]:
@@ -357,7 +373,7 @@ def _take_notes(body: str) -> tuple[str, dict[int, str]]:
         return body, {}
     notes = _note_defs(body)
     body = re.sub(r"^\[\^note-\d+\]:.*\n?", "", body, flags=re.M)
-    return _NOTE_REF_RE.sub(lambda m: f"SPARKNOTE{m.group(1)}X" if int(m.group(1)) in notes else "", body), notes
+    return _NOTE_REF_RE.sub(lambda m: f"SPARKNOTE{_PH}_{m.group(1)}X" if int(m.group(1)) in notes else "", body), notes
 
 
 def _put_notes(out: str, notes: dict[int, str]) -> str:
@@ -366,6 +382,8 @@ def _put_notes(out: str, notes: dict[int, str]) -> str:
 
     def bubble(m: re.Match) -> str:
         nid = int(m.group(1))
+        if nid not in notes:
+            return m.group(0)
         return (f'<button type="button" class="note-ref" data-note="{nid}" data-text="{html.escape(notes[nid])}" '
                 f'aria-label="批注：{html.escape(notes[nid])}" title="{html.escape(notes[nid])}"></button>')
     return _NOTE_KEY_RE.sub(bubble, out)
@@ -377,14 +395,16 @@ def render_markdown(text: str, here_dir: str, *, bilingual: bool = False, date_h
     return title, out
 
 
-def _render(text: str, here_dir: str, *, bilingual: bool | None = False,
-            date_hint: str = "") -> tuple[str, str, list[dict]]:
+def _render(text: str, here_dir: str | None, *, bilingual: bool | None = False,
+            date_hint: str = "", md=None) -> tuple[str, str, list[dict]]:
     """返回 (标题, 正文 HTML, 标题列表)。标题都带上锚点；开头的元信息收进一个默认折起的 <details>。
-    只改排版不动文字：高亮是拿选中的文字回源码里找的，页面上的字要和源码对得上。"""
+    只改排版不动文字：高亮是拿选中的文字回源码里找的，页面上的字要和源码对得上。
+    here_dir=None（云端文章）：不查笔记库，[[wikilink]] 一律纯文字。md：换用别的 Markdown 解析器（云端用更严的）。"""
+    text = text.replace(_PH, "")   # 占位符的随机前缀万一被正文拿到，也不能让正文造出占位符
     meta, body = _split_frontmatter(text)
 
     def wl(m):
-        target = _wikilink_target(m.group(1), here_dir)
+        target = _wikilink_target(m.group(1), here_dir) if here_dir is not None else None
         label = (m.group(2) or m.group(1)).strip()
         return f"[{label}](<{_link(target)}>)" if target else label
 
@@ -393,7 +413,7 @@ def _render(text: str, here_dir: str, *, bilingual: bool | None = False,
     title_m = re.search(r"^# (.+)$", body, re.M)
     title = title_m.group(1).strip() if title_m else ""
     body, maths = _take_math(body)
-    out = _put_notes(_put_math(_md(body), maths), notes)
+    out = _put_notes(_put_math((md or _md)(body), maths), notes)
     if bilingual is None:
         bilingual = _looks_bilingual(out)
     if bilingual:
@@ -557,7 +577,7 @@ def _meta_label(fields: dict[str, str], date_hint: str) -> str:
     return " · ".join(p for p in parts if p) or "文档信息"
 
 
-def _fold_meta(out: str, meta: list[tuple[str, object]], here_dir: str, date_hint: str) -> str:
+def _fold_meta(out: str, meta: list[tuple[str, object]], here_dir: str | None, date_hint: str) -> str:
     m = _META_HEAD_RE.match(out)
     items = m.group(2) if m else None
     if not meta and not items:
@@ -604,6 +624,7 @@ def _anchor_headings(out: str) -> tuple[str, list[dict]]:
     """给正文里的标题加 id（重名的依次加 -2、-3）。引用块里的标题（整理稿的中文译文）不加，
     它的文字记到前面那个原文标题上，目录里当副标题。"""
     used = set(_RESERVED_IDS)
+    next_n: dict[str, int] = {}
     heads: list[dict] = []
     parts, pos, quote, in_tr = [], 0, 0, False
     for m in _HEADING_SCAN_RE.finditer(out):
@@ -623,9 +644,14 @@ def _anchor_headings(out: str) -> tuple[str, list[dict]]:
                     heads[-1]["sub"] = text
                 continue
             base = _slug(text)
-            hid, n = base, 2
-            while hid in used:
-                hid, n = f"{base}-{n}", n + 1
+            hid = base
+            if hid in used:   # 同名标题依次 -2、-3…；每个 slug 记下一次从哪个数开始，不再每次从 2 数起（几万个同名标题是平方级）
+                n = next_n.get(base, 2)
+                hid = f"{base}-{n}"
+                while hid in used:
+                    n += 1
+                    hid = f"{base}-{n}"
+                next_n[base] = n + 1
             used.add(hid)
             level = int(m.group(1))
             parts += [out[pos:m.start()], f'<h{level} id="{hid}">{m.group(2)}</h{level}>']
@@ -720,24 +746,33 @@ _SETTINGS = (
 
 def _page(title: str, crumbs: list[tuple[str, str]], body: str, *, wide: bool = False,
           actions: str = "", toc: list[dict] | None = None, scripts: tuple[str, ...] = (),
-          styles: tuple[str, ...] = ()) -> str:
+          styles: tuple[str, ...] = (), cloud: bool = False, csp_meta: str = "") -> str:
+    """cloud=True：云端文章的只读页。不带 reader.js（它会写阅读记录、调本机接口）、不带任何动作按钮、
+    「回到 Spark」、系统设置和「Aa」面板；面包屑只是文字。只剩 read-prefs.js、theme.js（只读写浏览器本地偏好）。"""
     sr = request.script_root
     # 手机上面包屑只留「上一级」：最近的一个能点的上级，跳过单集底下的 notes/speech/transcripts
     # 这一层（从单集回到节目，不回到文件夹列表）；首页没有上级，就留当前这一项
     up = next((i for i in range(len(crumbs) - 1, -1, -1)
                if crumbs[i][1] and crumbs[i][0] not in _KIND_DIRS), len(crumbs) - 1)
     nav = " <span class=\"sep\">/</span> ".join(
-        (f'<a href="{html.escape(u)}"' if u else "<span") + (' class="up"' if i == up else "")
-        + f">{html.escape(t)}" + ("</a>" if u else "</span>")
+        (f'<a href="{html.escape(u)}"' if u and not cloud else "<span") + (' class="up"' if i == up else "")
+        + f">{html.escape(t)}" + ("</a>" if u and not cloud else "</span>")
         for i, (t, u) in enumerate(crumbs))
     side, top = _toc_html(toc or [])
     classes = " ".join(c for c in ("wide" if wide else "", "has-toc" if side else "") if c)
     if side:
         body = f'<div class="with-toc">{side}<div class="content">{top}{body}</div></div>'
+    if cloud:
+        bar = f'<header class="bar"><nav class="crumbs">{nav}</nav></header>'
+        reader_js = ""
+    else:
+        bar = (f'<header class="bar"><a class="home" href="/" aria-label="回到 Spark" title="回到 Spark">←<span> 回到 Spark</span></a>'
+               f'<nav class="crumbs">{nav}</nav><div class="actions">{actions}<a class="btn" href="/settings">系统设置</a>{_SETTINGS}</div></header>')
+        reader_js = f'<script src="{sr}/static/reader.js"></script>'
     return f"""<!DOCTYPE html>
 <html lang="zh-CN" class="reader">
 <head>
-<meta charset="utf-8" />
+<meta charset="utf-8" />{csp_meta}
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>{html.escape("书架 — Spark" if title == "书架" else f"{title} — Spark")}</title>
 <link rel="icon" href="/static/icon.png" />
@@ -747,11 +782,11 @@ def _page(title: str, crumbs: list[tuple[str, str]], body: str, *, wide: bool = 
 <script src="{sr}/static/theme.js"></script>
 </head>
 <body>
-<header class="bar"><a class="home" href="/" aria-label="回到 Spark" title="回到 Spark">←<span> 回到 Spark</span></a><nav class="crumbs">{nav}</nav><div class="actions">{actions}<a class="btn" href="/settings">系统设置</a>{_SETTINGS}</div></header>
+{bar}
 <main class="{classes}">
 {body}
 </main>
-<script src="{sr}/static/reader.js"></script>{"".join(f'<script src="{sr}/static/{s}"></script>' for s in scripts)}{_MATH_ASSETS.format(sr=sr) if 'class="math"' in body else ""}
+{reader_js}{"".join(f'<script src="{sr}/static/{s}"></script>' for s in scripts)}{_MATH_ASSETS.format(sr=sr) if 'class="math"' in body else ""}
 </body>
 </html>"""
 
@@ -4388,6 +4423,182 @@ def vault_attachment(fid: str, name: str):
     path, data = hit
     mime = mimetypes.guess_type(path)[0] or "application/octet-stream"
     return _no_store(send_file(io.BytesIO(data), mimetype=mime, max_age=0))
+
+
+# ---------------------------------------------------------------- 云端文章渲染（POST /api/cloud/render）
+# Mac App 从 Spark Cloud 取到公共文章的 Markdown，交到这里排成跟阅读页同一套样式的 HTML（规格 docs 交接：cloud-mac-spec §4、§8）。
+# 内容不可信：只渲染，不读写笔记库、不记阅读记录、不进搜索和最新页、不联网、不缓存、不写日志。
+
+CLOUD_RENDER_MAX_BYTES = 2 * 1024 * 1024
+CLOUD_IMAGE_EXTS = {"png", "jpg", "jpeg", "gif", "webp"}
+CLOUD_IMAGE_SCHEME = "spark-cloud-img:///"
+_CLOUD_CTRL_RE = re.compile(r"[\x00-\x20\x7f-\x9f​-‏  ﻿]")
+_CLOUD_LINK_RE = re.compile(r"(?:https?://|mailto:)[^\s]", re.I)
+
+
+def _cloud_url(url: str) -> str:
+    """浏览器看到的那个 URL：HTML 实体解一层（输出时会再转义一层，浏览器解回来的正是它），
+    去掉空白和控制字符（浏览器解析 scheme 时会忽略 tab、换行）。"""
+    return _CLOUD_CTRL_RE.sub("", html.unescape(url or ""))
+
+
+def _cloud_local_host(u: str) -> bool:
+    """链接指向本机（127.x、localhost、::1、0.0.0.0、*.localhost）？按 urllib.parse 解出的主机名判断。
+    解析不了的 http(s) 链接也当本机处理（宁可降成文字）。"""
+    try:
+        host = urllib.parse.urlsplit(u).hostname   # 小写，去掉端口、用户名和 IPv6 的方括号
+    except ValueError:
+        return True
+    if not host:
+        return True
+    host = host.rstrip(".")
+    if host == "localhost" or host.endswith(".localhost") or host == "0.0.0.0":
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if getattr(ip, "ipv4_mapped", None):
+        ip = ip.ipv4_mapped
+    return ip.is_loopback or ip.is_unspecified
+
+
+def _cloud_path_ok(path: str) -> bool:
+    """云端公共库里的相对路径：不能越界、不能是隐藏段。解码到不再变化为止，每一层都要合规。"""
+    seen = path
+    for _ in range(4):
+        if not seen:
+            return True
+        if "\x00" in seen or "\\" in seen or any(ord(c) < 32 or ord(c) == 127 for c in seen):
+            return False
+        if seen.startswith("/"):
+            return False
+        if any(seg == ".." or seg.startswith(".") for seg in seen.split("/")):
+            return False
+        nxt = urllib.parse.unquote(seen)
+        if nxt == seen:
+            return True
+        seen = nxt
+    return False
+
+
+def _cloud_image_src(url: str, folder: str) -> str | None:
+    """相对图片 → spark-cloud-img:///<公共库路径>（每段百分号编码）；不合规返回 None。"""
+    u = _cloud_url(url)
+    if not u or re.match(r"(?i)^[a-z][a-z0-9+.-]*:", u) or u.startswith(("/", "\\", "#", "?")):
+        return None
+    if "?" in u or "#" in u:
+        return None
+    u = "/".join(x for x in u.split("/") if x != ".")   # 「./a.png」的 . 段无害，先去掉（%2e 写法留着，下面照样查）
+    if not _cloud_path_ok(u):
+        return None
+    rel = urllib.parse.unquote(u)
+    if not _cloud_path_ok(rel):
+        return None
+    segs = [x for x in (folder.split("/") + rel.split("/")) if x not in ("", ".")]
+    if not segs or not _cloud_path_ok("/".join(segs)):
+        return None
+    if segs[-1].rsplit(".", 1)[-1].lower() not in CLOUD_IMAGE_EXTS or "." not in segs[-1]:
+        return None
+    return CLOUD_IMAGE_SCHEME + "/".join(urllib.parse.quote(x, safe="") for x in segs)
+
+
+class _CloudRenderer(_Renderer):
+    """云端文章用的渲染器：原始 HTML 一律转义（escape=True）；链接只留 http、https、mailto 和页内锚点；
+    图片只认相对路径的 png/jpg/jpeg/gif/webp，改写成 spark-cloud-img:；外链图片换成指向原地址的普通链接。"""
+    folder = ""
+
+    def link(self, text, url, title=None):
+        u = _cloud_url(url)
+        if not (u.startswith("#") or _CLOUD_LINK_RE.match(u)):
+            return text
+        if u[:4].lower() == "http" and _cloud_local_host(u):
+            return text   # 本机地址（本机服务、其它本机端口）：云端内容不能引人去点   # 不认的写法（javascript:、data:、相对路径…）：去掉 href，只留字
+        s = f'<a href="{html.escape(u)}"'
+        if title:
+            s += f' title="{html.escape(title)}"'
+        if u[:4].lower() == "http":
+            s += ' target="_blank" rel="noopener noreferrer"'
+        return s + ">" + text + "</a>"
+
+    def image(self, text, url, title=None):
+        alt = html.escape(html.unescape(re.sub(r"<[^>]*>", "", text)))
+        u = _cloud_url(url)
+        if re.match(r"(?i)https?://[^\s]", u):   # 外链图片不加载：换成指向原地址的普通链接
+            return self.link(alt or html.escape(u), u, title)
+        src = _cloud_image_src(url, self.folder)
+        if src is None:
+            return alt
+        s = f'<img src="{html.escape(src)}" alt="{alt}"'
+        if title:
+            s += f' title="{html.escape(title)}"'
+        return s + " />"
+
+
+def _cloud_markdown(folder: str):
+    r = _CloudRenderer(escape=True)
+    r.folder = folder
+    return mistune.create_markdown(renderer=r, plugins=["table", "strikethrough", "url", _mark_plugin])
+
+
+def _cloud_page(markdown: str, path: str) -> str:
+    folder = "/".join(path.split("/")[:-1]) if path else ""
+    title, body, heads = _render(markdown, None, bilingual=None,
+                                 date_hint=_entry_label(path.rsplit("/", 1)[-1])[0] if path else "",
+                                 md=_cloud_markdown(folder))
+    lang_attr = ' lang="en"' if body_language(body) == "en" else ""
+    article = f'<article class="doc"{lang_attr} data-notes="false" data-excerptable="false" data-article="false">{body}</article>'
+    crumbs = [(x, "") for x in path.split("/")] if path else []
+    if crumbs and crumbs[-1][0].endswith(".md"):
+        crumbs[-1] = (crumbs[-1][0][:-3], "")
+    name = path.rsplit("/", 1)[-1][:-3] if path.endswith(".md") else ""
+    # 响应头之外页面里再写一份 CSP（loadHTMLString 的页面不一定带响应头）；meta 不支持 frame-ancestors，去掉
+    csp = web_guard.build_csp(_APP_CSP, _csp_for_path("/api/cloud/render"), {"frame-ancestors": None})
+    meta = f'\n<meta http-equiv="Content-Security-Policy" content="{html.escape(csp)}" />'
+    return _page(title or name or "云端文章", crumbs, article, wide='class="pair' in body,
+                 toc=_toc_entries(heads), cloud=True, csp_meta=meta)
+
+
+def _cloud_error(msg: str, status: int):
+    resp = jsonify({"error": msg})
+    resp.status_code = status
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.route("/api/cloud/render", methods=["POST"])
+def api_cloud_render():
+    """请求 {"markdown": str, "path": str}（path 是云端公共库里的相对路径，只用来算图片的文件夹，可以空）。
+    只接受本机（Host、Origin 由 core/web_guard 管，这里再认 remote_addr）。不写日志：不往 logger 里放任何正文。"""
+    if request.remote_addr not in ("127.0.0.1", "::1"):
+        return _cloud_error("只接受本机访问", 403)
+    length = request.content_length
+    if length is not None and length > CLOUD_RENDER_MAX_BYTES:
+        return _cloud_error("请求体太大", 413)
+    raw = request.stream.read(CLOUD_RENDER_MAX_BYTES + 1)
+    if len(raw) > CLOUD_RENDER_MAX_BYTES:
+        return _cloud_error("请求体太大", 413)
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError, RecursionError):   # 「[」堆几十万层会让 json 递归爆栈
+        return _cloud_error("请求体不是 JSON", 400)
+    if not isinstance(data, dict) or not isinstance(data.get("markdown"), str):
+        return _cloud_error("markdown 必须是字符串", 400)
+    path = data.get("path", "")
+    if path is None:
+        path = ""
+    if not isinstance(path, str) or len(path) > 1024 or not _cloud_path_ok(path):
+        return _cloud_error("path 不合规", 400)
+    try:
+        page = _cloud_page(data["markdown"], path)
+    except RecursionError:   # 嵌套太深（几十万个「[」）：算请求不合规，不写日志、不出堆栈
+        return _cloud_error("嵌套太深", 400)
+    except Exception:   # 不把正文写进日志，也不把异常细节回给调用方
+        return _cloud_error("渲染失败", 500)
+    resp = app.make_response(page)
+    resp.headers["Content-Type"] = "text/html; charset=utf-8"
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
 
 
 if __name__ == "__main__":
