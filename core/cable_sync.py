@@ -1532,7 +1532,8 @@ def sync_device(device: dict, *, transport: Optional[Transport] = None) -> dict:
             atomic.write_json(cache_path, sha_cache)
             now = datetime.now().astimezone().isoformat(timespec="seconds")   # 2026-11-02T10:05:00+08:00，手机端按 ISO 8601 读
             # removed（手机端照这个读）：{相对路径: blob sha}，sha 算法同 files[路径][0]。电脑上改名、搬家后删掉的旧路径，
-            # 保留 60 天；路径又出现在 files 里就不放。手机上这个路径的文件 blob sha 相同才删（不同说明手机上改过，留着）。
+            # 保留 60 天；路径又出现在 files 里就不放。手机一律移进手机回收站，不做永久删除：blob sha 相同标「电脑上已删除或改名」，
+            # 不同（手机上改过、已交给电脑）标「别的设备上删掉的」，用户可以放回。手机上还没交的改动不动。
             # 旧版手机不认这个字段，照旧只靠 files 对比。
             manifest = {"version": 1, "generated_at": now, "device": device.get("name"), "files": files,
                         "deleted": deleted_versions(root, files), "removed": removed}
