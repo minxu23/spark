@@ -632,6 +632,17 @@ def _pieces(markdown: str) -> list[dict]:
             tr = b[2:]
             prev["translated"] = tr[len(prev["marker"]):] if prev["marker"] and tr.startswith(prev["marker"]) else tr
             continue
+        # 译出来跟原文一样、不带汉字的译文（人名、署名：「– Devon Eriksen」译成「> ——Devon Eriksen」）：
+        # 只比字母和数字，跟前面那段原文一样就是它的译文，不当成新的英文引用再送去翻译。
+        # 前面那段已经有译文了，这一段是以前补译叠出来的重复（12-06 一篇剪藏的署名叠到 8 行）：原样留着，不再翻译
+        owner = prev.get("dup_of", prev) if prev else None
+        if b.startswith("> ") and owner and not owner["plain"] and _same_letters(b[2:], owner["source"]):
+            if not owner.get("translated"):
+                tr = b[2:]
+                owner["translated"] = tr[len(owner["marker"]):] if owner["marker"] and tr.startswith(owner["marker"]) else tr
+            else:
+                out.append({"original": b, "plain": True, "dup_of": owner})
+            continue
         # 图片、代码、表格、单独成行的公式不翻译
         if b.startswith(("![", "```", "|", "$$")) or not re.search(r"[A-Za-z]{2}", b):
             out.append({"original": b, "plain": True})
@@ -645,6 +656,12 @@ def _pieces(markdown: str) -> list[dict]:
         source = re.sub(r"\[\^note-\d+\]", "", line[len(marker):])
         out.append({"marker": marker, "source": source, "original": b, "plain": False})
     return out
+
+
+def _same_letters(a: str, b: str) -> bool:
+    """只看英文字母和数字（不分大小写）一样，而且有字母：标点、破折号、空格不算。"""
+    ka = re.sub(r"[^a-z0-9]", "", a.lower())
+    return bool(re.search(r"[a-z]", ka)) and ka == re.sub(r"[^a-z0-9]", "", b.lower())
 
 
 def _parse_numbered(raw: str) -> dict[int, str]:

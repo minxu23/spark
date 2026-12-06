@@ -978,3 +978,41 @@ def test_deep_summary_on_phone_headings_and_fold(tmp_path):
     assert (3, "核心观点") in deep and (3, "关键数据和例子") in deep
     assert [t for l, t in deep if l <= 2] == ["A: b/c?", "摘要", "正文", "Section"]
     assert got["简短"]["guide"] == []
+
+
+def test_译文跟原文一样的署名_再补译不再叠一行():
+    """12-06：署名「– Devon Eriksen」译出来没有汉字，每补译一次就多一行「> – Devon Eriksen」，叠到 8 行。"""
+    md = "A long English paragraph about agency and acting without permission.\n\n– Devon Eriksen"
+
+    def ask(prompt, **kw):
+        body = prompt.split("===== 原文 =====")[1]
+        out = []
+        for n, src in re.findall(r"^\[(\d+)\] (.*)$", body, re.M):
+            out.append(f"[{n}] ——Devon Eriksen" if "Devon" in src else f"[{n}] 关于能动性的一段。")
+        return "\n".join(out)
+
+    once, missed = cc.translate(md, ask)
+    assert missed == 0 and once.count("Devon Eriksen") == 2
+    sent = []
+    twice, _ = cc.translate(once, lambda p, **kw: sent.append(p) or "")
+    assert twice == once and not sent                    # 都有译文了：不调模型、不加行
+
+
+def test_以前叠出来的重复署名_原样留着_不再翻译():
+    md = ("Some English paragraph that is long enough to need a translation here.\n\n> 一段译文\n\n"
+          "– Devon Eriksen\n\n> – Devon Eriksen\n\n> – Devon Eriksen\n\n> ——Devon Eriksen")
+    sent = []
+    out, missed = cc.translate(md, lambda p, **kw: sent.append(p) or "")
+    assert out == md and missed == 0 and not sent
+
+
+def test_段落后面真正的英文引用_照样翻译():
+    md = "We asked the founder about it.\n\n> Agency is the tendency to act rather than wait."
+    sent = []
+
+    def ask(prompt, **kw):
+        sent.append(prompt)
+        return "\n".join(f"[{n}] 译文{n}" for n in re.findall(r"^\[(\d+)\]", prompt.split("===== 原文 =====")[1], re.M))
+
+    out, missed = cc.translate(md, ask)
+    assert missed == 0 and "Agency is the tendency" in sent[0] and out.count("> 译文") == 2
