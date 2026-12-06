@@ -39,6 +39,19 @@
 		5A0000000000000000000010 /* SparkShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = SparkShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		5A0000000000000000000031 /* Exceptions for "Shared" folder in "SparkShare" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				CloudClient.swift,
+				CloudCore.swift,
+				CloudFixtureStub.swift,
+				CloudHTTP.swift,
+			);
+			target = 5A0000000000000000000013 /* SparkShare */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		5A0000000000000000000002 /* Spark */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
@@ -46,6 +59,9 @@
 			sourceTree = "<group>";
 		};
 		5A0000000000000000000011 /* Shared */ = {
+			exceptions = (
+				5A0000000000000000000031 /* Exceptions for "Shared" folder in "SparkShare" target */,
+			);
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = Shared;
 			sourceTree = "<group>";

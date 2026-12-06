@@ -1,7 +1,9 @@
 import Foundation
 import Observation
 import Security
+#if canImport(UIKit)
 import UIKit
+#endif
 
 /// Spark Cloud 客户端（公共这一侧）：令牌、会话、联网、缓存。纯逻辑在 CloudCore.swift。
 ///
@@ -138,7 +140,11 @@ final class CloudSession {
         if loggedIn { generation += 1 }
     }
 
+    #if os(iOS)
     var deviceName: String { CloudRequest.deviceName(UIDevice.current.model) }
+    #else
+    var deviceName: String { CloudRequest.deviceName("Mac") }
+    #endif
 
     // MARK: 地址
 

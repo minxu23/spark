@@ -1,4 +1,4 @@
-"""手机端 Spark Cloud 客户端（apps/mobile-ios/Spark/CloudCore.swift、CloudClient.swift、CloudViews.swift）：公共这一侧。
+"""手机端 Spark Cloud 客户端（apps/mobile-ios/Shared/CloudCore.swift、CloudClient.swift（Spark/CloudViews.swift））：公共这一侧。
 
 - 对照测试：在测试里起 cloud/api 的 Flask 测试客户端（夹具同 tests/test_cloud_api_catalog.py），录下真实返回体
   （register、login、session、catalog、follows、latest 含翻页、各错误码），交给 swiftc 编出来的探针解析，字段逐个对上；
@@ -29,6 +29,12 @@ from cloud.accounts import invites  # noqa: E402
 
 pytestmark = [needs_swiftc]
 SPARK = ROOT / "apps" / "mobile-ios" / "Spark"
+SHARED = ROOT / "apps" / "mobile-ios" / "Shared"
+MOVED = {"CloudCore.swift", "CloudClient.swift", "CloudHTTP.swift", "CloudFixtureStub.swift"}
+
+
+def _path(name):
+    return (SHARED if name in MOVED else SPARK) / name
 NEW_FILES = ["CloudCore.swift", "CloudClient.swift", "CloudViews.swift", "CloudFixtureStub.swift"]
 
 MAIN = r'''
@@ -154,7 +160,7 @@ print(String(decoding: data, as: UTF8.self))
 
 @pytest.fixture(scope="module")
 def probe():
-    return build("cloud_core", ["Spark/CloudCore.swift"], MAIN)
+    return build("cloud_core", ["Shared/CloudCore.swift"], MAIN)
 
 
 # ---------------------------------------------------------------- 录真实服务端的返回体
@@ -632,7 +638,7 @@ print(String(decoding: try! JSONSerialization.data(withJSONObject: out, options:
 
 @pytest.fixture(scope="module")
 def http_probe():
-    return build("cloud_http", ["Spark/CloudCore.swift", "Spark/CloudHTTP.swift"], HTTP_MAIN)
+    return build("cloud_http", ["Shared/CloudCore.swift", "Shared/CloudHTTP.swift"], HTTP_MAIN)
 
 
 class _Servers:
@@ -757,7 +763,7 @@ def _strip(line):
 def _code(name):
     """(行号, 去掉注释的代码行)。整行注释、行尾注释去掉，字符串原样保留"""
     out = []
-    for i, line in enumerate((SPARK / name).read_text(encoding="utf-8").split("\n"), 1):
+    for i, line in enumerate(_path(name).read_text(encoding="utf-8").split("\n"), 1):
         if line.strip().startswith("//"):
             continue
         out.append((i, _strip(line)))
@@ -875,7 +881,7 @@ def test_静态_URLSession拒绝重定向_不缓存_证书照常校验():
 
 
 def test_静态_云端内容不进笔记库_搜索_最新页_同步():
-    mentions = {p.name for p in SPARK.glob("*.swift") if re.search(r"\bCloud(Store|Session|Shelf|ArticleRef|ArticleView|Cache|HTTP|Path|Parse|Request|Image|Race)\b|mdCloudImage", p.read_text(encoding="utf-8"))}
+    mentions = {p.name for p in [*SPARK.glob("*.swift"), *SHARED.glob("*.swift")] if re.search(r"\bCloud(Store|Session|Shelf|ArticleRef|ArticleView|Cache|HTTP|Path|Parse|Request|Image|Race)\b|mdCloudImage", p.read_text(encoding="utf-8"))}
     assert mentions <= {"CloudCore.swift", "CloudClient.swift", "CloudHTTP.swift", "CloudViews.swift", "CloudFixtureStub.swift", "LibraryView.swift", "MeView.swift", "Markdown.swift"}, mentions
     for n in ["Vault.swift", "LibrarySearch.swift", "LatestView.swift", "DeviceSync.swift", "Library.swift", "LocalNotes.swift", "ServerLink.swift"]:
         assert n not in mentions, n
@@ -951,10 +957,10 @@ def test_静态_界面_重取_不重建List_文章退回():
 
 
 def test_静态_样例库模式不联网_替身只在DEBUG():
-    stub = (SPARK / "CloudFixtureStub.swift").read_text(encoding="utf-8")
+    stub = _path("CloudFixtureStub.swift").read_text(encoding="utf-8")
     assert stub.startswith("#if DEBUG") and stub.rstrip().endswith("#endif")
     assert not re.search(r"URLSession|URLRequest|NWConnection", stub)
-    http = (SPARK / "CloudHTTP.swift").read_text(encoding="utf-8")
+    http = _path("CloudHTTP.swift").read_text(encoding="utf-8")
     i = http.index("static func send(")
     seg = http[i:http.index("var req = URLRequest", i)]
     assert "#if DEBUG\n        if Fixture.isOn { return try CloudFixtureStub.respond(spec) }\n        #endif" in seg
