@@ -1016,3 +1016,12 @@ def test_段落后面真正的英文引用_照样翻译():
 
     out, missed = cc.translate(md, ask)
     assert missed == 0 and "Agency is the tendency" in sent[0] and out.count("> 译文") == 2
+
+
+def test_只有一行旧重复_也不送去翻译():
+    """原段、一行译文、一行旧重复：重复那行不能当成要翻译的新段落。"""
+    md = ("A long English paragraph about agency and acting without permission.\n\n> 关于能动性的一段。\n\n"
+          "– Devon Eriksen\n\n> ——Devon Eriksen\n\n> – Devon Eriksen")
+    sent = []
+    out, missed = cc.translate(md, lambda p, **kw: sent.append(p) or "")
+    assert out == md and missed == 0 and not sent
