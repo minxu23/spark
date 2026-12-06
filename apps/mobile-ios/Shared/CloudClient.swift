@@ -13,17 +13,31 @@ import UIKit
 
 // MARK: 钥匙串
 
-/// 令牌的钥匙串。service 独立，account = 服务器地址（域名）；只在这台设备上、第一次解锁后可读，不进 iCloud 钥匙串
+/// 令牌的钥匙串。service 独立，account = 服务器地址（域名）；不进 iCloud 钥匙串。
+/// iOS：第一次解锁后可读、只在这台设备上（kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly）。
+/// macOS：条目在传统的 login keychain 里，kSecAttrAccessible…ThisDeviceOnly 不起作用；
+/// 条目的访问控制绑定创建它的程序签名（ad-hoc 签名每次重编都变）。
+/// 数据保护钥匙串（kSecUseDataProtectionKeychain）要 entitlements，这一版不用。
 enum CloudTokenStore {
-    static let service = "spark.cloud.token"
+    static let productionService = "spark.cloud.token"
     private static let lock = NSLock()
     private static var memory: [String: String] = [:]   // 样例库模式：不碰钥匙串，只在内存里
 
+    #if DEBUG
+    // 只在 DEBUG 下可换（测试用 "spark.cloud.token.test"）；Release 固定为正式值。读写都过 lock。
+    nonisolated(unsafe) private static var serviceOverride: String?
+    static var service: String { lock.lock(); defer { lock.unlock() }; return serviceOverride ?? productionService }
+    static func setServiceForTesting(_ s: String?) { lock.lock(); serviceOverride = s; lock.unlock() }
+    #else
+    static var service: String { productionService }
+    #endif
+
     private static func query(_ account: String) -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account,
+         kSecUseAuthenticationUI as String: kSecUseAuthenticationUIFail]
     }
 
-    /// 钥匙串暂时读不了（设备第一次解锁前后台启动，errSecInteractionNotAllowed）要跟「没有令牌」分开：前者不清资料
+    /// 钥匙串暂时读不了（设备第一次解锁前后台启动，errSecInteractionNotAllowed；macOS 上被拒绝授权等）要跟「没有令牌」分开：前者不清资料
     enum Lookup: Equatable { case token(String), missing, unavailable }
 
     static func lookup(account: String) -> Lookup {
@@ -33,8 +47,9 @@ enum CloudTokenStore {
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: CFTypeRef?
         let status = SecItemCopyMatching(q as CFDictionary, &out)
-        if status == errSecInteractionNotAllowed { return .unavailable }
-        guard status == errSecSuccess, let d = out as? Data, let t = String(data: d, encoding: .utf8) else { return .missing }
+        if status == errSecItemNotFound { return .missing }       // 只有「没有这一条」算 missing
+        if status != errSecSuccess { return .unavailable }         // 其余错误：保留资料
+        guard let d = out as? Data, let t = String(data: d, encoding: .utf8) else { return .missing }
         return .token(t)
     }
 
@@ -45,19 +60,34 @@ enum CloudTokenStore {
         var q = query(account)
         q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         q[kSecValueData as String] = Data(token.utf8)
-        return SecItemAdd(q as CFDictionary, nil) == errSecSuccess
+        let added = SecItemAdd(q as CFDictionary, nil)
+        if added == errSecSuccess { return true }
+        if added == errSecDuplicateItem {   // 先删没删掉（比如旧条目属于别的签名）：改为更新数据
+            return SecItemUpdate(query(account) as CFDictionary, [kSecValueData as String: Data(token.utf8)] as CFDictionary) == errSecSuccess
+        }
+        return false
     }
 
-    /// 这个 service 下的全部条目（App 删了重装，钥匙串里会留着旧令牌）
+    /// 这个 service 下的全部条目（iOS：App 删了重装，钥匙串里会留着旧令牌）
     static func deleteAll() {
         if Fixture.isOn { lock.lock(); defer { lock.unlock() }; memory = [:]; return }
-        SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service] as CFDictionary)
+        var q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+                                kSecUseAuthenticationUI as String: kSecUseAuthenticationUIFail]
+        #if os(macOS)
+        // macOS 的 SecItemDelete 不带 kSecMatchLimitAll 只删第一条；iOS 上带了会返回 errSecParam（-50），什么也不删。所以只在 macOS 加。
+        q[kSecMatchLimit as String] = kSecMatchLimitAll
+        #endif
+        SecItemDelete(q as CFDictionary)
     }
 
-    static func delete(account: String) {
-        if Fixture.isOn { lock.lock(); defer { lock.unlock() }; memory[account] = nil; return }
-        SecItemDelete(query(account) as CFDictionary)
+    @discardableResult
+    static func delete(account: String) -> OSStatus {
+        if Fixture.isOn { lock.lock(); defer { lock.unlock() }; memory[account] = nil; return errSecSuccess }
+        return SecItemDelete(query(account) as CFDictionary)
     }
+
+    /// 删除结果是否要提示用户：成功和「本来就没有」不提示
+    static func deleteFailed(_ s: OSStatus) -> Bool { s != errSecSuccess && s != errSecItemNotFound }
 }
 
 // MARK: 缓存（公共内容，不是秘密）
@@ -119,8 +149,12 @@ final class CloudSession {
             endpoint = ep
             applyLookup(CloudTokenStore.lookup(account: ep.id))
         } else {
+            #if os(iOS)
             // 没有服务器地址（比如 App 重装，UserDefaults 空了）：钥匙串里这个 service 下留着的旧令牌全删，不会自动登录
             CloudTokenStore.deleteAll()
+            #endif
+            // macOS 不删：Mac 上删 App 不清偏好设置，这个「重装」判断在 Mac 上无效；
+            // 另外 swift run 和 xctest 进程没有 bundle id，读不到 cloud.host，会误判成「没有地址」而删掉真实令牌。
             forgetProfile()
         }
     }
@@ -155,7 +189,8 @@ final class CloudSession {
         case .success(let ep):
             if ep == endpoint { return nil }
             clearAll(keepNotice: false)
-            CloudTokenStore.delete(account: ep.id)    // 新地址下钥匙串里可能留着旧令牌（重装、以前登录过）：不让它生效
+            let st = CloudTokenStore.delete(account: ep.id)    // 新地址下钥匙串里可能留着旧令牌（重装、以前登录过）：不让它生效
+            if CloudTokenStore.deleteFailed(st) { notice = Self.keychainDeleteNotice }
             endpoint = ep
             UserDefaults.standard.set(ep.id, forKey: Key.host)
             generation += 1
@@ -192,7 +227,13 @@ final class CloudSession {
             throw CloudText.parseError(status: r.status, body: r.body, retryAfter: r.headers["retry-after"])
         }
         let auth = try CloudParse.auth(r.body)
-        guard CloudTokenStore.write(auth.token, account: ep.id) else { throw CloudFormError("令牌存不进钥匙串") }
+        guard CloudTokenStore.write(auth.token, account: ep.id) else {
+            // 存不进钥匙串：服务端那边这个令牌已经发出。先在后台作废它（照 logout()，结果不管），再报错。令牌不进日志和错误文字
+            if let out = try? CloudRequest.make(ep, method: "POST", path: "/auth/logout", token: auth.token) {
+                Task.detached { _ = try? await CloudHTTP.send(out) }
+            }
+            throw CloudFormError(Self.keychainWriteError)
+        }
         email = auth.email
         expiresAt = auth.expiresAt
         let d = UserDefaults.standard
@@ -217,18 +258,31 @@ final class CloudSession {
     /// 401：令牌没用了。清令牌、缓存、界面状态，提示重新登录
     func expire() {
         guard loggedIn else { return }
-        clearAll(keepNotice: true)
-        notice = CloudError.unauthorized.text
+        let deleteFailed = clearAll(keepNotice: true)
+        notice = deleteFailed ? CloudError.unauthorized.text + "\n" + Self.keychainDeleteNotice : CloudError.unauthorized.text
         generation += 1
     }
 
-    private func clearAll(keepNotice: Bool) {
-        if let ep = endpoint { CloudTokenStore.delete(account: ep.id) }
+    #if os(macOS)
+    static let keychainDeleteNotice = "钥匙串里旧的登录信息删不掉。请打开「钥匙串访问」，删除名为 spark.cloud.token 的条目"
+    static let keychainWriteError = "令牌存不进钥匙串。请打开「钥匙串访问」，删除名为 spark.cloud.token 的条目后再登录"
+    #else
+    static let keychainDeleteNotice = "钥匙串里旧的登录信息这次没删掉，请解锁设备后再试"
+    static let keychainWriteError = "令牌存不进钥匙串"
+    #endif
+
+    @discardableResult
+    private func clearAll(keepNotice: Bool) -> Bool {
+        var failed = false
+        if let ep = endpoint { failed = CloudTokenStore.deleteFailed(CloudTokenStore.delete(account: ep.id)) }
         CloudCache.clearAll()
         CloudStore.shared.reset()
         forgetProfile()
         loggedIn = false
+        keychainLocked = false
         if !keepNotice { notice = nil }
+        if failed { notice = Self.keychainDeleteNotice }
+        return failed
     }
 
     private func forgetProfile() {

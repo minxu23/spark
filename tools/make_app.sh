@@ -8,6 +8,16 @@
 # 日志在 ~/Library/Logs/Spark/server.log。
 set -e
 
+# 选签名身份：第一个有效的「Apple Development:」身份，只输出它的 40 位 SHA-1；没有就不输出、返回 1。
+# 不输出身份名。固定身份签名后，重新打包不会让钥匙串里的 Spark Cloud 令牌失去访问权。
+pick_signing_identity() {
+  local sha
+  sha="$(security find-identity -v -p codesigning 2>/dev/null \
+    | awk '$3 ~ /^"Apple/ && $4 == "Development:" && $2 ~ /^[0-9A-Fa-f]{40}$/ { print $2; exit }')" || true
+  [ -n "$sha" ] || return 1
+  printf '%s\n' "$sha"
+}
+
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 APP="$(dirname "$REPO")/Spark.app"
 BUILD="$(mktemp -d)/Spark.app"
@@ -43,7 +53,13 @@ cat > "$BUILD/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-codesign --force --sign - "$BUILD"
+if SIGN_ID="$(pick_signing_identity)"; then
+  echo "用 Apple Development 证书签名"
+  codesign --force --sign "$SIGN_ID" "$BUILD"
+else
+  echo "警告：没找到 Apple Development 证书，用临时签名。重新打包后 Spark Cloud 要重新登录；如果登录时提示令牌存不进钥匙串，请打开「钥匙串访问」，删除名为 spark.cloud.token 的条目"
+  codesign --force --sign - "$BUILD"
+fi
 
 # 旧版本进废纸篓，不直接删
 if [ -e "$APP" ]; then

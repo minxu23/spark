@@ -798,7 +798,7 @@ def test_静态_strip_注释和字符串():
 def test_静态_令牌只经钥匙串_不落盘_UserDefaults白名单():
     client = _text("CloudClient.swift")
     store = _block(client, "enum CloudTokenStore")
-    assert 'static let service = "spark.cloud.token"' in store
+    assert 'static let productionService = "spark.cloud.token"' in store
     assert "kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly" in store and "kSecClassGenericPassword" in store
     assert "kSecAttrSynchronizable" not in store and "kSecAttrAccount" in store
     rest = client.replace(store, "")
@@ -912,7 +912,7 @@ def test_静态_登录过期_换地址_退出_清干净():
     # 修 2：新地址对应的旧令牌（重装后钥匙串里留着的）在设新地址前删掉
     assert s.index("CloudTokenStore.delete(account: ep.id)") < s.index("endpoint = ep")
     init = _block(session, "private init()")
-    assert "CloudTokenStore.deleteAll()" in init                         # 没有 cloud.host：钥匙串里这个 service 下的全删
+    assert "CloudTokenStore.deleteAll()" in init                         # 没有 cloud.host：钥匙串里这个 service 下的全删（只 iOS，见下一个测试）
     assert init.index("CloudTokenStore.deleteAll()") > init.index("Key.host")
     # 修 5：退出先清本机，再在后台请服务端作废
     lo = _block(session, "func logout()")
@@ -925,7 +925,7 @@ def test_静态_登录过期_换地址_退出_清干净():
         assert fn.index("CloudRace.guarded") < fn.index("CloudHTTP.send")
     # 修 11：钥匙串暂时读不了（首次解锁前）不当成没有令牌，不清资料
     store = _block(client, "enum CloudTokenStore")
-    assert "errSecInteractionNotAllowed" in store and re.search(r"enum Lookup[^\n]*unavailable", store)
+    assert "return .unavailable" in store and re.search(r"enum Lookup[^\n]*unavailable", store)
     look = _block(session, "private func applyLookup")
     assert "applyLookup(CloudTokenStore.lookup(account: ep.id))" in init
     assert re.search(r"case \.unavailable:[^\n]*keychainLocked = true", look) and not re.search(r"case \.unavailable:[^\n]*forgetProfile", look)
@@ -998,3 +998,130 @@ def test_静态_Cloud代码里没有域名字面量():
                     if re.fullmatch(r"[\w-]+\.(swift|md|json|png|jpg|jpeg|gif|webp|img|txt)", host) or host in KEY_NAMES:
                         continue
                     assert allowed.search(host), f"{name}:{n} 域名字面量：{host}"
+
+
+def _ifdef_regions(text, cond):
+    """返回 `#if <cond>` 到配对 `#endif` 之间的文本（不含 #else 之后的部分）。支持嵌套 #if。"""
+    out, lines, i = [], text.split("\n"), 0
+    while i < len(lines):
+        if lines[i].strip() == f"#if {cond}":
+            depth, buf, j, in_else = 1, [], i + 1, False
+            while j < len(lines) and depth:
+                t = lines[j].strip()
+                if t.startswith("#if"):
+                    depth += 1
+                elif t == "#endif":
+                    depth -= 1
+                    if not depth:
+                        break
+                elif t == "#else" and depth == 1:
+                    in_else = True
+                if not in_else:
+                    buf.append(lines[j])
+                j += 1
+            out.append("\n".join(buf))
+            i = j
+        i += 1
+    return out
+
+
+def test_静态_钥匙串_macOS和iOS的差别():
+    client = _text("CloudClient.swift")
+    store = _block(client, "enum CloudTokenStore")
+    # kSecMatchLimitAll 只在 #if os(macOS) 里
+    assert "kSecMatchLimitAll" in store
+    stripped = store
+    for region in _ifdef_regions(store, "os(macOS)"):
+        stripped = stripped.replace(region, "")
+    assert "kSecMatchLimitAll" not in stripped
+    assert any("kSecMatchLimitAll" in r for r in _ifdef_regions(store, "os(macOS)"))
+    # init 里的 deleteAll 只在 #if os(iOS) 里
+    init = _block(_block(client, "final class CloudSession"), "private init()")
+    ios = _ifdef_regions(init, "os(iOS)")
+    assert any("CloudTokenStore.deleteAll()" in r for r in ios)
+    for region in ios:
+        init = init.replace(region, "")
+    assert "CloudTokenStore.deleteAll()" not in init
+    # lookup：只有 errSecItemNotFound 是 missing，其余错误是 unavailable
+    look = _block(store, "static func lookup(")
+    assert re.search(r"status == errSecItemNotFound\s*\{\s*return \.missing", look)
+    assert re.search(r"status != errSecSuccess\s*\{\s*return \.unavailable", look)
+    # write：Duplicate 走 SecItemUpdate
+    w = _block(store, "static func write(")
+    assert "errSecDuplicateItem" in w and "SecItemUpdate" in w
+    # delete 返回 OSStatus，清掉失败有提示
+    assert re.search(r"static func delete\(account: String\) -> OSStatus", store)
+    assert "keychainDeleteNotice" in _block(_block(client, "final class CloudSession"), "func setAddress")
+    assert "keychainDeleteNotice" in _block(_block(client, "final class CloudSession"), "private func clearAll")
+    # 我们写的 Security 查询一律不弹框
+    assert "kSecUseAuthenticationUIFail" in store
+
+
+def test_静态_service_Release下固定为正式值():
+    store = _block(_text("CloudClient.swift"), "enum CloudTokenStore")
+    dbg = _ifdef_regions(store, "DEBUG")
+    assert len(dbg) == 1 and "serviceOverride" in dbg[0] and "setServiceForTesting" in dbg[0]
+    rest = store.replace(dbg[0], "")
+    assert "serviceOverride" not in rest and "setServiceForTesting" not in rest
+    # #else 分支（Release）直接返回正式值
+    assert re.search(r"#else\s*static var service: String \{ productionService \}\s*#endif", store)
+    assert 'productionService = "spark.cloud.token"' in store
+
+
+def test_make_app_签名脚本_不含身份信息_有退回分支():
+    sh = (ROOT / "tools" / "make_app.sh").read_text(encoding="utf-8")
+    assert "@" not in sh.replace('"$@"', "")
+    assert not re.search(r"\b[A-Z0-9]{10}\b", sh), "不写 10 位团队号样式的字面量"
+    assert "--sign -" in sh and "Apple Development:" in sh and "find-identity" in sh
+    assert "没找到 Apple Development 证书，用临时签名。重新打包后 Spark Cloud 要重新登录；如果登录时提示令牌存不进钥匙串，请打开「钥匙串访问」，删除名为 spark.cloud.token 的条目" in sh
+    import subprocess
+    assert subprocess.run(["bash", "-n", str(ROOT / "tools" / "make_app.sh")]).returncode == 0
+
+
+_SEC_H1 = "1111111111111111111111111111111111111111"
+_SEC_H2 = "2222222222222222222222222222222222222222"
+_SEC_H3 = "3333333333333333333333333333333333333333"
+_SEC_CASES = {
+    "名字带空格和括号": (
+        f'  1) {_SEC_H1} "Apple Development: Name Surname (ABCDE12345)"\n     1 valid identities found\n', _SEC_H1),
+    "前面有Developer_ID": (
+        f'  1) {_SEC_H2} "Developer ID Application: Some Org (ZZZZZ99999)"\n'
+        f'  2) {_SEC_H1} "Apple Development: Name Surname (ABCDE12345)"\n     2 valid identities found\n', _SEC_H1),
+    "两个Apple_Development取第一个": (
+        f'  1) {_SEC_H3} "Apple Development: A B (AAAAA11111)"\n'
+        f'  2) {_SEC_H1} "Apple Development: C D (BBBBB22222)"\n     2 valid identities found\n', _SEC_H3),
+    "没有身份": ("     0 valid identities found\n", ""),
+}
+
+
+@pytest.mark.parametrize("name", list(_SEC_CASES))
+def test_make_app_选签名身份_假security_覆盖四种输出(name, tmp_path):
+    import subprocess
+    out, want = _SEC_CASES[name]
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (tmp_path / "out.txt").write_text(out, encoding="utf-8")
+    fake = bindir / "security"
+    fake.write_text(f'#!/bin/bash\ncat "{tmp_path}/out.txt"\n', encoding="utf-8")
+    fake.chmod(0o755)
+    sh = (ROOT / "tools" / "make_app.sh").read_text(encoding="utf-8")
+    m = re.search(r"^pick_signing_identity\(\) \{.*?^\}", sh, re.S | re.M)
+    assert m
+    script = m.group(0) + '\nif id="$(pick_signing_identity)"; then echo "BRANCH=identity"; echo "ID=$id"; else echo "BRANCH=adhoc"; echo "ID="; fi\n'
+    env = {"PATH": f"{bindir}:/usr/bin:/bin", "HOME": str(tmp_path)}
+    r = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True, env=env, timeout=30)
+    assert r.returncode == 0, r.stderr
+    lines = dict(l.split("=", 1) for l in r.stdout.strip().split("\n"))
+    assert lines["ID"] == want
+    assert lines["BRANCH"] == ("identity" if want else "adhoc")
+    assert "Apple" not in r.stdout and "Name" not in r.stdout   # 不输出身份名
+
+
+def test_静态_finishAuth写钥匙串失败_先作废令牌再报错():
+    session = _block(_text("CloudClient.swift"), "final class CloudSession")
+    fa = _block(session, "private func finishAuth")
+    assert fa.index("CloudTokenStore.write") < fa.index("/auth/logout") < fa.index("throw CloudFormError(Self.keychainWriteError)")
+    assert "Task.detached" in fa
+    assert not re.search(r"CloudFormError\([^)]*token", fa)
+    assert "keychainLocked = false" in _block(session, "private func clearAll")
+    assert "keychainDeleteNotice" in _block(session, "func expire()")
