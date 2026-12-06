@@ -35,6 +35,10 @@ enum PhoneTrash {
         /// 在别的设备上删掉的：这台手机上新建的一篇，交到电脑以后在另一台设备上删了，电脑同步来的墓碑里有手机上这份
         /// （ElsewhereDeleted）。没有删除任务、没有 deleteKey；放回原处照常交带 restore 的存
         var elsewhere = false
+        /// 数据线清单的 removed 移进来的：写给人看的原因（CableRemoved.reasonSame / reasonModified）。别的条目没有
+        var reason: String?
+        /// 图片这类不是文字的文件：移进 phone-trash-files/ 下的相对路径（<条目 id>/<原文件名>），content 是空串。别的条目没有
+        var file: String?
 
         init(id: String, path: String, title: String, kind: String, deletedAt: Double, content: String,
              deleteTaskID: String = "", unsent: Bool = false) {
@@ -59,6 +63,8 @@ enum PhoneTrash {
             deleteFailed = try c.decodeIfPresent(Bool.self, forKey: .deleteFailed) ?? false
             clockUnverified = try c.decodeIfPresent(Bool.self, forKey: .clockUnverified) ?? true
             elsewhere = try c.decodeIfPresent(Bool.self, forKey: .elsewhere) ?? false
+            reason = try c.decodeIfPresent(String.self, forKey: .reason)
+            file = try c.decodeIfPresent(String.self, forKey: .file)
         }
     }
 

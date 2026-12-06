@@ -35,7 +35,11 @@ struct PhoneTrashView: View {
             ForEach(vault.trash) { item in
                 VStack(alignment: .leading, spacing: 4) {
                     Text(Markdown.latinQuotes(item.title)).font(.heading(16.5)).foregroundStyle(p.ink).lineSpacing(3)
-                    if item.elsewhere {
+                    if let reason = item.reason {
+                        Text(item.file != nil ? "\(reason)。图片（\((item.path as NSString).lastPathComponent)）放在废纸篓里，放回原处就放回手机的笔记库。"
+                             : "\(reason)。这台手机上还留着一份，放回原处会重新交给电脑。")
+                            .font(.system(size: 12.5)).foregroundStyle(p.ink2)
+                    } else if item.elsewhere {
                         Text("在别的设备上删掉的。这台手机上还留着一份，放回原处会重新交给电脑。")
                             .font(.system(size: 12.5)).foregroundStyle(p.ink2)
                     }

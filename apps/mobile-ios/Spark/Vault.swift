@@ -455,20 +455,22 @@ final class Vault {
     /// 清单是新的一批才给 (generated_at, files)：读不到、不是 JSON、generated_at 跟上次收的一样（电脑推完文件、
     /// 清单还没到时手机上还是上一份清单）都是 nil，这时 importCable 不动 tree、local，不调 removeGone
     /// deleted：电脑带来的墓碑（{路径: [删掉的各版内容的 SHA-256]}），旧版电脑没有这一项，是空的
+    /// removed：电脑最近 60 天删掉、改名的文件 {路径: blob sha}（见 CableRemoved），旧版电脑没有、写坏了都是空的
     nonisolated static func newCableManifest(_ data: Data?, lastCable: String?)
-        -> (generated: String, files: [String: [Any]], deleted: [String: [String]])? {
+        -> (generated: String, files: [String: [Any]], deleted: [String: [String]], removed: [String: String])? {
         guard let data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let generated = obj["generated_at"] as? String, generated != lastCable,
               let files = obj["files"] as? [String: [Any]] else { return nil }
         let deleted = (obj["deleted"] as? [String: Any] ?? [:]).compactMapValues { $0 as? [String] }
-        return (generated, files, deleted)
+        let removed = (obj["removed"] as? [String: Any] ?? [:]).compactMapValues { $0 as? String }
+        return (generated, files, deleted, removed)
     }
 
     @discardableResult
     func importCable() -> Bool {
         defer { refreshClipAttOutbox() }   // 回执点了名的图副本去掉，电脑清单里新有的、新删的也按新清单算
         recopyRejectedPDFs()   // 电脑拒收的论文 PDF：副本重拷一次（不管清单换没换，任务结果可能单独推来）
-        guard let (generated, files, deleted) = Self.newCableManifest(try? Data(contentsOf: Self.cableManifestURL), lastCable: lastCable) else {
+        guard let (generated, files, deleted, removed) = Self.newCableManifest(try? Data(contentsOf: Self.cableManifestURL), lastCable: lastCable) else {
             // 笔记库没重新拷，可能只推了任务结果（电脑看一眼就存下了手机的修改）：发件箱里做完的清掉，失败的标出来
             var t = tree
             // 只来了任务结果、清单没变：不放手（cableTree false），等新清单。放手以后到新清单之前要是做了一次 GitHub 同步，
@@ -487,7 +489,9 @@ final class Vault {
         settleElsewhereDeleted(newTree, deleted: deleted)   // 手机上新建、在别的设备上删掉的：移进手机废纸篓
         keepGenerated(&newTree)
         // 电脑上已经没有的文件（删了、移进了废纸篓）：手机上也删掉
-        let held = removeGone(newTree, source: "电脑")
+        // 电脑删掉、改名的旧路径：先移进手机废纸篓（在 local 里的也是，不让 removeGone 直接删掉）；批量保险先留着的，removeGone 也不动
+        let keep = trashCableRemoved(newTree, removed: removed)
+        let held = removeGone(newTree, source: "电脑", keep: keep)
         pruneEmptyFolders()
         reconcilePending(&newTree, held: held != nil, cableTree: true)   // 还没确认的修改：收下了就放手，电脑拷进来的文件盖了就写回
         tree = newTree
@@ -582,6 +586,63 @@ final class Vault {
         }
     }
 
+    /// 上一次同步时 removed 要移而一次太多、先没移的那一批（见 CableRemoved.gate）
+    private var heldCableRemoved: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "vault.heldCableRemoved") ?? []) {
+        didSet { UserDefaults.standard.set(Array(heldCableRemoved).sorted(), forKey: "vault.heldCableRemoved") }
+    }
+
+    /// 电脑清单的 removed（最近 60 天删掉、改名的旧路径）：手机上还留着的文字（.md）和剪藏图片，移进手机废纸篓，从不彻底删。
+    /// 电脑又有了的（大小写不分）、手机上有没交的改动的、不在手机上的、读不成文字的、别的类型的不动。
+    /// 手机上这份就是电脑删掉的那一版：原因写「电脑上已删除或改名」；手机改过：写「别的设备上删掉的」，用户能看到、能放回。
+    /// 判断和磁盘那一半都在 CableRemoved.run（文件层 CableRemovedIO 在这里接上真实的文件）。返回因批量保险先留着的路径
+    @discardableResult
+    private func trashCableRemoved(_ newTree: [String: TreeItem], removed: [String: String]) -> Set<String> {
+        guard !removed.isEmpty else { if !heldCableRemoved.isEmpty { heldCableRemoved = [] }; return [] }
+        // 忙：手机自己有没交的改动。发件箱里的每一件（不只是同步类的）、剪藏图片发件箱（App Group 的 outbox-attachments/<库内路径>）里的
+        var busy = unsentPaths().union(deletedPending)
+        for item in Outbox.items() { if let p = item.task["path"] as? String { busy.insert(p) } }
+        if let att = SharedStore.groupDir("outbox-attachments") {
+            for p in removed.keys where FileManager.default.fileExists(atPath: att.appending(path: p, directoryHint: .notDirectory).path) { busy.insert(p) }
+        }
+        struct FileLayer: CableRemovedIO {
+            let persist: ([PhoneTrash.Item]) throws -> Void
+            func read(_ path: String) -> Data? {
+                guard ServerSyncCore.safePath(path) else { return nil }
+                return try? Data(contentsOf: Vault.root.appending(path: path, directoryHint: .notDirectory))
+            }
+            func stash(_ path: String, id: String) -> String? {
+                let fm = FileManager.default
+                let rel = "\(id)/\((path as NSString).lastPathComponent)"
+                let dst = Vault.trashFilesURL.appending(path: rel, directoryHint: .notDirectory)
+                do {
+                    try fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try fm.moveItem(at: Vault.root.appending(path: path, directoryHint: .notDirectory), to: dst)
+                    return rel
+                } catch { try? fm.removeItem(at: dst.deletingLastPathComponent()); return nil }
+            }
+            func unstash(_ path: String, file: String) {
+                let fm = FileManager.default
+                let src = Vault.trashFilesURL.appending(path: file, directoryHint: .notDirectory)
+                if (try? fm.moveItem(at: src, to: Vault.root.appending(path: path, directoryHint: .notDirectory))) != nil { try? fm.removeItem(at: src.deletingLastPathComponent()) }
+            }
+            func remove(_ path: String) { try? FileManager.default.removeItem(at: Vault.root.appending(path: path, directoryHint: .notDirectory)) }
+            func writeTrash(_ items: [PhoneTrash.Item]) throws { try persist(items) }
+        }
+        let r = CableRemoved.run(removed: removed, files: Set(newTree.keys), busy: busy, localPaths: Set(local.keys),
+                                 trash: trash, held: heldCableRemoved, atOnce: Self.removeAtOnce,
+                                 io: FileLayer(persist: { try Self.writeTrash($0) }), blobSHA: ServerSyncCore.blobSHA,
+                                 stamp: { PhoneTrash.deletionStamp(deviceNow: Date(), offset: NetClock.shared.offset()) },
+                                 newID: { UUID().uuidString }, kindLabel: Self.kindLabel)
+        if r.held != heldCableRemoved { heldCableRemoved = r.held }
+        if r.trash != trash { trash = r.trash }
+        for path in r.settled {
+            local[path] = nil
+            tree[path] = nil
+            generatedPending.remove(path)
+        }
+        return r.kept
+    }
+
     // MARK: 同步时不误删、不丢手机上做的
 
     /// 上一次同步时「电脑上没有、手机上要删」的那批：这次还是同一批才真删（见 removeGone）
@@ -599,9 +660,9 @@ final class Vault {
     /// 2. 一次要删很多（超过 removeAtOnce 个，或者手机上文件的五分之一）多半是电脑那边笔记库没找全、
     ///    硬盘没挂上：这次先不删，下次同步还是这一批才删。返回给人看的提醒
     @discardableResult
-    private func removeGone(_ newTree: [String: TreeItem], source: String, carried: Set<String> = []) -> String? {
+    private func removeGone(_ newTree: [String: TreeItem], source: String, carried: Set<String> = [], keep: Set<String> = []) -> String? {
         let unsent = unsentPaths()
-        let gone = Set(local.keys.filter { newTree[$0] == nil && !unsent.contains($0) })
+        let gone = Set(local.keys.filter { newTree[$0] == nil && !unsent.contains($0) && !keep.contains($0) })
         guard !gone.isEmpty else { heldRemovals = []; return nil }
         // 搬家（别名表）时已经复制到新路径的旧文件：新路径下有一份，不算「少了一大批」，不拿来触发保险
         if VaultMoves.holdRemovals(gone: gone, carried: carried, localCount: local.count, held: heldRemovals, atOnce: Self.removeAtOnce) {
@@ -942,6 +1003,9 @@ final class Vault {
         try JSONEncoder().encode(items).write(to: trashURL, options: .atomic)
     }
 
+    /// 图片这类不是文字的废纸篓条目，文件放在这里（<id>/<原文件名>），不在笔记库里，同步不碰
+    nonisolated static var trashFilesURL: URL { Fixture.support(URL.applicationSupportDirectory).appending(path: "phone-trash-files", directoryHint: .isDirectory) }
+
     private func persistTrash() {
         do { try Self.writeTrash(trash) } catch { lastError = "手机废纸篓存不上：\(error.localizedDescription)" }
     }
@@ -989,6 +1053,9 @@ final class Vault {
         let ids = Set(items.map(\.id))
         trash = trash.filter { !ids.contains($0.id) }
         persistTrash()
+        for item in items where item.file != nil {   // 废纸篓文件夹里的那份文件（图片）也彻底删掉
+            try? FileManager.default.removeItem(at: Self.trashFilesURL.appending(path: item.id, directoryHint: .isDirectory))
+        }
         // 没删成、文章还在的：图片不动；在别的设备上删掉的：手机上的图照常判断，电脑上的图由删掉它的那台设备释放
         for item in items where !item.deleteFailed {
             let images = Array(Set(Markdown.parse(item.content).compactMap { b -> String? in
@@ -1090,6 +1157,7 @@ final class Vault {
     /// 电脑没删成（文章还在）的：只把这一条拿掉，不写文件
     @discardableResult
     func restore(_ item: PhoneTrash.Item) async throws -> String {
+        if let file = item.file { return try restoreStoredFile(item, file: file) }
         // 电脑没删成、文章还在：删的时候没有没交的修改，只把这一条拿掉；有的话照常装回去交给电脑（放回原处，不换名字）
         if item.deleteFailed && !PhoneTrash.hasUnsent(item) {
             trash = PhoneTrash.removing(trash, id: item.id)
@@ -1125,6 +1193,19 @@ final class Vault {
         if !item.deleteKey.isEmpty { spec.task["cancels"] = [item.deleteKey] }
         let (_, id) = try await submitTaskWithID(spec)
         if pending[target]?.editedAt == rec.editedAt { setPending(target, PendingEdits.submitted(rec, taskID: id)) }
+        return target
+    }
+
+    /// 图片这类文件的放回原处：废纸篓文件夹里那份移回原路径（被占了换个名字，不盖别人的），记成手机上新放的（addGenerated，
+    /// 剪藏图片照常走现有的交给电脑的办法），条目和废纸篓文件夹里的目录去掉。没有给电脑的存任务：图片不是文字
+    private func restoreStoredFile(_ item: PhoneTrash.Item, file: String) throws -> String {
+        let src = Self.trashFilesURL.appending(path: file, directoryHint: .notDirectory)
+        let data = try Data(contentsOf: src)
+        let target = PhoneTrash.restorePath(item.path) { self.exists($0) }
+        try addGenerated(path: target, data: data)   // 先写进笔记库；写不成就抛错，废纸篓里的还在
+        trash = PhoneTrash.removing(trash, id: item.id)
+        persistTrash()
+        try? FileManager.default.removeItem(at: src.deletingLastPathComponent())
         return target
     }
 
