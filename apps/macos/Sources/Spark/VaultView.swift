@@ -100,7 +100,9 @@ struct VaultGate: View {
         let pw = password
         Task {
             await vault.unlock(pw)
-            if vault.isOpen { password = "" }
+            // 成功、失败都清空：失败时框里留着旧字（只显示圆点看不出来），再输会接在后面，怎么输都不对
+            password = ""
+            if !vault.isOpen { focused = true }
         }
     }
 }
@@ -298,9 +300,12 @@ private struct VaultPasswordSheet: View {
                     Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                     Spacer()
                     Button(vault.retryLeft > 0 ? VaultLogic.retryHint(vault.retryLeft) : "改密码") {
+                        // 本机检查（没填现在的密码、两遍新密码不一样等）没过时不清；发到服务端后出错就清掉「现在的密码」，免得再输接在旧字后面
+                        let sent = !old.isEmpty && VaultLogic.checkNewPassword(new, again: again) == nil
                         Task {
                             error = await vault.changePassword(old: old, new: new, again: again)
                             if error == nil { done = true; old = ""; new = ""; again = "" }
+                            else if sent { old = "" }
                         }
                     }
                     .keyboardShortcut(.defaultAction)
