@@ -69,14 +69,6 @@ enum VaultLogic {
         return parts.joined(separator: "；") + "。跟你的密码长度对一下。"
     }
 
-    /// 输入时就提醒：框里有不是英文键盘的字符（12-06 用户实测：中文输入法往密码框里混进了一个字符，App 里怎么输都不对）。
-    /// 只看有没有、有几个，不含密码本身；没有返回 nil
-    static func imeWarning(_ texts: String...) -> String? {
-        let n = texts.reduce(0) { $0 + $1.unicodeScalars.filter { !$0.isASCII }.count }
-        guard n > 0 else { return nil }
-        return "刚输入的内容里有 \(n) 个不是英文键盘的字符，可能开着中文输入法。切到英文输入（ABC）再输一遍。"
-    }
-
     /// 输错太多、退避中：按钮上的倒计时
     static func retryHint(_ seconds: Int) -> String {
         seconds >= 60 ? "\(seconds / 60) 分 \(seconds % 60) 秒后再试" : "\(seconds) 秒后再试"

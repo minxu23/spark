@@ -72,23 +72,17 @@ struct VaultGate: View {
     @State private var password = ""
     @State private var bulkMax = 0          // 这一次输入里一下子多出来的最多字符数（诊断用，不记内容）
     @State private var diagnosis: String?
-    @FocusState private var focused: Bool
+    @State private var focusRequest = true
 
     var body: some View {
         VaultCard(symbol: "lock.fill", title: "保险箱已锁") {
             Text(onCancel == nil ? "输入保险箱密码解锁。10 分钟没操作会自动锁上。" : "要先解锁，解开后接着放进保险箱。")
                 .foregroundStyle(SparkTheme.inkSecondary)
                 .fixedSize(horizontal: false, vertical: true)
-            SecureField("保险箱密码", text: $password)
-                .textFieldStyle(.roundedBorder)
-                .focused($focused)
-                .onSubmit(submit)
+            PasswordBox(placeholder: "保险箱密码", text: $password, focusRequest: $focusRequest, onSubmit: submit)
                 .onChange(of: password) { old, new in
                     if new.isEmpty { bulkMax = 0 } else { bulkMax = max(bulkMax, new.unicodeScalars.count - old.unicodeScalars.count) }
                 }
-            if let w = VaultLogic.imeWarning(password) {
-                Text(w).foregroundStyle(SparkTheme.statusWarn).font(.callout).fixedSize(horizontal: false, vertical: true)
-            }
             if let e = vault.gateError {
                 Text(e).foregroundStyle(.red).font(.callout).fixedSize(horizontal: false, vertical: true)
             }
@@ -103,7 +97,7 @@ struct VaultGate: View {
                     .disabled(vault.busy || vault.retryLeft > 0 || password.isEmpty)
             }
         }
-        .onAppear { focused = true }
+        .onAppear { focusRequest = true }
     }
 
     private func submit() {
@@ -115,7 +109,7 @@ struct VaultGate: View {
             diagnosis = vault.isOpen ? nil : VaultLogic.fieldDiagnosis(pw, bulkMax: bulk)
             // 成功、失败都清空：失败时框里留着旧字（只显示圆点看不出来），再输会接在后面，怎么输都不对
             password = ""
-            if !vault.isOpen { focused = true }
+            if !vault.isOpen { focusRequest = true }
         }
     }
 }
@@ -131,11 +125,8 @@ private struct VaultCreateView: View {
             Text("放进保险箱的文章会加密保存，要输入密码才能看。笔记库、GitHub 同步和备份里都是密文。")
                 .foregroundStyle(SparkTheme.inkSecondary)
                 .fixedSize(horizontal: false, vertical: true)
-            SecureField("设一个保险箱密码", text: $password).textFieldStyle(.roundedBorder)
-            SecureField("再输一遍", text: $again).textFieldStyle(.roundedBorder).onSubmit(submit)
-            if let w = VaultLogic.imeWarning(password, again) {
-                Text(w).foregroundStyle(SparkTheme.statusWarn).font(.callout).fixedSize(horizontal: false, vertical: true)
-            }
+            PasswordBox(placeholder: "设一个保险箱密码", text: $password)
+            PasswordBox(placeholder: "再输一遍", text: $again, onSubmit: submit)
             Label("忘了密码就打不开，没有找回办法。", systemImage: "exclamationmark.triangle.fill")
                 .foregroundStyle(SparkTheme.statusWarn)
                 .font(.callout.weight(.medium))
@@ -306,12 +297,9 @@ private struct VaultPasswordSheet: View {
                 Text("改好了。下次解锁用新密码。").foregroundStyle(SparkTheme.inkSecondary)
                 HStack { Spacer(); Button("好") { dismiss() }.keyboardShortcut(.defaultAction) }
             } else {
-                SecureField("现在的密码", text: $old).textFieldStyle(.roundedBorder)
-                SecureField("新密码", text: $new).textFieldStyle(.roundedBorder)
-                SecureField("新密码再输一遍", text: $again).textFieldStyle(.roundedBorder)
-                if let w = VaultLogic.imeWarning(old, new, again) {
-                    Text(w).foregroundStyle(SparkTheme.statusWarn).font(.callout).fixedSize(horizontal: false, vertical: true)
-                }
+                PasswordBox(placeholder: "现在的密码", text: $old)
+                PasswordBox(placeholder: "新密码", text: $new)
+                PasswordBox(placeholder: "新密码再输一遍", text: $again)
                 Label("忘了密码就打不开，没有找回办法。", systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(SparkTheme.statusWarn).font(.callout)
                 if let error { Text(error).foregroundStyle(.red).font(.callout) }

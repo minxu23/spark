@@ -73,10 +73,16 @@ final class VaultLogicTests: XCTestCase {
         XCTAssertTrue(VaultLogic.fieldDiagnosis("é", bulkMax: 1).contains("1 个字符"))
     }
 
-    func testImeWarning() {
-        XCTAssertNil(VaultLogic.imeWarning("abc123!@#", ""))
-        XCTAssertNotNil(VaultLogic.imeWarning("abc，"))
-        XCTAssertTrue(VaultLogic.imeWarning("a", "ｂ", "中")!.contains("有 2 个"))
-        XCTAssertFalse(VaultLogic.imeWarning("secret中")!.contains("secret"))
+    func testPasswordInputAcceptsOnlyEnglishKeyboard() {
+        XCTAssertTrue(PasswordInput.accepts(""))
+        XCTAssertTrue(PasswordInput.accepts("abcXYZ019 !@#$%^&*()_+-=[]{};':\",./<>?`~|\\"))
+        XCTAssertFalse(PasswordInput.accepts("，"))       // 全角逗号
+        XCTAssertFalse(PasswordInput.accepts("ｂ"))       // 全角字母
+        XCTAssertFalse(PasswordInput.accepts("ab中"))     // 粘贴里混一个也整段不收
+        XCTAssertFalse(PasswordInput.accepts("é"))
+        XCTAssertFalse(PasswordInput.accepts("a\tb"))     // 控制字符
+        XCTAssertFalse(PasswordInput.accepts("a\nb"))
+        XCTAssertFalse(PasswordInput.accepts("\u{3000}")) // 全角空格
+        XCTAssertFalse(PasswordInput.rejectedHint.isEmpty)
     }
 }
