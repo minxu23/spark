@@ -439,9 +439,9 @@ enum ReportRunner {
         var front = ["---", "title: \(yamlStr(title))", "date: \(today)", "range: \(dateRange(refs))",
                      "sources: \(ok.count) 篇笔记" + (failed.isEmpty ? "" : "（\(failed.count) 篇未成功）"),
                      "focus: \(yamlStr(topic))", "depth: \(yamlStr(depth.label))", "topic: \(yamlStr(topic))",
-                     "tags: [技术洞察, notes2insight]", "---", "", "# \(title)"]
+                     "tags: [技术洞察, 洞察分析]", "---", "", "# \(title)"]
         if !subtitle.isEmpty { front.append("## \(subtitle)") }
-        front += ["", "> 本报告由 notes2insight（手机上生成）基于知识库中 **\(ok.count) 篇**勾选笔记生成，"
+        front += ["", "> 本报告由洞察分析（手机上生成）基于知识库中 **\(ok.count) 篇**勾选笔记生成，"
                   + "覆盖 \(dateRange(refs))，模型后端 \(backend)\(modelLabel)，生成耗时 \(Int(elapsed) / 60) 分 \(Int(elapsed) % 60) 秒。"
                   + "正文中的 `[N]` 对应文末来源索引；结论均来自笔记材料本身，未引入外部知识。",
                   "", "## 阅读地图", "", toc.joined(separator: "\n"), "", "---", ""]
