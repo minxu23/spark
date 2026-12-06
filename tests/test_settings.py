@@ -456,3 +456,35 @@ def test_cookies文件格式不对就退回浏览器设置(tmp_path, no_env):
     p, problem = settings.youtube_cookies_file()
     assert p == "" and "youtube.com" in problem
     assert "abc" not in problem
+
+
+def test_高质量摘要模型_默认值_保存读回_校验(tmp_path, no_env):
+    d = settings.load()["ai"]["quality_models"]
+    assert set(d) == set(settings.BACKENDS) and all(v == "" for v in d.values())
+    f = settings.describe()["fields"]["ai.quality_models.api"]
+    assert f["saved"] == "" and f["source"] == "default" and "和总结用的模型一致" in f["value"]
+    settings.save({"ai": {"quality_models": {"api": " claude-opus-5 ", "openrouter": "~anthropic/claude-opus-latest"}}})
+    assert settings.load()["ai"]["quality_models"]["api"] == "claude-opus-5"
+    assert settings.get("ai.quality_models.openrouter") == "~anthropic/claude-opus-latest"
+    assert settings.describe()["fields"]["ai.quality_models.api"]["source"] == "settings"
+    assert settings.load()["ai"]["overall_models"]["api"] == "", "不动总结用的模型"
+    out = settings.app_defaults("api", ())
+    assert out["quality_models"]["api"] == "claude-opus-5" and out["from_settings"]["quality_models"]["api"] is True
+    assert out["from_settings"]["quality_models"]["cli"] is False
+    with pytest.raises(settings.SettingsError):
+        settings.save({"ai": {"quality_models": {"nope": "x"}}})
+    with pytest.raises(settings.SettingsError):
+        settings.save({"ai": {"quality_models": "x"}})
+    settings.save({"ai": {"quality_models": {"api": ""}}})
+    assert settings.load()["ai"]["quality_models"]["api"] == ""
+
+
+def test_设置页有高质量摘要模型这一组():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    js = open(os.path.join(root, "static", "settings.js"), encoding="utf-8").read()
+    html = open(os.path.join(root, "static", "settings.html"), encoding="utf-8").read()
+    assert 'id="qualityModelFields"' in html and "各后端高质量摘要用的模型" in html
+    assert "点「重写摘要」时用这里的模型，文章和论文都算。批量处理和新收的摘要照旧用逐条的模型。留空则和总结用的模型一致。" in html
+    assert "大会总结、节目总结、信息简报、洞察分析的成文用这里的；上面那组是逐条用的（单集小结、整理稿、洞察分析的摘取）。留空则和逐条用的一致。" in html
+    assert '$("qualityModelFields")' in js and "`ai.quality_models.${b.key}`" in js
+    assert "`ai.quality_models.${b}`" in js, "跟模型列表联动"

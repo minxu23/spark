@@ -187,6 +187,10 @@ def test_fill_short_english_translates_only(capture, monkeypatch, summary_rule):
 
 RULE = ("写法：每一条直接说内容本身。不要写「作者认为」「文章指出」「文中提到」「这篇文章」「本文」这类引导语和转述套话，"
         "也不要写「未核实」之类的编者按；需要区分观点和事实时，再写明是谁的观点。数据、案例、人名、公司名、产品名保留英文原名。")
+DEEP_RULE = ("写法：直接说内容本身。不要写「作者认为」「作者提出」「作者说」「作者承认」「文章指出」「文中提到」「这篇文章」「本文」这类引导语和转述套话，"
+             "也不要写「未核实」之类的编者按；也不要写「文章的主线是」「文章承认」「文中说」。需要区分观点和事实时，写明是谁的观点（用人名或公司名，不用「作者」）。"
+             "例：不写「作者认为速度要以天计」，写「速度要以天计，而不是以周计」。数据、案例、人名、公司名、产品名保留英文原名。"
+             "同一个意思全篇只写一次，不要在不同小节里换个说法再写。")
 FMT = "请用中文输出，严格按以下格式（不要输出多余的开场白或解释）：\n"
 
 
@@ -198,9 +202,11 @@ def _swift_literal(src, name):
 
 
 def test_writing_rule_in_all_three_tiers_both_ends():
-    assert re.search(r"^写法：.*$", cc.DEEP_PROMPT, re.M).group(0) == RULE
-    for p in (cc.SUMMARY_PROMPT, cc.GUIDE_PROMPT, cc.DEEP_PROMPT):
+    # 详细档（方案 B，2026-12-06）的写法更长，自己一条；简短、标准档仍是 RULE
+    assert re.search(r"^写法：.*$", cc.DEEP_PROMPT, re.M).group(0) == DEEP_RULE and cc.DEEP_PROMPT.count(DEEP_RULE) == 1
+    for p in (cc.SUMMARY_PROMPT, cc.GUIDE_PROMPT):
         assert p.count(RULE) == 1 and "播客" not in p
+    assert "播客" not in cc.DEEP_PROMPT and RULE not in cc.DEEP_PROMPT
     assert FMT + RULE + "\n\nTLDR:" in cc.SUMMARY_PROMPT and FMT + RULE + "\n\nTLDR:" in cc.GUIDE_PROMPT
     assert RULE not in cc.PAPER_PROMPT, "论文的提示词不在这次范围里"
     src = _swift("Clips.swift")
@@ -240,7 +246,7 @@ def test_phone_summary_skip_same(tmp_path, summary_rule):
         a = src.index(name)
         return src[a:src.index(nxt, a)]
     main = ("import Foundation\nenum Clips {\n"
-            + fn("    static let translationQuote", "    /// 详细摘要按正文字数")
+            + fn("    static let translationQuote", "    /// 不写摘要的两种")
             + fn("    /// 不写摘要的两种（电脑", "    /// 论文不看长短都用这一份") + "}\n"
             "let input = try! JSONSerialization.jsonObject(with: FileHandle.standardInput.readDataToEndOfFile()) as! [[Any]]\n"
             "let out = input.map { c in Clips.summarySkip(c[0] as! String, paper: c[1] as! Bool, feed: c[2] as! Bool) ?? \"\" }\n"
@@ -489,7 +495,7 @@ def test_guide_prompt_no_author_placeholder():
     for text in (cc.GUIDE_PROMPT, src):
         assert "作者的主要观点或做法" not in text
     assert "<一两段话：主要观点或做法，可以用「- 」列几条>" in cc.GUIDE_PROMPT
-    assert "### 作者的观点与论据" in cc.DEEP_PROMPT, "详细档的小标题不动"
+    assert "### 作者的观点与论据" not in cc.DEEP_PROMPT, "详细档（方案 B）不再有这一节"
 
 
 def test_tracking_threshold_is_its_own(monkeypatch):

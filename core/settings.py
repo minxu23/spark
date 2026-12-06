@@ -105,6 +105,8 @@ def builtin() -> dict:
             # 总结用的模型（大会/节目总结、简报、笔记洞察成文）也按后端各存一份：
             # 模型名的写法跟着后端走，切了后端还用另一家的写法会调用失败
             "overall_models": {b: "" for b in BACKENDS},
+            # 高质量摘要用的模型（文章点「重写摘要」写的详细摘要）：先用这个，空的用总结模型，再空用逐条的
+            "quality_models": {b: "" for b in BACKENDS},
             "summary_length": "",
             "speech_lang_mode": "",
             "lang_prefs": "",
@@ -341,6 +343,13 @@ def _normalize(data: dict, errors: dict) -> dict:
     _check_keys(overall, BACKENDS, "ai.overall_models.", errors)
     for b in BACKENDS:
         o["overall_models"][b] = _clean_text(overall.get(b), f"ai.overall_models.{b}", errors)
+    quality = ai.get("quality_models") or {}
+    if not isinstance(quality, dict):
+        errors["ai.quality_models"] = "应该是一个对象"
+        quality = {}
+    _check_keys(quality, BACKENDS, "ai.quality_models.", errors)
+    for b in BACKENDS:
+        o["quality_models"][b] = _clean_text(quality.get(b), f"ai.quality_models.{b}", errors)
     legacy = _clean_text(legacy_overall, "ai.overall_model", errors)
     if legacy and not o["overall_models"][o["backend"] or "api"]:
         o["overall_models"][o["backend"] or "api"] = legacy
@@ -680,6 +689,10 @@ def describe() -> dict:
         s = ai["overall_models"][b]
         fields[f"ai.overall_models.{b}"] = {"saved": s, "value": s or "（和逐条用的模型一致）", "default": "",
                                             "source": "settings" if s else "default", "env_var": ""}
+    for b in BACKENDS:
+        s = ai["quality_models"][b]
+        fields[f"ai.quality_models.{b}"] = {"saved": s, "value": s or "（和总结用的模型一致）", "default": "",
+                                            "source": "settings" if s else "default", "env_var": ""}
     for b in API_BASE_BACKENDS:
         s = ai["api_bases"][b]
         d = "http://localhost:11434" if b == "ollama" else ""
@@ -763,6 +776,7 @@ def app_defaults(app_backend: str, output_modules: tuple[str, ...], output_fallb
         "backend": ai["backend"] or app_backend,
         "models": dict(ai["models"]),
         "overall_models": dict(ai["overall_models"]),
+        "quality_models": dict(ai["quality_models"]),
         "summary_length": ai["summary_length"] or "medium",
         "speech_lang_mode": ai["speech_lang_mode"] or "bilingual",
         "lang_prefs": ai["lang_prefs"] or "en",
@@ -774,6 +788,7 @@ def app_defaults(app_backend: str, output_modules: tuple[str, ...], output_fallb
             "backend": bool(ai["backend"]),
             "models": {b: bool(v) for b, v in ai["models"].items()},
             "overall_models": {b: bool(v) for b, v in ai["overall_models"].items()},
+            "quality_models": {b: bool(v) for b, v in ai["quality_models"].items()},
             "summary_length": bool(ai["summary_length"]),
             "speech_lang_mode": bool(ai["speech_lang_mode"]),
             "lang_prefs": bool(ai["lang_prefs"]),

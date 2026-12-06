@@ -1420,7 +1420,7 @@ def test_旧写法信息文章标_legacy_有文件头的不标(vault, monkeypatc
 
 
 def test_详细摘要的四级标题照常显示_摘要和正文分开(vault):
-    """重写成详细摘要（### 要点、### 分段、#### 小标题）的剪藏：四级标题排成 <h4>，
+    """重写成详细摘要（### 这篇在讲什么、### 关键数据和例子、#### 小标题）的剪藏：四级标题排成 <h4>，
     「#### 正文解读」这类带「正文」字样的小标题留在摘要里，不当正文的开头；正文照常是对照排版。"""
     from datetime import date
     from core import clip_compose as cc
@@ -1435,7 +1435,7 @@ def test_详细摘要的四级标题照常显示_摘要和正文分开(vault):
     a, b = page.index('<h2 id="摘要">摘要</h2>'), page.index('<h2 id="正文">正文</h2>')
     assert page.count('<h2 id="正文">') == 1 and a < b
     summary, rest = page[a:b], page[b:]
-    for h in ('<h3 id="要点">要点</h3>', '<h3 id="分段">分段</h3>', ">正文解读：代理成为新用户</h4>", ">摘要之外的数据</h4>"):
+    for h in ('<h3 id="这篇在讲什么">这篇在讲什么</h3>', '<h3 id="关键数据和例子">关键数据和例子</h3>', ">正文解读：代理成为新用户</h4>", ">摘要之外的数据</h4>"):
         assert h in summary, h
     assert "<h4" not in rest and "GitHub 上 40% 的 PR 由代理起草" in summary
     assert rest.count('class="pair"') == 2 and "旧" not in summary

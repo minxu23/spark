@@ -218,49 +218,42 @@ TAGS: <2 到 4 个主题标签，用中文逗号分隔，每个 2 到 8 个字�
 {text}
 """
 '''
-# 详细摘要：重写摘要时标准档（导读）再提一档用（借旧「小结」的结构，改成写文章的说法）
+# 详细摘要（方案 B，2026-12-06 用户选定）：重写摘要时标准档（导读）再提一档用；自己的一套小节，不再借播客小结的结构。
+# 点「重写摘要」时用高质量摘要的模型（summarize 取 ask.quality：设置里的高质量摘要模型，空则总结模型），不分档位；新收和批量处理用逐条的模型
 DEEP_PROMPT = '''你是资讯编辑。下面是我收藏的一篇长文章的正文（网页抓取，可能夹杂少量噪音）。这篇值得细读，请写一份详细的摘要。只根据正文写，不要补充正文里没有的信息。
 
 来源：{source}
 标题：{title}
 
 请用中文输出，严格按下面的格式（不要开场白和解释；各节标题照抄）：
-写法：每一条直接说内容本身。不要写「作者认为」「文章指出」「文中提到」「这篇文章」「本文」这类引导语和转述套话，也不要写「未核实」之类的编者按；需要区分观点和事实时，再写明是谁的观点。数据、案例、人名、公司名、产品名保留英文原名。
+写法：直接说内容本身。不要写「作者认为」「作者提出」「作者说」「作者承认」「文章指出」「文中提到」「这篇文章」「本文」这类引导语和转述套话，也不要写「未核实」之类的编者按；也不要写「文章的主线是」「文章承认」「文中说」。需要区分观点和事实时，写明是谁的观点（用人名或公司名，不用「作者」）。例：不写「作者认为速度要以天计」，写「速度要以天计，而不是以周计」。数据、案例、人名、公司名、产品名保留英文原名。同一个意思全篇只写一次，不要在不同小节里换个说法再写。
 
 TLDR: <一句话核心结论，不超过40字，不要markdown>
 TAGS: <2 到 4 个主题标签，用中文逗号分隔，每个 2 到 8 个字，用具体的领域、技术或公司名（比如 具身智能、AI芯片、OpenAI），不要用「科技」「行业动态」这类泛词>
 
-### 要点
-<全文的主要论点，{points}，每条以「- 」开头>
+### 这篇在讲什么
+<一两段话：背景，以及要回答的问题>
 
-### 分段
-<按文章自己的结构分成 {segments} 段。每段一个四级标题「#### 段落标题」，下面 2-4 条要点，每条以「- 」开头。>
+### 核心观点
+<3-5 个观点，每个观点一段话：第一句写观点本身并加粗，后面 2-3 句写正文给的依据（数据、案例、做法）>
 
-### 作者的观点与论据
-<作者的核心主张和支撑它的论据，2-4 条，每条以「- 」开头；正文里没有明确的主张就省略这一节（连标题一起）>
-
-### 不同观点和争议
-<正文提到的不同立场或反对意见：谁持什么立场、分歧在哪里，每条以「- 」开头；正文没提就省略这一节（连标题一起）>
+### 关键数据和例子
+<正文里具体的数字、公司、产品、做法，每条以「- 」开头，一条一个>
 
 ### 值得记下的原文
-<2-4 句原文金句，每句以「- 」开头，保留原文，非中文的在后面括号里给出中文翻译，句末注明出自谁；没有值得引用的就省略这一节（连标题一起）>
+<2-3 句原文金句，每句以「- 」开头，格式：「原文」（中文翻译）—— 人名。原文是中文的不用翻译。翻译之外不要再复述或解释这句话。没有值得引用的就省略这一节（连标题一起）>
 
-### 局限与未解决的问题
-<正文自己提到的局限或还没解决的问题，每条以「- 」开头；正文没提就省略这一节（连标题一起），不要自己补>
+### 局限与争议
+<只写正文自己提到的局限、反对意见或还没解决的问题，每条以「- 」开头，直接写局限本身，不要用「文章承认」「作者坦言」开头。正文没提就省略这一节（连标题一起）。不要写「正文未说明」「正文没有给出」这类指出文章缺了什么的话，也不要自己推测隐含的争议>
 
-小标题只用上面这几个「### 」和分段里的「#### 」，不要用「#」「##」，不要加粗小标题；小标题不要以「正文」「摘要」开头。
+全部加起来不超过 1500 字。
+小标题只用上面这几个「### 」，不要用「#」「##」，不要加粗小标题。
 {existing}
 正文：
 """
 {text}
 """
 '''
-# 详细摘要的篇幅按正文字数（去掉图片后）分档：(不超过多少字, 要点写几条, 分几段)；最后一档不设上限（同手机 Clips.deepTiers）
-DEEP_TIERS = [
-    (12000, "6-9 条，每条 1-2 句话，写出具体的论据、数据或例子", "3-5"),
-    (25000, "8-12 条，每条 1-2 句话，写出具体的论据、数据或例子", "4-6"),
-    (0, "10-15 条，每条 2-3 句话展开：具体说了什么、依据是什么（数据/案例/人名/产品名保留原文）、为什么重要；要覆盖全文所有主要内容，不要只写前半段", "5-8"),
-]
 # 摘要三档（同手机 Clips.summaryLevel）
 BRIEF, STANDARD, DETAILED = 0, 1, 2
 # 论文送给模型的正文上限（写摘要、追问都用它；剪藏仍是 30000）。长论文三四十万字，3 万字只够看到开头（同手机 Paper.maxChars）
@@ -335,14 +328,6 @@ def summary_level(chars: int, rewrite: bool = False, paper: bool = False) -> int
         return DETAILED
     level = STANDARD if chars > GUIDE_MIN_CHARS else BRIEF
     return min(level + 1, DETAILED) if rewrite else level
-
-
-def deep_tier(chars: int) -> tuple[str, str]:
-    """详细摘要按正文字数取 DEEP_TIERS 的一档：(要点写几条, 分几段)。"""
-    for most, points, segments in DEEP_TIERS:
-        if not most or chars <= most:
-            return points, segments
-    return DEEP_TIERS[-1][1], DEEP_TIERS[-1][2]
 
 
 # 不写摘要的两种（2026-12-05 用户定，剪藏和信息文章的三档；论文不管）：
@@ -453,9 +438,6 @@ def summary_prompt(article: dict, existing_tags: list[str], with_images: bool = 
         level = summary_level(level_chars(text), rewrite, paper)
     template = PAPER_PROMPT if paper else DEEP_PROMPT if level == DETAILED else GUIDE_PROMPT if level == STANDARD \
         else SUMMARY_PROMPT
-    if template is DEEP_PROMPT:   # 先换模板里的两个，再换正文：正文里碰巧有「{points}」不会被换掉
-        points, segments = deep_tier(level_chars(text))
-        template = template.replace("{points}", points).replace("{segments}", segments)
     limit = PAPER_MAX_CHARS if paper else 30000
     if len(text) > limit:
         text = text[:limit]
@@ -566,6 +548,9 @@ def summarize(article: dict, existing_tags: list[str], ask: Ask, images: Optiona
     deep = level == DETAILED and not paper
     tokens = 4000 if paper else 8000 if deep else 3000 if guide else 1500
     timeout = 300 if deep else 180
+    if rewrite:   # 点了「重写摘要」（文章、论文都算，不分档位）用高质量摘要模型（_ask 给的 ask.quality）；
+        # 新收、批量、补摘要照旧用 ask；别的调用方、测试里的假 ask 没有这个属性，也用 ask
+        ask = getattr(ask, "quality", None) or ask
     return parse_summary(ask(prompt, max_tokens=tokens, timeout=timeout, images=images or None), guide=guide, meta=ask_meta)
 
 

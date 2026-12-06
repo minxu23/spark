@@ -206,6 +206,64 @@ def test_ask_falls_back_to_overall_model_on_empty(monkeypatch):
     assert clip_capture._ask()('题') == 'TLDR: 好' and used == ['small', 'big']
 
 
+def _quality_ask_with(monkeypatch, quality, overall, small='small'):
+    from core import llm as core_llm, llm_config, settings as core_settings
+    monkeypatch.setattr(llm_config, 'resolve', lambda *a, **k: {'backend': 'api', 'api_key': 'k', 'model': small, 'api_base': ''})
+    vals = {'ai.quality_models.api': quality, 'ai.overall_models.api': overall}
+    monkeypatch.setattr(core_settings, 'get', lambda key, *a: vals.get(key))
+    used = []
+    monkeypatch.setattr(core_llm, 'complete', lambda prompt, backend, model='', **kw: used.append(model) or 'TLDR: 好')
+    return clip_capture._ask(), used
+
+
+def test_ask_quality_model_order(monkeypatch):
+    """高质量摘要的模型：quality_models 优先；空的用 overall_models；再空用逐条的（不挂 .quality）。"""
+    ask, used = _quality_ask_with(monkeypatch, 'best', 'big')
+    ask.quality('题', max_tokens=10, timeout=5, images=None)
+    assert used == ['best']
+    ask, used = _quality_ask_with(monkeypatch, '', 'big')
+    ask.quality('题')
+    assert used == ['big']
+    ask, used = _quality_ask_with(monkeypatch, '', '')
+    assert not hasattr(ask, 'quality')
+    ask, used = _quality_ask_with(monkeypatch, '', 'small')    # 取到的跟逐条的一样：不挂
+    assert not hasattr(ask, 'quality')
+    ask, used = _quality_ask_with(monkeypatch, 'small', 'big')  # 高质量设成跟逐条一样：就用逐条的，不挂
+    assert not hasattr(ask, 'quality')
+    ask('题')
+    assert used == ['small']
+
+
+def test_ask_quality_falls_back_when_quality_model_fails(monkeypatch, caplog):
+    """高质量模型返回空内容、或调用出别的错：退回逐条的模型（空内容时逐条模型还会换总结模型），结果不为空，日志只写模型名。"""
+    from core import llm as core_llm
+    for err in (core_llm.LLMError('模型返回了空内容（可能是……）'), core_llm.LLMError('401 bad model'), RuntimeError('network down')):
+        ask, used = _quality_ask_with(monkeypatch, 'best', 'big')
+
+        def complete(prompt, backend, model='', _err=err, **kw):
+            used.append(model)
+            if model == 'best':
+                raise _err
+            return 'TLDR: 好'
+        monkeypatch.setattr(core_llm, 'complete', complete)
+        caplog.clear()
+        with caplog.at_level('WARNING'):
+            assert ask.quality('密题目') == 'TLDR: 好'
+        assert used == ['best', 'small'], err
+        assert any('best' in r.getMessage() for r in caplog.records)
+        assert all('密题目' not in r.getMessage() for r in caplog.records)
+    # 逐条的模型也空内容：照旧换总结模型
+    ask, used = _quality_ask_with(monkeypatch, 'best', 'big')
+
+    def complete2(prompt, backend, model='', **kw):
+        used.append(model)
+        if model in ('best', 'small'):
+            raise core_llm.LLMError('模型返回了空内容（可能是……）')
+        return 'TLDR: 好'
+    monkeypatch.setattr(core_llm, 'complete', complete2)
+    assert ask.quality('题') == 'TLDR: 好' and used == ['best', 'small', 'big']
+
+
 def test_论文重写摘要不顺带翻译(capture, monkeypatch):
     """论文不自动翻译：重写摘要只换摘要，英文正文原样；点「翻译成中文」（fill）才译。"""
     prompts = []
@@ -298,7 +356,7 @@ def test_信息里的简报和总览页不能补(capture, monkeypatch):
 # ---------------------------------------------------------------- 摘要档位：剪藏和信息文章同一条规则（clip_compose.summary_level）
 
 def _level_of(prompt):
-    if '### 局限与未解决的问题' in prompt:
+    if '### 值得记下的原文' in prompt:
         return '详细'
     if '### 这篇在讲什么' in prompt:
         return '标准'

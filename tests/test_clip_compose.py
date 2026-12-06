@@ -34,8 +34,7 @@ def test_prompts_same_as_phone():
     assert _literal("Clips.swift", "paperPrompt") == cc.PAPER_PROMPT
     assert f"static let guideMinChars = {cc.GUIDE_MIN_CHARS}" in _swift("Clips.swift")
     assert _literal("Clips.swift", "deepPrompt") == cc.DEEP_PROMPT
-    for most, points, segments in cc.DEEP_TIERS:
-        assert f'({most}, "{points}", "{segments}"),' in _swift("Clips.swift")
+    assert "deepTier" not in _swift("Clips.swift") and "{points}" not in cc.DEEP_PROMPT and "{segments}" not in cc.DEEP_PROMPT
     assert f"static let brief = {cc.BRIEF}, standard = {cc.STANDARD}, detailed = {cc.DETAILED}" in _swift("Clips.swift")
     assert _literal("ClipTranslate.swift", "prompt") == cc.TRANSLATE_PROMPT
     src = _swift("Clips.swift")
@@ -667,25 +666,21 @@ def test_summary_level_one_rule_for_all_documents():
     assert [cc.summary_level(c, rewrite=True) for c in (0, n, n + 1, 10 ** 6)] == \
         [cc.STANDARD, cc.STANDARD, cc.DETAILED, cc.DETAILED]
     assert all(cc.summary_level(c, rewrite=r, paper=True) == cc.DETAILED for c in (0, n + 1) for r in (False, True))
-    assert cc.deep_tier(1)[1] == cc.DEEP_TIERS[0][2] and cc.deep_tier(12000)[1] == cc.DEEP_TIERS[0][2]
-    assert cc.deep_tier(12001)[1] == cc.DEEP_TIERS[1][2] and cc.deep_tier(10 ** 6)[1] == cc.DEEP_TIERS[2][2]
 
 
 def test_summary_level_same_on_phone():
-    """手机 Clips.summaryLevel、deepTier 的写法跟电脑一一对应（Clips.swift 依赖多，不单独编，按原文核对）。"""
+    """手机 Clips.summaryLevel 的写法跟电脑一一对应（Clips.swift 依赖多，不单独编，按原文核对）。"""
     src = _swift("Clips.swift")
     assert "static func summaryLevel(chars: Int, rewrite: Bool = false, paper: Bool = false) -> Int {\n" \
            "        if paper { return detailed }\n" \
            "        let level = chars > guideMinChars ? standard : brief\n" \
            "        return rewrite ? min(level + 1, detailed) : level\n    }" in src
-    assert "for (most, points, segments) in deepTiers where most == 0 || chars <= most { return (points, segments) }" in src
     assert "let level = summaryLevel(chars: levelChars(text), rewrite: rewrite, paper: paper)" in src
-    # 标准、详细都按导读解析（「### 」「#### 」小标题留着）；论文不用 deepPrompt；详细档篇幅按定档字数取，不按 text.count
+    # 标准、详细都按导读解析（「### 」「#### 」小标题留着）；论文不用 deepPrompt；详细档提示词没有按字数换的占位符
     assert "let guide = level != brief" in src
     assert "let deep = level == detailed && !paper" in src
-    assert "let (points, segments) = deepTier(chars: levelChars(text))" in src and "deepTier(chars: text.count)" not in src
     assert f'static let translationQuote = #"{cc._CJK_QUOTE_RE.pattern}"#' in src
-    assert "var template = paper ? paperPrompt : deep ? deepPrompt : level == standard ? guidePrompt : summaryPrompt" in src
+    assert "let template = paper ? paperPrompt : deep ? deepPrompt : level == standard ? guidePrompt : summaryPrompt" in src
     assert "maxTokens: paper ? 4000 : deep ? 8000 : guide ? 3000 : 1500" in src
     # 手机的「重写摘要」：剪藏、信息文章、论文同一个调用，只传 rewrite，不按路径分档
     shell = open(os.path.join(IOS, "ReaderShell.swift"), encoding="utf-8").read()
@@ -727,7 +722,7 @@ def test_level_chars_same_on_phone(tmp_path):
         "    }\n"
         "}\n"
         "enum PaperRead { static func beforeFollowUp(_ s: String) -> String { s } }\n"
-        "enum Clips {\n" + fn(clips_src, "    static let translationQuote", "    /// 详细摘要按正文字数") + "}\n"
+        "enum Clips {\n" + fn(clips_src, "    static let translationQuote", "    /// 不写摘要的两种") + "}\n"
         "enum Shell {\n" + fn(shell, "    private static func translatable", "    private func translate()").replace("private static", "static")
         + "}\n"
         "func chars(_ file: String) -> Int {\n"
@@ -767,22 +762,20 @@ def test_rewrite_moves_up_one_level():
 
     def ask(prompt, **kw):
         seen.append((prompt, kw))
-        return DEEP_RAW if "### 要点" in prompt else GUIDE_RAW if "### 这篇在讲什么" in prompt else "TLDR: 短\n- 要点"
+        return DEEP_RAW if "### 值得记下的原文" in prompt else GUIDE_RAW if "### 这篇在讲什么" in prompt else "TLDR: 短\n- 要点"
 
     short, long = _article(cc.GUIDE_MIN_CHARS), _article(cc.GUIDE_MIN_CHARS + 1)
     cc.summarize(short, [], ask, rewrite=True)    # 简短 → 标准
     cc.summarize(long, [], ask, rewrite=True)     # 标准 → 详细
     assert seen[0][0].startswith("你是资讯编辑。下面是我收藏的一篇长文章的正文（网页抓取，可能夹杂少量噪音）。只根据正文写导读")
     assert seen[0][1]["max_tokens"] == 3000
-    points, segments = cc.deep_tier(cc.GUIDE_MIN_CHARS + 1)
-    assert seen[1][0] == cc.DEEP_PROMPT.replace("{points}", points).replace("{segments}", segments) \
-        .replace("{source}", "Example").replace("{title}", "A: b/c?").replace("{existing}", "") \
-        .replace("{text}", "字" * (cc.GUIDE_MIN_CHARS + 1))
+    assert seen[1][0] == cc.DEEP_PROMPT.replace("{source}", "Example").replace("{title}", "A: b/c?") \
+        .replace("{existing}", "").replace("{text}", "字" * (cc.GUIDE_MIN_CHARS + 1))
     assert seen[1][1]["max_tokens"] == 8000 and seen[1][1]["timeout"] == 300
     # 详细摘要按导读解析：「#### 」分段小标题留在 body 里
     deep = cc.summarize(long, [], ask, rewrite=True)
-    assert "#### 正文解读：代理成为新用户" in deep["body"] and "### 要点" in deep["body"]
-    # 正文里碰巧有「{points}」：不被换掉
+    assert "#### 正文解读：代理成为新用户" in deep["body"] and "### 核心观点" in deep["body"]
+    # 正文里碰巧有「{points}」「{existing}」：原样留着
     odd = dict(ARTICLE, markdown="{points} " + "字" * cc.GUIDE_MIN_CHARS)
     assert '"""\n{points} 字' in cc.summary_prompt(odd, [], rewrite=True)
     # 不重写：照抓取时的档，一个字都没变
@@ -810,19 +803,6 @@ def test_rewrite_translated_article_is_standard():
         "你是资讯编辑。下面是我收藏的一篇长文章的正文（网页抓取，可能夹杂少量噪音）。只根据正文写导读")
 
 
-def test_deep_tier_counts_without_translation():
-    """详细档的篇幅（DEEP_TIERS）也按定档字数取：约 6000 字英文、逐段带译文（全长超过 12000）重写成详细，取第一档。"""
-    en = [f"Paragraph {i:02d}. " + "Agents compare prices and terms for people. " * 4 for i in range(30)]
-    body = "\n\n".join(f"{e}\n\n> 第{i}段译文。" + "代理替人比较价格和条款，网站要发布机器读得懂的数据。" * 8 for i, e in enumerate(en))
-    a = dict(ARTICLE, markdown=body)
-    chars = cc.level_chars(cc._summary_text(a))
-    assert cc.GUIDE_MIN_CHARS < chars <= cc.DEEP_TIERS[0][0] < len(body)
-    p = cc.summary_prompt(a, [], rewrite=True)
-    points, segments = cc.DEEP_TIERS[0][1], cc.DEEP_TIERS[0][2]
-    assert f"按文章自己的结构分成 {segments} 段" in p and points in p
-    assert cc.DEEP_TIERS[1][1] not in p
-
-
 def test_paper_rewrite_keeps_paper_prompt():
     for r in (False, True):
         for md in ("很短。", "字" * 20000):
@@ -833,32 +813,90 @@ def test_paper_rewrite_keeps_paper_prompt():
 def test_deep_prompt_has_no_podcast_words():
     for w in ("本期", "嘉宾", "主持", "对谈", "说话人", "时间戳", "这一期", "节目"):
         assert w not in cc.DEEP_PROMPT and w not in DEEP_RAW, w
-    # 引导语、转述套话：只在「不要写」那一句里列出，提示词别处和夹具里都没有
-    ban = "不要写「作者认为」「文章指出」「文中提到」「这篇文章」「本文」这类引导语和转述套话"
-    assert cc.DEEP_PROMPT.count(ban) == 1
-    rest = cc.DEEP_PROMPT.replace(ban, "")
+    # 引导语、转述套话：只在「不要写」那两句里列出，提示词别处和夹具里都没有
+    ban1 = "不要写「作者认为」「作者提出」「作者说」「作者承认」「文章指出」「文中提到」「这篇文章」「本文」这类引导语和转述套话"
+    ban2 = "也不要写「文章的主线是」「文章承认」「文中说」"
+    ban3 = "不要用「文章承认」「作者坦言」开头"
+    ban4 = "例：不写「作者认为速度要以天计」，写"
+    ban5 = "（用人名或公司名，不用「作者」）"
+    for b in (ban1, ban2, ban3, ban4):
+        assert cc.DEEP_PROMPT.count(b) == 1, b
+    rest = cc.DEEP_PROMPT
+    for b in (ban1, ban2, ban3, ban4, ban5):
+        rest = rest.replace(b, "")
     for w in ("作者认为", "文章指出", "文中提到", "这篇文章", "本文", "文章提到", "文章自己提到", "文章没提", "文章里没有"):
         assert w not in rest and w not in DEEP_RAW, w
-    for h in ("### 要点", "### 分段", "#### 段落标题", "### 作者的观点与论据", "### 不同观点和争议", "### 值得记下的原文",
-              "### 局限与未解决的问题"):
+    heads = ("### 这篇在讲什么", "### 核心观点", "### 关键数据和例子", "### 值得记下的原文", "### 局限与争议")
+    for h in heads:
         assert h in cc.DEEP_PROMPT
+    assert re.findall(r"(?m)^#+ .*", cc.DEEP_PROMPT) == list(heads)
+    for h in ("### 分段", "#### 段落标题", "### 作者的观点与论据", "### 不同观点和争议", "### 要点", "### 局限与未解决的问题"):
+        assert h not in cc.DEEP_PROMPT
+    assert cc.DEEP_PROMPT.count("{existing}") == 1 and cc.DEEP_PROMPT.index("{existing}") < cc.DEEP_PROMPT.index("正文：")
+
+
+class _Ask:
+    """记下每次调用的假 ask；quality 是一个带标记的另一个函数。"""
+    def __init__(self, with_quality=True):
+        self.calls = []
+        if with_quality:
+            self.quality = self._make("quality")
+
+    def _make(self, name):
+        def f(prompt, max_tokens=4000, timeout=600, images=None):
+            self.calls.append((name, prompt, max_tokens, timeout))
+            return GUIDE_RAW
+        return f
+
+    def __call__(self, prompt, max_tokens=4000, timeout=600, images=None):
+        self.calls.append(("daily", prompt, max_tokens, timeout))
+        return GUIDE_RAW
+
+
+def test_summarize_uses_quality_model_only_on_rewrite():
+    """按「是不是重写摘要」选模型，不按档位：rewrite=True 用 ask.quality（文章简短→标准、标准→详细，论文），
+    其余（新收、批量、补摘要，任何档位，论文新收的详细档也算）用 ask 本身。"""
+    short, long = _article(cc.GUIDE_MIN_CHARS), _article(cc.GUIDE_MIN_CHARS + 1)
+    for art, kw, level_mark in ((short, {}, "简短"), (long, {}, "标准"), (long, {"paper": True}, "论文详细")):
+        ask = _Ask()
+        cc.summarize(art, [], ask, **kw)
+        assert [c[0] for c in ask.calls] == ["daily"], level_mark
+    for art, kw, level_mark in ((short, {}, "简短→标准"), (long, {}, "标准→详细"), (short, {"paper": True}, "论文")):
+        ask = _Ask()
+        cc.summarize(art, [], ask, rewrite=True, **kw)
+        assert [c[0] for c in ask.calls] == ["quality"], level_mark
+    ask = _Ask()
+    cc.summarize(long, [], ask, rewrite=True)
+    assert ask.calls[-1][1].startswith("你是资讯编辑") and "### 值得记下的原文" in ask.calls[-1][1]
+    assert ask.calls[-1][2] == 8000 and ask.calls[-1][3] == 300
+
+
+def test_summarize_detailed_without_quality_attribute():
+    ask = _Ask(with_quality=False)
+    s = cc.summarize(_article(cc.GUIDE_MIN_CHARS + 1), [], ask, rewrite=True)
+    assert [c[0] for c in ask.calls] == ["daily"] and s["body"]
+    plain = []
+    cc.summarize(_article(cc.GUIDE_MIN_CHARS + 1), [], lambda p, max_tokens, timeout, images: plain.append(p) or GUIDE_RAW, rewrite=True)
+    assert len(plain) == 1
 
 
 DEEP_RAW = """TLDR: AI 代理正在成为互联网的主要用户
 TAGS: AI代理，B2A
-### 要点
+### 这篇在讲什么
+互联网的主要用户正在从人变成代理。
+### 核心观点
+**企业应把代理当客户。** Shopify 来自 AI 的流量同比增长 8 倍。
+### 关键数据和例子
 - Shopify 来自 AI 的流量同比增长 8 倍。
-- 分发机制还没成型。
-### 分段
 #### 正文解读：代理成为新用户
 - 代理已占多数流量。
 #### 摘要之外的数据
 - GitHub 上 40% 的 PR 由代理起草。
-## 作者的观点与论据
-- 企业应把代理当客户。
+## 局限与争议
+- 分发机制还没成型。
 ---
 ### 值得记下的原文
-- "The primary users of the Internet are no longer human."（互联网的主要用户已不再是人类。）——作者
+- "The primary users of the Internet are no longer human."（互联网的主要用户已不再是人类。）—— Matthew Prince
 ### 正文
 """
 
@@ -868,14 +906,14 @@ def test_deep_summary_parse_and_replace_whole_section():
     「#### 正文解读」这类含「## 正文」几个字的小标题不当边界。"""
     s = cc.parse_summary(DEEP_RAW, guide=True)
     assert s["tldr"] == "AI 代理正在成为互联网的主要用户" and s["tags"] == ["AI代理", "B2A"]
-    assert "#### 正文解读：代理成为新用户" in s["body"] and "### 作者的观点与论据" in s["body"]
+    assert "#### 正文解读：代理成为新用户" in s["body"] and "### 局限与争议" in s["body"]
     assert "**正文**" in s["body"] and "---" not in s["body"]
     assert "\n## " not in "\n" + s["body"]
     d = date(2026, 11, 9)
     text = cc.render(ARTICLE, "", {"tldr": "旧", "tags": ["旧"], "body": "- 旧要点"}, d)
     once = cc.with_summary(text, s)
     assert re.findall(r"(?m)^## .*", once) == ["## 摘要", "## 正文"]
-    assert "## 摘要\n\nAI 代理正在成为互联网的主要用户\n\n### 要点\n" in once and "旧要点" not in once
+    assert "## 摘要\n\nAI 代理正在成为互联网的主要用户\n\n### 这篇在讲什么\n" in once and "旧要点" not in once
     assert cc.body_of(once) == cc.body_of(text)
     twice = cc.with_summary(once, dict(s, tldr="新的一句", body="### 要点\n- 新"))
     assert re.findall(r"(?m)^## .*", twice) == ["## 摘要", "## 正文"]
@@ -937,6 +975,6 @@ def test_deep_summary_on_phone_headings_and_fold(tmp_path):
         assert got[name]["guide"] == [summary, body_at], name   # 整节摘要折起来，到「## 正文」为止
     deep = [(l, t) for _, l, t in got["详细"]["heads"]]
     assert (4, "正文解读：代理成为新用户") in deep and (4, "摘要之外的数据") in deep
-    assert (3, "要点") in deep and (3, "分段") in deep
+    assert (3, "核心观点") in deep and (3, "关键数据和例子") in deep
     assert [t for l, t in deep if l <= 2] == ["A: b/c?", "摘要", "正文", "Section"]
     assert got["简短"]["guide"] == []

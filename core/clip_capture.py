@@ -1,6 +1,7 @@
 """Mac 上添加剪藏：Mac 应用抓好正文（跟手机共用 Clipper），交到这里；
 这里跟手机收进剪藏一样（apps/mobile-ios/Spark/Clips.swift 的 ClipProcessor）：下图片、写摘要和标签、
 全英文的逐段翻译、按手机的写法存一篇（core/clip_compose.py）、更新索引。一次只做一篇，在后台跑。"""
+import logging
 import os
 import re
 import subprocess
@@ -782,6 +783,8 @@ def _ask():
 
     from core import settings as core_settings
     strong = (core_settings.get(f"ai.overall_models.{cfg['backend']}") or '').strip()
+    # 高质量摘要（点「重写摘要」）用的模型：高质量设置 → 总结模型 → 逐条用的
+    quality = (core_settings.get(f"ai.quality_models.{cfg['backend']}") or '').strip() or strong
 
     def call(model, prompt, max_tokens, timeout, images):
         return core_llm.complete(prompt, cfg['backend'], api_key=cfg['api_key'], model=model,
@@ -795,6 +798,16 @@ def _ask():
             if '空内容' in str(e) and strong and strong != cfg['model']:
                 return call(strong, prompt, max_tokens, timeout, images)
             raise
+
+    if quality and quality != cfg['model']:
+        # 点「重写摘要」（clip_compose.summarize 的 rewrite）用高质量摘要的模型；别的调用方不看这个属性
+        def quality_ask(prompt, max_tokens=4000, timeout=600, images=None):
+            try:
+                return call(quality, prompt, max_tokens, timeout, images)
+            except Exception as e:   # 空内容、模型名填错、后端不可用：退回逐条的模型（ask 自带换总结模型重试），别让重写摘要整个失败
+                logging.getLogger(__name__).warning('高质量摘要模型 %s 调用失败（%s），改用逐条的模型', quality, type(e).__name__)
+                return ask(prompt, max_tokens, timeout, images)
+        ask.quality = quality_ask
     return ask
 
 

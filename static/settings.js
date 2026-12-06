@@ -154,6 +154,14 @@
       fieldKeys.push(s);
       return renderField(s, d);
     }));
+
+    const qualityModels = $("qualityModelFields");
+    qualityModels.replaceChildren(...d.backends.map((b) => {
+      const s = { key: `ai.quality_models.${b.key}`, label: b.label,
+        placeholder: b.key === "cli" ? "例如 opus（留空和总结用的一致）" : "留空和总结用的一致" };
+      fieldKeys.push(s);
+      return renderField(s, d);
+    }));
     attachModelCatalog();
 
     const asrSpecs = [
@@ -333,7 +341,7 @@
       let dl = document.getElementById(dlId);
       if (!dl) { dl = node("datalist", { id: dlId }); document.body.append(dl); }
       dl.replaceChildren(...opts.map((m) => node("option", { value: m.v }, m.t.replace(/^\S+ — /, ""))));
-      for (const key of [`ai.models.${b}`, `ai.overall_models.${b}`]) {
+      for (const key of [`ai.models.${b}`, `ai.overall_models.${b}`, `ai.quality_models.${b}`]) {
         const input = document.getElementById(idOf(key));
         if (input) input.setAttribute("list", dlId);
       }
