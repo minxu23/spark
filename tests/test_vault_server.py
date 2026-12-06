@@ -776,7 +776,7 @@ def test_事件的下游_补标签和推荐重算拿到保险箱路径会跳过(
     assert not any(layout.is_vault_rel(p) for p in related_store.build(str(root))["docs"])
 
 
-@pytest.mark.parametrize("pw", ["correct horse 电池", "ｐａｓｓｗｏｒｄ", "café pass", "pass🔑word", "tab\tpass", "line\npass"])
+@pytest.mark.parametrize("pw", ["correct horse 电池", "ｐａｓｓｗｏｒｄ", "café pass", "pass🔑word", "tab\tpass", "line\npass", "del\x7fpass"])
 def test_新密码只收英文字符_建保险箱(lib, pw):
     with pytest.raises(vault_safe.VaultUserError) as ei:
         vault_safe.SESSION.create(str(lib["root"]), pw)
