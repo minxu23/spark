@@ -439,9 +439,12 @@ def test_论文摘要走论文提示词和手机接线(tmp_path, monkeypatch):
     assert seen[0].startswith(clip_compose.PAPER_META_ASK + "你是资讯编辑。下面是我收藏的一篇论文") and "[1] ref" not in seen[0]
     assert seen[1].startswith("你是资讯编辑。下面是我收藏的一篇文章") and "[1] ref" in seen[1]
     spark = os.path.join(ROOT, "apps", "mobile-ios", "Spark")
-    for f, needle in (("Clips.swift", "paper: folder == PathRules.paperFolder"),
-                      ("ReaderShell.swift", "paper: PathRules.clipFolderOf(path) == PathRules.paperFolder")):
-        assert needle in open(os.path.join(spark, f), encoding="utf-8").read()
+    for f, needles in (("Clips.swift", ("paper: folder == PathRules.paperFolder",)),
+                       ("ReaderShell.swift", ("let isPaper = PathRules.clipFolderOf(path) == PathRules.paperFolder",
+                                              "paper: isPaper, rewrite: true"))):
+        text = open(os.path.join(spark, f), encoding="utf-8").read()
+        for needle in needles:
+            assert needle in text, needle
     assert open(os.path.join(spark, "Papers.swift"), encoding="utf-8").read().count("Paper.pdfMarkdown(t.pages)") == 3
 
 

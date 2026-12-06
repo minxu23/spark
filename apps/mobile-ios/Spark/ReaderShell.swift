@@ -938,8 +938,14 @@ struct ReaderShell: View {
         let used = Array(Set(ClipProcessor.shared.clipMetas(vault, folder: PathRules.articleFolderOf(path) ?? Clips.folder).flatMap(\.tags))).sorted()
         do {
             // 重写摘要：剪藏和信息文章按正文长短定的档位提一档（Clips.summaryLevel），论文不看它
-            let s = try await Clips.summarize(article, existingTags: used, config: config, paper: PathRules.clipFolderOf(path) == PathRules.paperFolder,
-                                              rewrite: true)
+            // 高质量摘要模型只在这里用；调用失败退回逐条用的模型（新收的、批量的不走这里）
+            let quality = QualityModel.pick(quality: LLM.Config.storedQuality(config.provider), base: config.model)
+            let isPaper = PathRules.clipFolderOf(path) == PathRules.paperFolder
+            let s = try await QualityModel.run(base: config.model, quality: quality) { m in
+                var c = config
+                c.model = m
+                return try await Clips.summarize(article, existingTags: used, config: c, paper: isPaper, rewrite: true)
+            }
             // 写摘要的时候可能存进了追问、划了线：摘要换在手机上最新的那份上（只换「## 摘要」一节和文件头的 tags、tldr）
             guard let latest = vault.localText(path) else { note = "摘要没写成：手机上没有这篇的文件了"; return }
             guard let saved = DocEdit.withSummary(latest, s) else { note = "摘要没写成：文件里的「## 摘要」后面找不到整行的「## 正文」"; return }

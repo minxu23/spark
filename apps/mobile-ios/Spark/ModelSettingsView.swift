@@ -8,6 +8,7 @@ struct ModelSettingsView: View {
     @State private var provider: LLM.Provider = LLM.Config.load()?.provider ?? .anthropic
     @State private var key = ""
     @State private var model = ""
+    @State private var quality = ""
     @State private var apiBase = ""
     @State private var hasKey = false
     @State private var testing = false
@@ -54,6 +55,13 @@ struct ModelSettingsView: View {
                     }
                 } header: { Text("模型") } footer: {
                     Text("出一份报告要调二三十次模型，摘取材料最费。Sonnet 一类均衡的模型就够用。")
+                }
+
+                Section {
+                    TextField("留空就用上面的模型", text: $quality)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                } header: { Text("高质量摘要模型") } footer: {
+                    Text("只在点「重写摘要」时用，文章和论文都算。调用失败时改用上面的模型。新收的、批量的照旧用上面的模型。")
                 }
 
                 if provider != .anthropic {
@@ -108,6 +116,7 @@ struct ModelSettingsView: View {
     private func load() {
         let s = LLM.Config.stored(provider)
         model = s.model
+        quality = s.quality
         apiBase = s.apiBase
         hasKey = s.hasKey
         key = ""
@@ -117,7 +126,7 @@ struct ModelSettingsView: View {
     @discardableResult
     private func save() -> Bool {
         do {
-            try LLM.Config.save(provider: provider, model: model, apiBase: apiBase, key: key)
+            try LLM.Config.save(provider: provider, model: model, apiBase: apiBase, key: key, quality: quality)
             jobs.configVersion += 1
             hasKey = LLM.Config.stored(provider).hasKey
             key = ""

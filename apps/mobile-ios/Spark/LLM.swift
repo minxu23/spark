@@ -58,19 +58,26 @@ enum LLM {
         }
 
         /// 各家的设置分开存，切换时不用重填
-        static func stored(_ p: Provider) -> (model: String, apiBase: String, hasKey: Bool) {
+        static func stored(_ p: Provider) -> (model: String, apiBase: String, hasKey: Bool, quality: String) {
             let d = UserDefaults.standard
             return (d.string(forKey: "llm.model.\(p.rawValue)") ?? p.defaultModel,
-                    d.string(forKey: "llm.base.\(p.rawValue)") ?? "", readKey(p) != nil)
+                    d.string(forKey: "llm.base.\(p.rawValue)") ?? "", readKey(p) != nil,
+                    d.string(forKey: QualityModel.key(p.rawValue)) ?? "")
+        }
+
+        /// 「重写摘要」用的高质量模型，没填是空串
+        static func storedQuality(_ p: Provider) -> String {
+            UserDefaults.standard.string(forKey: QualityModel.key(p.rawValue)) ?? ""
         }
 
         /// key 为空表示沿用钥匙串里已有的
-        static func save(provider p: Provider, model: String, apiBase: String, key: String) throws {
+        static func save(provider p: Provider, model: String, apiBase: String, key: String, quality: String) throws {
             if Fixture.isOn { throw SparkError("样例库模式不读写钥匙串，也不调模型") }
             let d = UserDefaults.standard
             d.set(p.rawValue, forKey: "llm.provider")
             d.set(model.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "llm.model.\(p.rawValue)")
             d.set(apiBase.trimmingCharacters(in: .whitespacesAndNewlines), forKey: "llm.base.\(p.rawValue)")
+            d.set(quality.trimmingCharacters(in: .whitespacesAndNewlines), forKey: QualityModel.key(p.rawValue))   // 不进钥匙串
             let k = key.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !k.isEmpty else { return }
             if k.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) || $0.value < 32 }) {
