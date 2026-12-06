@@ -104,3 +104,81 @@ def test_sync_domain_拒绝root_符号链接_坏域名(tmp_path, monkeypatch, ca
     assert main(["admin", "site", "sync-domain", "--data-root", str(other), "--domain", "new.example.test"],
                 env={}) == 1
     assert "符号链接" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------- sync-domain：审计、提交失败还原、符号链接
+
+def _sync_audit(tmp_path):
+    conn = db.open_db(str(tmp_path))
+    try:
+        return conn.execute("SELECT actor, action, detail FROM audit_log WHERE action = 'site.sync_domain'").fetchall()
+    finally:
+        conn.close()
+
+
+def test_sync_domain_记审计(tmp_path):
+    _root(tmp_path, {"domain": "old.example.test"})
+    assert _sync(tmp_path, "new.example.test") == 0
+    rows = _sync_audit(tmp_path)
+    assert len(rows) == 1 and rows[0][0] == "admin-cli"
+    assert "old.example.test" in rows[0][2] and "new.example.test" in rows[0][2]
+    assert _sync(tmp_path, "new.example.test") == 0           # 没变就不记
+    assert len(_sync_audit(tmp_path)) == 1
+
+
+def test_sync_domain_顺序_审计在换名之前(tmp_path, monkeypatch):
+    _root(tmp_path, {"domain": "old.example.test"})
+    import cloud.admin.site as site
+    import cloud.admin.mail as m
+    events = []
+    real_audit, real_replace = site.audit, m.os.replace
+    monkeypatch.setattr(site, "audit", lambda *a, **k: (events.append("audit"), real_audit(*a, **k))[1])
+    monkeypatch.setattr(m.os, "replace", lambda a, b: (events.append("replace"), real_replace(a, b))[1])
+    assert _sync(tmp_path, "new.example.test") == 0
+    assert events == ["audit", "replace"]
+
+
+def test_sync_domain_提交失败_文件不变_没有审计(tmp_path, monkeypatch, capsys):
+    p = _root(tmp_path, {"domain": "old.example.test", "model": "vendor/m"})
+    raw, mode = p.read_bytes(), stat.S_IMODE(p.stat().st_mode)
+    import sqlite3
+    real_open = db.open_db
+
+    class Proxy:
+        def __init__(self, conn):
+            self._c = conn
+
+        def execute(self, sql, *a):
+            if sql == "COMMIT":
+                raise sqlite3.OperationalError("disk I/O error")
+            return self._c.execute(sql, *a)
+
+        def __getattr__(self, name):
+            return getattr(self._c, name)
+
+    monkeypatch.setattr(db, "open_db", lambda root: Proxy(real_open(root)))
+    assert _sync(tmp_path, "new.example.test") == 1
+    captured = capsys.readouterr()
+    assert "Traceback" not in captured.err and "数据库出错" in captured.err
+    assert p.read_bytes() == raw and stat.S_IMODE(p.stat().st_mode) == mode
+    monkeypatch.undo()
+    assert _sync_audit(tmp_path) == []
+    assert not [x for x in os.listdir(tmp_path) if x.startswith(".cloud.json.")]
+
+
+def test_sync_domain_cloud_json是符号链接_目标内容权限不变_链接还在(tmp_path, capsys):
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    real = other / "real.json"
+    real.write_text(json.dumps({"domain": "old.example.test"}), encoding="utf-8")
+    real.chmod(0o604)
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "cloud.json").symlink_to(real)
+    db.open_db(str(root)).close()
+    raw, mode = real.read_bytes(), stat.S_IMODE(real.stat().st_mode)
+    assert _sync(root, "new.example.test") == 1
+    assert "是符号链接，不改它" in capsys.readouterr().err
+    assert real.read_bytes() == raw and stat.S_IMODE(real.stat().st_mode) == mode
+    assert (root / "cloud.json").is_symlink() and os.readlink(root / "cloud.json") == str(real)
+    assert _sync_audit(root) == []

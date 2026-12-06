@@ -192,17 +192,24 @@ def test_set_以root跑_直接拒绝_什么都不写(tmp_path, monkeypatch, caps
 
 
 def test_set_cloud_json是符号链接_拒绝(tmp_path, capsys):
-    real = tmp_path / "real.json"
+    """cloud.json 换成指向别处文件的符号链接：返回 1；目标文件内容、权限不变；cloud.json 仍是那个链接；没有审计。"""
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    real = other / "real.json"
     real.write_text(json.dumps({"domain": "spark.example.test"}), encoding="utf-8")
+    real.chmod(0o604)
     root = tmp_path / "root"
     root.mkdir()
     (root / "cloud.json").symlink_to(real)
     db.open_db(str(root)).close()
-    raw = real.read_bytes()
+    raw, mode = real.read_bytes(), stat.S_IMODE(real.stat().st_mode)
     assert main(["admin", "mail", "set", "--enable", "--from-addr", "a@mail.example.test",
                  "--data-root", str(root)], env={}) == 1
-    assert "符号链接" in capsys.readouterr().err
-    assert real.read_bytes() == raw and (root / "cloud.json").is_symlink()
+    assert "是符号链接，不改它" in capsys.readouterr().err
+    assert real.read_bytes() == raw and stat.S_IMODE(real.stat().st_mode) == mode
+    assert (root / "cloud.json").is_symlink() and os.readlink(root / "cloud.json") == str(real)
+    assert _audit_rows(root) == []
+    assert not [x for x in os.listdir(root) if x.startswith(".cloud.json.")]
 
 
 def test_set_固定名的cloud_json_new预先放成符号链接_不受影响(tmp_path):
@@ -293,3 +300,51 @@ def test_check_从标准输入读到坏的conf_不通过(tmp_path, monkeypatch, 
     monkeypatch.setattr(sys, "stdin", io.StringIO("SPARK_CLOUD_SMTP_PORT=2525\n"))
     assert _admin(tmp_path, "check", "--mailer-conf", "-") == 1
     assert capsys.readouterr().err
+
+
+# ---------------------------------------------------------------- cloud.json 读不了、--domain
+
+def test_check_cloud_json坏了_不通过_没有traceback_不带cfg(tmp_path, capsys):
+    """直接调 run_check（cfg 没给）：cloud.json 不是 JSON 时按「不通过」报出，返回非 0。"""
+    import argparse
+    import io
+    import cloud.admin.mail as m
+    (tmp_path / "cloud.json").write_text("{not json", encoding="utf-8")
+    out, err = io.StringIO(), io.StringIO()
+    rc = m.run_check(argparse.Namespace(mailer_conf=str(tmp_path / "none"), domain=None), str(tmp_path), out, err)
+    assert rc == m.EXIT_FAIL
+    assert "不通过" in err.getvalue() and "Traceback" not in err.getvalue() + out.getvalue()
+
+
+def test_check_cloud_json坏了_经命令行_非0_没有traceback(tmp_path, capsys):
+    (tmp_path / "cloud.json").write_text("{not json", encoding="utf-8")
+    assert _admin(tmp_path, "check", "--mailer-conf", str(tmp_path / "none")) != 0
+    captured = capsys.readouterr()
+    assert "Traceback" not in captured.err + captured.out and captured.err
+
+
+_SMTP = "SPARK_CLOUD_SMTP_HOST=smtp.sendgrid.net\nSPARK_CLOUD_SMTP_PORT=587\nSPARK_CLOUD_SMTP_SECURITY=starttls\n"
+
+
+def test_check_给了domain_网页地址用它_不写估计(tmp_path, capsys):
+    _enabled_root(tmp_path)              # cloud.json 的 domain 是 spark.example.test
+    assert _admin(tmp_path, "check", "--mailer-conf", _conf(tmp_path, _SMTP), "--domain", "site.example.test") == 0
+    out = capsys.readouterr().out
+    assert "https://site.example.test" in out and "https://spark.example.test" not in out
+    assert "按 cloud.json 估计" not in out and "取自 --domain" in out
+
+
+def test_check_没给domain_用cloud_json的_并写明是估计(tmp_path, capsys):
+    _enabled_root(tmp_path)
+    assert _admin(tmp_path, "check", "--mailer-conf", _conf(tmp_path, _SMTP)) == 0
+    out = capsys.readouterr().out
+    assert "https://spark.example.test" in out
+    assert "按 cloud.json 估计，跟 site.env 可能不同" in out
+
+
+def test_check_mailer_conf写了PUBLIC_URL_不加估计说明(tmp_path, capsys):
+    _enabled_root(tmp_path)
+    body = _SMTP + "SPARK_CLOUD_PUBLIC_URL=https://web.example.test\n"
+    assert _admin(tmp_path, "check", "--mailer-conf", _conf(tmp_path, body)) == 0
+    out = capsys.readouterr().out
+    assert "https://web.example.test" in out and "估计" not in out

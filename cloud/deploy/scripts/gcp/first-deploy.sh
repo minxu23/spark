@@ -1444,7 +1444,8 @@ confirm "把 mail 段写进 $DATA_ROOT/cloud.json？" || fail_stage "你选了�
 call host_ssh "$ADMIN_CMD mail set --from-addr '$from_addr' --from-name '$from_name' --enable"
 say "核对发信配置（cloud.json 的 mail 段加 ${MAILER_CONF}，不连 SMTP，不看密码）："
 note "${MAILER_CONF} 在 root 0700 的 /etc/spark 里，spark 用户读不到：用 root 读，经标准输入交给 mail check。"
-call host_ssh "sudo cat $MAILER_CONF | $ADMIN_CMD mail check --mailer-conf -"
+note "网页地址要用主机 site.env 的主域名：先读出来，再用 --domain 交给 mail check（spark-admin 读不到 site.env）。"
+call host_ssh "d=\$(sudo sed -n 's/^SPARK_CLOUD_DOMAIN=//p' /etc/spark/site.env | tail -n 1); sudo cat $MAILER_CONF | $ADMIN_CMD mail check --mailer-conf - --domain \"\$d\""
 
 printf '\n'
 say "六、重启 spark-api 和 spark-mailer。接口进程只在启动时读 mail.enabled。"

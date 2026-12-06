@@ -263,7 +263,7 @@ sudo bash ~/spark-deploy/host-install.sh --domain <你的域名> --deploy-name <
 6. 数据盘：警告：盘完全空白才格式化成 ext4；已经是 ext4 就跳过；有别的东西就停下；`/mnt/spark` 已经挂着盘就不碰。按 UUID 写进 `/etc/fstab`（改之前存一份 `/etc/fstab.spark-orig`），挂到 `/mnt/spark`，归 spark，0700。
    数据根目录必须在本地盘上（像这里的挂载盘），不能放在 NFS、Filestore 这类网络盘上：私有区的写锁靠 `flock`，网络盘上不可靠。
 7. 建 `/opt/spark` 的目录和 `/etc/spark`（root 0700），装 `/opt/spark/bin/spark-release`。
-8. 站点设置：写 `/etc/spark/site.env`（root 0644，不保密）：`SPARK_CLOUD_DOMAIN=<域名>`、`SPARK_CLOUD_DOMAIN_ALIASES=`（旧域名，空格分隔，一开始为空）、`SPARK_DEPLOY_NAME=<部署名>`。已经有 `site.env` 就不改它（换域名用 `spark-release set-domain`，第 4.8 节）。Caddy：建日志目录；单元附加配置有 `EnvironmentFile=/etc/spark/site.env`、`Environment=SPARK_DOMAIN=<域名>`（兼容 v0.1.1 的 Caddyfile，回滚用）和 `ExecReload=`。接口进程（`spark-api`）和发信进程（`spark-mailer`）也用 `EnvironmentFile` 读它：systemd 以 root 读，`/etc/spark` 保持 root 0700，不用放宽权限。
+8. 站点设置：写 `/etc/spark/site.env`（root 0644，不保密）：`SPARK_CLOUD_DOMAIN=<域名>`、`SPARK_CLOUD_DOMAIN_ALIASES=`（旧域名，空格分隔，一开始为空）、`SPARK_DEPLOY_NAME=<部署名>`。已经有 `site.env` 就不改它（换域名用 `spark-release set-domain`，第 4.8 节）。Caddy：建日志目录；单元附加配置有 `EnvironmentFile=-/etc/spark/site.env`（行首的 `-`：文件不在也不报错，跟 api、mailer 一致）、`Environment=SPARK_DOMAIN=<域名>`（兼容 v0.1.1 的 Caddyfile，回滚用）和 `ExecReload=`。接口进程（`spark-api`）和发信进程（`spark-mailer`）也用 `EnvironmentFile` 读它：systemd 以 root 读，`/etc/spark` 保持 root 0700，不用放宽权限。
 
 主机上的脚本不调 gcloud，不连元数据服务器（上游 DNS 除外，那是 systemd-resolved 在连）。
 
@@ -477,8 +477,11 @@ SPARK_CLOUD_SMTP_USERNAME=apikey
 没给的项保持原值；`--disable` 关发信。`cloud.json` 的 `mail` 里已经有 `host` 这类项时，命令报错、不写（先删掉那几项，改到 `mailer.conf`）。写完核对（只读：读 `cloud.json` 的 `mail` 段加 `/etc/spark/mailer.conf`，打印生效的值，不连 SMTP，不看密码）：
 
 ```bash
-sudo cat /etc/spark/mailer.conf | /opt/spark/bin/spark-admin mail check --mailer-conf -
+d=$(sudo sed -n 's/^SPARK_CLOUD_DOMAIN=//p' /etc/spark/site.env | tail -n 1)
+sudo cat /etc/spark/mailer.conf | /opt/spark/bin/spark-admin mail check --mailer-conf - --domain "$d"
 ```
+
+`--domain` 是主域名，从 `/etc/spark/site.env` 读（mailer 实际用的就是它）。`spark-admin` 以 spark 身份跑，读不到 `site.env`。不给 `--domain` 时 `mail check` 用 `cloud.json` 的 `domain`，并在输出里写明「按 cloud.json 估计，跟 site.env 可能不同」。
 
 `/etc/spark` 是 root 0700，spark 用户读不到 `mailer.conf`，所以由 root 读出来，经标准输入交给 `mail check`（`--mailer-conf -`）。不这样跑，读不到时它报错并提示这条命令。`mail set` 不能以 root 跑（它往数据根目录写文件，root 跑会被符号链接利用）：用 `spark-admin`，它以 spark 身份跑。`mail set` 的顺序：开事务、写审计、原子换名、提交；提交失败时用原内容把 `cloud.json` 还原，没有审计。
 
@@ -586,7 +589,7 @@ cloud/deploy/scripts/gcp/release.sh --apply <v0.2 的提交>
 升级后核对：
 
 - `sudo cat /etc/spark/site.env`：`SPARK_CLOUD_DOMAIN` 是原来的域名，`SPARK_CLOUD_DOMAIN_ALIASES=` 空，`SPARK_DEPLOY_NAME=spark`；`ls -l` 是 `root root 0644`。
-- `sudo cat /etc/systemd/system/caddy.service.d/spark.conf`：`EnvironmentFile=/etc/spark/site.env`、`Environment=SPARK_DOMAIN=<域名>`、`ExecReload=`；旁边有一个 `spark.conf.bak-<时间戳>`，是 v0.1.1 的原文件。
+- `sudo cat /etc/systemd/system/caddy.service.d/spark.conf`：`EnvironmentFile=-/etc/spark/site.env`、`Environment=SPARK_DOMAIN=<域名>`、`ExecReload=`；旁边有一个 `spark.conf.bak-<时间戳>`，是 v0.1.1 的原文件。
 - `sudo cat /etc/caddy/spark-sites.caddy`：`<域名> { import spark_site }`。
 - `ls -l /opt/spark/bin/spark-admin` 存在（root 0755）。
 - `curl -sS https://<域名>/api/v1/health` 回 `{"ok":true,"api":1}`；`systemctl is-active spark-api spark-worker spark-mailer caddy spark-console` 都是 active。

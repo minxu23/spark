@@ -668,7 +668,7 @@ def test_host_install_preview_runs_nothing(tmp_path, args):
     assert "mkfs.ext4" in r.stdout and "useradd" in r.stdout
     # 域名写进站点设置 site.env；caddy 附加配置读 site.env，另留 Environment=SPARK_DOMAIN（回滚到 v0.1.1 时它的 Caddyfile 要）
     assert f"SPARK_CLOUD_DOMAIN={DOMAIN}" in r.stdout and "SPARK_DEPLOY_NAME=spark" in r.stdout
-    assert "EnvironmentFile=/etc/spark/site.env" in r.stdout and f"Environment=SPARK_DOMAIN={DOMAIN}" in r.stdout
+    assert "EnvironmentFile=-/etc/spark/site.env" in r.stdout and f"Environment=SPARK_DOMAIN={DOMAIN}" in r.stdout
 
 
 @pytest.mark.parametrize("args", [
@@ -2407,7 +2407,9 @@ def test_wizard_has_no_mail_server_literals_and_builds_conf_from_example(tmp_pat
     assert "json.dump" not in code and "os.fdopen" not in code and "python -c" not in code
     assert '"$ADMIN_CMD mail set' in code
     # mail check：/etc/spark 是 root 0700，spark 读不到 mailer.conf：用 root 读，经标准输入交给 mail check
-    assert 'call host_ssh "sudo cat $MAILER_CONF | $ADMIN_CMD mail check --mailer-conf -"' in code
+    # 网页地址的主域名：向导在主机上从 site.env 读出来，用 --domain 交给 mail check（spark-admin 读不到 site.env）
+    assert "sudo sed -n 's/^SPARK_CLOUD_DOMAIN=//p' /etc/spark/site.env" in code
+    assert 'sudo cat $MAILER_CONF | $ADMIN_CMD mail check --mailer-conf - --domain \\"\\$d\\""' in code
     assert '"$ADMIN_CMD mail check"' not in code
     # 向导里的 sed 对样例的处理：去掉注释和空行 → 就是 SendGrid 默认值，load_mail 核对通过；网页地址默认是主域名，不写
     line = re.search(r"^conf_sed='.*'$", code, re.M).group(0)

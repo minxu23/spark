@@ -435,7 +435,7 @@ install_dir /etc/systemd/system/caddy.service.d
 # 附加配置：EnvironmentFile（读 site.env）、Environment=SPARK_DOMAIN（兼容 v0.1.1 的 Caddyfile，回滚用；跟 spark-release 写的逐行一样）、ExecReload=。
 # ExecReload= 清空：Caddyfile 关了管理接口，reload 用不了，改配置一律 restart
 if write_file /etc/systemd/system/caddy.service.d/spark.conf 0644 "[Service]
-EnvironmentFile=${SITE_ENV}
+EnvironmentFile=-${SITE_ENV}
 Environment=SPARK_DOMAIN=${DROPIN_DOMAIN}
 ExecReload=
 "; then

@@ -391,11 +391,30 @@ def test_switch_migrates_old_host_creating_site_env_and_rewriting_dropin(tmp_pat
                                        "SPARK_DEPLOY_NAME": "spark"}
     assert (P["site"].stat().st_mode & 0o777) == 0o644
     # caddy 附加配置：EnvironmentFile、Environment=SPARK_DOMAIN（回滚到 v0.1.1 用）、ExecReload=
-    assert P["dropin"].read_text() == f"[Service]\nEnvironmentFile={P['site']}\nEnvironment=SPARK_DOMAIN={DOMAIN}\nExecReload=\n"
+    assert P["dropin"].read_text() == f"[Service]\nEnvironmentFile=-{P['site']}\nEnvironment=SPARK_DOMAIN={DOMAIN}\nExecReload=\n"
     # 站点块：主域名，没有旧域名
     assert f"\n{DOMAIN} {{\n\timport spark_site\n}}" in P["sites"].read_text()
     assert "来源：caddy 附加配置的 SPARK_DOMAIN" in r.stdout
     assert not list(P["site"].parent.glob("site.env.*"))               # 临时文件没留下
+
+
+def test_switch_rewrites_dropin_that_was_migrated_without_the_dash(tmp_path):
+    """已经按旧写法（EnvironmentFile= 没有 -）迁移过的主机再跑 switch：附加配置改成带 - 的新写法，不报错，旧的留备份。"""
+    script, env, base, log = _fake_host(tmp_path)
+    P = _host_paths(base)
+    assert _switch(script, env).returncode == 0
+    old = f"[Service]\nEnvironmentFile={P['site']}\nEnvironment=SPARK_DOMAIN={DOMAIN}\nExecReload=\n"
+    P["dropin"].write_text(old)
+    site_before = P["site"].read_bytes()
+    baks_before = set(P["dropin"].parent.glob("spark.conf.bak-*"))
+    r = _switch(script, env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert P["dropin"].read_text() == f"[Service]\nEnvironmentFile=-{P['site']}\nEnvironment=SPARK_DOMAIN={DOMAIN}\nExecReload=\n"
+    new_baks = set(P["dropin"].parent.glob("spark.conf.bak-*")) - baks_before
+    assert len(new_baks) == 1 and next(iter(new_baks)).read_text() == old        # 旧写法留了一份备份
+    assert P["site"].read_bytes() == site_before
+    r = _switch(script, env)                                   # 再跑一次：没变，不再备份
+    assert r.returncode == 0 and len(set(P["dropin"].parent.glob("spark.conf.bak-*")) - baks_before) == 1
 
 
 def test_switch_migration_is_repeatable_and_keeps_existing_site_env(tmp_path):
@@ -484,7 +503,7 @@ def test_switch_with_old_caddyfile_keeps_spark_domain_env_in_dropin(tmp_path):
     (deploy / "Caddyfile").write_text("{$SPARK_DOMAIN} {\n}\n")
     r = _switch(script, env)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert P["dropin"].read_text() == f"[Service]\nEnvironmentFile={P['site']}\nEnvironment=SPARK_DOMAIN={DOMAIN}\nExecReload=\n"
+    assert P["dropin"].read_text() == f"[Service]\nEnvironmentFile=-{P['site']}\nEnvironment=SPARK_DOMAIN={DOMAIN}\nExecReload=\n"
 
 
 def test_switch_preview_mentions_site_settings_and_writes_nothing(tmp_path):
@@ -1034,7 +1053,7 @@ def test_host_install_preview_writes_site_env_and_a_dropin_with_only_environment
     assert "将写 /etc/spark/site.env（root:root 0644" in out
     assert f"    SPARK_CLOUD_DOMAIN={DOMAIN}\n    SPARK_CLOUD_DOMAIN_ALIASES=\n    SPARK_DEPLOY_NAME=prod-two\n" in out
     # caddy 附加配置的内容跟 spark-release 写的一样（逐行），所以 switch 不会再改它
-    assert (f"    [Service]\n    EnvironmentFile=/etc/spark/site.env\n    Environment=SPARK_DOMAIN={DOMAIN}\n"
+    assert (f"    [Service]\n    EnvironmentFile=-/etc/spark/site.env\n    Environment=SPARK_DOMAIN={DOMAIN}\n"
             "    ExecReload=\n") in out
     assert _calls(log) == []
 
@@ -1116,7 +1135,7 @@ def test_upgrade_from_v011_migrates_site_env_dropin_and_installs_spark_admin(tmp
     assert os.readlink(base / "app") == "releases/" + "b" * 12 and os.readlink(base / "app.prev") == "releases/" + "a" * 12
     assert _site_values(P["site"]) == {"SPARK_CLOUD_DOMAIN": DOMAIN, "SPARK_CLOUD_DOMAIN_ALIASES": "",
                                        "SPARK_DEPLOY_NAME": "spark"}
-    assert P["dropin"].read_text() == (f"[Service]\nEnvironmentFile={P['site']}\nEnvironment=SPARK_DOMAIN={DOMAIN}\n"
+    assert P["dropin"].read_text() == (f"[Service]\nEnvironmentFile=-{P['site']}\nEnvironment=SPARK_DOMAIN={DOMAIN}\n"
                                        "ExecReload=\n")
     # 旧附加配置先备份在同目录，名字带时间戳；内容就是 v0.1.1 写的
     baks = _backups(P)

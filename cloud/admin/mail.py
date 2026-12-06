@@ -11,7 +11,10 @@
   mailer.conf 只按文件读，不读进程环境变量里的 SPARK_CLOUD_SMTP_*：admin 的 shell 里没有它们，mailer 进程的值来自这个文件。
   真主机上 /etc/spark 是 root 0700，spark 读不到：--mailer-conf - 从标准输入读
   （sudo cat /etc/spark/mailer.conf | spark-admin mail check --mailer-conf -）。读不到时报错写明这条命令。
-  找回密码网页地址：mailer.conf 的 SPARK_CLOUD_PUBLIC_URL（可选，覆盖项）；没写就用 https://<主域名>（cloud.json 的 domain）。
+  找回密码网页地址：mailer.conf 的 SPARK_CLOUD_PUBLIC_URL（可选，覆盖项）；没写就用 https://<主域名>。
+  主域名：--domain 给了就用它（主机上从 /etc/spark/site.env 读：spark-admin 以 spark 身份跑，读不到 site.env，
+  而 mailer 实际用的是 site.env 的）；没给就用 cloud.json 的 domain，输出里写明这是估计，跟 site.env 可能不同。
+  cloud.json 读不了（坏了）：按「不通过」报出，返回 1，不抛栈。
 """
 
 from __future__ import annotations
@@ -203,8 +206,12 @@ def run_set(args, data_root: str, out, err) -> int:
 def run_check(args, data_root: str, out, err, stdin=None, cfg=None) -> int:
     where = "spark-cloud admin mail check"
     conf = getattr(args, "mailer_conf", None) or config.MAILER_CONF
-    domain = getattr(cfg, "domain", "") or config.read_file(data_root).get("domain", "") or ""
+    given = getattr(args, "domain", None)      # --domain：调用方从 site.env 读到的主域名（mailer 实际用的）
     try:
+        if given:
+            domain = config._domain(given, "--domain")
+        else:
+            domain = getattr(cfg, "domain", "") or config.read_file(data_root).get("domain", "") or ""
         base = config.load_mail_file(data_root)
         if not base.enabled:
             print("发信没开（cloud.json 没有 mail 段，或 enabled 不是 true）：不核对 SMTP 项", file=out)
@@ -221,6 +228,9 @@ def run_check(args, data_root: str, out, err, stdin=None, cfg=None) -> int:
     print("发信配置核对通过（没有连 SMTP，也没有核对密码）：", file=out)
     print(f"  SMTP：{got.host}:{got.port}（{got.security}），登录用户名 {got.username or '（不登录）'}", file=out)
     print(f"  发件：{got.from_name} <{got.from_addr}>", file=out)
-    print(f"  找回密码网页地址前缀：{got.public_url or '（没配）'}"
-          + ("（默认：https://<主域名>）" if got.public_url and not env.get(config.ENV_PUBLIC_URL) else ""), file=out)
+    note = ""
+    if got.public_url and not env.get(config.ENV_PUBLIC_URL):
+        note = "（默认：https://<主域名>，主域名取自 --domain）" if given else \
+            "（默认：https://<主域名>。按 cloud.json 估计，跟 site.env 可能不同；用 --domain <主域名> 核对）"
+    print(f"  找回密码网页地址前缀：{got.public_url or '（没配）'}{note}", file=out)
     return EXIT_OK

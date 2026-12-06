@@ -295,7 +295,7 @@ sites_content() {
 # 为什么还留 Environment=SPARK_DOMAIN：v0.1.1 的 Caddyfile 直接用 {$SPARK_DOMAIN}，v0.1.1 的 spark-release 也从这一行读域名。
 # 保留它，回滚到 v0.1.1（或更早、没有 site.env 的发布）时 Caddy 照样拿得到域名。set-domain 改域名时这一行跟着改。
 dropin_content() {
-	printf '%s\n' "[Service]" "EnvironmentFile=$SITE_ENV" "Environment=SPARK_DOMAIN=$1" "ExecReload="
+	printf '%s\n' "[Service]" "EnvironmentFile=-$SITE_ENV" "Environment=SPARK_DOMAIN=$1" "ExecReload="
 }
 
 # 改过的文件登记在这里（"路径|备份路径"；新建的文件备份路径为空），失败时 restore_written 按相反的顺序还原。
