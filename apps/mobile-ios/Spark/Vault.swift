@@ -64,6 +64,7 @@ final class Vault {
         refreshLegacyGone()
         rebuildLibrary()
         refreshPDFOutbox()   // 这一版之前收录的本地论文 PDF 也补进发件箱
+        refreshClipAttOutbox()
         exportPaperPDFs()
         if let p = Self.trashProblem ?? Self.pendingProblem { lastError = p }
     }
@@ -446,8 +447,8 @@ final class Vault {
     /// 断开连接：删掉手机上的整份笔记库
     // MARK: 数据线同步（电脑端见 core/cable_sync.py）
 
-    private static var cableManifestURL: URL { root.appending(path: ".spark-cable.json") }
-    private static var cableResultsURL: URL { root.appending(path: ".spark-cable-tasks.json") }
+    nonisolated private static var cableManifestURL: URL { root.appending(path: ".spark-cable.json") }
+    nonisolated private static var cableResultsURL: URL { root.appending(path: ".spark-cable-tasks.json") }
 
     /// 电脑用数据线拷进来的一批文件：按附带的清单（每个文件的 git blob sha，跟 GitHub 上一样）
     /// 记成「已下载」，之后再从 GitHub 同步时没变的就不用重下。清单没变（同一次拷贝）就什么都不做。
@@ -465,6 +466,7 @@ final class Vault {
 
     @discardableResult
     func importCable() -> Bool {
+        defer { refreshClipAttOutbox() }   // 回执点了名的图副本去掉，电脑清单里新有的、新删的也按新清单算
         recopyRejectedPDFs()   // 电脑拒收的论文 PDF：副本重拷一次（不管清单换没换，任务结果可能单独推来）
         guard let (generated, files, deleted) = Self.newCableManifest(try? Data(contentsOf: Self.cableManifestURL), lastCable: lastCable) else {
             // 笔记库没重新拷，可能只推了任务结果（电脑看一眼就存下了手机的修改）：发件箱里做完的清掉，失败的标出来
@@ -711,7 +713,7 @@ final class Vault {
     private(set) var generatedPending: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "vault.generatedPending") ?? []) {
         didSet {
             UserDefaults.standard.set(Array(generatedPending).sorted(), forKey: "vault.generatedPending")
-            if generatedPending != oldValue { refreshPDFOutbox() }
+            if generatedPending != oldValue { refreshPDFOutbox(); refreshClipAttOutbox() }
         }
     }
 
@@ -1770,6 +1772,87 @@ final class Vault {
             do {
                 try fm.copyItem(at: file(path), to: tmp)
                 try fm.moveItem(at: tmp, to: dir.appending(path: name))
+            } catch {
+                try? fm.removeItem(at: tmp)
+            }
+        }
+    }
+
+    // MARK: 剪藏图片的发件箱（手机有、电脑没有的图，规则见 ClipAttOutbox）
+
+    @ObservationIgnored private var clipAttQueued = false
+    private static let clipAttQueue = DispatchQueue(label: "spark.clip-att-outbox", qos: .utility)
+    /// 后台队列上已经排了一次对账、还没开始：再来的触发只更新剪藏清单，不再排（一次扫描管住前后几次变化）
+    private nonisolated(unsafe) static var clipAttScheduled = false
+    private nonisolated(unsafe) static var clipAttClips: [String] = []
+    private static let clipAttLock = NSLock()
+
+    /// 对账 App Group 的 Library/Spark/outbox-attachments/：拷新的、去掉回执点了名的和不再要交的。
+    /// 同一轮主线程的活干完再做一次；读剪藏、读回执和电脑清单、算大小、拷文件都在后台串行队列上。
+    /// 电脑清单读不到（还没用数据线同步过）：什么都不做。笔记库里的文件只读不动
+    func refreshClipAttOutbox() {
+        guard !clipAttQueued else { return }
+        clipAttQueued = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.clipAttQueued = false
+            let clips = self.tree.keys.filter { PathRules.clipFolderOf($0) == PathRules.clipFolder }
+            Self.clipAttLock.lock()
+            Self.clipAttClips = Array(clips)
+            let run = !Self.clipAttScheduled
+            Self.clipAttScheduled = true
+            Self.clipAttLock.unlock()
+            if run { Self.clipAttQueue.async { Self.reconcileClipAtt() } }
+        }
+    }
+
+    nonisolated private static let clipAttRejectedKey = "vault.clipAttRejected"
+
+    nonisolated private static func reconcileClipAtt() {
+        clipAttLock.lock()
+        let clips = clipAttClips
+        clipAttScheduled = false
+        clipAttLock.unlock()
+        // 清单和回执在同一刻读
+        let manifestData = try? Data(contentsOf: cableManifestURL)
+        let receipt = (try? Data(contentsOf: cableResultsURL))
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["attachments"] as? [String: Any]
+        // 电脑明确拒收过的：记下来，以后不再交（同 PDF 的 tried：同一路径名字不变内容就不变）
+        let stored = Set(UserDefaults.standard.stringArray(forKey: clipAttRejectedKey) ?? [])
+        let rejected = ClipAttOutbox.mergeRejected(stored: stored, receipt: receipt)
+        if rejected != stored { UserDefaults.standard.set(rejected.sorted(), forKey: clipAttRejectedKey) }
+        guard let manifest = ClipAttOutbox.parseManifest(manifestData),
+              let dir = SharedStore.groupDir(ClipAttOutbox.dirName) else { return }
+        let fm = FileManager.default
+        func size(_ url: URL) -> Int? { (try? fm.attributesOfItem(atPath: url.path)[.size] as? Int) ?? nil }
+        var refs: [String: [String]] = [:]
+        for c in clips {
+            if let t = try? String(contentsOf: root.appending(path: c, directoryHint: .notDirectory), encoding: .utf8) { refs[c] = ArticleImages.refs(t) }
+        }
+        let referenced = ClipAttOutbox.referenced(refs)
+        var onPhone: [String: Int] = [:]
+        for p in referenced { if let n = size(root.appending(path: p, directoryHint: .notDirectory)) { onPhone[p] = n } }
+        var inOutbox: [String: Int] = [:]
+        if let en = fm.enumerator(at: dir, includingPropertiesForKeys: [.isRegularFileKey]) {
+            let base = dir.standardizedFileURL.path + "/"
+            for case let u as URL in en {
+                let rel = String(u.standardizedFileURL.path.dropFirst(base.count))
+                if u.lastPathComponent.hasPrefix(".") {   // 拷到一半留下的 .<名字>.partial
+                    if (try? u.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true { try? fm.removeItem(at: u) }
+                } else if let n = size(u), (try? u.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true { inOutbox[rel] = n }
+            }
+        }
+        let plan = ClipAttOutbox.plan(referenced: referenced, onPhone: onPhone, macFiles: manifest.files, removed: Set(manifest.removed.keys),
+                                      receipted: ClipAttOutbox.receipted(receipt), rejected: rejected, inOutbox: inOutbox)
+        for p in plan.drop { try? fm.removeItem(at: dir.appending(path: p, directoryHint: .notDirectory)) }
+        for p in plan.copy {
+            let dst = dir.appending(path: p, directoryHint: .notDirectory)
+            let tmp = dst.deletingLastPathComponent().appending(path: ".\(dst.lastPathComponent).partial")
+            do {
+                try fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? fm.removeItem(at: tmp)
+                try fm.copyItem(at: root.appending(path: p, directoryHint: .notDirectory), to: tmp)
+                try fm.moveItem(at: tmp, to: dst)
             } catch {
                 try? fm.removeItem(at: tmp)
             }
