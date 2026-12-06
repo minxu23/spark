@@ -1091,6 +1091,13 @@ _SEC_CASES = {
         f'  1) {_SEC_H3} "Apple Development: A B (AAAAA11111)"\n'
         f'  2) {_SEC_H1} "Apple Development: C D (BBBBB22222)"\n     2 valid identities found\n', _SEC_H3),
     "没有身份": ("     0 valid identities found\n", ""),
+    "前面有Apple_Distribution": (
+        f'  1) {_SEC_H2} "Apple Distribution: Some Org (ZZZZZ99999)"\n'
+        f'  2) {_SEC_H3} "Mac Developer: Old Name (YYYYY88888)"\n'
+        f'  3) {_SEC_H1} "Apple Development: Name Surname (ABCDE12345)"\n     3 valid identities found\n', _SEC_H1),
+    "只有别的类型没有Apple_Development": (
+        f'  1) {_SEC_H2} "Developer ID Application: Some Org (ZZZZZ99999)"\n'
+        f'  2) {_SEC_H3} "Apple Distribution: Some Org (ZZZZZ99999)"\n     2 valid identities found\n', ""),
 }
 
 
