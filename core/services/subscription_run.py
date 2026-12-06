@@ -9,7 +9,7 @@
 网页路由和手机任务（core/services/direct）调同一个函数。成功返回普通的 dict/list；不接时抛 ServiceError，
 路由层按 core/services.HTTP_STATUS 转状态码。返回内容、状态码、那句话都跟搬之前一样。
 
-要用 summit2md 的实现（tracking 的抓取和比对、流水线、输出计划、任务表和目录占用、后台线程）时走 HOST，
+要用会议整理的实现（tracking 的抓取和比对、流水线、输出计划、任务表和目录占用、后台线程）时走 HOST，
 apps/summit/server.py 导入时登记（见 SubscriptionHost）。没登记就调用抛 NotRegistered。
 """
 
@@ -73,7 +73,7 @@ class SubscriptionHost(Protocol):
         """总结文件的一级标题：已有总结用它的，没有用订阅名。"""
 
     def launch_run(self, payload: dict) -> dict:
-        """开会议/节目处理任务（经 summit2md 的 _launch_run）。成功返回 {"job_id"}，不接抛 ServiceError。"""
+        """开会议/节目处理任务（经会议整理的 _launch_run）。成功返回 {"job_id"}，不接抛 ServiceError。"""
 
     # -- 信息批量
     def resolve_llm(self, data: dict) -> dict:
@@ -110,7 +110,7 @@ def register(host: SubscriptionHost) -> None:
 
 
 def _store_errors(fn):
-    """订阅存储坏了（StoreCorrupt）：同 summit2md 原来的错误处理，回 500 和那句话。"""
+    """订阅存储坏了（StoreCorrupt）：同会议整理原来的错误处理，回 500 和那句话。"""
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
         try:

@@ -1,5 +1,5 @@
 """
-summit2md 核心处理逻辑：
+会议整理核心处理逻辑：
 1. 解析 YouTube 播放列表，拿到所有议题的视频链接
 2. 用 yt-dlp 拉取自动字幕，清洗成整洁的文字记录（对谈记录）
 3. 用 LLM（本地 claude CLI 或 Anthropic API）给每个议题写小结，并汇总成大会总结
@@ -39,7 +39,7 @@ if _SPARK_ROOT not in sys.path:
 from core.certs import ensure_ca_env  # noqa: E402
 
 # 这台机器的系统 Python 缺 CA 证书，yt-dlp 的 https 请求会直接 CERTIFICATE_VERIFY_FAILED。
-# 必须在 import yt_dlp 之前设好。这是进程级的设置，合并进程后 notes2insight 也会受到
+# 必须在 import yt_dlp 之前设好。这是进程级的设置，合并进程后洞察分析也会受到
 # 影响——影响是良性的（同一份 certifi CA 包），但放在 core/certs.py 里显式调用，
 # 而不是留成一个藏在 import 里的副作用。
 ensure_ca_env()
@@ -59,7 +59,7 @@ from core import clip_compose  # noqa: E402
 
 
 # --------------------------------------------------------------------------
-# Spark 共享层：LLM 后端与 API Key 查找都由 core/ 提供，summit2md 和 notes2insight
+# Spark 共享层：LLM 后端与 API Key 查找都由 core/ 提供，会议整理和洞察分析
 # 用同一份实现。下面几行把仓库根目录放进 import 路径，好让 `python3 server.py` 和
 # pytest 都能直接 import core，不需要额外的安装步骤。
 # --------------------------------------------------------------------------
@@ -397,8 +397,8 @@ def fetch_playlist(url: str, light: bool = False, recent: int = 0, *,
 # 从剪贴板粘贴的自由文本里批量提取链接，逐条解析成独立议题——跟上面
 # fetch_playlist 不一样：这里每个链接各自代表"一条"内容，而不是它背后可能
 # 指向的一整份播放列表/订阅源/节目，链接之间也不属于同一份列表。
-# （extract_urls 本身定义在 core/sources.py，notes2insight 的"导入链接"
-# 功能也要用同一份，不是 summit2md 专属的。）
+# （extract_urls 本身定义在 core/sources.py，洞察分析的"导入链接"
+# 功能也要用同一份，不是会议整理专属的。）
 # --------------------------------------------------------------------------
 
 def _fetch_single_youtube_entry(link: YouTubeLink) -> tuple[Optional[dict], Optional[str]]:
@@ -1846,7 +1846,7 @@ def _append_time_param(url: str, seconds: float) -> str:
 
 
 # --------------------------------------------------------------------------
-# 摘要后端：实现已移到 core/llm.py（与 notes2insight 共用同一份）。这里保留原来的
+# 摘要后端：实现已移到 core/llm.py（与洞察分析共用同一份）。这里保留原来的
 # 名字和默认参数，pipeline / server 里的调用点一行都不用改。
 #
 # core.llm.complete() 的默认 max_tokens/timeout 比这里大（4000/600），但本文件里
@@ -1894,7 +1894,7 @@ def _cached_summarize(prompt: str, backend: str, *, api_key: str = "", model: st
     """带缓存的 summarize；cache_dir 为空就退化成直接调用，保持老行为。
 
     键 = 提示词全文的哈希 + 后端 + 模型 + 输出上限。这里可以直接哈希提示词，是因为
-    summit2md 的提示词里没有会无谓变化的成分（不像 notes2insight 的提示词带着笔记
+    会议整理的提示词里没有会无谓变化的成分（不像洞察分析的提示词带着笔记
     路径和本次选择里的序号）：同一个议题、同一套设置，拼出来的提示词逐字相同。
     换模型、改篇幅档位、改截断上限都会让键变化，该重算的照样重算。
 
@@ -3763,7 +3763,7 @@ def render_series_index_md(summit_title: str, source_url: str, overall_summary: 
     ok = [r for r in rows if r.get("ok")]
     lines = []
     if logo_relative_path:
-        lines += [f'<img src="{logo_relative_path}" alt="summit2md" width="64" height="64" />', ""]
+        lines += [f'<img src="{logo_relative_path}" alt="会议整理" width="64" height="64" />', ""]
     lines += [f"# {summit_title}", "",
               f"> 来源：{source_url}  ", f"> 共 {len(ok)} 期 · 更新于 {time.strftime('%Y-%m-%d %H:%M')}", ""]
     if overall_summary:
@@ -3806,11 +3806,11 @@ def render_index_md(summit_title: str, source_url: str, overall_summary: Optiona
         return render_series_index_md(summit_title, source_url, overall_summary, rows, logo_relative_path)
     lines = []
     if logo_relative_path:
-        lines.append(f'<img src="{logo_relative_path}" alt="summit2md" width="64" height="64" />')
+        lines.append(f'<img src="{logo_relative_path}" alt="会议整理" width="64" height="64" />')
         lines.append("")
     lines.append(f"# {summit_title}")
     lines.append("")
-    lines.append(f"> 本目录由 summit2md 工具自动生成于 {time.strftime('%Y-%m-%d %H:%M')}  ")
+    lines.append(f"> 本目录由会议整理工具自动生成于 {time.strftime('%Y-%m-%d %H:%M')}  ")
     lines.append(f"> 来源播放列表：{source_url}")
     lines.append("")
 
@@ -4238,7 +4238,7 @@ def import_output_directory(path: str) -> dict:
     if not manifest_entries:
         raise RuntimeError(
             "这个目录里没有找到任何已生成的议题（没有 .manifest.json，也没能从 "
-            "transcripts/speech 子目录扫描出内容），确认选的是 summit2md 生成的输出目录"
+            "transcripts/speech 子目录扫描出内容），确认选的是会议整理生成的输出目录"
         )
 
     readme_path = _existing_summary_path(path)
@@ -4492,7 +4492,7 @@ def _compose_topic_summary(
 
     lines = [
         f"# {label}", "",
-        f"> 由 summit2md 从「{summit_title}」提取生成于 {time.strftime('%Y-%m-%d %H:%M')}，"
+        f"> 由会议整理从「{summit_title}」提取生成于 {time.strftime('%Y-%m-%d %H:%M')}，"
         f"涵盖 {len(rows)} 个{unit}", "",
         body.strip(), "",
         f"### 包含的{unit}", "",

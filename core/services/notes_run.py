@@ -8,7 +8,7 @@
 网页路由、手机任务和复盘的主题检索（都经 core/services/direct）调同一个函数。成功返回普通的 dict；不接时抛 ServiceError，
 路由层按 core/services.HTTP_STATUS 转状态码。返回内容、状态码、那句话都跟搬之前一样。
 
-要用 notes2insight 的实现（模型配置、目录检查、整数参数、含义解析、任务表、名额、后台线程）时走 HOST，
+要用洞察分析的实现（模型配置、目录检查、整数参数、含义解析、任务表、名额、后台线程）时走 HOST，
 apps/insight/server.py 导入时登记（见 NotesHost）。没登记就调用抛 NotRegistered。
 
 Ollama 闸门：服务函数在调用方的线程里跑，后台线程由名额对象（core/jobs.JobSlots.start）起，

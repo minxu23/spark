@@ -13,7 +13,7 @@
     --border: #e2e2e6;
     --text: #1c1c1f;
     --muted: #6b6b74;
-    /* Summit2MD 的主色是蓝，和落地页上这张卡片的悬停色是同一套身份。
+    /* 会议整理的主色是蓝，和落地页上这张卡片的悬停色是同一套身份。
        accent 当背景配白字，link 当面板上的文字——两种角色对对比度的要求相反，
        所以分成两个变量，而不是共用一个 accent-dark。 */
     --accent: #5836c9;
@@ -113,7 +113,7 @@
   .subtitle { color: var(--muted); font-size: 13px; line-height: 1.5; margin-bottom: 12px; min-height: 1.5em; }
   @media (max-width: 640px) { .subtitle { min-height: 3em; } }
   /* 页头：标题 + 设置链接一行，下面是三个入口的切换 */
-  /* 页头的回首页、设置链接和工具切换条在 common/spark-nav.css，Notes2Insight 也用同一份 */
+  /* 页头的回首页、设置链接和工具切换条在 common/spark-nav.css，洞察分析也用同一份 */
   a:focus-visible, button:focus-visible, [role="tab"]:focus-visible, [tabindex]:focus-visible {
     outline: 2px solid var(--accent); outline-offset: 2px; }
   /* 「用哪个模型」：固定在工作区上方，收起时只占一行 */
@@ -220,8 +220,8 @@
   }
   .dir-suggest-item:hover, .dir-suggest-item.active { background: var(--raw-bg); }
   /* 「信息跟进」的订阅列表——只在 mode=track 下用到（见 app.js 的 applyMode）。
-     分类/展开这套视觉跟 notes2insight 手动勾选树是同一语言，保持两个 app 看着
-     统一；.tag 沿用本文件已有的细边框小标签风格，不用 notes2insight 那套实心底色。 */
+     分类/展开这套视觉跟洞察分析手动勾选树是同一语言，保持两个 app 看着
+     统一；.tag 沿用本文件已有的细边框小标签风格，不用洞察分析那套实心底色。 */
   .tabs { display: flex; flex-wrap: wrap; gap: var(--space-3); margin-bottom: var(--space-5); }
   .tabs button { border-radius: 999px; padding: 6px var(--space-6); font-size: var(--text-base);
                  background: transparent; color: var(--text); border: 1px solid var(--border); font-weight: 500; }
@@ -840,7 +840,7 @@
     <div id="tasksList"></div>
   </section>
 
-  <footer>summit2md · YouTube 来源字幕为自动生成，可能存在识别误差；Substack 来源为节目官方转写；均请以原声为准</footer>
+  <footer>会议整理 · YouTube 来源字幕为自动生成，可能存在识别误差；Substack 来源为节目官方转写；均请以原声为准</footer>
 </div>
 
 <template id="taskCardTemplate">

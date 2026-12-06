@@ -4,12 +4,12 @@
 套路——落进一个临时目录，当作这次任务专属的"笔记库根"传给 pipeline.run()，
 不进真正的笔记库，返回的笔记字典形状跟 vault.scan()/uploads.save_batch() 一致。
 
-实际的"怎么把这几种链接抓下来"全部复用 core/sources.py——summit2md 那边已经
+实际的"怎么把这几种链接抓下来"全部复用 core/sources.py——会议整理那边已经
 把这套逻辑跑通、测试过了，这里只负责"抓到的内容怎么落成一篇笔记"，不重新
 实现一遍抓取。
 
 RSS/Atom 订阅源、Apple Podcast 背后是一整份列表，会展开成多篇笔记（这跟
-summit2md"剪贴板批量提取链接"故意不展开列表不一样——那边是给"专题"用的，
+会议整理"剪贴板批量提取链接"故意不展开列表不一样——那边是给"专题"用的，
 链接之间要保持独立；这里是"导入笔记"，谁的内容多让谁多导几篇是好事）。
 微信公众号文章、普通网页文章本来就是一条，落一篇笔记。YouTube 复用 Summit 的
 字幕抓取逻辑，永久保存到独立资料目录，再复制到当前会话参与分析。
@@ -24,7 +24,7 @@ from urllib.parse import urlsplit
 
 from core.certs import ensure_ca_env
 
-# notes2insight 原来完全不碰网络，没人调用过这个——现在这个文件是它第一处真正
+# 洞察分析原来完全不碰网络，没人调用过这个——现在这个文件是它第一处真正
 # 发起 HTTPS 请求的地方，必须显式调一次（这台机器的系统 Python 缺 CA 证书，
 # 不然的话请求会直接 CERTIFICATE_VERIFY_FAILED）。跟 summit/pipeline.py 顶部
 # 是同一处调用，多次调用是安全的（内部用 setdefault）。

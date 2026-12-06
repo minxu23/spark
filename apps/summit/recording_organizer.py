@@ -65,7 +65,7 @@ def plan(data, output_dir):
         context = saved.get('collection') or {}
         index = path.parent/(path.parent.name+'.md')
         pipeline_index = (bool(saved.get('entries')) and set(saved['entries']).issubset(catalog_ids)
-                          and index.is_file() and documents.LEGACY_TOOL_MARKER in index.read_text()
+                          and index.is_file() and documents.has_tool_marker(index.read_text())
                           and index.read_text().startswith('# '+data['summit_title']+' - '))
         if context.get('conference_title') != data['summit_title']:
             if context or not pipeline_index:
@@ -295,7 +295,7 @@ def _all_moves(plan):
         for path in (folder/'.manifest.json',folder/(name+'.md'),folder/'专题总结.md'):
             if path.is_file():
                 if (path.suffix == '.md' and guide.MARKER not in path.read_text()
-                        and not (name in plan.get('legacy_indexes',set()) and documents.LEGACY_TOOL_MARKER in path.read_text())):
+                        and not (name in plan.get('legacy_indexes',set()) and documents.has_tool_marker(path.read_text()))):
                     continue
                 moves[path.resolve()] = history/name/path.name
     for source,dest in moves.items():

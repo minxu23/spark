@@ -66,7 +66,7 @@ class WebGuardTests(unittest.TestCase):
 
 
 class LocalKeyNotSentToCustomBaseTests(unittest.TestCase):
-    def test_summit2md_本地key不发给自定义地址(self):
+    def test_会议整理_本地key不发给自定义地址(self):
         with summit_server.app.test_request_context(), \
              mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": ""}), \
              mock.patch.object(keys, "read_key_file", return_value="sk-or-local"):
@@ -80,7 +80,7 @@ class LocalKeyNotSentToCustomBaseTests(unittest.TestCase):
                 {"backend": "openrouter", "model": "m", "api_key": "typed", "api_base": "https://proxy/v1"})
             self.assertEqual(cfg["api_base"], "https://proxy/v1")
 
-    def test_notes2insight_本地key不发给自定义地址(self):
+    def test_洞察分析_本地key不发给自定义地址(self):
         with notes_server.app.test_request_context(), \
              mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "sk-or-env"}):
             params, err = notes_server._resolve_llm(

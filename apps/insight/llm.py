@@ -1,5 +1,5 @@
 """
-迁移垫片：实现已经搬到 Spark 的 core/llm.py，与 summit2md 共用同一份。
+迁移垫片：实现已经搬到 Spark 的 core/llm.py，与会议整理共用同一份。
 
 这里只做转发，好让 server.py / pipeline.py / search.py / deck.py 里的
 `import llm` 和 `llm.xxx` 调用点一行都不用改。等调用点逐步改成直接 import core.llm

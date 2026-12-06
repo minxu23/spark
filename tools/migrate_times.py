@@ -71,7 +71,7 @@ INDEX = f"{CLIPS}/{clips.INDEX_NAME}"
 SERVER_PORT = int(os.environ.get("SPARK_PORT") or 8760)   # 同 spark.py：SPARK_PORT 能改端口
 BEFORE_NOTE = "迁移前：每台手机先同步一次，把发件箱清空；停掉 Spark 服务；迁移时关掉 Obsidian"
 AFTER_NOTE = "迁移后：每台手机先同步一次，再在手机上改剪藏"
-N2I_NOTE = "提醒：notes2insight 缓存的摘要按正文的哈希记，迁移改过的文档下次会重新算一遍摘要"
+N2I_NOTE = "提醒：洞察分析缓存的摘要按正文的哈希记，迁移改过的文档下次会重新算一遍摘要"
 LOCK_NAME = ".migrate-times.lock"
 LOCK_STALE_SECONDS = 10 * 60
 

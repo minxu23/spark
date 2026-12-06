@@ -138,7 +138,7 @@ def test_jobslots_job_from_plain_request_still_waits_for_other_holder():
 
 
 def test_review_topic_search_under_gate_does_not_deadlock(tmp_path, monkeypatch):
-    """复盘的主题检索：复盘占着闸门，检索经 core/services/direct 直接调服务函数起 Notes2Insight 的检索任务，要能跑完。"""
+    """复盘的主题检索：复盘占着闸门，检索经 core/services/direct 直接调服务函数起洞察分析的检索任务，要能跑完。"""
     from apps.insight import search as n_search
     from apps.insight import server as n_server
     from core import remote_tasks, review
@@ -184,7 +184,7 @@ def test_review_topic_search_under_gate_does_not_deadlock(tmp_path, monkeypatch)
 
 
 def test_summit_simple_job_logs_one_wait_line():
-    """Summit2MD 的轻量任务要等闸门时记一行 WAIT_MESSAGE（状态接口里能看到），只记一次。"""
+    """会议整理的轻量任务要等闸门时记一行 WAIT_MESSAGE（状态接口里能看到），只记一次。"""
     from apps.summit import server as s_server
 
     holder_in = threading.Event()

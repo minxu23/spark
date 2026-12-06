@@ -1,5 +1,5 @@
 """
-notes2insight 核心流水线：勾选的笔记 → 技术洞察报告。
+洞察分析核心流水线：勾选的笔记 → 技术洞察报告。
 
 三个阶段：
   1. 摘取（map）   每篇笔记 → 一张结构化"技术摘要卡"，超长笔记先分块再合卡；结果按内容哈希缓存
@@ -779,7 +779,7 @@ def assemble(cfg: RunConfig, refs: list[NoteRef], framework: str, title: str,
     if cfg.topic.strip():
         front.append(f"topic: {_yaml_str(cfg.topic.strip())}")
     front += [
-        "tags: [技术洞察, notes2insight]",
+        "tags: [技术洞察, 洞察分析]",
         "---",
         "",
         f"# {title}",
@@ -788,7 +788,7 @@ def assemble(cfg: RunConfig, refs: list[NoteRef], framework: str, title: str,
         front.append(f"## {subtitle}")
     front += [
         "",
-        f"> 本报告由 notes2insight 基于知识库中 **{len(ok)} 篇**勾选笔记生成，"
+        f"> 本报告由洞察分析基于知识库中 **{len(ok)} 篇**勾选笔记生成，"
         f"覆盖 {_date_range(refs)}，模型后端 {backend_label}{model_label}，"
         f"生成耗时 {int(elapsed // 60)} 分 {int(elapsed % 60)} 秒。"
         f"正文中的 `[N]` 对应文末来源索引；结论均来自笔记材料本身，未引入外部知识。",

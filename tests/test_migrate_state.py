@@ -30,7 +30,7 @@ def env(tmp_path, monkeypatch):
     subs = [{"id": "a", "url": "u", "name": "A", "kind": "track", "folder": "/f", "ignored_ids": [], "auto_check": True}]
     _write(paths.legacy_path("subscriptions"), json.dumps(subs))
     _write(paths.legacy_path("pending_meetings"), json.dumps({"k": {"path": "/x"}}))
-    cache = paths.legacy_path("notes2insight_cache")
+    cache = paths.legacy_path("insight_cache")
     _write(os.path.join(cache, "index.json"), "{}")
     _write(os.path.join(cache, "search_history.json"), '[{"topic": "t"}]')
     _write(os.path.join(cache, "digests", "abc.md"), "卡片")

@@ -1,4 +1,4 @@
-# Notes2Insight
+# 洞察分析
 
 从 Obsidian 笔记库里**勾选若干篇笔记**，或直接**拖入文件**，生成一份带证据编号、
 分歧梳理与展望的**技术洞察报告**。
@@ -23,9 +23,9 @@
 
 ## 快速开始
 
-Notes2Insight 现在是 Spark 的一部分，不再单独启动。在仓库根目录双击
+洞察分析现在是 Spark 的一部分，不再单独启动。在仓库根目录双击
 「启动 Spark.command」（或 `python3 spark.py`），浏览器打开落地页后点
-**Notes2Insight** 卡片，地址是 <http://127.0.0.1:8760/insight/>。
+**洞察分析** 卡片，地址是 <http://127.0.0.1:8760/insight/>。
 
 首次运行会自动装依赖（flask、anthropic、python-pptx）。默认读取
 `~/Documents/Obsidian/minxu`，可在界面上改，也可以用 `SPARK_VAULT` 环境变量覆盖。
@@ -149,12 +149,12 @@ Notes2Insight 现在是 Spark 的一部分，不再单独启动。在仓库根�
 
 每个下拉最后都有「自定义…」，选中后出现输入框，可以填任何该后端认识的模型名。
 
-**API Key 可以不用每次填**：Key 输入框留空时，服务端按下面的顺序找，和 summit2md 共用同一个目录，配一次两个工具都能用：
+**API Key 可以不用每次填**：Key 输入框留空时，服务端按下面的顺序找，和会议整理共用同一个目录，配一次两个工具都能用：
 
 | 后端 | 查找顺序 |
 |---|---|
-| Anthropic API | 请求里填的 Key → 环境变量 `ANTHROPIC_API_KEY` → `~/.spark/keys/anthropic.key`（老位置 `~/.summit2md/keys/` 仍然认） |
-| OpenRouter | 请求里填的 Key → 环境变量 `OPENROUTER_API_KEY` → `~/.spark/keys/openrouter.key`（老位置 `~/.summit2md/keys/` 仍然认） |
+| Anthropic API | 请求里填的 Key → 环境变量 `ANTHROPIC_API_KEY` → `~/.spark/keys/anthropic.key` |
+| OpenRouter | 请求里填的 Key → 环境变量 `OPENROUTER_API_KEY` → `~/.spark/keys/openrouter.key` |
 
 key 文件的内容就是 key 本身（前后空白会去掉）。检测到文件时界面会直接提示「已检测到 …，可以留空」，环境提示条里也会列出来。Key 不写进浏览器本地存储，也不写进报告。三方后端（OpenAI 兼容）的 Key 仍需每次填，只随本次请求发给本机服务端。
 
@@ -328,7 +328,7 @@ frontmatter（标题 / 日期 / 覆盖时间范围 / 来源篇数 / 关注点 / 
 | 主题检索没找到该找的笔记 | 看报告附录里的检索词够不够具体，把主题写得更像「领域词 + 具体问题」；或放宽时间范围、调大候选篇数 |
 | 候选里出现同一期的两份 | 逐字稿与整理稿标题不完全一致时去重会漏，手动取消勾选即可 |
 | 提示「已经在运行」 | 说明另一个窗口里还开着服务，直接用它；要重启就先去那个窗口 Ctrl+C |
-| 想换端口 | `SPARK_PORT=9000 python3 spark.py`（单独调试时 `NOTES2INSIGHT_PORT=9000 python3 -m apps.insight.server`） |
+| 想换端口 | `SPARK_PORT=9000 python3 spark.py`（单独调试时 `SPARK_INSIGHT_PORT=9000 python3 -m apps.insight.server`） |
 | 改了代码但界面行为没变 | 前端改动刷新页面即生效，**Python 侧改动必须重启服务**（Ctrl+C 后重新双击启动器） |
 
 ---

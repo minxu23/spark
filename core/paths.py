@@ -3,6 +3,8 @@
 运行状态（订阅列表、待续跑的会议计划、笔记洞察的缓存）以前写在仓库里各 app 的目录下，
 现在搬到 SPARK_HOME（默认 ~/.spark）。
 
+SPARK_HOME 之内改过名的目录（HOME_RENAMES）：resolve 发现旧名目录还在、新名不存在，就地改名成新名。
+
 SPARK_HOME 怎么定（先到先得）：
 1. 环境变量 SPARK_HOME；
 2. 环境变量 SPARK_SETTINGS_FILE 所在的目录——测试、临时起的第二个实例只设了它，状态也跟着走，
@@ -20,7 +22,7 @@ SPARK_HOME 怎么定（先到先得）：
 真正的搬家由 tools/migrate_state.py 做（默认只预览）。
 
 写入方读改写一个状态文件时拿 state_lock(name)：跨进程的 flock。迁移工具拷贝、核对、改名时也拿它，
-写入方就不会在「拷完、改名前」往旧位置写进东西。缓存（notes2insight_cache）不拿锁：丢了重算就是。
+写入方就不会在「拷完、改名前」往旧位置写进东西。缓存（insight_cache）不拿锁：丢了重算就是。
 """
 
 from __future__ import annotations
@@ -39,10 +41,15 @@ REPO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # 名字 -> (旧位置：相对仓库根目录, 新位置：相对 SPARK_HOME, 是不是目录, 是不是缓存)
 STATES: dict[str, tuple[str, str, bool, bool]] = {
-    "subscriptions": ("apps/summit2md/subscriptions.json", "subscriptions.json", False, False),
-    "pending_meetings": ("apps/summit2md/.state/pending_meetings.json", "state/pending_meetings.json", False, False),
+    "subscriptions": ("apps/summit/subscriptions.json", "subscriptions.json", False, False),
+    "pending_meetings": ("apps/summit/.state/pending_meetings.json", "state/pending_meetings.json", False, False),
     # 整个 .cache 目录：笔记库索引 index.json、摘要卡 digests/、检索记录 search_history.json
-    "notes2insight_cache": ("apps/notes2insight/.cache", "cache/notes2insight", True, True),
+    "insight_cache": ("apps/insight/.cache", "cache/insight", True, True),
+}
+
+# 迁移旧版目录名，2027 年后可删。名字 -> 旧版相对 SPARK_HOME 的位置（只有改名，不换父目录以外的东西）。
+HOME_RENAMES: dict[str, str] = {
+    "insight_cache": "cache/notes2insight",
 }
 
 MIGRATED_SUFFIX = ".migrated"
@@ -69,11 +76,27 @@ def legacy_path(name: str) -> str:
     return os.path.join(REPO_DIR, *STATES[name][0].split("/"))
 
 
+def _rename_home_legacy(name: str) -> None:
+    """SPARK_HOME 里的旧名目录还在、新名没有：改名成新名。失败（跨盘、没权限、并发抢先）就保持原样，
+    调用方照旧用新位置，旧目录里的东西不会丢。"""
+    rel = HOME_RENAMES.get(name)
+    if not rel:
+        return
+    src = os.path.join(spark_home(), *rel.split("/"))
+    dst = new_path(name)
+    if os.path.isdir(src) and not os.path.lexists(dst):
+        try:
+            os.rename(src, dst)
+        except OSError:
+            pass
+
+
 def resolve(name: str) -> str:
     """这个状态这一次该读写哪个位置（规则见模块说明：旧位置优先）。一次读改写只调一次，用同一个结果。"""
     old = legacy_path(name)
     if os.path.lexists(old):
         return old
+    _rename_home_legacy(name)
     return new_path(name)
 
 

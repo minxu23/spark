@@ -4,8 +4,7 @@ API Key 的来源与查找顺序。
 一个 provider 一个文件，文件内容就是 key 本身（前后空白会去掉）。这样两个 app
 配一次就够，也不用把 key 写进浏览器本地存储或每次粘贴。
 
-查找顺序：调用方显式传入 → 环境变量 → ~/.spark/keys → ~/.summit2md/keys（老位置）。
-老位置保留是因为现有的 key 文件就在那儿，迁移期间不动它们；新装机器会落到 ~/.spark/keys。
+查找顺序：调用方显式传入 → 环境变量 → ~/.spark/keys。
 """
 
 from __future__ import annotations
@@ -13,8 +12,7 @@ from __future__ import annotations
 import os
 
 SPARK_KEYS_DIR = os.path.expanduser("~/.spark/keys")
-LEGACY_KEYS_DIR = os.path.expanduser("~/.summit2md/keys")
-SEARCH_DIRS: tuple[str, ...] = (SPARK_KEYS_DIR, LEGACY_KEYS_DIR)
+SEARCH_DIRS: tuple[str, ...] = (SPARK_KEYS_DIR,)
 
 ENV_VARS = {
     "anthropic": "ANTHROPIC_API_KEY",

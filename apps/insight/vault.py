@@ -2,7 +2,7 @@
 笔记库扫描：把 Obsidian vault 里的 .md 文件整理成前端可勾选的树。
 
 只读文件头部（4KB）取标题与日期，整库元数据缓存在缓存目录的 index.json（cache_dir()：core/paths 的
-"notes2insight_cache"，迁移前是本目录下的 .cache，迁移后是 $SPARK_HOME/cache/notes2insight），
+"insight_cache"，迁移前是本目录下的 .cache，迁移后是 $SPARK_HOME/cache/insight），
 按 (路径, mtime, 大小) 判断是否需要重新解析，4700 篇笔记的二次扫描在 1 秒内完成。
 """
 
@@ -127,7 +127,7 @@ def note_titles(root: str, rels: Iterable[str]) -> dict[str, str]:
 
 def cache_dir() -> str:
     """笔记洞察的缓存目录（索引、摘要卡、检索记录都在里面）。"""
-    return CACHE_DIR or core_paths.resolve("notes2insight_cache")
+    return CACHE_DIR or core_paths.resolve("insight_cache")
 
 
 def index_path() -> str:

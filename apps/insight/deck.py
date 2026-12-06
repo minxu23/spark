@@ -1,5 +1,5 @@
 """
-notes2insight 演示层：把生成好的技术洞察报告压成一份可翻页的单文件 HTML 演示。
+洞察分析演示层：把生成好的技术洞察报告压成一份可翻页的单文件 HTML 演示。
 
 为什么不直接把报告塞进幻灯片：报告是几万字的长文论证，机械按标题切页得到的东西没法看。
 这里分三步走，只花一次便宜的模型调用：
@@ -594,7 +594,7 @@ def build_deck(md: str, *, backend: str, api_key: str = "", model: str = "",
     high = dn is deck_theme.DENSITY["high"]
     skel = parts(md)
     if sum(len(p["text"]) for p in skel["parts"]) < 200:
-        raise DeckError("这份报告里没抽到可用的章节，可能不是 notes2insight 生成的报告")
+        raise DeckError("这份报告里没抽到可用的章节，可能不是洞察分析生成的报告")
     sources = parse_sources(md)
     n_ch = sum(1 for p in skel["parts"] if p["chapter"])
     # 页数按章节数定一个目标值：同一份报告每次生成的页数应该差不多，不该一次 21 页一次 29 页

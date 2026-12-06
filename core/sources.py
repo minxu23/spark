@@ -3,8 +3,8 @@
 背后真正的 RSS）、微信公众号单篇文章、任意网页文章，外加从一段自由文本里
 批量提取链接的小工具（extract_urls）。
 
-放进 core/ 而不是某个具体 app 目录下，是因为 summit2md（把这类来源整理成
-带小结的文字记录）和 notes2insight（把这类来源导入成笔记库外的临时笔记）都
+放进 core/ 而不是某个具体 app 目录下，是因为会议整理（把这类来源整理成
+带小结的文字记录）和洞察分析（把这类来源导入成笔记库外的临时笔记）都
 需要同一套抓取/解析逻辑——两边只是"抓到内容之后怎么用"不同，"怎么把内容
 抓下来"应该只有一份实现。
 
@@ -12,7 +12,7 @@
   - fetch_xxx_playlist(url) -> {summit_title, playlist_id, entries, content_type}
   - fetch_source_text(entry, cache_dir) -> {paragraphs, speakers, speaker_mode, lang} | None
   - fetch_source_article(entry, cache_dir) -> {markdown, images, lang, paragraphs, …} | None（信息文章写成剪藏写法用）
-notes2insight 走的是更底层的 fetch_generic_article_entry / fetch_wechat_article_playlist /
+洞察分析走的是更底层的 fetch_generic_article_entry / fetch_wechat_article_playlist /
 fetch_rss_playlist 等函数，自己把结果拼成笔记，不需要上面这两种形状。
 """
 
@@ -52,8 +52,8 @@ from core.user_agent import SPARK_UA, user_agent_for  # noqa: F401  （SPARK_UA 
 
 
 # --------------------------------------------------------------------------
-# 从一段自由文本（聊天记录、笔记之类）里批量抠出链接——两边都要用：summit2md
-# 拿去逐条解析成独立议题，notes2insight 拿去逐条导入成笔记。
+# 从一段自由文本（聊天记录、笔记之类）里批量抠出链接——两边都要用：会议整理
+# 拿去逐条解析成独立议题，洞察分析拿去逐条导入成笔记。
 # --------------------------------------------------------------------------
 
 _URL_IN_TEXT_RE = re.compile(

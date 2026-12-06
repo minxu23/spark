@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 import pytest
 
+from apps.summit import recording_documents
 from apps.summit import recording_batch as batch, recording_guide as guide, recorded_content, pipeline, server, pending_tasks
 
 URL='https://future.example/2031/recordings'
@@ -55,7 +56,7 @@ def processor(calls,*,fail_group='',stop_state=None):
                                'speech_relative_path':'speech/'+stem,'summary':{'tldr':'saved','body':'saved evidence'}}
             params['progress_cb']({'current':i,'total':len(params['entries']),'stage':'processing'})
         pipeline._save_manifest(str(folder),{'entries':rows,'content_type':'summit','collection':params['collection'],'source_url':params['source_url']})
-        (folder/(folder.name+'.md')).write_text('# '+params['summit_title']+'\n\n> 本目录由 summit2md 工具自动生成于 2031\n\n## 议题列表\n')
+        (folder/(folder.name+'.md')).write_text('# '+params['summit_title']+'\n\n'+recording_documents.OLD_TOOL_MARKERS[0]+'2031\n\n## 议题列表\n')
         if stop_state is not None:stop_state['stop']=True
         return {'output_dir':str(folder),'rows':list(rows.values()),'full_rows':list(rows.values()),'failed_entries':[],
                 'stopped':False,'unprocessed_entries':[]}
@@ -358,7 +359,7 @@ def test_repeated_real_batches_do_not_copy_the_whole_conference(tmp_path,monkeyp
     for index in root.glob('*/*.md'):
         if index.stem == index.parent.name:
             text=index.read_text()
-            assert recording_documents.LEGACY_TOOL_MARKER not in text
+            assert not recording_documents.has_tool_marker(text)
             assert text.count(recording_documents.MATERIALS_MARKER)==1
 
 

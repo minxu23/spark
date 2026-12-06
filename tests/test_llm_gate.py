@@ -332,7 +332,7 @@ class TestHeavyJobEntryPoints:
             release.set()
             t.join(timeout=2)
 
-    def test_notes2insight_run_job_waits_and_stops_cleanly(self, tmp_path):
+    def test_洞察分析_run_job_waits_and_stops_cleanly(self, tmp_path):
         from apps.insight import pipeline as n_pipeline
         from apps.insight import server as n_server
 
@@ -481,7 +481,7 @@ class TestBatch2TryHoldAndScripts:
 
         t, release = self._hold_in_thread()
         try:
-            # 1. notes2insight /api/focus_from_topic
+            # 1. 洞察分析 /api/focus_from_topic
             n_client = n_server.app.test_client()
             r1 = n_client.post("/api/focus_from_topic", json={
                 "topic": "Agent", "meaning": "AI Agent", "backend": "ollama", "model": "qwen3",
@@ -489,7 +489,7 @@ class TestBatch2TryHoldAndScripts:
             assert r1.status_code == 409
             assert llm_gate.BUSY_MESSAGE in r1.get_json()["error"]
 
-            # 2. summit2md /api/subscriptions/<id>/plan/discuss
+            # 2. 会议整理 /api/subscriptions/<id>/plan/discuss
             with mock.patch.object(s_server, "_podcast_sub", return_value=({"id": "s1", "name": "Test"}, None)):
                 s_client = s_server.app.test_client()
                 r2 = s_client.post("/api/subscriptions/s1/plan/discuss", json={

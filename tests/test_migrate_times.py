@@ -145,7 +145,7 @@ def test_dry_run_plans_but_touches_nothing(vault, capsys):
     out = capsys.readouterr().out
     assert _snapshot(vault) == before
     assert out.startswith(mt.BEFORE_NOTE + "\n" + mt.AFTER_NOTE + "\n" + mt.N2I_NOTE + "\n")
-    assert "每台手机先同步一次，把发件箱清空；停掉 Spark 服务" in out and "notes2insight" in out
+    assert "每台手机先同步一次，把发件箱清空；停掉 Spark 服务" in out and "洞察分析" in out
     assert "迁移后：每台手机先同步一次，再在手机上改剪藏" in out and "迁移时关掉 Obsidian" in out
     assert "Spark/剪藏/20261105_文章.md → Spark/剪藏/20261103_文章_2.md" in out
     assert "    -- 发布：2026-11-03" in out and f"    +- {PUB}：2026年11月03日" in out

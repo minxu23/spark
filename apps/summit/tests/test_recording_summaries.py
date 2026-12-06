@@ -337,14 +337,14 @@ def test_old_topic_header_is_rewritten_without_regenerating(tmp_path, monkeypatc
     s.generate(data=data, output_dir=str(tmp_path), config={})
     doc = root / 'Networking' / 'Networking.md'
     old = doc.read_text()
-    start = old.index('> 由 summit2md')
+    start = old.index('> 由会议整理')
     end = old.index('\n\n', old.index('> 仅依据'))
     doc.write_text(old[:start] + '覆盖 1/1 个议题，仅依据已有本地文字资料。\n\n输入：优先复用已有逐议题小结，缺少小结时使用本地整理稿或文字记录。' + old[end:])
     monkeypatch.setattr(pipeline, '_cached_summarize', lambda prompt, **kw: pytest.fail('no regeneration'))
     organizer.organize(data=data, output_dir=str(tmp_path))
     text = doc.read_text()
     assert '覆盖 1/1 个议题，仅依据' not in text
-    assert f"> 由 summit2md 从「{data['summit_title']}」提取生成，涵盖 1/1 个议题" in text and 'Body text' in text
+    assert f"> 由会议整理从「{data['summit_title']}」提取生成，涵盖 1/1 个议题" in text and 'Body text' in text
     assert not g.with_local(data, str(tmp_path))['summary_groups'][0]['summary']['stale']
 
 

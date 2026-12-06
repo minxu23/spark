@@ -156,12 +156,30 @@ def test_new_note_uses_new_title_and_old_title_material_is_still_reused(tmp_path
     with patch.object(yt.summit, 'download_subtitle', return_value=subtitle(tmp_path)) as download:
         _, body = yt.prepare(ENTRY)
         assert '所属会议：出报告 YouTube 资料' in body
-        assert 'Notes2Insight YouTube 资料' not in body
+        assert '洞察分析 YouTube 资料' not in body
         # A material saved earlier with the old title is still recognised and reused as is.
         transcript = Path(yt._locate(VID)) / 'transcript.md'
-        old_body = body.replace('出报告 YouTube 资料', 'Notes2Insight YouTube 资料')
+        old_body = body.replace('出报告 YouTube 资料', '洞察分析 YouTube 资料')
         transcript.write_text(old_body, encoding='utf-8')
         hit = yt.cached(VID)
         assert hit and hit[1] == old_body
         assert yt.prepare(ENTRY)[1] == old_body
         assert download.call_count == 1
+
+
+def test_端口环境变量新名优先_旧名作退路():
+    import os, subprocess, sys
+    from apps.insight.server import LEGACY_PORT_ENV
+    code = "from apps.insight import server; print(server.PORT)"
+    def port(**extra):
+        env = {k: v for k, v in os.environ.items() if k not in ("SPARK_INSIGHT_PORT", LEGACY_PORT_ENV)}
+        env.update(extra, SPARK_NO_BROWSER="1")
+        repo = str(Path(__file__).resolve().parents[3])
+        # -P：不把当前目录放进 sys.path，但照常加载 site-packages（yt_dlp 可能装在用户目录，-I 会漏掉）
+        r = subprocess.run([sys.executable, "-P", "-c", "import sys; sys.path.insert(0, %r); %s" % (repo, code)],
+                           env=env, capture_output=True, text=True, timeout=60)
+        assert r.returncode == 0, r.stderr
+        return r.stdout.split()[-1]
+    assert port() == "8766"
+    assert port(**{LEGACY_PORT_ENV: "9101"}) == "9101"
+    assert port(SPARK_INSIGHT_PORT="9102", **{LEGACY_PORT_ENV: "9101"}) == "9102"

@@ -381,7 +381,7 @@ def test_highlight_and_unhighlight_on_original_and_translation(vault):
 
 # ---------------------------------------------------------------- 下游：复盘、笔记洞察只读原文
 
-def test_review_and_notes2insight_read_original_only(vault):
+def test_review_and_洞察分析_read_original_only(vault):
     from apps.insight import search, vault as n2i_vault
     write_article(vault, "\n\n".join(f"{e}\n\n> {z}" for e, z in zip(EN, ZH_TR)))
     rel = "Spark/信息跟进/AI Insider/20261101_A.md"
@@ -493,7 +493,7 @@ def test_fill_not_blocked_on_cloud_backend(tmp_path, monkeypatch):
 
 
 def test_reader_busy_jobs_counts_running_track_batch(monkeypatch):
-    """阅读页用的 busy_jobs 就是 /api/activity 那一套：summit2md 的 track 批次在跑也算。"""
+    """阅读页用的 busy_jobs 就是 /api/activity 那一套：会议整理的 track 批次在跑也算。"""
     import spark  # noqa: F401  接上 reader_server.busy_jobs
     from apps.read import server as reader
     from apps.summit import server as summit_server

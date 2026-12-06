@@ -53,7 +53,7 @@ class TranscribeHost(Protocol):
         """清旧记录。在任务表的锁里调。"""
 
     def slots(self) -> jobs.JobSlots:
-        """重任务名额（summit2md 的 HEAVY_JOBS）。"""
+        """重任务名额（会议整理的 HEAVY_JOBS）。"""
 
     def log_max_lines(self) -> int:
         """日志最多留几行。"""

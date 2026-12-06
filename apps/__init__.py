@@ -1,1 +1,1 @@
-"""Spark 的两个 app：summit2md / notes2insight。"""
+"""Spark 的两个 app：会议整理 / 洞察分析。"""

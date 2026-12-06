@@ -229,7 +229,7 @@ def test_legacy_playlist_topic_folders_can_enter_grouping_without_losing_summary
     manifest=g._json(folder/'.manifest.json');manifest.pop('collection')
     (folder/'.manifest.json').write_text(json.dumps(manifest))
     index=folder/'Networking.md'
-    index.write_text('# '+data['summit_title']+' - Networking\n\n'+docs.LEGACY_TOOL_MARKER+
+    index.write_text('# '+data['summit_title']+' - Networking\n\n'+docs.OLD_TOOL_MARKERS[0]+
                      '2029-01-01\n\n## 大会总结\n\nLegacy valuable synthesis\n\n## 议题列表（共 1 个）\n\nOld generated table')
     result=o.organize(data=data,output_dir=tmp_path)
     assert result.get('backup')
@@ -242,3 +242,10 @@ def test_legacy_playlist_topic_folders_can_enter_grouping_without_losing_summary
     assert 'speech/001.md' in index.read_text()
     assert g._json(folder/'.manifest.json')['collection']['group_title']=='Networking'
     assert not o.organize(data=data,output_dir=tmp_path).get('backup')
+
+
+def test_新旧两种工具标记都能识别():
+    from apps.summit import recording_documents as docs
+    assert docs.has_tool_marker('# t\n\n' + docs.TOOL_MARKER + '2029-01-01\n')
+    assert docs.has_tool_marker('# t\n\n' + docs.OLD_TOOL_MARKERS[0] + '2029-01-01\n')
+    assert not docs.has_tool_marker('# t\n\n普通文字\n')

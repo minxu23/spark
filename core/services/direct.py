@@ -5,9 +5,9 @@ core/remote_tasks.Runner 跑手机任务（GitHub Issue、数据线发件箱）�
 Runner 按状态码判断名额满（409、429）、出错（>= 400 时取 error 那句话），这套规矩和那句话都不变。
 
 请求体怎么读、字段类型不对回几，跟各自的路由一致：
-- summit2md：POST 是 get_json(force=True) or {}（没有请求体回 400），订阅列表、检查订阅是 get_json(silent=True)；
+- 会议整理：POST 是 get_json(force=True) or {}（没有请求体回 400），订阅列表、检查订阅是 get_json(silent=True)；
   app 把 TypeError/ValueError/AttributeError 转成 400 和那句话（GET 的状态接口也一样）。
-- notes2insight、复盘：get_json(silent=True)，字段类型不对没有转成 400（走 HTTP 是 500）。
+- 洞察分析、复盘：get_json(silent=True)，字段类型不对没有转成 400（走 HTTP 是 500）。
 
 Ollama 闸门：服务函数在调用方的线程里跑；后台线程由名额对象起（core/jobs.JobSlots.start），带上调用线程的闸门
 持有者身份（llm_gate.carry）。占着闸门的任务（复盘）在本线程里起的检索任务不会去等自己占着的闸门。
@@ -21,7 +21,7 @@ from typing import Any, Optional
 from core import services
 from core.services import meeting_run, notes_run, review_run, subscription_run, transcribe_run
 
-# notes2insight、复盘的路由：get_json(silent=True) or {}，字段类型不对没有转成 400
+# 洞察分析、复盘的路由：get_json(silent=True) or {}，字段类型不对没有转成 400
 _SILENT_500 = {"body_mode": "silent", "bad_field_status": 500}
 
 
@@ -33,7 +33,7 @@ def _get(fn, *args, bad_field_status: int = 400) -> "tuple[int, Any]":
 class DirectServices:
     """原来手机任务经 local_call 调的那些接口，每个方法一条。方法名是 Runner 认的名字；测试换成假的时照这些名字实现。"""
 
-    # ---- summit2md：读链接、会议任务
+    # ---- 会议整理：读链接、会议任务
     def discover(self, body: Optional[dict]) -> "tuple[int, Any]":
         """POST /summit/api/discover"""
         return services.call_direct(meeting_run.discover, body)
@@ -46,7 +46,7 @@ class DirectServices:
         """GET /summit/api/status/<id>"""
         return _get(meeting_run.status, job_id)
 
-    # ---- summit2md：订阅、信息跟进
+    # ---- 会议整理：订阅、信息跟进
     def subscriptions(self, kind: Any) -> "tuple[int, Any]":
         """GET /summit/api/subscriptions?kind="""
         return services.call_direct(lambda _body: subscription_run.list_subscriptions(kind), None, body_mode="silent")
@@ -67,7 +67,7 @@ class DirectServices:
         """GET /summit/api/track/status/<id>"""
         return _get(subscription_run.track_status, job_id)
 
-    # ---- notes2insight：检索、出报告
+    # ---- 洞察分析：检索、出报告
     def notes_search(self, body: Optional[dict]) -> "tuple[int, Any]":
         """POST /insight/api/search"""
         return services.call_direct(notes_run.search, body, **_SILENT_500)

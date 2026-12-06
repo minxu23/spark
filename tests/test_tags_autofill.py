@@ -206,7 +206,7 @@ def _flush_until_one():
     raise AssertionError("没收到通知")
 
 
-def test_summit2md_simple_job_triggers(seen):
+def test_会议整理_simple_job_triggers(seen):
     from apps.summit import server
     job_id = server._start_simple_job(lambda stop_flag: "ok")
     for _ in range(500):
@@ -218,7 +218,7 @@ def test_summit2md_simple_job_triggers(seen):
     assert seen
 
 
-def test_summit2md_generate_job_triggers(seen):
+def test_会议整理_generate_job_triggers(seen):
     from apps.summit import server
     with server.JOBS_LOCK:
         server._mark_done_locked("nope", {})
@@ -227,7 +227,7 @@ def test_summit2md_generate_job_triggers(seen):
     assert seen
 
 
-def test_notes2insight_job_triggers(seen):
+def test_洞察分析_job_triggers(seen):
     from apps.insight import server
     server._finish("nope", source="notes_report", ok=True)
     _flush_until_one()

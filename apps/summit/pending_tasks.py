@@ -1,6 +1,6 @@
 """持久保存会议续跑计划；实际完成情况仍以产物 manifest 为准，不保存密钥。
 
-文件放在哪由 core/paths 定（名字 "pending_meetings"）：迁移前是仓库里的 apps/summit2md/.state/pending_meetings.json，
+文件放在哪由 core/paths 定（名字 "pending_meetings"）：迁移前是仓库里的 apps/summit/.state/pending_meetings.json，
 迁移后（tools/migrate_state.py）是 $SPARK_HOME/state/pending_meetings.json。每次读改写开头定一次位置，
 拿着 paths.state_lock("pending_meetings")，迁移工具搬家时就不会有人往旧位置写。
 """

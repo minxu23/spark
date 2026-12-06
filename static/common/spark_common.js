@@ -1,4 +1,4 @@
-// 两个 app（summit2md、notes2insight）共用的前端小工具。各 app 的 index.html 先加载
+// 两个 app（会议整理、洞察分析）共用的前端小工具。各 app 的 index.html 先加载
 // 这个文件，再加载自己的 app.js；app.js 从 window.SparkCommon 里取用。
 // 由各 app 的 /common/<文件> 路由提供（见 server.py），单独跑某个 app 时也能加载到。
 (function () {

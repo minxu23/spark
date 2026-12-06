@@ -122,7 +122,7 @@ class _Kind:
 
 class JobHandle:
     """一个任务的句柄：报进度（update）、暂停、续跑、取消、查是否该停。
-    状态都记在任务记录里，键名跟 summit2md 现有的一致（stop_requested、paused），
+    状态都记在任务记录里，键名跟会议整理现有的一致（stop_requested、paused），
     没调过 pause/cancel 的任务记录里不会多出这两个键，状态接口返回的内容不变。
     每个方法只在这类任务的锁里改一下记录，不调回调、不等别的锁。"""
 
@@ -134,7 +134,7 @@ class JobHandle:
     def edit(self, fn: Callable[[dict], Any], default: Any = None) -> Any:
         """在这类任务的锁里对记录调 fn(记录)，返回它的结果；记录不在表里返回 default、不调 fn。
         给 update 表达不了的改法用（往日志列表里追加一行这类）。fn 里别再拿这类任务的锁、别调 active_count；
-        要碰别的锁只能按改前就有的锁顺序（summit2md 收尾时在 JOBS_LOCK 里放开输出目录、排同步定时器）。"""
+        要碰别的锁只能按改前就有的锁顺序（会议整理收尾时在 JOBS_LOCK 里放开输出目录、排同步定时器）。"""
         with self._kind.lock:
             job = self._kind.table().get(self.id)
             result = default if job is None else fn(job)
@@ -209,7 +209,7 @@ class JobRegistry:
     锁的规矩：注册表自己的锁只护着「登记了哪些类型」，数数和改记录时只拿那一类任务的锁，
     一次只拿一把、不嵌套。所以别在拿着某类任务的锁时调 active_count（tags 的锁不可重入）。
     注册表自己不碰 llm_gate、JobSlots、sync_lock。start 的 admit 在任务锁里跑，可以调别的锁
-    （复盘占 llm_gate 闸门、summit2md 占 HEAVY_JOBS 名额），但只能按改前就有的锁顺序（任务锁在外）。"""
+    （复盘占 llm_gate 闸门、会议整理占 HEAVY_JOBS 名额），但只能按改前就有的锁顺序（任务锁在外）。"""
 
     def __init__(self) -> None:
         self._kinds: dict[str, _Kind] = {}

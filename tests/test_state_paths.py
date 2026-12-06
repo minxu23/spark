@@ -224,7 +224,7 @@ def test_会议计划_收尾不记下路径时按规则选位置(env, tmp_path):
 # ---------------------------------------------------------------- 笔记洞察的缓存：写哪边
 
 def test_笔记洞察缓存_按规则选位置(env):
-    old, new = paths.legacy_path("notes2insight_cache"), paths.new_path("notes2insight_cache")
+    old, new = paths.legacy_path("insight_cache"), paths.new_path("insight_cache")
     activity.record_search("主题一")
     assert os.path.exists(os.path.join(new, "search_history.json")) and not os.path.exists(old)
     assert n2i_pipeline.digest_cache_dir() == os.path.join(new, "digests")
@@ -277,3 +277,28 @@ def test_锁目录在临时目录时不报错(tmp_path):
     from core import manifest
     assert manifest.lock_dir().startswith(str(tmp_path))
     assert paths.lock_dir().startswith(str(tmp_path))
+
+
+# ---------------------------------------------------------------- 旧名的缓存目录自动改名
+
+def test_旧名缓存目录被搬到新位置(env):
+    old_dir = os.path.join(paths.spark_home(), *paths.HOME_RENAMES["insight_cache"].split("/"))
+    os.makedirs(old_dir)
+    with open(os.path.join(old_dir, "index.json"), "w") as f:
+        f.write("{}")
+    new = paths.resolve("insight_cache")
+    assert new == paths.new_path("insight_cache")
+    assert os.path.isfile(os.path.join(new, "index.json")) and not os.path.exists(old_dir)
+
+
+def test_新位置已有时旧名缓存目录原样保留(env):
+    old_dir = os.path.join(paths.spark_home(), *paths.HOME_RENAMES["insight_cache"].split("/"))
+    os.makedirs(old_dir)
+    os.makedirs(paths.new_path("insight_cache"))
+    assert paths.resolve("insight_cache") == paths.new_path("insight_cache")
+    assert os.path.isdir(old_dir)
+
+
+def test_旧名目录不存在时什么也不做(env):
+    assert paths.resolve("insight_cache") == paths.new_path("insight_cache")
+    assert not os.path.exists(paths.new_path("insight_cache"))

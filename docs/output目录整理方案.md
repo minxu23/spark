@@ -180,7 +180,7 @@
 | 批 | 内容 | 模型 | 测试 |
 |---|---|---|---|
 | 1 | `core/output_layout.py`；`layout` 加「报告」；`vault.reports_dir`；`vault_moves` 加 `files`；relayout_vault 的复用函数改成公开名字（行为不变） | Opus（数据格式） | `test_output_layout.py`（取名、重名、新旧判断）；`test_vault_moves.py`（精确匹配优先、链式、没有 `files` 的老表）；`test_layout.py` |
-| 2 | §2.1 写文件的地方，含 §5.2 的写入规则 | Opus（写文件） | 新旧布局各跑一遍：`test_tracking.py`、`test_track_brief_option.py`、notes2insight、review、`test_sync_apply*`、remote_tasks |
+| 2 | §2.1 写文件的地方，含 §5.2 的写入规则 | Opus（写文件） | 新旧布局各跑一遍：`test_tracking.py`、`test_track_brief_option.py`、洞察分析、review、`test_sync_apply*`、remote_tasks |
 | 3 | §2.3 列表和分类，含阅读页 `/read/r/` 跳转 | Sonnet | `test_report_routes.py`、reader、search_index、discuss |
 | 4 | §2.4 iOS，含 `SYNC_DIRS` 的过渡处理 | Opus（同步） | `test_layout_ios.py`、`test_vault_moves_sync_ios.py`、取名规则的 python↔swift 对照测试；iOS 构建（带字体） |
 | 5 | §2.5 界面文字 | Haiku | 字符串检查 |

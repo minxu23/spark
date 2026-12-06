@@ -287,7 +287,7 @@ def test_after_task薄壳_转调notify_legacy():
 
 @pytest.fixture
 def summit_env(tmp_path, monkeypatch):
-    """summit2md 的任务表清空、名额换成就地跑（同 tests/test_job_registry.py 的 summit_env + _run_inline）。"""
+    """会议整理的任务表清空、名额换成就地跑（同 tests/test_job_registry.py 的 summit_env + _run_inline）。"""
     from apps.summit import server
     from core import jobs
     slots = jobs.JobSlots(2)

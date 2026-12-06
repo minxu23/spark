@@ -7,7 +7,13 @@ from urllib.parse import quote
 MARKER = '<!-- spark-recording-guide -->'
 SUMMARY_MARKER = '<!-- spark-topic-summary -->'
 MATERIALS_MARKER = '<!-- spark-topic-materials -->'
-LEGACY_TOOL_MARKER = '> 本目录由 summit2md 工具自动生成于 '
+TOOL_MARKER = '> 本目录由会议整理工具自动生成于 '
+OLD_TOOL_MARKERS = ('> 本目录由 summit2md 工具自动生成于 ',)  # 识别旧文件用：笔记库里已有的旧索引还带着这个标记
+
+
+def has_tool_marker(text):
+    """The text carries the tool's auto-generated stamp, in the current wording or an old one."""
+    return TOOL_MARKER in text or any(marker in text for marker in OLD_TOOL_MARKERS)
 # The conference's same-name md holds the conference summary followed by the topic directory,
 # the same way each topic's same-name md holds its summary followed by the source list.
 CONF_SUMMARY_MARKER = '<!-- spark-conference-summary -->'
@@ -57,7 +63,7 @@ def read_summary(folder):
     document = folder/(folder.name+'.md')
     if document.is_file() and document.read_text().startswith(MARKER) and SUMMARY_MARKER in document.read_text():
         return summary_part(document.read_text())
-    if document.is_file() and LEGACY_TOOL_MARKER in document.read_text():
+    if document.is_file() and has_tool_marker(document.read_text()):
         # Older playlist processing put its summary and table in the named index.
         text = document.read_text().split('\n## 议题列表',1)[0].rstrip()
         if SUMMARY_MARKER in text:
@@ -75,7 +81,7 @@ _OLD_TOPIC_HEADER = re.compile(r'^覆盖 (\d+)/(\d+) 个议题，仅依据已有
 def modernize_header(summary, conference_title):
     """Topic summaries written before the header format change get the same stamp lines as new
     ones, without regenerating (the summary text itself is unchanged)."""
-    return _OLD_TOPIC_HEADER.sub(lambda m: (f"> 由 summit2md 从「{conference_title}」提取生成，涵盖 {m[1]}/{m[2]} 个议题  \n"
+    return _OLD_TOPIC_HEADER.sub(lambda m: (f"> 由会议整理从「{conference_title}」提取生成，涵盖 {m[1]}/{m[2]} 个议题  \n"
                                             "> 仅依据已有本地文字资料：优先复用逐议题小结，缺少小结时使用整理稿或文字记录"),
                                  summary, count=1)
 

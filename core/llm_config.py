@@ -1,7 +1,7 @@
 """把请求里的模型后端参数（backend / api_key / api_base / model）解析成一份能直接用的
 配置：没填的 key 按 环境变量 → key 文件 找（见 core/keys），缺了必填项就报一句能看懂的错。
 
-summit2md 和 notes2insight 原来各写了一份，已经走样（一边读 OPENROUTER_API_KEY 环境
+会议整理和洞察分析原来各写了一份，已经走样（一边读 OPENROUTER_API_KEY 环境
 变量、一边不读；默认后端也不同）。默认后端仍按 app 区分，由调用方传入。
 
 请求里没带的后端 / 模型 / API Base，先看设置页里保存的默认值（core/settings），

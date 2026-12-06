@@ -221,8 +221,8 @@ socket.getaddrinfo = _nonet_getaddrinfo
 
 
 @pytest.fixture(autouse=True)
-def _isolate_notes2insight_cache(tmp_path, monkeypatch):
-    """notes2insight 的笔记库索引和摘要卡缓存默认写在 app 目录下的 .cache 里——
+def _isolate_insight_cache(tmp_path, monkeypatch):
+    """洞察分析的笔记库索引和摘要卡缓存默认写在 app 目录下的 .cache 里——
     那是真实在用的缓存。测试一律改写到临时目录，不往里面塞测试用的假数据。"""
     from apps.insight import pipeline, vault
 

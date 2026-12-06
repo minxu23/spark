@@ -3,7 +3,7 @@
 
 - 阅读复盘（reading）：一段时间里电脑和手机上读过什么（core/readlog.py 汇总的阅读记录）、
   读的那些单集的小结和「我的高亮」，归纳收获、反复出现的话题；只写读过的，新进来但没读的只在开头记个数。
-- 主题来龙去脉（topic）：按主题检索笔记（跟 Notes2Insight 同一套检索），按时间排开，
+- 主题来龙去脉（topic）：按主题检索笔记（跟洞察分析同一套检索），按时间排开，
   写时间线、说法怎么变、分歧和转折点。
 - 观点检验（claims）：从较早的单集里摘出嘉宾的判断和预测，对照之后进来的内容，
   逐条看应验了、部分应验、被推翻还是尚无定论。
@@ -15,7 +15,7 @@
 - 讨论（discuss）：和笔记库多轮问答，存下来的一篇（core/discuss.py）。不走 run()，只在复盘列表里认它。
 
 材料都取自处理记录里的小结（.manifest.json），不重新读整篇文字记录，一次复盘只调一两次模型。
-检索直接调 Notes2Insight 的服务函数（core/services/notes_run.search），跟页面上「按主题检索」结果一致。
+检索直接调洞察分析的服务函数（core/services/notes_run.search），跟页面上「按主题检索」结果一致。
 """
 
 from __future__ import annotations
@@ -227,7 +227,7 @@ def _llm(prompt: str, max_tokens: int = 8000) -> str:
 
 
 def _search(topic: str, progress: Progress) -> list[dict]:
-    """Notes2Insight 的主题检索，返回候选（path 相对笔记库、relevance）。
+    """洞察分析的主题检索，返回候选（path 相对笔记库、relevance）。
     经 core/services/direct 直接调服务函数（core/services/notes_run），交给 remote_tasks.Runner 原样处理
     （Busy、TaskError 和那句话都同手机任务）。"""
     from core.services.direct import DIRECT   # 延迟导入：direct 经 review_run 导入本模块

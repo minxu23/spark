@@ -63,7 +63,7 @@ def record_search(topic: str, label: str = "", meaning: str = "", *, manual: boo
 
 
 def _load_subscriptions() -> list[dict]:
-    """信息跟进和播客的订阅列表（summit2md 管着）。读不到就当没有，不影响检索。"""
+    """信息跟进和播客的订阅列表（会议整理管着）。读不到就当没有，不影响检索。"""
     try:
         from core import subscriptions_store
         return subscriptions_store.list_all()

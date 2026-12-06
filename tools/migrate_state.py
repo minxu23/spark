@@ -6,9 +6,9 @@
     不带的话工具问错端口，会以为服务没开着。
 
 搬的东西（core/paths.STATES）：
-- 订阅列表         apps/summit2md/subscriptions.json            -> $SPARK_HOME/subscriptions.json
-- 待续跑的会议计划 apps/summit2md/.state/pending_meetings.json  -> $SPARK_HOME/state/pending_meetings.json
-- 笔记洞察的缓存   apps/notes2insight/.cache/（整个目录）       -> $SPARK_HOME/cache/notes2insight/
+- 订阅列表         apps/summit/subscriptions.json            -> $SPARK_HOME/subscriptions.json
+- 待续跑的会议计划 apps/summit/.state/pending_meetings.json  -> $SPARK_HOME/state/pending_meetings.json
+- 笔记洞察的缓存   apps/insight/.cache/（整个目录）       -> $SPARK_HOME/cache/insight/
   缓存也搬：里面除了能重算的索引和摘要卡，还有检索记录 search_history.json，搬过去不丢。
 
 --apply 做的事（按顺序；哪一步停下，再跑一遍都能接着做完，做完了再跑什么都不改）：
@@ -61,7 +61,7 @@ from core import paths  # noqa: E402
 SERVER_PORT = int(os.environ.get("SPARK_PORT") or 8760)   # 同 spark.py：SPARK_PORT 能改端口
 TMP_SUFFIX = ".migrating"
 SNAPSHOT_DIR = "migrate-snapshots"
-LABELS = {"subscriptions": "订阅列表", "pending_meetings": "待续跑的会议计划", "notes2insight_cache": "笔记洞察的缓存"}
+LABELS = {"subscriptions": "订阅列表", "pending_meetings": "待续跑的会议计划", "insight_cache": "笔记洞察的缓存"}
 
 
 class Refused(RuntimeError):

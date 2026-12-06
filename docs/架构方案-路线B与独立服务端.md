@@ -63,7 +63,7 @@
 目标：消灭审计发现的现役并发/锁/安全/同步缺陷，完成 `core/manifest.py` 收尾，把仓库里的运行态文件清干净。每批独立提交、全量跑 2,908 个测试。
 
 #### S0-1：底层资源锁与并发止血
-- **`core/llm.py`**：新增模块级 `_OLLAMA_LOCK = threading.Lock()`（可配置最大并发，默认 1），包住 `_call_ollama_api()`（[core/llm.py:315-348](file:///Users/minxu/Developer/spark/core/llm.py#L315-L348)）。从根上保证全进程任何入口（`summit2md`、`notes2insight`、`review`、`clip_capture`、`papers`、`reader`）同时只向本地 Ollama 发一个请求，不再靠每个调用方自觉检查 `busy_jobs`。
+- **`core/llm.py`**：新增模块级 `_OLLAMA_LOCK = threading.Lock()`（可配置最大并发，默认 1），包住 `_call_ollama_api()`（[core/llm.py:315-348](file:///Users/minxu/Developer/spark/core/llm.py#L315-L348)）。从根上保证全进程任何入口（`会议整理`、`洞察分析`、`review`、`clip_capture`、`papers`、`reader`）同时只向本地 Ollama 发一个请求，不再靠每个调用方自觉检查 `busy_jobs`。
 - **`spark.py`**：`_other_jobs()`（[spark.py:164-170](file:///Users/minxu/Developer/spark/spark.py#L164-L170)）与 `clip_capture.review_jobs`（[spark.py:186](file:///Users/minxu/Developer/spark/spark.py#L186)）改由各表持锁快照读取，消灭无锁遍历字典竞态；将 `apps/read/server.py` 的 `_DRAFT_LOCK` 计入 `_job_count()`。
 - **`core/cleanup.py`**：`start_job()`（[core/cleanup.py:1139-1145](file:///Users/minxu/Developer/spark/core/cleanup.py#L1139-L1145)）检查与置 `running = True` 纳入同一把锁，消除 TOCTOU 竞态。
 - **`apps/read/server.py`**：为所有原地写盘端点补齐 `core_clips.DOC_LOCK`：`api_flag`（:2622）、`api_undo`（:2647）、`api_retitle`（:2897）、`api_clip_image`（:2962）、`api_deck_highlight`（:3094）、`api_excerpt`（:3120）；给 `_SHOW_COUNT_CACHE` / `_EVENT_CACHE` / `_SHOW_TYPE_CACHE` 加锁，给 `_LAST_EDIT` 加上限（例如最近 64 篇）。
@@ -184,7 +184,7 @@
 
 ## 四、验证策略与防回归底线
 
-1. **S0 全程零破坏**：2,908 项既有测试每批必过，再为新增的 Ollama 锁、`DOC_LOCK`、`web_guard` 安全头、`notes2insight` 路径边界补专项单测。
+1. **S0 全程零破坏**：2,908 项既有测试每批必过，再为新增的 Ollama 锁、`DOC_LOCK`、`web_guard` 安全头、`洞察分析` 路径边界补专项单测。
 2. **S1 契约测试**：为 `/api/v1/sync/*` 与 `/api/v1/jobs/*` 建立独立端到端测试（包含：未鉴权 401、路径逃逸 400/403、并发编辑冲突生成 `note-conflicts/`、大 PDF 流式上传去重、进程重启后任务状态恢复、Linux 无 macOS 模块可正常启动）。
 3. **S2/S3 双端验收**：保留关键底层格式的 `swiftc` 跨语言对照测试（`.manifest.json` v2、`DocTime`、冲突/墓碑规则），逐步淘汰只服务于旧 Web 渲染的重复对照测试。
 
@@ -194,7 +194,7 @@
 
 建议按最小可验证闭环推进，**先把 S0 拆成 4 个小 PR/批次稳妥落地**（每批跑全量 2,908 测试）：
 1. **S0-1**：Ollama 底层锁 + `spark.py`/`cleanup`/`reader` 锁与缓存修复
-2. **S0-2**：`web_guard` 统一安全头 + `notes2insight` 路径校验修复
+2. **S0-2**：`web_guard` 统一安全头 + `洞察分析` 路径校验修复
 3. **S0-3**：`core/manifest.py` 收口（1b + 1c + `manifest_lock` 读改写区间）
 4. **S0-4**：运行态迁出仓库到 `~/.spark` + 清理损坏的 `drive_sync` + 修复 `taihe_sync`/`cable_sync` 锁与频率
 

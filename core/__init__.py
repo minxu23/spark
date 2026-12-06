@@ -1,1 +1,1 @@
-"""Spark 共享层：两个 app（summit2md / notes2insight）都从这里取后端能力。"""
+"""Spark 共享层：两个 app（会议整理 / 洞察分析）都从这里取后端能力。"""

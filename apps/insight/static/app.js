@@ -18,15 +18,15 @@
   let sessionReady = false;    // 现场恢复完成前不回写，否则初始化的空渲染会冲掉上次的勾选
   let searchResult = null;     // 最近一次主题检索的结果
   // 「检索完直接生成报告」：默认关，检索完停在候选列表让人看过再生成；开了记在这个浏览器里
-  const AUTO_RUN_KEY = "notes2insight.autoRunAfterSearch";
+  const AUTO_RUN_KEY = "insight.autoRunAfterSearch";
   let autoRunAfterSearch = (() => {
     try { return localStorage.getItem(AUTO_RUN_KEY) === "1"; } catch (e) { return false; }
   })();
   let jobId = null;
   let resetEpoch = 0;  // 每点一次「重置」加一
   let pollTimer = null;
-  const PREFS_KEY = "notes2insight.prefs";
-  const SESSION_KEY = "notes2insight.session";
+  const PREFS_KEY = "insight.prefs";
+  const SESSION_KEY = "insight.session";
   const CUSTOM = "__custom__";
 
   // 各后端可选的模型。CLI 支持 sonnet/opus/haiku 这类别名，留空表示跟随 CLI 自身设置。
@@ -151,7 +151,7 @@
   // 就不停，免得在这边一点重置把那边正在跑的报告停掉；没人认领就停，不然它会在
   // 后台一直跑、一直花钱，页面上却已经看不见了。
   const pageOwnJobs = new Set();
-  const jobChannel = "BroadcastChannel" in window ? new BroadcastChannel("notes2insight-jobs") : null;
+  const jobChannel = "BroadcastChannel" in window ? new BroadcastChannel("insight-jobs") : null;
   jobChannel?.addEventListener("message", (e) => {
     const m = e.data || {};
     if (m.type === "who" && m.id && [jobId, activeSearchId, importJobId].includes(m.id)) {
@@ -549,8 +549,8 @@
   ["q", "dateFilter", "sort"].forEach((id) => $(id).addEventListener("input", render));
   ["depth", "conc", "backend"].forEach((id) => $(id).addEventListener("change", () => { renderSelection(); savePrefs(); }));
   ["root", "outdir", "model", "apibase", "focus", "topic"].forEach((id) => $(id).addEventListener("change", savePrefs));
-  const rootDirAutocomplete = attachDirAutocomplete($("root"), "notes2insight.recentRootDirs");
-  const outdirAutocomplete = attachDirAutocomplete($("outdir"), "notes2insight.recentOutputDirs");
+  const rootDirAutocomplete = attachDirAutocomplete($("root"), "insight.recentRootDirs");
+  const outdirAutocomplete = attachDirAutocomplete($("outdir"), "insight.recentOutputDirs");
   $("root").addEventListener("change", () => rootDirAutocomplete.rememberDirIfPlausible($("root").value));
   $("outdir").addEventListener("change", () => outdirAutocomplete.rememberDirIfPlausible($("outdir").value));
   ["topicDate", "cands", "pick"].forEach((id) => $(id).addEventListener("change", savePrefs));
@@ -1900,7 +1900,7 @@
 
   // ---------- 演示风格 ----------
   // 一句话描述，空着就是默认的瑞士网格；记在浏览器里，下次打开还是这句
-  const DECK_STYLE_KEY = "notes2insight.deckStyle";
+  const DECK_STYLE_KEY = "insight.deckStyle";
   try { $("deckStyle").value = localStorage.getItem(DECK_STYLE_KEY) || ""; } catch (e) { /* 隐私模式，忽略 */ }
   $("deckStyle").addEventListener("change", () => {
     try { localStorage.setItem(DECK_STYLE_KEY, $("deckStyle").value.trim()); } catch (e) { /* 忽略 */ }

@@ -1,4 +1,4 @@
-# Summit2MD
+# 会议整理
 
 给一个 YouTube 峰会播放列表链接（或 Substack 播客链接），自动整理出：
 
@@ -12,9 +12,9 @@
 
 ## 运行
 
-Summit2MD 现在是 Spark 的一部分，不再单独启动。在仓库根目录双击
+会议整理现在是 Spark 的一部分，不再单独启动。在仓库根目录双击
 「启动 Spark.command」（或 `python3 spark.py`），浏览器打开落地页后点
-**Summit2MD** 卡片，地址是 <http://127.0.0.1:8760/summit/>。
+**会议整理** 卡片，地址是 <http://127.0.0.1:8760/summit/>。
 
 > 启动脚本用 `caffeinate -i` 包住服务进程，处理大批量议题时电脑锁屏/闲置也不会
 > 进入休眠导致任务卡住。合上盖子的睡眠不受这个限制，长时间批量处理期间建议保持
@@ -122,7 +122,7 @@ Summit2MD 现在是 Spark 的一部分，不再单独启动。在仓库根目录
      （OpenRouter 也兼容这个协议，但已经有独立选项，不需要走这里）。模型名同样带
      几个常用下拉建议。
    - **把 Key 存成文件，不用每次都填**：把 key 存到
-     `~/.spark/keys/anthropic.key` 或 `~/.spark/keys/openrouter.key`（老位置 `~/.summit2md/keys/` 仍然认）
+     `~/.spark/keys/anthropic.key` 或 `~/.spark/keys/openrouter.key`
      （文件内容就是 key 本身，一行纯文本），对应的输入框就可以留空——工具会
      自动读取这个目录（和读 `ANTHROPIC_API_KEY` 环境变量是一个原理），界面上会
      提示"已检测到，可以留空"。这个目录不在项目文件夹里，换电脑/删项目目录都

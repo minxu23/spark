@@ -125,7 +125,7 @@
   // 入口切换：标出当前是哪个入口。切走是整页跳转，跳走前把草稿存下来（见下面「草稿」），
   // 并记一笔"是从入口切换过来的"，新页面打开后把焦点放回切换条上当前那一项，键盘用户不用从头 Tab。
   function initWorkspaceNav() {
-    // 切换条上还有 Notes2Insight、阅读这两个别的工具，只有同一页的三个入口才存草稿、记焦点
+    // 切换条上还有洞察分析、阅读这两个别的工具，只有同一页的三个入口才存草稿、记焦点
     for (const a of document.querySelectorAll("#wsNav a[data-ws]")) {
       if (a.dataset.ws === LOCKED) a.setAttribute("aria-current", "page");
       a.title = "切过去再切回来，这里填的链接、勾选和查找结果都还在（API Key 除外）";
@@ -135,13 +135,13 @@
         // 键盘焦点画出焦点框，鼠标点过来的也会多出一个框（别的入口是跳页，没有这个框）。
         // detail 为 0 是回车/空格触发的点击
         if (e.detail !== 0) return;
-        try { sessionStorage.setItem("summit2md.focusNav", "1"); } catch (e2) { /* ignore */ }
+        try { sessionStorage.setItem("summit.focusNav", "1"); } catch (e2) { /* ignore */ }
       });
     }
     let fromNav = false;
     try {
-      fromNav = sessionStorage.getItem("summit2md.focusNav") === "1";
-      sessionStorage.removeItem("summit2md.focusNav");
+      fromNav = sessionStorage.getItem("summit.focusNav") === "1";
+      sessionStorage.removeItem("summit.focusNav");
     } catch (e) { /* ignore */ }
     if (fromNav) document.querySelector('#wsNav a[aria-current="page"]')?.focus();
   }
@@ -2309,7 +2309,7 @@
   }
 
   // ---- 最近使用的链接（存在浏览器本地，最多 10 条，仅本机可见）----
-  const RECENT_URLS_KEY = "summit2md.recentUrls";
+  const RECENT_URLS_KEY = "summit.recentUrls";
 
   function loadRecentUrls() {
     try {
@@ -3307,8 +3307,8 @@
   }
 
   $("importDirBtn").addEventListener("click", () => runImportDir($("importDirInput").value));
-  const importDirAutocomplete = attachDirAutocomplete($("importDirInput"), "summit2md.recentImportDirs");
-  const outputDirAutocomplete = attachDirAutocomplete($("outputDir"), "summit2md.recentOutputDirs");
+  const importDirAutocomplete = attachDirAutocomplete($("importDirInput"), "summit.recentImportDirs");
+  const outputDirAutocomplete = attachDirAutocomplete($("outputDir"), "summit.recentOutputDirs");
   $("outputDir").addEventListener("change", () => outputDirAutocomplete.rememberDirIfPlausible($("outputDir").value));
 
   async function loadSubtitleLangs(seq = listSeq) {
@@ -4457,7 +4457,7 @@
   // 找单集的条件和结果、正在填的添加订阅表单。关掉标签页就没了，不跨标签页。
   // 不存的：API Key（不写进浏览器存储，回来后在「用哪个模型」里提示重新填）；
   // 正在进行中的请求（获取列表、查找、启动）——切走时还没回来的结果拿不到，回来要重新点。
-  const DRAFT_KEY = `summit2md.draft.${LOCKED || "plain"}`;
+  const DRAFT_KEY = `summit.draft.${LOCKED || "plain"}`;
   // 表单字段：只存"跟页面打开时预填的默认值不一样"的——没动过的字段回来时照常用设置
   // 里的默认值，这样在设置页改了默认模型再回来，新默认值能生效。
   const DRAFT_FIELDS = [

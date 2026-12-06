@@ -3,7 +3,7 @@
 - 没登记的任务类型不能启动；
 - 接进来的三类（剪藏任务位 clips、补标签 tags、清理工具 cleanup）由注册表数，/api/activity 一个不少、一个不多；
 - /api/activity 返回的字段和值不变（包括 B9 加的 spark_home）；
-- 第 3 小批：summit2md 的 4 张表（summit、summit_simple、track、transcribe）也由注册表数，spark._unregistered_jobs 删掉。"""
+- 第 3 小批：会议整理的 4 张表（summit、summit_simple、track、transcribe）也由注册表数，spark._unregistered_jobs 删掉。"""
 
 import contextlib
 import os
@@ -502,7 +502,7 @@ def test_复盘_任务在跑时记录被删_后台线程不抛(empty_tables, mon
     assert errors == [] and review_server.JOBS == {}
 
 
-# ---------------------------------------------------------------- C3 第 3 小批：summit2md 的 4 张表
+# ---------------------------------------------------------------- C3 第 3 小批：会议整理的 4 张表
 
 summit_server = spark.summit_server
 SUMMIT_TABLES = ("JOBS", "SIMPLE_JOBS", "TRACK_JOBS", "TRANSCRIBE_JOBS")
@@ -512,13 +512,13 @@ def _jobs_now():
     return _client().get("/api/activity").get_json()["jobs"]
 
 
-def test_summit2md_四类都登记了_手工汇总已删除():
+def test_会议整理_四类都登记了_手工汇总已删除():
     assert {"summit", "summit_simple", "track", "transcribe"} <= set(jobs.REGISTRY.kinds())
     assert not hasattr(spark, "_unregistered_jobs")
 
 
 @pytest.mark.parametrize("table_name", SUMMIT_TABLES)
-def test_活动接口_summit2md每类加一个就加一(empty_tables, table_name):
+def test_活动接口_会议整理每类加一个就加一(empty_tables, table_name):
     table = getattr(summit_server, table_name)
     assert _jobs_now() == 0
     table["a"] = {"done": False}

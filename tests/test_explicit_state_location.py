@@ -173,14 +173,14 @@ def test_不传参_新位置_文件和锁跟改之前逐字节相同(env):
 
 def test_不传参_旧位置优先_原样保留(env):
     """旧位置（仓库里）有文件：读写都在旧位置，新位置不建；锁照旧在 SPARK_HOME/locks/。"""
-    legacy = os.path.join(str(env.repo), "apps", "summit2md", "subscriptions.json")
+    legacy = os.path.join(str(env.repo), "apps", "summit", "subscriptions.json")
     _seed(legacy, env.out)
     got = _run_ops(env.out)
     with open(legacy, "rb") as f:
         assert _norm(f.read(), env.root) == GOLDEN_FILE
     assert _results_sha1(got, env.root) == GOLDEN_RESULTS_SHA1
     assert _tree(env.home) == ["locks/state-subscriptions.lock"]
-    assert _tree(env.repo) == ["apps/summit2md/subscriptions.json"]
+    assert _tree(env.repo) == ["apps/summit/subscriptions.json"]
     assert store.store_path() == legacy == paths.resolve("subscriptions")
 
 

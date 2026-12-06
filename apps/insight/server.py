@@ -1,5 +1,5 @@
 """
-notes2insight 本地 GUI 服务。
+洞察分析本地 GUI 服务。
 
 平时由仓库根目录的 spark.py 统一挂在 /insight 下启动（python3 spark.py）。
 只调试这一个 app 时在仓库根目录跑：
@@ -61,7 +61,9 @@ def _default_root() -> str:
 def _default_output_dir() -> str:
     """报告目录：设置里的笔记洞察报告目录 > 笔记库/output。"""
     return core_settings.output_dir("notes")
-PORT = int(os.environ.get("NOTES2INSIGHT_PORT", "8766"))
+# 迁移旧版环境变量，2027 年后可删。
+LEGACY_PORT_ENV = "NOTES2INSIGHT_PORT"
+PORT = int(os.environ.get("SPARK_INSIGHT_PORT") or os.environ.get(LEGACY_PORT_ENV) or "8766")
 
 app = Flask(__name__, static_folder=None)
 
@@ -366,7 +368,7 @@ def _run_job(job_id: str, cfg: pipeline.RunConfig) -> None:
 
 
 def _resolve_llm(data: dict):
-    """解析后端 / Key / Base（规则见 core/llm_config，与 summit2md 共用）。
+    """解析后端 / Key / Base（规则见 core/llm_config，与会议整理共用）。
     返回 (params, None) 或 (None, (payload, status))。"""
     try:
         return llm_config.resolve(data, default_backend="cli"), None
@@ -1128,7 +1130,7 @@ def main() -> None:
     from core import github_sync   # 单独跑时也登记「笔记库变了」的订阅方（同 spark.py）
     github_sync.subscribe_vault_events()
     vault_events.start()
-    print(f"notes2insight 已启动：http://127.0.0.1:{PORT}")
+    print(f"洞察分析已启动：http://127.0.0.1:{PORT}")
     print(f"笔记库：{_default_root()}")
     try:
         app.run(host="127.0.0.1", port=PORT, threaded=True)
@@ -1136,7 +1138,7 @@ def main() -> None:
         if getattr(e, "errno", None) in (48, 98):  # EADDRINUSE
             print(f"\n端口 {PORT} 已被占用。")
             print("如果是洞察分析页自己在跑，直接打开 http://127.0.0.1:%d 即可；" % PORT)
-            print("否则换个端口：NOTES2INSIGHT_PORT=9000 python3 -m apps.insight.server")
+            print("否则换个端口：SPARK_INSIGHT_PORT=9000 python3 -m apps.insight.server")
             raise SystemExit(1) from e
         raise
 

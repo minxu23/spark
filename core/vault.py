@@ -1,8 +1,8 @@
 """
 笔记库的位置，以及各类产物在库里的落点。
 
-两个 app 之前各自写死了自己的路径：notes2insight 认 ~/Documents/Obsidian/minxu，
-summit2md 认自己目录下的 output/。结果是同一批内容有时进库、有时留在 app 目录里
+两个 app 之前各自写死了自己的路径：洞察分析认 ~/Documents/Obsidian/minxu，
+会议整理认自己目录下的 output/。结果是同一批内容有时进库、有时留在 app 目录里
 （2026-09 就出现过：13-15 号的运行进了库，16 号之后的 6 个留在 app 目录）。
 这里统一成一处定义。
 
@@ -53,7 +53,7 @@ def spark_dir(root: str = "") -> str:
     return os.path.join(root or vault_root(), SPARK_DIRNAME)
 
 
-# 老布局：笔记洞察（notes2insight）默认把报告和演示写到库根目录的 output/ 里。
+# 老布局：笔记洞察（洞察分析）默认把报告和演示写到库根目录的 output/ 里。
 # 新布局（docs/output目录整理方案.md）搬进 Spark/报告/；在哪由 core/output_layout 现查。
 REPORTS_DIRNAME = "output"
 
@@ -65,7 +65,7 @@ def reports_dir(root: str = "") -> str:
 
 
 def default_output_dir(fallback: str) -> str:
-    """summit2md 的默认输出目录：笔记库在就往库里写，库不在（换了机器、外置盘没挂）
+    """会议整理的默认输出目录：笔记库在就往库里写，库不在（换了机器、外置盘没挂）
     就退回 app 自己的目录，免得直接创建一个半路冒出来的 ~/Documents/... 目录树。"""
     root = vault_root()
     if os.path.isdir(root):

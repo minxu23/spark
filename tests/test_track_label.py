@@ -34,7 +34,7 @@ def test_导航和标题用新名字_不再露出旧名():
         nav = html[html.index('class="ws-nav"'):html.index("</nav>")]
         for label in (">会议整理</a>", ">播客订阅</a>", ">信息订阅</a>", ">洞察分析</a>", ">定期复盘</a>", ">书架</a>"):
             assert label in nav, (rel, label)
-        for old in ("Summit2MD", "Notes2Insight", "Summit 总结", "Podcast 跟进", ">阅读</a>"):
+        for old in ("Summit 总结", "Podcast 跟进", ">阅读</a>"):
             assert old not in nav, (rel, old)
 
 

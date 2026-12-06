@@ -7,8 +7,8 @@ https 请求会直接 CERTIFICATE_VERIFY_FAILED。`core/llm.py` 用 per-context 
 context——只能靠这两个环境变量。
 
 这原本是 `apps/summit/pipeline.py` 顶部的一个 import 副作用。两个 app 合进同一个
-进程之后，那个副作用会一并波及 notes2insight，所以挪到这里变成一次**显式调用**。
-实际影响是良性的（指向 certifi 的 CA 包，正是 notes2insight 缺 CA 时也会退回的同一
+进程之后，那个副作用会一并波及洞察分析，所以挪到这里变成一次**显式调用**。
+实际影响是良性的（指向 certifi 的 CA 包，正是洞察分析缺 CA 时也会退回的同一
 份），但它必须是看得见的，而不是藏在某个 import 里。
 """
 

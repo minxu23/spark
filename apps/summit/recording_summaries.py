@@ -245,7 +245,7 @@ def generate(*, data, output_dir, materials_roots=(), track_id='', track_ids=Non
             unique = {e['id']: e for e in track['entries']}
             missing = [e for e in unique.values() if e['id'] not in {r['id'] for r in rows}]
             content = (f"{guide.MARKER}\n{documents.SUMMARY_MARKER}\n# {track['title']}\n\n"
-                       f"> 由 summit2md 从「{data['summit_title']}」提取生成于 {time.strftime('%Y-%m-%d %H:%M')}，"
+                       f"> 由会议整理从「{data['summit_title']}」提取生成于 {time.strftime('%Y-%m-%d %H:%M')}，"
                        f"涵盖 {len(rows)}/{len({e['id'] for e in track['entries']})} 个议题  \n"
                        + ("> 基于各议题整理稿全文（缺整理稿时用文字记录）分段提炼后撰写\n\n" if full else
                           "> 仅依据已有本地文字资料：优先复用逐议题小结，缺少小结时使用整理稿或文字记录\n\n") +
@@ -286,7 +286,7 @@ def generate(*, data, output_dir, materials_roots=(), track_id='', track_ids=Non
             # The summary lives in the conference's same-name md, above the topic directory,
             # mirroring each topic's same-name md (summary + source list).
             section = (f"{documents.CONF_SUMMARY_MARKER}\n## 大会总结\n\n"
-                       f"> 由 summit2md 基于 {len(available)}/{len(tracks)} 个专题的专题总结生成于 {time.strftime('%Y-%m-%d %H:%M')}"
+                       f"> 由会议整理基于 {len(available)}/{len(tracks)} 个专题的专题总结生成于 {time.strftime('%Y-%m-%d %H:%M')}"
                        + (f"，另将 {len(overview_rows)} 个开场致辞等大会背景议题纳入大会概览" if overview_rows else '')
                        + "  \n> 未覆盖的议题不作推断\n\n"
                        + documents.demote(body) + "\n\n### 主题索引\n\n" +

@@ -11,7 +11,7 @@
 处理过哪些条目"，这个文件记的是"我在跟哪些源、分在什么类别、落到哪个文件夹、
 哪些条目被我明确忽略了"。"有没有新内容"每次现读 manifest 现算（见 apps/summit/tracking.py）。
 
-文件放在哪由 core/paths 定（名字 "subscriptions"）：迁移前是仓库里的 apps/summit2md/subscriptions.json，
+文件放在哪由 core/paths 定（名字 "subscriptions"）：迁移前是仓库里的 apps/summit/subscriptions.json，
 迁移后（tools/migrate_state.py）是 $SPARK_HOME/subscriptions.json。每次读改写开头定一次位置，
 拿着 paths.state_lock("subscriptions")，迁移工具搬家时就不会有人往旧位置写。
 以前这个模块在 apps/summit/subscriptions_store.py，那里留了一个别名，老的 import 照样能用。

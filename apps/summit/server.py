@@ -1,5 +1,5 @@
 """
-summit2md 本地 GUI 服务。
+会议整理本地 GUI 服务。
 
 平时由仓库根目录的 spark.py 统一挂在 /summit 下启动（python3 spark.py）。
 只调试这一个 app 时在仓库根目录跑：
@@ -2538,5 +2538,5 @@ if __name__ == "__main__":
     github_sync.subscribe_vault_events()
     vault_events.start()
     port = int(os.environ.get("PORT", "8765"))
-    print(f"summit2md 服务已启动：http://127.0.0.1:{port}")
+    print(f"会议整理服务已启动：http://127.0.0.1:{port}")
     app.run(host="127.0.0.1", port=port, debug=False, threaded=True)

@@ -5,12 +5,12 @@
 那一半：
 
 - claude CLI 报错同时读 stdout 和 stderr（登录过期的提示就走 stdout，只看 stderr 会
-  得到一句没用的"未知错误"）——来自 notes2insight
+  得到一句没用的"未知错误"）——来自洞察分析
 - OpenAI 兼容路径的空内容带 finish_reason 归因（思考型模型会把 max_tokens 烧在思考
-  过程上，返回空正文）——来自 notes2insight
+  过程上，返回空正文）——来自洞察分析
 - Anthropic 调用关掉思考过程（这里的活儿都是"按格式改写/归纳已给定内容"，不需要它；
-  内容量大时思考过程会把 max_tokens 占满，返回空文本却不报错）——来自 summit2md
-- 任何后端返回空文本都当失败抛出，让上层能保留原有内容而不是用空结果覆盖——来自 summit2md
+  内容量大时思考过程会把 max_tokens 占满，返回空文本却不报错）——来自会议整理
+- 任何后端返回空文本都当失败抛出，让上层能保留原有内容而不是用空结果覆盖——来自会议整理
 """
 
 from __future__ import annotations
