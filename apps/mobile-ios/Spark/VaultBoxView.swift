@@ -33,6 +33,7 @@ struct VaultBoxContent: View {
     @Environment(\.palette) private var p
     @State private var box = VaultBoxSession.shared
     @State private var password = ""
+    @State private var pwGuard = PasswordGuard()
     @State private var now = Date.now
     @FocusState private var typing: Bool
     /// 放在书架页签里：解锁后第一行是「锁上保险箱」（单独一页用导航栏右上角的锁）
@@ -65,12 +66,21 @@ struct VaultBoxContent: View {
                 SecureField("保险箱密码", text: $password)
                     .textContentType(.password)
                     .privacySensitive()
+                    .keyboardType(.asciiCapable)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .onChange(of: password) { old, new in
+                        if let t = pwGuard.change(old: old, new: new) { password = t }
+                    }
                     .focused($typing)
                     .submitLabel(.go)
                     .onSubmit { submit() }
                     .padding(10)
                     .background(p.ink.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
                     .disabled(box.busy || waiting > 0)
+                if pwGuard.rejected {
+                    Text(PasswordInput.rejectMessage).font(.system(size: 13)).foregroundStyle(p.danger)
+                }
                 HStack(spacing: 12) {
                     Button { submit() } label: {
                         if box.busy { ProgressView() } else { Text("解锁") }

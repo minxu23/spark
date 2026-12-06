@@ -126,6 +126,7 @@ struct CloudAuthSheet: View {
     @State private var invite = ""
     @State private var email = ""
     @State private var password = ""
+    @State private var pwGuard = PasswordGuard()
     @State private var busy = false
     @State private var note: String?
 
@@ -140,6 +141,15 @@ struct CloudAuthSheet: View {
                         .keyboardType(.emailAddress).textContentType(.username)
                     SecureField(mode == .register ? "密码（至少 10 个字符）" : "密码", text: $password)
                         .textContentType(mode == .register ? .newPassword : .password)
+                        .keyboardType(.asciiCapable)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .onChange(of: password) { old, new in
+                            if let t = pwGuard.change(old: old, new: new) { password = t }
+                        }
+                    if pwGuard.rejected {
+                        Text(PasswordInput.rejectMessage).font(.system(size: 13)).foregroundStyle(p.danger)
+                    }
                 } footer: {
                     Text("服务器：\(session.endpoint?.id ?? "")")
                 }
@@ -167,6 +177,7 @@ struct CloudAuthSheet: View {
         } catch is CancellationError {
         } catch {
             note = cloudMessage(error)
+            password = ""   // 失败后清空密码框（邮箱留着）
         }
     }
 }
