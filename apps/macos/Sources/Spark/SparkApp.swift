@@ -23,7 +23,7 @@ struct SparkApp: App {
                 Button("在这一篇里查找") { model.findVisible = true }.keyboardShortcut("f")
             }
             CommandGroup(after: .toolbar) {
-                Button("重新载入") { model.currentPane.webView.reload() }.keyboardShortcut("r")
+                Button("重新载入") { model.reloadCurrent() }.keyboardShortcut("r")
                 Button("放大字号") { model.stepZoom(0.1) }.keyboardShortcut("=")
                 Button("缩小字号") { model.stepZoom(-0.1) }.keyboardShortcut("-")
                 Button("默认字号") { model.stepZoom(0) }.keyboardShortcut("0")
@@ -36,6 +36,9 @@ struct SparkApp: App {
                 Button("最新") { model.place = .latest }.keyboardShortcut("1")
                 Button("稍后再读") { model.place = .later }.keyboardShortcut("2")
                 Button("星标") { model.place = .starred }.keyboardShortcut("3")
+                if CloudLogic.entryVisible(fixtureOn: Fixture.isOn) {
+                    Button("云端") { model.place = .cloud }
+                }
                 Button("洞察分析") { model.place = .reports }
                 Button("剪藏") { model.place = .clips }
                 Button("论文") { model.place = .papers }

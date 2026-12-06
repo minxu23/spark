@@ -80,4 +80,25 @@ final class CloudTokenStoreTests: XCTestCase {
         XCTAssertEqual(countAll(), errSecItemNotFound)   // -25300
         for a in accounts { XCTAssertEqual(CloudTokenStore.lookup(account: a), .missing) }
     }
+
+    /// 空数据的条目（别的构建的令牌被清空后留下的）算「没有令牌」，之后能写入新令牌
+    func testEmptyDataCountsAsMissingThenWriteReplaces() {
+        let add: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: Self.testService,
+                                  kSecAttrAccount as String: account, kSecValueData as String: Data(),
+                                  kSecUseAuthenticationUI as String: kSecUseAuthenticationUIFail]
+        XCTAssertEqual(SecItemAdd(add as CFDictionary, nil), errSecSuccess)
+        XCTAssertEqual(CloudTokenStore.lookup(account: account), .missing)
+        let token = UUID().uuidString
+        XCTAssertTrue(CloudTokenStore.write(token, account: account))
+        XCTAssertEqual(CloudTokenStore.lookup(account: account), .token(token))
+    }
+
+    /// delete 的返回码 → 要不要改用 update 清空：只有 -25244
+    func testShouldBlankOnlyForInvalidOwnerEdit() {
+        XCTAssertEqual(errSecInvalidOwnerEdit, -25244)
+        XCTAssertTrue(CloudTokenStore.shouldBlank(afterDelete: -25244))
+        for s in [errSecSuccess, errSecItemNotFound, errSecAuthFailed, errSecInteractionNotAllowed, errSecParam] {
+            XCTAssertFalse(CloudTokenStore.shouldBlank(afterDelete: s))
+        }
+    }
 }

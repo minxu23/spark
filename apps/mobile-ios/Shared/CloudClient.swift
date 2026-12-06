@@ -50,8 +50,24 @@ enum CloudTokenStore {
         if status == errSecItemNotFound { return .missing }       // 只有「没有这一条」算 missing
         if status != errSecSuccess { return .unavailable }         // 其余错误：保留资料
         guard let d = out as? Data, let t = String(data: d, encoding: .utf8) else { return .missing }
+        #if os(macOS)
+        if d.isEmpty { return .missing }   // 被清空的条目（见 shouldBlank）：当作没有令牌
+        #endif
         return .token(t)
     }
+
+    #if os(macOS)
+    /// macOS：同一证书、不同构建之间，SecItemDelete 删不掉别的构建写的条目，返回 errSecInvalidOwnerEdit（-25244）；
+    /// 但 SecItemUpdate 和读取都能成功。所以删除遇到 -25244 时，改用 Update 把令牌数据清成空 Data（等于抹掉令牌），lookup 把空数据当作没有。
+    /// 纯函数：delete 的返回码 → 要不要改用 update 清空
+    static func shouldBlank(afterDelete status: OSStatus) -> Bool { status == errSecInvalidOwnerEdit }
+
+    /// 把一条的令牌数据清成空 Data。成功返回 errSecSuccess，失败返回 Update 的错误码
+    private static func blank(_ q: [String: Any]) -> OSStatus {
+        if Fixture.isOn { return errSecSuccess }
+        return SecItemUpdate(q as CFDictionary, [kSecValueData as String: Data()] as CFDictionary)
+    }
+    #endif
 
     @discardableResult
     static func write(_ token: String, account: String) -> Bool {
@@ -77,13 +93,33 @@ enum CloudTokenStore {
         // macOS 的 SecItemDelete 不带 kSecMatchLimitAll 只删第一条；iOS 上带了会返回 errSecParam（-50），什么也不删。所以只在 macOS 加。
         q[kSecMatchLimit as String] = kSecMatchLimitAll
         #endif
-        SecItemDelete(q as CFDictionary)
+        let st = SecItemDelete(q as CFDictionary)
+        #if os(macOS)
+        if shouldBlank(afterDelete: st) {
+            // 删不掉别的构建写的条目：列出这个 service 下的 account，逐个清空数据
+            var l: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+                                    kSecMatchLimit as String: kSecMatchLimitAll, kSecReturnAttributes as String: true,
+                                    kSecUseAuthenticationUI as String: kSecUseAuthenticationUIFail]
+            l[kSecReturnData as String] = false
+            var out: CFTypeRef?
+            if SecItemCopyMatching(l as CFDictionary, &out) == errSecSuccess, let rows = out as? [[String: Any]] {
+                for row in rows { if let a = row[kSecAttrAccount as String] as? String { _ = blank(query(a)) } }
+            }
+        }
+        #endif
     }
 
     @discardableResult
     static func delete(account: String) -> OSStatus {
         if Fixture.isOn { lock.lock(); defer { lock.unlock() }; memory[account] = nil; return errSecSuccess }
-        return SecItemDelete(query(account) as CFDictionary)
+        let st = SecItemDelete(query(account) as CFDictionary)
+        #if os(macOS)
+        if shouldBlank(afterDelete: st) {
+            if blank(query(account)) == errSecSuccess { return errSecSuccess }
+            return st    // Update 也失败：返回原来的 -25244
+        }
+        #endif
+        return st
     }
 
     /// 删除结果是否要提示用户：成功和「本来就没有」不提示

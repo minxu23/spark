@@ -222,6 +222,8 @@ enum Place: Hashable {
     case latest, starred, later, clips, papers, reports
     /// 保险箱：整页自己的界面（VaultView），不走列表接口
     case vault
+    /// Spark Cloud（公共这一侧）：整页自己的界面（CloudView），不走列表接口，不进「最新」和搜索
+    case cloud
     case directory(SourceKind)
     case show(String)
     case tool(Tool)
@@ -235,6 +237,7 @@ enum Place: Hashable {
         case .papers: return "papers"
         case .reports: return "reports"
         case .vault: return "vault"
+        case .cloud: return "cloud"
         case .directory(let kind): return "dir:" + kind.rawValue
         case .show(let rel): return "show:" + rel
         case .tool(let tool): return "tool:" + tool.rawValue
@@ -257,7 +260,7 @@ enum Place: Hashable {
             }
         } else {
             self = key == "clips" ? .clips : key == "papers" ? .papers : key == "reports" ? .reports : key == "starred" ? .starred
-                : key == "later" ? .later : key == "vault" ? .vault : .latest
+                : key == "later" ? .later : key == "vault" ? .vault : key == "cloud" ? .cloud : .latest
         }
     }
 
@@ -283,7 +286,7 @@ enum Place: Hashable {
     }
 
     /// 整页自己的界面（播客、信息、会议的目录页，保险箱）：不显示三栏列表和阅读页，也不取列表
-    var isWideStage: Bool { isDirectory || self == .vault }
+    var isWideStage: Bool { isDirectory || self == .vault || self == .cloud }
 
     /// 剪藏式的列表（剪藏、论文）：按标签筛、按选的方式排，条目一个样子
     var isClipList: Bool { self == .clips || self == .papers }
@@ -313,6 +316,8 @@ final class AppModel: ObservableObject {
     let reader = WebPane()
     /// 保险箱（侧栏「保险箱」、文章「更多」里的「放进保险箱」）
     let vault = VaultModel()
+    /// Spark Cloud 界面的状态（建的时候不碰云端会话，进了「云端」才建）
+    let cloud = CloudModel()
     private var toolPanes: [Tool: WebPane] = [:]
     private var jottingsPane: WebPane?
     /// 本次运行中打开过的网页工具（在 ZStack 里保活，切走时不销毁、不重新载入）
@@ -504,7 +509,7 @@ final class AppModel: ObservableObject {
         }
 
         if let savedRead = defaults.string(forKey: "ui.readPlace") {
-            let parsed = Place(key: savedRead)
+            let parsed = CloudLogic.restore(Place(key: savedRead), fixtureOn: Fixture.isOn)
             if case .tool = parsed { readPlace = .latest } else { readPlace = parsed }
         } else if case .tool = legacyPlace {
             readPlace = .latest
@@ -569,6 +574,7 @@ final class AppModel: ObservableObject {
         case .papers: return "论文"
         case .reports: return "洞察分析"
         case .vault: return "保险箱"
+        case .cloud: return "云端"
         case .directory(let kind): return kind.title
         case .show(let rel): return (rel as NSString).lastPathComponent
         case .tool(let tool): return tool.title
@@ -1223,7 +1229,13 @@ final class AppModel: ObservableObject {
         reader.load(URL(string: String(homeURL.dropFirst()), relativeTo: SparkServer.baseURL)!)
     }
 
+    /// ⌘R：「云端」刷新列表，别处重新载入当前网页
+    func reloadCurrent() {
+        if mode == .read, readPlace == .cloud { cloud.refresh() } else { currentPane.webView.reload() }
+    }
+
     func go(_ step: Int) {
+        if mode == .read, readPlace == .cloud { cloud.step(step); return }
         let visible = items
         guard let at = visible.firstIndex(where: { $0.id == picked }) else { return }
         let next = at + step

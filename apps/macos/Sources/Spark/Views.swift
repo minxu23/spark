@@ -163,6 +163,10 @@ struct RootView: View {
                 VaultView(vault: model.vault)
             }
 
+            if model.readPlace == .cloud {
+                CloudView(model: model.cloud)
+            }
+
             // 打开过的目录页都留着（切走时不销毁），返回时停在原来的滚动位置和筛选条件
             ForEach(model.openedDirectories) { kind in
                 let active = model.readPlace == .directory(kind)

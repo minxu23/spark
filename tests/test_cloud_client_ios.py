@@ -1132,3 +1132,46 @@ def test_静态_finishAuth写钥匙串失败_先作废令牌再报错():
     assert not re.search(r"CloudFormError\([^)]*token", fa)
     assert "keychainLocked = false" in _block(session, "private func clearAll")
     assert "keychainDeleteNotice" in _block(session, "func expire()")
+
+
+def _non_mac_lines(text):
+    """不在 #if os(macOS) 真分支里的行"""
+    mac = set(_mac_only_lines(text, as_list=True))
+    return "\n".join(l for i, l in enumerate(text.split("\n")) if i not in mac)
+
+
+def _mac_only_lines(text, as_list=False):
+    """只在 #if os(macOS) 为真的分支里的行（#else 之后、#endif 之后不算）"""
+    stack, out = [], []
+    for idx, line in enumerate(text.split("\n")):
+        t = line.strip()
+        if t.startswith("#if "):
+            stack.append(t == "#if os(macOS)")
+        elif t == "#else" and stack:
+            stack[-1] = False
+        elif t == "#endif" and stack:
+            stack.pop()
+        elif stack and all(stack) and any(stack):
+            out.append(idx if as_list else line)
+    return out if as_list else "\n".join(out)
+
+
+def test_静态_macOS同证书不同构建删不掉别的构建写的条目_清空数据只在macOS():
+    client = _text("CloudClient.swift")
+    store = _block(client, "enum CloudTokenStore")
+    mac = _mac_only_lines(store)
+    # 这几样写法只许出现在 #if os(macOS) 块里
+    for tok in ["errSecInvalidOwnerEdit", "kSecValueData as String: Data()", "if d.isEmpty { return .missing }",
+                "static func shouldBlank(afterDelete", "shouldBlank(afterDelete: st)", "blank(query(account))", "blank(query(a))",
+                "kSecReturnAttributes", "SecItemUpdate(q as CFDictionary, [kSecValueData as String: Data()]"]:
+        assert store.count(tok) >= 1, tok
+        assert store.count(tok) == mac.count(tok), f"{tok} 有出现在 #if os(macOS) 外面的"
+    # 删除遇到 -25244：Update 成功返回成功，失败返回原来的错误码；deleteAll 先列出再逐个清空；列出和更新都带 UIFail
+    d = _block(store, "static func delete(account:")
+    assert "if blank(query(account)) == errSecSuccess { return errSecSuccess }" in d and "return st" in d
+    da = _block(store, "static func deleteAll()")
+    assert "kSecMatchLimitAll" in da and "SecItemCopyMatching" in da and da.count("kSecUseAuthenticationUIFail") >= 2
+    assert "query(account)" in _block(store, "private static func query(") or "kSecUseAuthenticationUIFail" in _block(store, "private static func query(")
+    # iOS 的行为不变：iOS 分支里没有 Update 清空（write() 里原有的重复条目 Update 不算）
+    other = _non_mac_lines(store)
+    assert "blank(" not in other and "errSecInvalidOwnerEdit" not in other and "if d.isEmpty" not in other

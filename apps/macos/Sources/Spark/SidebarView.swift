@@ -38,6 +38,9 @@ struct SidebarView: View {
                 Label("最新", systemImage: "tray").tag(Place.latest)
                 Label("稍后再读", systemImage: "clock").badge(model.laterCount).tag(Place.later)
                 Label("星标", systemImage: "star").tag(Place.starred)
+                if CloudLogic.entryVisible(fixtureOn: Fixture.isOn) {
+                    Label("云端", systemImage: "cloud").tag(Place.cloud)
+                }
                 Label("保险箱", systemImage: "lock").tag(Place.vault)
             }
 

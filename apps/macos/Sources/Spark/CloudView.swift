@@ -1,0 +1,293 @@
+import SwiftUI
+
+/// 侧栏「云端」：没登录是登录卡片（CloudGate），登录后左边列表、右边阅读页。
+/// 只读：没有划线、批注、星标、放进保险箱。内容不进「最新」、搜索、笔记库
+struct CloudView: View {
+    @ObservedObject var model: CloudModel
+    @State private var session = CloudSession.shared
+
+    var body: some View {
+        Group {
+            if session.loggedIn {
+                CloudBrowser(model: model)
+            } else {
+                CloudGate()
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(SparkTheme.bgWindow)
+        .onChange(of: session.generation) { model.reset() }
+        .onAppear { model.resetIfStale() }   // 停在别的页面时换了服务器、重新登录：回来先丢掉旧文章
+    }
+}
+
+// MARK: 登录
+
+struct CloudGate: View {
+    @State private var session = CloudSession.shared
+    @State private var host = ""
+    @State private var form = CloudLogic.AuthForm()
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Image(systemName: "cloud").font(.system(size: 20, weight: .medium)).foregroundStyle(SparkTheme.accent)
+                Text("Spark Cloud").font(.title3.weight(.semibold))
+            }
+            Text("连上服务器后，可以关注公共订阅、阅读服务器整理好的文章。")
+                .foregroundStyle(SparkTheme.inkSecondary).fixedSize(horizontal: false, vertical: true)
+            TextField("服务器地址，例如 cloud.example.com", text: $host)
+                .textFieldStyle(.roundedBorder).autocorrectionDisabled()
+                .disabled(form.busy)
+            Picker("方式", selection: Binding(get: { form.mode }, set: { form.switchMode($0) })) {
+                Text("登录").tag(CloudLogic.AuthForm.Mode.login)
+                Text("用邀请码注册").tag(CloudLogic.AuthForm.Mode.register)
+            }
+            .pickerStyle(.segmented).labelsHidden().disabled(form.busy)
+            if form.mode == .register {
+                TextField("邀请码", text: $form.invite).textFieldStyle(.roundedBorder).autocorrectionDisabled()
+            }
+            TextField("邮箱", text: $form.email).textFieldStyle(.roundedBorder).autocorrectionDisabled().focused($focused)
+            // 跟保险箱同一个密码框：只收英文键盘字符（12-06 用户：输密码就用英文输入，不收其他字符）
+            PasswordBox(placeholder: form.mode == .register ? "密码（至少 10 个字符）" : "密码", text: $form.password, onSubmit: submit)
+            if session.keychainLocked {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(CloudLogic.keychainLockedHelp).font(.callout).foregroundStyle(SparkTheme.statusWarn)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("再试一次") { session.retryKeychain() }
+                }
+            }
+            if let n = session.notice {
+                Text(n).font(.callout).foregroundStyle(SparkTheme.statusWarn).fixedSize(horizontal: false, vertical: true)
+            }
+            if let e = form.error {
+                Text(e).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                if form.busy { ProgressView().controlSize(.small) }
+                Spacer()
+                Button(form.mode == .login ? "登录" : "注册并登录", action: submit)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!form.canSubmit || host.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            Text("忘了密码请联系管理员").font(.caption).foregroundStyle(SparkTheme.inkMuted)
+        }
+        .padding(24)
+        .frame(width: 400)
+        .background(SparkTheme.bgElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(SparkTheme.borderHairline, lineWidth: 1))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear {
+            session.retryKeychain()
+            if host.isEmpty { host = session.endpoint?.id ?? "" }
+        }
+        .onDisappear { form.password = "" }
+    }
+
+    private func submit() {
+        guard form.begin() else { return }
+        let mode = form.mode
+        let (addr, invite, mail, pw) = (host, form.invite.trimmingCharacters(in: .whitespaces),
+                                        form.email.trimmingCharacters(in: .whitespaces), form.password)
+        Task {
+            var failure: String?
+            if let p = session.setAddress(addr) {
+                failure = p.message
+            } else {
+                host = session.endpoint?.id ?? host
+                do {
+                    if mode == .login { try await session.login(email: mail, password: pw) }
+                    else { try await session.register(invite: invite, email: mail, password: pw) }
+                } catch is CancellationError {
+                } catch { failure = cloudMessage(error) }
+            }
+            // 成功、失败都清空密码：框里留着旧字（只显示圆点看不出来），再输会接在后面
+            form.finish(error: failure)
+            if failure != nil { focused = true }
+        }
+    }
+}
+
+// MARK: 登录后
+
+private struct CloudBrowser: View {
+    @ObservedObject var model: CloudModel
+    @State private var session = CloudSession.shared
+    @State private var store = CloudStore.shared
+    @State private var confirmChange = false
+    @State private var followNoteID: String?
+
+    var body: some View {
+        HSplitView {
+            VStack(spacing: 0) {
+                header
+                Divider()
+                if model.part == .latest { latestList } else { followList }
+            }
+            .frame(minWidth: 280, idealWidth: 340, maxWidth: 420)
+            .background(SparkTheme.bgList)
+            reader.frame(minWidth: 400)
+        }
+        .task(id: "\(session.generation)|\(store.latestLoaded)") {      // 关注变了（latestLoaded 置 false）也重取
+            if !store.latestLoaded { await store.reloadLatest() }
+            if !store.catalogLoaded { await store.reloadCatalog() }
+        }
+        .confirmationDialog("换服务器会退出登录，并清掉云端内容的缓存，要重新登录。", isPresented: $confirmChange, titleVisibility: .visible) {
+            Button("退出并换服务器", role: .destructive) { session.logout() }
+        }
+        .onChange(of: model.picked) {
+            if let p = model.picked, let item = store.latest.first(where: { $0.path == p }) { model.open(item) }
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            Picker("内容", selection: $model.part) {
+                Text("最新").tag(CloudModel.Part.latest)
+                Text("关注").tag(CloudModel.Part.follow)
+            }
+            .pickerStyle(.segmented).labelsHidden().fixedSize()
+            Spacer()
+            if store.offline && model.part == .latest {
+                Text("离线").font(.caption).padding(.horizontal, 6).padding(.vertical, 1)
+                    .background(SparkTheme.statusWarn.opacity(0.2), in: Capsule()).foregroundStyle(SparkTheme.statusWarn)
+            }
+            Button { model.refresh() } label: { Image(systemName: "arrow.clockwise") }
+                .buttonStyle(.borderless).help("刷新（⌘R）")
+                .disabled(store.latestLoading)
+            Menu {
+                Text("已登录：\(session.email)")
+                if let exp = session.expiresAt { Text("有效期到 \(exp.formatted(date: .abbreviated, time: .omitted))") }
+                Text("服务器：\(session.endpoint?.id ?? "")")
+                Divider()
+                Button("更换服务器…") { confirmChange = true }
+                Button("退出登录") { session.logout() }
+            } label: {
+                Image(systemName: "person.crop.circle")
+            }
+            .menuStyle(.borderlessButton).fixedSize().help("账号")
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+    }
+
+    // MARK: 最新
+
+    private var latestList: some View {
+        VStack(spacing: 0) {
+            if store.offline { note("没连上网，显示上次看过的内容") }
+            if let e = store.latestError { note(e, danger: true) }
+            if store.latest.isEmpty && store.latestLoaded {
+                let noFollows = store.catalogLoaded && !store.catalog.contains { $0.following }
+                Text(CloudLogic.emptyLatest(noFollows: noFollows)).foregroundStyle(SparkTheme.inkSecondary)
+                    .multilineTextAlignment(.center).padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if store.latest.isEmpty {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List(selection: $model.picked) {
+                    ForEach(store.latest) { item in
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(item.title).lineLimit(2).foregroundStyle(SparkTheme.inkPrimary)
+                            Text([item.subName, CloudParse.dayLabel(item.date)].filter { !$0.isEmpty }.joined(separator: "  "))
+                                .font(.caption).foregroundStyle(SparkTheme.inkMuted).lineLimit(1)
+                        }
+                        .padding(.vertical, 3)
+                        .tag(item.path)
+                        .onAppear { if item.id == store.latest.last?.id { Task { await store.loadMore() } } }
+                    }
+                    if store.latestLoading { ProgressView().controlSize(.small).frame(maxWidth: .infinity) }
+                }
+                .listStyle(.inset)
+            }
+        }
+    }
+
+    // MARK: 关注
+
+    private var followList: some View {
+        VStack(spacing: 0) {
+            if let e = store.catalogError { note(e, danger: true) }
+            if store.catalog.isEmpty && store.catalogLoaded {
+                Text("服务器上还没有订阅").foregroundStyle(SparkTheme.inkSecondary).padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List {
+                    ForEach(store.catalog) { s in
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(s.name).foregroundStyle(SparkTheme.inkPrimary)
+                                    if s.removed { Text("已下架").font(.caption).foregroundStyle(SparkTheme.inkMuted) }
+                                    else if !s.description.isEmpty {
+                                        Text(s.description).font(.caption).foregroundStyle(SparkTheme.inkMuted).lineLimit(2)
+                                    }
+                                }
+                                Spacer(minLength: 0)
+                                Toggle("关注 \(s.name)", isOn: Binding(get: { s.following }, set: { on in
+                                    guard !(s.removed && on) else { return }       // 下架的只能关
+                                    followNoteID = s.id
+                                    Task { await store.setFollow(s.id, on: on) }
+                                }))
+                                .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                                .disabled(s.removed && !s.following)
+                            }
+                            if followNoteID == s.id, let n = store.followNote {
+                                Text(n).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .padding(.vertical, 3)
+                    }
+                }
+                .listStyle(.inset)
+            }
+        }
+    }
+
+    private func note(_ text: String, danger: Bool = false) -> some View {
+        Text(text).font(.caption).foregroundStyle(danger ? Color.red : SparkTheme.inkSecondary)
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 4)
+    }
+
+    // MARK: 阅读页
+
+    private var reader: some View {
+        VStack(spacing: 0) {
+            if let meta = model.meta {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(meta.title).font(.callout.weight(.medium)).lineLimit(2)
+                        Text([meta.subName, CloudParse.dayLabel(meta.date)].filter { !$0.isEmpty }.joined(separator: "  "))
+                            .font(.caption).foregroundStyle(SparkTheme.inkMuted)
+                    }
+                    Spacer()
+                    if case .ready(true) = model.state { Text("离线").font(.caption).foregroundStyle(SparkTheme.statusWarn) }
+                    if let url = model.sourceURL {
+                        Button { NSWorkspace.shared.open(url) } label: { Label("在浏览器打开原文", systemImage: "safari") }
+                            .buttonStyle(.borderless)
+                    }
+                }
+                .padding(.horizontal, 14).padding(.vertical, 8)
+                Divider()
+            }
+            ZStack {
+                CloudWebHost(pane: model.reader).opacity(isReady ? 1 : 0).allowsHitTesting(isReady)   // 看不见的上一篇不接点击
+                switch model.state {
+                case .idle:
+                    Text("选一篇来读").foregroundStyle(SparkTheme.inkMuted)
+                case .loading:
+                    ProgressView()
+                case .failed(let e):
+                    VStack(spacing: 10) {
+                        Text(e).foregroundStyle(.red).multilineTextAlignment(.center)
+                        Button("重试") { model.retry() }
+                    }
+                    .padding(24)
+                case .ready:
+                    EmptyView()
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private var isReady: Bool { if case .ready = model.state { return true } else { return false } }
+}
