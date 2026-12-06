@@ -10,6 +10,8 @@ sha 一样，所以手机之后再从 GitHub 同步时，这些文件都算已�
 .spark-cable-tasks.json，下次同步带回手机。
 手机本地收录的论文 PDF 原件（选文件、从别的 App 分享进来的）放在 App Group 容器的 pdfs/ 下，
 只在整个同步时拉（receive_pdfs），校验过才写进 Spark/论文/attachments/。论文 PDF 不进 GitHub（core/github_sync.EXCLUDE），只走数据线。
+手机收剪藏时下到的图片（电脑上之后按原地址不一定下得到）放在 App Group 容器的 outbox-attachments/<库内路径> 下，
+整个同步时拉（_fetch_attachments / _apply_attachments），校验过才写进 Spark/剪藏/attachments/。
 设备入口开着、证书已经生成时，整个同步最后再推一份连接信息（令牌、证书指纹、端口、候选地址）进 App Group 的
 Library/Caches/Spark/server-link/（push_server_link），手机存进钥匙串后删掉。这份不进笔记库，也不在拉回的文件夹里；
 放在 Caches 下，不进 iCloud 备份和本机备份。
@@ -34,6 +36,7 @@ import json
 import os
 import re
 import shutil
+import uuid
 import socket
 import subprocess
 import sys
@@ -59,6 +62,10 @@ GROUP_ID = "group.com.minxu.spark"
 DEST = "Library/Application Support/vault"     # App 容器里手机那份笔记库
 OUTBOX = "Library/Spark/outbox"                # App Group 容器里的发件箱
 PDF_OUTBOX = "Library/Spark/pdfs"              # App Group 容器里待交的论文 PDF 原件（手机端 PDFOutbox.swift）
+ATT_OUTBOX = "Library/Spark/outbox-attachments"   # App Group 容器里待交的剪藏图片：下面按库内路径放（Spark/剪藏/attachments/<名>）
+ATT_MAX_COUNT = 100                            # 一次同步最多收几份剪藏图片，多的记 failed（手机下次再交）
+ATT_MAX_TOTAL = 50 * 1024 * 1024               # 一次同步共收多少字节，多的记 failed
+ATT_MAX_FILE = 20 * 1024 * 1024                # 单个图片上限，超过的拒收
 READLOG_COPY = ".spark-readlog.jsonl"            # 带给手机的电脑阅读记录（放在手机那份笔记库根目录）
 READLOG = "Library/Spark/readlog"              # App Group 容器里手机的阅读记录（复盘用，见 core/readlog.py）
 # 真机上 devicectl 只让读 App Group 的 Library/。旧版 App 放在容器根目录（outbox、readlog），模拟器上还能拉到
@@ -280,6 +287,28 @@ class Transport:
             raise CableError(f"列手机上的 {name}/ 失败：{(p.stderr or p.stdout).strip()[-300:]}")
         return parse_file_list(p.stdout, leaf)
 
+    def list_group_tree(self, name: str) -> list[str]:
+        """App Group 容器里一个文件夹下所有文件的相对路径（含子文件夹里的，用 / 分隔）。文件夹不存在给空列表。
+        真机同 list_group_files：列上一级，取以「<文件夹名>/」开头、不是目录的行（devicectl 的表格把整棵树都列出来）。
+        真机上子文件夹里的行是否照这样列：未验证。列不出来抛 CableError。"""
+        parent, _sep, leaf = name.rpartition("/")
+        if self.device["transport"] == "simulator":
+            folder = os.path.join(self._sim_container(True), *name.split("/"))
+            out = []
+            for dirpath, _dirs, files in os.walk(folder):
+                rel = os.path.relpath(dirpath, folder)
+                out += [n if rel == "." else f"{rel.replace(os.sep, '/')}/{n}" for n in files]
+            return sorted(out)
+        p = _run(["xcrun", "devicectl", "device", "info", "files", "--device", self.device["id"],
+                  "--domain-type", "appGroupDataContainer", "--domain-identifier", GROUP_ID,
+                  "--subdirectory", parent], timeout=120)
+        out = p.stderr + p.stdout
+        if p.returncode != 0:
+            if "7000" in out and "outside the directories" not in out:
+                return []
+            raise CableError(f"列手机上的 {name}/ 失败：{(p.stderr or p.stdout).strip()[-300:]}")
+        return parse_file_list(p.stdout, leaf, deep=True)
+
     def pull_group_file(self, name: str, local_path: str) -> None:
         """App Group 容器里的一个文件拉到 local_path。拉不成抛 CableError。"""
         if self.device["transport"] == "simulator":
@@ -320,16 +349,17 @@ class Transport:
             raise CableError(f"读手机上的 {name}/ 失败：{(p.stderr or p.stdout).strip()[-300:]}")
 
 
-def parse_file_list(table: str, folder: str) -> list[str]:
+def parse_file_list(table: str, folder: str, deep: bool = False) -> list[str]:
     """devicectl device info files 的表格输出里，「<folder>/<名字>」这样、不是目录（URL Resources 列含 Directory）的行的名字。
-    每行第一列是相对 --subdirectory 的路径；名字里有空格、再深一层的都不要（要的文件名都是 16 位 hex 加 .pdf）。"""
+    每行第一列是相对 --subdirectory 的路径；名字里有空格的不要。deep=False 时再深一层的也不要（要的文件名都是 16 位 hex 加 .pdf）；
+    deep=True 给整棵树（剪藏图片按库内路径放在子文件夹里），名字里带 /。"""
     names = []
     for line in table.splitlines():
         parts = line.split()
         if not parts or not parts[0].startswith(folder + "/") or "Directory" in line:
             continue
         name = parts[0][len(folder) + 1:]
-        if name and "/" not in name:
+        if name and (deep or "/" not in name):
             names.append(name)
     return sorted(set(names))
 
@@ -547,6 +577,9 @@ class TaskBook:
         # 不存盘：手机没确认前每次同步都会再交一遍，下一次同步重新算
         self.pdfs: dict[str, dict] = {}
         self.pdf_error = ""     # 这次没拉成手机的 pdfs/：原因带回手机
+        # 同上，手机交来的剪藏图片：{库内路径: {state: done/rejected/failed, text}}。每次同步重新算，不存盘
+        self.attachments: dict[str, dict] = {}
+        self.attachment_error = ""
         # 还记着「正在跑」的是上次 Spark 退出时断掉的：重新排队，已经做完的那些条会跳过
         for t in self.tasks.values():
             if t.get("state") == "running":
@@ -642,7 +675,9 @@ class TaskBook:
                 | ({"kind": t.get("kind") or "rejected"} if t.get("state") == "failed" else {})
                 for tid, t in self.tasks.items() if t.get("state") != "released"}} \
                 | ({"pdfs": dict(self.pdfs)} if self.pdfs else {}) \
-                | ({"pdf_error": self.pdf_error} if self.pdf_error else {})
+                | ({"pdf_error": self.pdf_error} if self.pdf_error else {}) \
+                | ({"attachments": dict(self.attachments)} if self.attachments else {}) \
+                | ({"attachment_error": self.attachment_error} if self.attachment_error else {})
 
     def waiting(self) -> list[str]:
         """等着的任务，按手机上改的先后（同一篇的修改、删除不会颠倒）。"""
@@ -978,6 +1013,263 @@ def _apply_pdfs(plan: Optional[list[tuple[str, str, str]]], book: TaskBook, root
     return ok, bad
 
 
+# ---------------------------------------------------------------- 手机收剪藏时下到的图片
+
+class AttachmentRejected(ValueError):
+    """明确拒收：手机删副本，不重交。只用于图片本身或路径写法不对、或电脑上删过这张图。"""
+
+
+class AttachmentFailed(ValueError):
+    """这次没收成：说的是电脑当时的状态（没有剪藏引用、attachments/ 不对），手机留着，下次再交。"""
+
+
+_RE_ATT_KEY = re.compile(rf"^{re.escape(clips.CLIPS_DIR)}/attachments/[0-9a-f]{{16}}\.(?:jpg|png|gif|webp)\Z")
+_ATT_MAGIC = {"jpg": lambda h: h[:3] == b"\xff\xd8\xff", "png": lambda h: h[:4] == b"\x89PNG",
+              "gif": lambda h: h[:4] == b"GIF8", "webp": lambda h: h[:4] == b"RIFF" and h[8:12] == b"WEBP"}
+BAD_IMAGES_DIR = "cable-bad-images"            # SPARK_HOME 下：被手机的好图换掉的电脑上的坏图
+
+
+def _att_target(root: str, key: str) -> str:
+    """key 在笔记库里的位置。路径写法不对抛 AttachmentRejected；attachments/ 指到笔记库外面抛 AttachmentFailed。不建文件夹。"""
+    if not isinstance(key, str) or not _RE_ATT_KEY.match(key):
+        raise AttachmentRejected("路径不对：只收 Spark/剪藏/attachments/ 下 16 位小写十六进制加 jpg/png/gif/webp 的文件")
+    full = os.path.join(root, *key.split("/"))
+    real_root = os.path.realpath(root)
+    if os.path.commonpath([os.path.realpath(os.path.dirname(full)), real_root]) != real_root:
+        raise AttachmentFailed("电脑上 attachments/ 指到了笔记库外面，不写")
+    return full
+
+
+def _att_good(path: str, ext: str) -> bool:
+    """这个文件是不是一张好图：普通文件、大于 0 字节、文件头跟扩展名一致。"""
+    try:
+        if os.path.islink(path) or not os.path.isfile(path) or os.path.getsize(path) == 0:
+            return False
+        with open(path, "rb") as f:
+            return _ATT_MAGIC[ext](f.read(12))
+    except OSError:
+        return False
+
+
+def _clip_image_refs(root: str) -> set[str]:
+    """Spark/剪藏/*.md 正文里引用的 attachments/<名>。读不出来的文章跳过。"""
+    folder = os.path.join(root, *clips.CLIPS_DIR.split("/"))
+    refs: set[str] = set()
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return refs
+    for n in names:
+        path = os.path.join(folder, n)
+        if not n.endswith(".md") or os.path.islink(path) or not os.path.isfile(path):
+            continue
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                refs.update(clips._RE_ATTACHMENT_REF.findall(f.read()))
+        except OSError:
+            continue
+    return refs
+
+
+def _removed_paths(now: Optional[float] = None) -> set[str]:
+    """电脑清单 removed 里还没过期的路径（Mac 上删过的）。"""
+    now = time.time() if now is None else now
+    table = _load_removed(os.path.join(_spark_home(), REMOVED_FILE))
+    return {p for p, e in table.items() if now - e["at"] <= REMOVED_KEEP_SECONDS}
+
+
+def _att_precheck(root: str, key: str, refs: set[str], removed: set[str]) -> str:
+    """不看手机那份内容能做的检查。返回：
+    have：电脑上已有同名的好图（不覆盖）；want：电脑上没有，要收；replace：电脑上有同名的坏图（空的、文件头不对，比如防盗链的 HTML 页），
+    要看手机这份好不好，好就换。
+    抛 AttachmentRejected：路径写法不对、在 removed 里。抛 AttachmentFailed：attachments/ 指到库外、同名的不是普通文件、没有剪藏引用。"""
+    full = _att_target(root, key)
+    have = _existing(full)
+    if have == "other":
+        raise AttachmentFailed("电脑上同名的不是普通文件，没动它")
+    if have == "file" and _att_good(full, key.rsplit(".", 1)[1]):
+        return "have"
+    if key in removed:
+        raise AttachmentRejected("这张图在电脑上删过，不收")
+    if key[len(clips.CLIPS_DIR) + 1:] not in refs:
+        raise AttachmentFailed("电脑上没有剪藏引用这张图，等剪藏同步过来再收")
+    return "replace" if have == "file" else "want"
+
+
+def _move_bad_image(full: str) -> None:
+    """电脑上的坏图移到 SPARK_HOME/cable-bad-images/<时间戳>_<原名>，不删。"""
+    folder = os.path.join(_spark_home(), BAD_IMAGES_DIR)
+    os.makedirs(folder, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    dest = os.path.join(folder, f"{stamp}_{os.path.basename(full)}")
+    n = 1
+    while os.path.lexists(dest):
+        n += 1
+        dest = os.path.join(folder, f"{stamp}-{n}_{os.path.basename(full)}")
+    shutil.move(full, dest)
+
+
+def receive_attachment(root: str, key: str, src: str, refs: Optional[set[str]] = None,
+                       removed: Optional[set[str]] = None) -> str:
+    """收下手机交来的一张剪藏图片 src，放到笔记库的 key（Spark/剪藏/attachments/<16 位 hex>.<扩展名>）。
+    校验：路径合规、不经符号链接指到笔记库外面、是普通文件、大于 0 字节且不超过 ATT_MAX_FILE、文件头跟扩展名对得上、
+    电脑上至少一篇 Spark/剪藏/*.md 引用它、电脑清单 removed 里没有它。文件名是原图地址的 sha1，不是内容哈希，所以不比内容。
+    电脑上已有同名的好图：算收下，不覆盖。电脑上同名的是坏图：手机这份好就换（坏图先移到 cable-bad-images/，新文件写临时文件后 os.replace）。
+    手机这份不合规抛 AttachmentRejected；电脑状态不允许抛 AttachmentFailed；什么都不写。返回给人看的一句话。"""
+    refs = _clip_image_refs(root) if refs is None else refs
+    removed = _removed_paths() if removed is None else removed
+    state = _att_precheck(root, key, refs, removed)
+    if state == "have":
+        return "电脑上已经有了"
+    full = _att_target(root, key)
+    ext = key.rsplit(".", 1)[1]
+    if os.path.islink(src) or not os.path.isfile(src):
+        raise AttachmentRejected("不是普通文件")
+    size = os.path.getsize(src)
+    if size == 0:
+        raise AttachmentRejected("文件是空的")
+    if size > ATT_MAX_FILE:
+        raise AttachmentRejected(f"超过 {ATT_MAX_FILE // (1024 * 1024)}MB 上限")
+    if not _att_good(src, ext):
+        raise AttachmentRejected("内容跟扩展名对不上（文件头不是这种图片）")
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    if state == "want":
+        if atomic.copy_new(src, full):
+            return "收下了"
+        if _existing(full) == "file" and _att_good(full, ext):   # 拷的过程中别人先放上了同名好图
+            return "电脑上已经有了"
+        raise AttachmentFailed("电脑上同名文件刚出现，下次同步再看")
+    # replace：先把新文件写成同目录的临时文件，再移走坏图、os.replace 放上去
+    tmp = f"{full}.{uuid.uuid4().hex}.tmp"
+    try:
+        with open(src, "rb") as fin, open(tmp, "xb") as fout:
+            shutil.copyfileobj(fin, fout)
+            fout.flush()
+            os.fsync(fout.fileno())
+        if _existing(full) == "file" and not _att_good(full, ext):
+            _move_bad_image(full)
+        elif _existing(full) != "none":
+            raise AttachmentFailed("电脑上同名文件刚变了，下次同步再看")
+        os.replace(tmp, full)
+    finally:
+        if os.path.lexists(tmp):
+            os.remove(tmp)
+    return "换掉了电脑上的坏图"
+
+
+def receive_attachments(tr, book: TaskBook, root: str) -> tuple[int, int]:
+    """整个同步时收手机 App Group 容器 outbox-attachments/ 下待交的剪藏图片，结果记进 book.attachments 带回手机。
+    只给测试用，生产代码别调：写笔记库不拿同步锁。返回 (收下几份, 没收下几份)。"""
+    with tempfile.TemporaryDirectory() as tmp:
+        plan = _fetch_attachments(tr, book, root, tmp)
+        return _apply_attachments(plan, book, root)
+
+
+def _fetch_attachments(tr, book: TaskBook, root: str, tmp: str) -> Optional[list[tuple[str, str, str]]]:
+    """第一步：列手机上的 outbox-attachments/（含子文件夹）、把要收的拉进 tmp。只读笔记库，不写。在同步锁外调。
+    点开头的文件（.<名>.partial，手机正在拷）跳过，不进回执。手机没有待交的图：不扫剪藏。
+    路径写法不对、在 removed 里：记 rejected，不拉。没有剪藏引用、attachments/ 不对、同名不是普通文件：记 failed，不拉。
+    电脑上已有同名好图：记 have，不拉。
+    拉取次数最多 ATT_MAX_COUNT 次（拉失败的也算），拉回来的共 ATT_MAX_TOTAL 字节。到了上限，后面要拉的直接记 failed，不再拉。
+    返回 [(库内路径, 结果, 值)]：结果是 have / pulled（值是临时文件）/ rejected / failed（值是说明）。
+    返回 None：不碰 book.attachments（传输层不支持），或列目录出错（已记进 book）。"""
+    if not (hasattr(tr, "list_group_tree") and hasattr(tr, "pull_group_file")):
+        return None
+    _STATE["phase"] = "看手机上待交的剪藏图片"
+    try:
+        listed = tr.list_group_tree(ATT_OUTBOX)
+    except CableError as e:
+        book.attachments, book.attachment_error = {}, f"没列出手机上的剪藏图片：{e}"
+        return None
+    names = sorted(n for n in set(listed) if n and not n.rsplit("/", 1)[-1].startswith("."))
+    if not names:
+        return []
+    refs, removed = _clip_image_refs(root), _removed_paths()
+    plan: list[tuple[str, str, str]] = []
+    pulls = total = 0
+    full = False       # 拉回来的已经到了 ATT_MAX_TOTAL
+    for i, key in enumerate(names, 1):
+        try:
+            if _att_precheck(root, key, refs, removed) == "have":
+                plan.append((key, "have", ""))
+                continue
+            if pulls >= ATT_MAX_COUNT:
+                plan.append((key, "failed", f"这次已经拉了 {ATT_MAX_COUNT} 份，下次同步再交"))
+                continue
+            if full:
+                plan.append((key, "failed", f"这次已经收了 {ATT_MAX_TOTAL // (1024 * 1024)}MB，下次同步再交"))
+                continue
+            _STATE["phase"] = f"收手机上的剪藏图片（{i}/{len(names)}）"
+            pulls += 1
+            src = os.path.join(tmp, f"{i}.img")
+            tr.pull_group_file(f"{ATT_OUTBOX}/{key}", src)
+            size = os.path.getsize(src)
+            if size > ATT_MAX_FILE:
+                os.remove(src)
+                raise AttachmentRejected(f"超过 {ATT_MAX_FILE // (1024 * 1024)}MB 上限")
+            if total + size > ATT_MAX_TOTAL:
+                os.remove(src)
+                full = True
+                plan.append((key, "failed", f"这次已经收了 {ATT_MAX_TOTAL // (1024 * 1024)}MB，下次同步再交"))
+                continue
+            total += size
+            full = total >= ATT_MAX_TOTAL
+            plan.append((key, "pulled", src))
+        except AttachmentRejected as e:
+            plan.append((key, "rejected", f"没收下：{e}"))
+        except AttachmentFailed as e:
+            plan.append((key, "failed", f"没收下：{e}"))
+        except CableError as e:
+            plan.append((key, "failed", f"没拉成：{e}"))
+        except OSError as e:
+            plan.append((key, "failed", f"没收下：写文件出错：{e}"))
+    return plan
+
+
+def _apply_attachments(plan: Optional[list[tuple[str, str, str]]], book: TaskBook, root: str) -> tuple[int, int]:
+    """第二步：校验后写进笔记库（receive_attachment 在这里重新查路径、引用、removed、同名文件），
+    结果记进 book.attachments。sync_device 拿着同步锁调。plan 是 None 时什么都不做，返回 (0, 0)。"""
+    if plan is None:
+        return 0, 0
+    out: dict[str, dict] = {}
+    ok = bad = 0
+    pulled = any(kind == "pulled" for _k, kind, _v in plan)
+    refs = _clip_image_refs(root) if pulled else set()
+    removed = _removed_paths() if pulled else set()
+    for key, kind, value in plan:
+        if kind in ("failed", "rejected"):
+            out[key] = {"state": kind, "text": value}
+            bad += 1
+            continue
+        if kind == "have":
+            full = os.path.join(root, *key.split("/"))
+            if _existing(full) == "file" and _att_good(full, key.rsplit(".", 1)[1]):
+                out[key] = {"state": "done", "text": "电脑上已经有了"}
+                ok += 1
+            else:
+                out[key] = {"state": "failed", "text": "没拉成：电脑上的同名文件刚被移走，下次同步再收"}
+                bad += 1
+            continue
+        try:
+            try:
+                out[key] = {"state": "done", "text": receive_attachment(root, key, value, refs, removed)}
+                ok += 1
+            finally:
+                if os.path.lexists(value):
+                    os.remove(value)
+        except AttachmentRejected as e:
+            out[key] = {"state": "rejected", "text": f"没收下：{e}"}
+            bad += 1
+        except AttachmentFailed as e:
+            out[key] = {"state": "failed", "text": f"没收下：{e}"}
+            bad += 1
+        except OSError as e:
+            out[key] = {"state": "failed", "text": f"没收下：写文件出错：{e}"}
+            bad += 1
+    book.attachments, book.attachment_error = out, ""
+    return ok, bad
+
+
 # ---------------------------------------------------------------- 设备入口的连接信息（E1）
 
 # 每种情况给日志的一句话。都不含令牌
@@ -1217,9 +1509,13 @@ def sync_device(device: dict, *, transport: Optional[Transport] = None) -> dict:
     with tempfile.TemporaryDirectory() as pdf_tmp:
         # 从手机拉 PDF 在同步锁外（USB / Wi-Fi 传输）；写进笔记库和打包在锁里
         pdf_plan = _fetch_pdfs(tr, book, root, pdf_tmp)
+        att_tmp = os.path.join(pdf_tmp, "attachments")
+        os.makedirs(att_tmp)
+        att_plan = _fetch_attachments(tr, book, root, att_tmp)
         with guard():
             # 放在打包之前：这次收下的 PDF 进这次的清单，手机同一趟就能放手
             pdfs_ok, pdfs_bad = _apply_pdfs(pdf_plan, book, root)
+            atts_ok, atts_bad = _apply_attachments(att_plan, book, root)
 
             _STATE["phase"] = "整理要同步的文件"
             staging = os.path.join(home, "cable-staging", "vault")
@@ -1267,7 +1563,8 @@ def sync_device(device: dict, *, transport: Optional[Transport] = None) -> dict:
     return {"ok": True, "device": device.get("name"), "device_id": device.get("id"), "files": len(files),
             "server_link": server_link_state, "reads_received": reads,
             "bytes": sum(s for _sha, s in files.values()), "tasks_received": received,
-            "tasks_waiting": len(book.waiting()), "saved": saved, "pdfs_received": pdfs_ok, "pdfs_failed": pdfs_bad}
+            "tasks_waiting": len(book.waiting()), "saved": saved, "pdfs_received": pdfs_ok, "pdfs_failed": pdfs_bad,
+            "attachments_received": atts_ok, "attachments_failed": atts_bad}
 
 
 def _save_one(task: dict, guard: Callable[[], Any]) -> str:

@@ -1915,3 +1915,353 @@ def test_phone_images_task_done_during_sync(env, monkeypatch):
     # 下好的图同一趟带回手机，来源表也带
     files = json.loads((phone / cs.DEST / cs.MANIFEST).read_text())["files"]
     assert key in files and "Spark/信息跟进/AI Insider/.image-sources.json" in files
+
+
+# ---------------------------------------------------------------- 手机收剪藏时下到的图片（App Group 的 outbox-attachments/）
+
+import time as _time
+
+_PNG = b"\x89PNG\r\n\x1a\n" + b"data"
+_JPG = b"\xff\xd8\xff\xe0" + b"data"
+_GIF = b"GIF89a" + b"data"
+_WEBP = b"RIFF\x04\x00\x00\x00WEBPVP8 data"
+
+
+class AttTransport(PdfTransport):
+    """App Group 的 outbox-attachments/ 能递归列、拉单个文件。extra：不在磁盘上、只出现在列表里的名字（测不合规路径）。"""
+    extra: list = []
+
+    def list_group_tree(self, name):
+        folder = os.path.join(self.group, name)
+        out = []
+        for d, _ds, fs in os.walk(folder):
+            rel = os.path.relpath(d, folder)
+            out += [n if rel == "." else f"{rel}/{n}" for n in fs]
+        return sorted(out) + list(self.extra)
+
+
+def _att_env(env, tmp_path):
+    v, _tr, phone, outbox = env
+    group = tmp_path / "group"
+    return v, AttTransport(str(phone), str(outbox), str(group)), phone, group / cs.ATT_OUTBOX
+
+
+def _akey(name):
+    return f"Spark/剪藏/attachments/{name}"
+
+
+def _aput(box, name, data):
+    p = box / "Spark" / "剪藏" / "attachments"
+    p.mkdir(parents=True, exist_ok=True)
+    (p / name).write_bytes(data)
+
+
+def _clip(v, *names):
+    """电脑上一篇引用这些图片的剪藏。"""
+    _write(str(v / "Spark" / "剪藏" / "一篇.md"), "# 文\n" + "\n".join(f"![](attachments/{n})" for n in names) + "\n")
+
+
+def _att_results(phone):
+    return _results(phone).get("attachments", {})
+
+
+def test_attachment_received_into_vault_and_manifest(env, tmp_path):
+    v, tr, phone, box = _att_env(env, tmp_path)
+    cases = {"0123456789abcdef.png": _PNG, "1123456789abcdef.jpg": _JPG, "2123456789abcdef.gif": _GIF, "3123456789abcdef.webp": _WEBP}
+    _clip(v, *cases)
+    for n, d in cases.items():
+        _aput(box, n, d)
+    r = cs.sync_device(_device(), transport=tr)
+    assert r["attachments_received"] == 4 and r["attachments_failed"] == 0
+    for n, d in cases.items():
+        assert (v / "Spark" / "剪藏" / "attachments" / n).read_bytes() == d
+        assert _akey(n) in _manifest_files(phone), "同一趟进清单，手机据此放手"
+        assert _att_results(phone)[_akey(n)]["state"] == "done"
+    assert sorted(os.listdir(v / "Spark" / "剪藏" / "attachments")) == sorted(cases), "没留临时文件"
+
+
+def test_attachment_same_name_kept_and_done(env, tmp_path):
+    v, tr, phone, box = _att_env(env, tmp_path)
+    _clip(v, "0123456789abcdef.png")
+    old = _PNG + b"old"
+    (v / "Spark" / "剪藏" / "attachments").mkdir(parents=True)
+    (v / "Spark" / "剪藏" / "attachments" / "0123456789abcdef.png").write_bytes(old)
+    _aput(box, "0123456789abcdef.png", _PNG)
+    r = cs.sync_device(_device(), transport=tr)
+    assert r["attachments_received"] == 1 and tr.pulled == []
+    assert (v / "Spark" / "剪藏" / "attachments" / "0123456789abcdef.png").read_bytes() == old
+    assert _att_results(phone)[_akey("0123456789abcdef.png")]["state"] == "done"
+
+
+def test_attachment_not_referenced_failed(env, tmp_path):
+    v, tr, phone, box = _att_env(env, tmp_path)
+    _clip(v, "ffffffffffffffff.png")        # 引用的是别的图
+    _aput(box, "0123456789abcdef.png", _PNG)
+    r = cs.sync_device(_device(), transport=tr)
+    assert r["attachments_received"] == 0 and r["attachments_failed"] == 1 and tr.pulled == []
+    assert not (v / "Spark" / "剪藏" / "attachments").exists()
+    assert _att_results(phone)[_akey("0123456789abcdef.png")]["state"] == "failed"
+
+
+@pytest.mark.parametrize("name,data", [("0123456789abcdef.png", _JPG), ("0123456789abcdef.jpg", _PNG),
+                                       ("0123456789abcdef.webp", b"RIFF\x04\x00\x00\x00WAVEdata"),
+                                       ("0123456789abcdef.gif", b"<html>x"), ("0123456789abcdef.png", b"")])
+def test_attachment_bad_magic_rejected(env, tmp_path, name, data):
+    v, tr, phone, box = _att_env(env, tmp_path)
+    _clip(v, name)
+    _aput(box, name, data)
+    r = cs.sync_device(_device(), transport=tr)
+    assert r["attachments_received"] == 0 and r["attachments_failed"] == 1
+    assert not (v / "Spark" / "剪藏" / "attachments" / name).exists()
+    assert _att_results(phone)[_akey(name)]["state"] == "rejected"
+
+
+@pytest.mark.parametrize("key", ["../剪藏/attachments/0123456789abcdef.png", "Spark/论文/attachments/0123456789abcdef.png",
+                                 "Spark/剪藏/attachments/0123456789ABCDEF.png", "Spark/剪藏/attachments/0123456789abcdef.pdf",
+                                 "Spark/剪藏/attachments/sub/0123456789abcdef.png", "Spark/剪藏/attachments/0123456789abcde.png",
+                                 "Spark/剪藏/0123456789abcdef.png", "Spark/剪藏/attachments/../x/0123456789abcdef.png"])
+def test_attachment_bad_paths_rejected_without_pulling(env, tmp_path, key):
+    v, tr, phone, box = _att_env(env, tmp_path)
+    _clip(v, "0123456789abcdef.png", "0123456789ABCDEF.png")
+    tr.extra = [key]
+    cs.sync_device(_device(), transport=tr)
+    assert tr.pulled == [] and _att_results(phone)[key]["state"] == "rejected"
+    assert not (v / "Spark" / "剪藏" / "attachments").exists()
+
+
+def test_attachment_symlinked_attachments_dir_failed(env, tmp_path):
+    v, tr, phone, box = _att_env(env, tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (v / "Spark" / "剪藏").mkdir(parents=True)
+    os.symlink(outside, v / "Spark" / "剪藏" / "attachments")
+    _clip(v, "0123456789abcdef.png")
+    _aput(box, "0123456789abcdef.png", _PNG)
+    cs.sync_device(_device(), transport=tr)
+    assert os.listdir(outside) == []
+    assert _att_results(phone)[_akey("0123456789abcdef.png")]["state"] == "failed"
+
+
+def test_attachment_in_removed_rejected(env, tmp_path):
+    v, tr, phone, box = _att_env(env, tmp_path)
+    _clip(v, "0123456789abcdef.png")
+    key = _akey("0123456789abcdef.png")
+    _write(os.path.join(cs._spark_home(), cs.REMOVED_FILE),
+           json.dumps({"version": 1, "removed": {key: {"sha": "ab" * 20, "at": _time.time()}}}))
+    _aput(box, "0123456789abcdef.png", _PNG)
+    r = cs.sync_device(_device(), transport=tr)
+    assert r["attachments_received"] == 0 and tr.pulled == []
+    assert not (v / "Spark" / "剪藏" / "attachments" / "0123456789abcdef.png").exists()
+    assert _att_results(phone)[key]["state"] == "rejected"
+
+
+def test_attachment_count_limit_fails_the_rest(env, tmp_path, monkeypatch):
+    v, tr, phone, box = _att_env(env, tmp_path)
+    names = [f"{i:016x}.png" for i in range(5)]
+    _clip(v, *names)
+    for n in names:
+        _aput(box, n, _PNG)
+    monkeypatch.setattr(cs, "ATT_MAX_COUNT", 3)
+    r = cs.sync_device(_device(), transport=tr)
+    assert r["attachments_received"] == 3 and r["attachments_failed"] == 2
+    res = _att_results(phone)
+    assert [res[_akey(n)]["state"] for n in names] == ["done"] * 3 + ["failed"] * 2
+    assert len(tr.pulled) == 3, "多的不拉"
+    # 下次同步：已收下的算 done，剩下的接着收
+    r2 = cs.sync_device(_device(), transport=tr)
+    assert r2["attachments_received"] == 5 and r2["attachments_failed"] == 0
+
+
+def test_attachment_total_size_limit_fails_the_rest(env, tmp_path, monkeypatch):
+    v, tr, phone, box = _att_env(env, tmp_path)
+    names = [f"{i:016x}.png" for i in range(3)]
+    _clip(v, *names)
+    for n in names:
+        _aput(box, n, _PNG + b"x" * 100)         # 每份 108 字节
+    monkeypatch.setattr(cs, "ATT_MAX_TOTAL", 250)
+    r = cs.sync_device(_device(), transport=tr)
+    assert r["attachments_received"] == 2 and r["attachments_failed"] == 1
+    assert _att_results(phone)[_akey(names[2])]["state"] == "failed"
+    assert not (v / "Spark" / "剪藏" / "attachments" / names[2]).exists()
+
+
+def test_attachment_single_file_too_big_rejected(env, tmp_path, monkeypatch):
+    v, tr, phone, box = _att_env(env, tmp_path)
+    _clip(v, "0123456789abcdef.png", "1123456789abcdef.png")
+    _aput(box, "0123456789abcdef.png", _PNG + b"x" * 100)
+    _aput(box, "1123456789abcdef.png", _PNG)
+    monkeypatch.setattr(cs, "ATT_MAX_FILE", 50)
+    r = cs.sync_device(_device(), transport=tr)
+    assert r["attachments_received"] == 1 and r["attachments_failed"] == 1
+    assert _att_results(phone)[_akey("0123456789abcdef.png")]["state"] == "rejected"
+    assert _att_results(phone)[_akey("1123456789abcdef.png")]["state"] == "done"
+
+
+def test_attachment_partial_files_skipped(env, tmp_path):
+    v, tr, phone, box = _att_env(env, tmp_path)
+    _clip(v, "0123456789abcdef.png")
+    _aput(box, "0123456789abcdef.png", _PNG)
+    _aput(box, ".0123456789abcdef.png.partial", b"half")
+    _aput(box, ".1123456789abcdef.png", _PNG)
+    r = cs.sync_device(_device(), transport=tr)
+    assert r["attachments_received"] == 1 and r["attachments_failed"] == 0
+    assert list(_att_results(phone)) == [_akey("0123456789abcdef.png")]
+    assert tr.pulled == ["0123456789abcdef.png"]
+
+
+def test_attachment_listing_error_pulls_nothing_and_sync_goes_on(env, tmp_path):
+    v, tr, phone, box = _att_env(env, tmp_path)
+
+    def boom(name):
+        raise cs.CableError("devicectl 出错")
+    tr.list_group_tree = boom
+    r = cs.sync_device(_device(), transport=tr)
+    assert r["ok"] and r["attachments_received"] == 0
+    res = _results(phone)
+    assert "attachments" not in res and "没列出手机上的剪藏图片" in res["attachment_error"]
+
+
+def test_attachment_transport_without_tree_listing_is_skipped(env, tmp_path):
+    _v, _tr, phone, outbox = env
+    tr = PdfTransport(str(phone), str(outbox), str(tmp_path / "group"))
+    r = cs.sync_device(_device(), transport=tr)
+    assert r["attachments_received"] == 0 and "attachments" not in _results(phone)
+
+
+def test_parse_file_list_deep():
+    table = """Name                                         Size  URL Resources
+outbox-attachments                           -     Directory
+outbox-attachments/Spark                     -     Directory
+outbox-attachments/Spark/剪藏/attachments/0123456789abcdef.png  10  Regular File
+outbox-attachments/.x.partial                3     Regular File
+pdfs/a.pdf                                   3     Regular File
+"""
+    assert cs.parse_file_list(table, "outbox-attachments", deep=True) == [".x.partial", "Spark/剪藏/attachments/0123456789abcdef.png"]
+    assert cs.parse_file_list(table, "outbox-attachments") == [".x.partial"]
+
+
+def test_simulator_transport_lists_tree(monkeypatch, tmp_path):
+    group = tmp_path / "group"
+    monkeypatch.setattr(cs.Transport, "_sim_container", lambda self, g: str(group))
+    tr = cs.Transport({"id": "sim", "udid": "sim", "name": "模拟器", "transport": "simulator"})
+    assert tr.list_group_tree(cs.ATT_OUTBOX) == []
+    _aput(group / cs.ATT_OUTBOX, "0123456789abcdef.png", _PNG)
+    assert tr.list_group_tree(cs.ATT_OUTBOX) == ["Spark/剪藏/attachments/0123456789abcdef.png"]
+
+
+def _vault_att(v, name):
+    return v / "Spark" / "剪藏" / "attachments" / name
+
+
+@pytest.mark.parametrize("bad", [b"<html>anti-hotlink</html>", b""])
+def test_attachment_bad_image_on_mac_replaced_and_moved_aside(env, tmp_path, bad):
+    v, tr, phone, box = _att_env(env, tmp_path)
+    _clip(v, "0123456789abcdef.png")
+    _vault_att(v, "x").parent.mkdir(parents=True)
+    _vault_att(v, "0123456789abcdef.png").write_bytes(bad)
+    _aput(box, "0123456789abcdef.png", _PNG)
+    r = cs.sync_device(_device(), transport=tr)
+    assert r["attachments_received"] == 1 and r["attachments_failed"] == 0
+    assert _vault_att(v, "0123456789abcdef.png").read_bytes() == _PNG
+    res = _att_results(phone)[_akey("0123456789abcdef.png")]
+    assert res["state"] == "done" and "换掉了电脑上的坏图" in res["text"]
+    aside = os.listdir(os.path.join(cs._spark_home(), cs.BAD_IMAGES_DIR))
+    assert len(aside) == 1 and aside[0].endswith("_0123456789abcdef.png")
+    assert open(os.path.join(cs._spark_home(), cs.BAD_IMAGES_DIR, aside[0]), "rb").read() == bad
+    assert sorted(os.listdir(_vault_att(v, "x").parent)) == ["0123456789abcdef.png"], "没留临时文件"
+
+
+def test_attachment_bad_on_both_sides_rejected_and_mac_file_untouched(env, tmp_path):
+    v, tr, phone, box = _att_env(env, tmp_path)
+    _clip(v, "0123456789abcdef.png")
+    _vault_att(v, "x").parent.mkdir(parents=True)
+    _vault_att(v, "0123456789abcdef.png").write_bytes(b"<html>")
+    _aput(box, "0123456789abcdef.png", b"<html>also bad")
+    r = cs.sync_device(_device(), transport=tr)
+    assert r["attachments_received"] == 0 and r["attachments_failed"] == 1
+    assert _att_results(phone)[_akey("0123456789abcdef.png")]["state"] == "rejected"
+    assert _vault_att(v, "0123456789abcdef.png").read_bytes() == b"<html>"
+    assert not os.path.exists(os.path.join(cs._spark_home(), cs.BAD_IMAGES_DIR))
+
+
+def test_attachment_bad_image_on_mac_not_replaced_if_not_referenced_or_removed(env, tmp_path):
+    v, tr, phone, box = _att_env(env, tmp_path)
+    _clip(v, "0123456789abcdef.png")        # 只引用第一张
+    for n in ("0123456789abcdef.png", "1123456789abcdef.png"):
+        _vault_att(v, n).parent.mkdir(parents=True, exist_ok=True)
+        _vault_att(v, n).write_bytes(b"<html>")
+        _aput(box, n, _PNG)
+    _write(os.path.join(cs._spark_home(), cs.REMOVED_FILE),
+           json.dumps({"version": 1, "removed": {_akey("0123456789abcdef.png"): {"sha": "ab" * 20, "at": _time.time()}}}))
+    cs.sync_device(_device(), transport=tr)
+    res = _att_results(phone)
+    assert res[_akey("0123456789abcdef.png")]["state"] == "rejected"      # removed
+    assert res[_akey("1123456789abcdef.png")]["state"] == "failed"        # 没人引用
+    assert _vault_att(v, "0123456789abcdef.png").read_bytes() == b"<html>"
+    assert _vault_att(v, "1123456789abcdef.png").read_bytes() == b"<html>"
+
+
+def test_attachment_same_name_not_a_file_failed(env, tmp_path):
+    v, tr, phone, box = _att_env(env, tmp_path)
+    _clip(v, "0123456789abcdef.png")
+    _vault_att(v, "0123456789abcdef.png").mkdir(parents=True)
+    _aput(box, "0123456789abcdef.png", _PNG)
+    cs.sync_device(_device(), transport=tr)
+    assert _att_results(phone)[_akey("0123456789abcdef.png")]["state"] == "failed"
+    assert tr.pulled == []
+
+
+def test_attachment_of_clip_saved_in_same_sync_is_received(env, tmp_path):
+    """手机同一趟交来剪藏文章（save 任务）和它的图：先存文章，再收图，这一趟图就收下。"""
+    v, tr, phone, box = _att_env(env, tmp_path)
+    name = "0123456789abcdef.png"
+    _aput(box, name, _PNG)
+    _write(str(tmp_path / "outbox" / "c1.sync.json"),
+           _save_item("c1", path="Spark/剪藏/新文.md", content=f"# 新文\n\n![](attachments/{name})\n"))
+    assert not (v / "Spark" / "剪藏" / "新文.md").exists()
+    r = cs.sync_device(_device(), transport=tr)
+    assert r["saved"] == 1 and (v / "Spark" / "剪藏" / "新文.md").exists()
+    assert r["attachments_received"] == 1 and r["attachments_failed"] == 0
+    assert _vault_att(v, name).read_bytes() == _PNG
+    assert _att_results(phone)[_akey(name)]["state"] == "done"
+
+
+def test_attachment_no_more_pulls_after_total_reached(env, tmp_path, monkeypatch):
+    v, tr, phone, box = _att_env(env, tmp_path)
+    names = [f"{i:016x}.png" for i in range(5)]
+    _clip(v, *names)
+    for n in names:
+        _aput(box, n, _PNG + b"x" * 100)         # 每份 108 字节
+    monkeypatch.setattr(cs, "ATT_MAX_TOTAL", 250)
+    r = cs.sync_device(_device(), transport=tr)
+    assert len(tr.pulled) == 3, "第 3 份拉回来超了总量，后面的不再拉"
+    assert r["attachments_received"] == 2 and r["attachments_failed"] == 3
+    res = _att_results(phone)
+    assert [res[_akey(n)]["state"] for n in names] == ["done", "done", "failed", "failed", "failed"]
+
+
+def test_attachment_pull_count_limit_counts_failed_pulls(env, tmp_path, monkeypatch):
+    v, tr, phone, box = _att_env(env, tmp_path)
+    names = [f"{i:016x}.png" for i in range(5)]
+    _clip(v, *names)
+    for n in names:
+        _aput(box, n, _PNG)
+    calls = []
+
+    def bad_pull(name, local_path):
+        calls.append(name)
+        raise cs.CableError("devicectl 出错")
+    tr.pull_group_file = bad_pull
+    monkeypatch.setattr(cs, "ATT_MAX_COUNT", 2)
+    r = cs.sync_device(_device(), transport=tr)
+    assert len(calls) == 2, "拉失败的也算一次，到上限不再拉"
+    assert r["attachments_received"] == 0 and r["attachments_failed"] == 5
+    assert {x["state"] for x in _att_results(phone).values()} == {"failed"}
+
+
+def test_attachment_empty_phone_folder_skips_clip_scan(env, tmp_path, monkeypatch):
+    v, tr, phone, box = _att_env(env, tmp_path)
+    scans = []
+    monkeypatch.setattr(cs, "_clip_image_refs", lambda root: scans.append(root) or set())
+    r = cs.sync_device(_device(), transport=tr)
+    assert scans == [] and r["attachments_received"] == 0 and "attachments" not in _results(phone)

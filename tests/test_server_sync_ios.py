@@ -256,6 +256,7 @@ def test_对照数据线结果_同一种结果认成同一个Last():
     from core import cable_sync as cs
     book = cs.TaskBook.__new__(cs.TaskBook)
     book.lock, book.pdfs, book.pdf_error = threading.Lock(), {}, ""
+    book.attachments, book.attachment_error = {}, ""
     book.tasks = {"t1": {"state": "done", "text": "完成", "applied_sha": "ef" * 20, "task": {"type": "save"}},
                   "t2": {"state": "failed", "text": "没成功", "kind": "conflict", "task": {"type": "save"}},
                   "t3": {"state": "failed", "text": "没成功", "kind": "gone", "task": {"type": "save"}},
