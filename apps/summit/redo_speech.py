@@ -108,14 +108,15 @@ def _load(show_dir: str, row: dict) -> Optional[dict]:
     paragraphs, speakers, speaker_mode = pipeline._parse_transcript_body(transcript)
     if not paragraphs:
         return None
-    with open(speech_path, encoding="utf-8") as f:
-        speech = f.read()
+    with open(speech_path, encoding="utf-8", newline="") as f:
+        speech_raw = f.read()   # 原样（保留 \r\n），--only-refused 按它算位置、写回
+    speech = speech_raw.replace("\r\n", "\n").replace("\r", "\n")   # 其余流程按统一的 \n 处理，跟以前一样
     head, body = _split(speech)
     mode = _speech_mode(head)
     lang = _transcript_lang(transcript, paragraphs)
     cov = coverage(body, paragraphs, mode, lang)
     return {
-        "show_dir": show_dir, "row": row, "speech_path": speech_path, "speech": speech,
+        "show_dir": show_dir, "row": row, "speech_path": speech_path, "speech": speech, "speech_raw": speech_raw,
         "head": head, "body": body, "mode": mode, "lang": lang, "coverage": cov,
         "truncated": cov < _threshold(mode, lang) and not _checked_complete(row, cov),
         "paragraphs": paragraphs, "speakers": speakers, "speaker_mode": speaker_mode,
@@ -254,8 +255,10 @@ def _update_note_highlights(note_path: str, moved: dict[str, str]) -> None:
     """笔记末尾「我的高亮」里记的是高亮原文，措辞变了的换成新的，阅读页取消高亮时才对得上。"""
     if not moved or not os.path.exists(note_path):
         return
-    with open(note_path, encoding="utf-8") as f:
-        text = f.read()
+    with open(note_path, encoding="utf-8", newline="") as f:
+        raw = f.read()
+    crlf = "\r\n" in raw   # 正则按 \n 写的：CRLF 笔记先统一成 \n 处理，写回时再还原
+    text = raw.replace("\r\n", "\n") if crlf else raw
     m = core_vault.HIGHLIGHTS_SECTION_RE.search(text)
     if not m:
         return
@@ -263,8 +266,10 @@ def _update_note_highlights(note_path: str, moved: dict[str, str]) -> None:
     for old, new in moved.items():
         section = section.replace(f"- {old}（[整理稿]", f"- {new}（[整理稿]", 1)
     text = text[:m.start()] + section + text[m.end():]
+    if crlf:
+        text = text.replace("\n", "\r\n")
     tmp = note_path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
+    with open(tmp, "w", encoding="utf-8", newline="") as f:
         f.write(text)
     os.replace(tmp, note_path)
 
@@ -301,7 +306,7 @@ def redo(item: dict, backend: str, model: str, api_key: str = "", api_base: str 
     # 划线上挂的批注、读后感跟着接回去
     content = core_notes.carry_over(item["speech"], content, renamed=moved)[0]
     tmp = item["speech_path"] + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
+    with open(tmp, "w", encoding="utf-8", newline="") as f:
         f.write(content)
     os.replace(tmp, item["speech_path"])
     note_rel = item["row"].get("note_relative_path")

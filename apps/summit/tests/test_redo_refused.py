@@ -370,3 +370,90 @@ def test_chinese_wu_fa_without_rewrite_words_is_not_a_refusal():
     for text in ["> **A**：我无法想象那个时候的感觉。", "我不能保证这个游戏一定成功。",
                  "抱歉，我无法回答这个问题，因为涉及合同。", "我无法处理好家庭和工作的关系。"]:
         assert not redo_refused.is_refusal_paragraph(text), text
+
+
+# ---- 备份目录判断：大小写、Unicode 规范化、符号链接、inode ----
+def _vault(tmp_path, name):
+    lib = tmp_path / name
+    lib.mkdir()
+    return lib
+
+
+@pytest.fixture
+def path_only(monkeypatch):
+    """只测路径字符串比较：realpath 原样返回（大小写不敏感的盘上它会替我们改回真实大小写），inode 检查关掉。"""
+    monkeypatch.setattr(os.path, "realpath", lambda p, **kw: os.fspath(p))
+    monkeypatch.setattr(redo_refused, "_same_inode_as_ancestor", lambda *a: False)
+
+
+def test_backup_dir_case_variant_of_library_is_rejected(tmp_path, path_only):
+    lib = _vault(tmp_path, "MyVault")
+    with pytest.raises(ValueError, match="笔记库"):
+        redo_refused.check_backup_dir(str(tmp_path / "myvault" / "b"), str(lib))
+    with pytest.raises(ValueError, match="笔记库"):
+        redo_refused.check_backup_dir(str(tmp_path / "MYVAULT"), str(lib))
+
+
+def test_backup_dir_nfd_form_of_library_is_rejected(tmp_path, path_only):
+    import unicodedata
+    name = "café"   # NFC：é 一个码点
+    lib = _vault(tmp_path, name)
+    nfd = unicodedata.normalize("NFD", name)
+    assert nfd != name
+    with pytest.raises(ValueError, match="笔记库"):
+        redo_refused.check_backup_dir(str(tmp_path / nfd / "b"), str(lib))
+
+
+def test_backup_dir_symlink_into_library_is_rejected(tmp_path):
+    lib = _vault(tmp_path, "lib2")
+    link = tmp_path / "link"
+    link.symlink_to(lib)
+    with pytest.raises(ValueError, match="笔记库"):
+        redo_refused.check_backup_dir(str(link / "b"), str(lib))
+
+
+def test_backup_dir_hardlink_style_alias_is_rejected_by_inode(tmp_path, monkeypatch):
+    # 路径看不出在库里，但某一级上级和库根是同一个 inode（另一个挂载点、硬链接目录）
+    lib = _vault(tmp_path, "lib3")
+    alias = _vault(tmp_path, "elsewhere")
+    real_stat = os.stat
+    lib_st = real_stat(lib)
+
+    def fake_stat(p, *a, **kw):
+        if os.fspath(p) == str(alias):
+            return lib_st
+        return real_stat(p, *a, **kw)
+    monkeypatch.setattr(os, "stat", fake_stat)
+    with pytest.raises(ValueError, match="笔记库"):
+        redo_refused.check_backup_dir(str(alias / "not" / "yet" / "there"), str(lib))
+
+
+def test_backup_dir_outside_library_and_missing_passes_with_realpath(tmp_path):
+    lib = _vault(tmp_path, "lib4")
+    out = tmp_path / "a" / "b" / "c"
+    assert not out.exists()
+    assert redo_refused.check_backup_dir(str(out), str(lib)) == os.path.realpath(out)
+    # 库名只是前缀相同的兄弟目录，不算在库里
+    sib = tmp_path / "lib4-backup"
+    assert redo_refused.check_backup_dir(str(sib), str(lib)) == os.path.realpath(sib)
+
+
+# ---- CRLF 整理稿 ----
+def test_crlf_speech_keeps_untouched_paragraphs_byte_identical(tmp_path, monkeypatch):
+    lib, speech = make_library(tmp_path)
+    original = speech.read_bytes().replace(b"\n", b"\r\n")
+    speech.write_bytes(original)
+    item = load(lib)
+    FakeModel(monkeypatch)
+    report = run(item, tmp_path)
+    assert report["replaced"] and report["still_refused"] == []
+    after = speech.read_bytes()
+    start = original.index(REFUSAL_EN.encode())
+    end = original.index("我可以提供的帮助包括：==".encode()) + len("我可以提供的帮助包括：==".encode())
+    assert after.startswith(original[:start])
+    assert after.endswith(original[end:])
+    assert b"\r\n" in original[:start] and b"\r\n" in original[end:]
+    mid = after[start:len(after) - len(original[end:])]
+    assert "新整理 第2块".encode() in mid
+    assert b"\n" not in mid.replace(b"\r\n", b"")   # 新块里没有裸 \n
+    assert open(report["backup"], "rb").read() == original

@@ -20,6 +20,7 @@ import os
 import re
 import shutil
 import time
+import unicodedata
 from typing import Callable, Optional
 
 from . import pipeline
@@ -212,13 +213,18 @@ def _marks(text: str) -> list[tuple[str, str]]:
     return [(m.group(1), m.group(2)) for m in core_notes.MARK_RE.finditer(text)]
 
 
+def _raw_speech(item: dict) -> str:
+    """整理稿的原始文字（保留 \\r\\n）。位置和写回都按它算；scan 另存一份换行统一成 \\n 的 item["speech"]。"""
+    return item.get("speech_raw", item["speech"])
+
+
 def plan(item: dict) -> dict:
     """不调模型：这一篇有哪些拒绝块、块里有哪些划线。"""
     if item["mode"] not in SUPPORTED_MODES:
         raise pipeline.SummarizeError(f"暂只支持原文/对照整理稿（这一篇是 {item['mode']}）")
-    content = item["speech"]
+    content = _raw_speech(item)
     spans = speech_paragraphs(content)
-    paras = [t for _, _, t in spans]
+    paras = [t.replace("\r\n", "\n") for _, _, t in spans]
     chunks = pipeline.speech_chunks(item["paragraphs"], item["speakers"], item["speaker_mode"])
     blocks, problems = find_blocks(paras, chunks)
     for b in blocks:
@@ -238,9 +244,34 @@ def check_backup_dir(backup_dir: str, vault_root: str = "") -> str:
         raise ValueError("要给 --backup-dir")
     root = os.path.realpath(os.path.expanduser(vault_root or core_vault.vault_root()))
     target = os.path.realpath(os.path.expanduser(backup_dir))
-    if target == root or target.startswith(root + os.sep):
+    # 大小写不敏感、NFC/NFD 等价的文件系统（macOS APFS 默认）：两边规整后再比（同 core/paths.same_dir_key）
+    root_key = unicodedata.normalize("NFC", root).casefold()
+    target_key = unicodedata.normalize("NFC", target).casefold()
+    if target_key == root_key or target_key.startswith(root_key + os.sep) or _same_inode_as_ancestor(target, root):
         raise ValueError(f"备份目录不能在笔记库里面：{target}")
     return target
+
+
+def _same_inode_as_ancestor(target: str, root: str) -> bool:
+    """target 自己或它的某一级上级，跟库根是同一个目录（st_dev、st_ino 相同）。
+    抓硬链接、另一个挂载点指向库的情况。target 还不存在就从第一个存在的上级开始。"""
+    try:
+        st = os.stat(root)
+    except OSError:
+        return False
+    root_id = (st.st_dev, st.st_ino)
+    cur = target
+    while True:
+        try:
+            cs = os.stat(cur)
+            if (cs.st_dev, cs.st_ino) == root_id:
+                return True
+        except OSError:
+            pass   # 这一级还不存在，往上走
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return False
+        cur = parent
 
 
 def _refused_output(chunk_text: str, out: str) -> Optional[str]:
@@ -279,7 +310,7 @@ def redo_refused(item: dict, backend: str, model: str, *, backup_dir: str, api_k
     if dry_run or not p["blocks"]:
         return report
     backup_root = check_backup_dir(backup_dir, vault_root)
-    entry, content = item["row"]["entry"], item["speech"]
+    entry, content = item["row"]["entry"], _raw_speech(item)
     chunks = pipeline.speech_chunks(item["paragraphs"], item["speakers"], item["speaker_mode"])
     cache_dir = ""   # 不读缓存：缓存里那次多半就是拒绝
     new_blocks: list[tuple[dict, str]] = []
@@ -327,15 +358,19 @@ def redo_refused(item: dict, backend: str, model: str, *, backup_dir: str, api_k
     if not new_blocks:
         return report
 
+    crlf = "\r\n" in content   # CRLF 文件：新块的换行也用 \r\n，跟前后一致
     pieces, pos = [], 0
     for b, new_text in new_blocks:
+        if crlf:
+            new_text = new_text.replace("\r\n", "\n").replace("\n", "\r\n")
         pieces.append((content[pos:b["start"]], new_text))
         pos = b["end"]
     tail = content[pos:]
     result = "".join(seg + new for seg, new in pieces) + tail
 
     path = item["speech_path"]
-    with open(path, encoding="utf-8") as f:   # 和 scan 读的方式一样
+    # 读、写、读回都用 newline=""，\r\n 原样保留。content 来自 scan 的 speech_raw，也是 newline="" 读的
+    with open(path, encoding="utf-8", newline="") as f:
         if f.read() != content:   # 调模型要几分钟，期间文件可能被 Obsidian 或服务改过
             raise pipeline.SummarizeError("这篇在重做期间被改过，没有写入，请重跑")
     os.makedirs(backup_root, exist_ok=True)
