@@ -708,7 +708,7 @@ def _run_summit_rename(env, lib, mp):
     assert r.status_code == 200, r.get_json()
 
 
-VAULT_PW = "保险箱密码 pw"
+VAULT_PW = "vault password pw"
 VAULT_CLIP = "Spark/剪藏/20261109_v.md"
 
 

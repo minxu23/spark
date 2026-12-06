@@ -15,7 +15,7 @@ import pytest
 from core import clips, layout, remote_tasks, vault_box, vault_safe
 from tests.test_reader import _client
 
-PW = "correct horse 电池"
+PW = "correct horse battery"
 TITLE = "机密标题ZQX"           # 文件头里的标题：放进以后笔记库里（除了废纸篓）一处都不能有
 BODY_WORD = "正文暗号KJV"
 PLANT = "埋进保险箱的词PLW"      # 排除点测试：故意放进 Spark/保险箱/ 的 .md 里
@@ -88,7 +88,7 @@ def test_建库_重复建拒绝_状态(lib):
     s = c.get("/read/api/vault/status")
     assert s.get_json()["exists"] is True and s.get_json()["locked"] is False
     assert s.headers["Cache-Control"] == "no-store"
-    r = c.post("/read/api/vault/create", json={"password": "另一个"})
+    r = c.post("/read/api/vault/create", json={"password": "another one"})
     assert r.status_code == 409 and r.get_json()["error"] == "保险箱已经建过了"
     assert (lib["root"] / "Spark/保险箱/.vault.json").is_file()
 
@@ -101,12 +101,12 @@ def test_解锁_锁_改密码(lib):
     assert r.status_code == 403 and r.get_json()["error"] == "密码不对"
     assert c.post("/read/api/vault/unlock", json={"password": PW}).status_code == 200
     assert c.get("/read/api/vault/items").get_json() == {"items": []}
-    r = c.post("/read/api/vault/password", json={"old": "错的", "new": "新密码"})
+    r = c.post("/read/api/vault/password", json={"old": "错的", "new": "new pass 2"})
     assert r.status_code == 403
-    assert c.post("/read/api/vault/password", json={"old": PW, "new": "新密码"}).status_code == 200
+    assert c.post("/read/api/vault/password", json={"old": PW, "new": "new pass 2"}).status_code == 200
     c.post("/read/api/vault/lock")
     assert c.post("/read/api/vault/unlock", json={"password": PW}).status_code == 403
-    assert c.post("/read/api/vault/unlock", json={"password": "新密码"}).status_code == 200
+    assert c.post("/read/api/vault/unlock", json={"password": "new pass 2"}).status_code == 200
 
 
 def test_十分钟没操作自动锁_status不续命(lib):
@@ -273,9 +273,9 @@ def test_密码长度_NFC之后变长也拒(lib):
     assert not vault_box.exists(lib["root"]) if hasattr(vault_box, "exists") else True
     r = _client().post("/read/api/vault/create", json={"password": pw})
     assert r.status_code == 400 and r.get_json()["error"] == "密码太长"
-    # 边界：NFC 后正好 1024（512 个）通过
-    _create_ok = _client().post("/read/api/vault/create", json={"password": "\u0958" * 512})
-    assert _create_ok.status_code == 200
+    # 边界：NFC 后正好 1024（512 个）过了长度检查。新密码只收英文，所以用解锁接口看：还没建保险箱，回 404 而不是 400
+    r = _client().post("/read/api/vault/unlock", json={"password": "\u0958" * 512})
+    assert r.status_code == 404
 
 
 def _feed_lib(root):
@@ -774,3 +774,40 @@ def test_事件的下游_补标签和推荐重算拿到保险箱路径会跳过(
     (d / "planted.md").write_text(f"# {PLANT}\n\n{PLANT}\n", encoding="utf-8")
     assert not any(layout.is_vault_rel(i["path"]) for i in tags.all_items(str(root)))
     assert not any(layout.is_vault_rel(p) for p in related_store.build(str(root))["docs"])
+
+
+@pytest.mark.parametrize("pw", ["correct horse 电池", "ｐａｓｓｗｏｒｄ", "café pass", "pass🔑word", "tab\tpass", "line\npass"])
+def test_新密码只收英文字符_建保险箱(lib, pw):
+    with pytest.raises(vault_safe.VaultUserError) as ei:
+        vault_safe.SESSION.create(str(lib["root"]), pw)
+    assert ei.value.message == vault_safe.NEW_PASSWORD_ASCII_ERROR
+    assert not (lib["root"] / "Spark/保险箱/.vault.json").exists()
+    r = _client().post("/read/api/vault/create", json={"password": pw})
+    assert r.status_code == 400 and r.get_json()["error"] == vault_safe.NEW_PASSWORD_ASCII_ERROR
+    assert pw not in r.get_data(as_text=True)
+
+
+def test_新密码只收英文字符_边界(lib):
+    # 0x20（空格）到 0x7E（~）都收
+    pw = "".join(chr(c) for c in range(0x20, 0x7F))
+    assert _client().post("/read/api/vault/create", json={"password": pw}).status_code == 200
+
+
+def test_改密码_新密码含中文拒_旧密码照旧(lib):
+    c = _create()
+    r = c.post("/read/api/vault/password", json={"old": PW, "new": "新密码"})
+    assert r.status_code == 400 and r.get_json()["error"] == vault_safe.NEW_PASSWORD_ASCII_ERROR
+    c.post("/read/api/vault/lock")
+    assert c.post("/read/api/vault/unlock", json={"password": PW}).status_code == 200
+
+
+def test_以前设的中文密码照样能解锁和改成英文(lib):
+    # 以前（规则收紧前）设的含中文密码：直接用底层建，再走服务端解锁、改密码
+    root = lib["root"]
+    old = "correct horse 电池"
+    vault_box.create(root, old, iterations=1000, allow_weak_kdf=True)
+    c = _client()
+    assert c.post("/read/api/vault/unlock", json={"password": old}).status_code == 200
+    assert c.post("/read/api/vault/password", json={"old": old, "new": "now ascii"}).status_code == 200
+    c.post("/read/api/vault/lock")
+    assert c.post("/read/api/vault/unlock", json={"password": "now ascii"}).status_code == 200

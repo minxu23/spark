@@ -166,7 +166,7 @@ class Session:
     def create(self, root: str, password: str) -> None:
         box = _box()
         root = _real(root)
-        _check_password_arg(password)
+        _check_new_password(password)
         with self._lock:
             if box.exists(root):
                 raise VaultUserError("保险箱已经建过了", status=409)
@@ -205,7 +205,7 @@ class Session:
         box = _box()
         root = _real(root)
         _check_password_arg(old)
-        _check_password_arg(new)
+        _check_new_password(new)
         with self._lock:
             self._check_backoff()
             try:
@@ -252,6 +252,17 @@ def _check_password_arg(password) -> None:
     # 原文和 NFC 之后的 Unicode 码点数都不能超过 1024（手机端同一条约定）
     if len(password) > PASSWORD_MAX_CODEPOINTS or len(unicodedata.normalize("NFC", password)) > PASSWORD_MAX_CODEPOINTS:
         raise VaultUserError("密码太长")
+
+
+NEW_PASSWORD_ASCII_ERROR = "新密码只收英文键盘的字符（字母、数字、符号）。请切到英文输入（ABC）再输。"
+
+
+def _check_new_password(password) -> None:
+    """设新密码（建保险箱、改密码）时用：只收可打印 ASCII（0x20–0x7E），Mac、手机、服务端三端一致。
+    解锁和改密码时的旧密码不走这里，照旧收任何字符，兼容以前设的密码。"""
+    _check_password_arg(password)
+    if any(not (0x20 <= ord(ch) <= 0x7E) for ch in password):
+        raise VaultUserError(NEW_PASSWORD_ASCII_ERROR)
 
 
 # ---------------------------------------------------------------- 包
