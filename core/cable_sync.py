@@ -479,7 +479,9 @@ class TaskBook:
       手机还要拿结果确认自己的修改到了电脑（PendingEdits.reconcile），所以得手机自己说放手。
       收掉的只留一个记号（state: released，几十个字节）：不再带回手机，但这个 id 以后再出现在发件箱里
       （比如手机从旧备份恢复）不会被当成新任务再跑一遍。
-      旧版 App 不写 task-release.json、旧记录没记是哪台手机交的：这些记录一直留着（已经去掉正文）。"""
+      旧记录没记是哪台手机交的（加 device 之前收的）：哪台手机说放手都收，其余两条照旧。
+      这些都是 11 月的旧任务，手机早已对账完；不收的话每次同步都带回手机，手机上删了又冒出来。
+      旧版 App 不写 task-release.json：它交的记录一直留着（已经去掉正文）。"""
 
     def __init__(self):
         self.path = os.path.join(_spark_home(), "cable-tasks.json")
@@ -567,7 +569,8 @@ class TaskBook:
                     changed = True
             drop = [tid for tid in released
                     if device and tid not in in_outbox and tid in self.tasks
-                    and self.tasks[tid].get("device") == device
+                    # 没记是哪台手机交的（加 device 之前的旧记录）：哪台手机说放手都收，不然永远带回手机、删了又冒出来
+                    and self.tasks[tid].get("device") in (device, None)
                     and self.tasks[tid].get("state") in ("done", "failed")]
             for tid in drop:
                 self.tasks[tid] = {"state": "released", "device": device, "updated_at": time.time()}

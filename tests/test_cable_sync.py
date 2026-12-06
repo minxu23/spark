@@ -253,12 +253,19 @@ def test_old_records_lose_content_only_when_done(env, tmp_path):
                "no-task": {"title": "t", "state": "done", "text": "完成"}},
               open(path, "w", encoding="utf-8"))
     group = tmp_path / "group"
-    _release(group, ["old-done", "old-failed", "no-task"])
-    cs.sync_device(_device(), transport=GroupTransport(tr.phone, tr.outbox, str(group)))
+    gt = GroupTransport(tr.phone, tr.outbox, str(group))
+    _release(group, [])
+    cs.sync_device(_device(), transport=gt)
     book = _book_file()
-    assert set(book) == {"old-done", "old-failed", "no-task"}, "没记是哪台手机交的：手机说放手也留着"
     assert book["old-done"]["task"] == {"type": "save", "path": "output/a.md", "key": "k"}
     assert book["old-failed"]["task"] == big, "没成功的整份留着"
+
+    # 没记是哪台手机交的旧记录：手机说放手就收（不然每次同步都带回手机，删了又冒出来）
+    _release(group, ["old-done", "old-failed", "no-task"])
+    cs.sync_device(_device(), transport=gt)
+    book = _book_file()
+    assert {t: e["state"] for t, e in book.items()} == {"old-done": "released", "old-failed": "released", "no-task": "released"}
+    assert json.loads((_phone / cs.DEST / cs.RESULTS).read_text())["tasks"] == {}, "收掉的不再带回手机"
 
 
 def test_record_dropped_only_when_its_phone_releases_it(env, tmp_path):
