@@ -163,10 +163,11 @@ struct RootView: View {
     }
 }
 
-/// 底下四个页签。别的页面要换页签就改 @AppStorage(MainTab.key)
+/// 底下的页签（云端只在设了服务器地址时才有）。别的页面要换页签就改 @AppStorage(MainTab.key)。
+/// 存着的数字不能改：cloud 是后加的，排在书架后面，但数值是 4
 enum MainTab {
     static let key = "main.tab"
-    static let latest = 0, library = 1, review = 2, settings = 3
+    static let latest = 0, library = 1, review = 2, settings = 3, cloud = 4
 }
 
 struct MainTabs: View {
@@ -175,14 +176,25 @@ struct MainTabs: View {
     @Environment(RunningTasks.self) private var running
     @Environment(\.palette) private var p
     /// 当前页签：设置页的几个数点了会换到书架、复盘
-    @AppStorage(MainTab.key) private var tab = MainTab.latest
+    @AppStorage(MainTab.key) private var storedTab = MainTab.latest
+    @State private var cloud = CloudSession.shared
+    /// 云端页签：设了服务器地址才有
+    private var cloudOn: Bool { cloud.endpoint != nil }
+    /// 存的是云端但现在没有这个页签（没设地址）：显示最新，不留空白
+    private var tab: Binding<Int> {
+        Binding(get: { storedTab == MainTab.cloud && !cloudOn ? MainTab.latest : storedTab }, set: { storedTab = $0 })
+    }
 
     var body: some View {
-        TabView(selection: $tab) {
+        TabView(selection: tab) {
             NavigationStack { LatestView() }
                 .tabItem { Label("最新", systemImage: "doc.text") }.tag(MainTab.latest)
             NavigationStack { LibraryView() }
                 .tabItem { Label("书架", systemImage: "books.vertical") }.tag(MainTab.library)
+            if cloudOn {
+                NavigationStack { CloudView() }
+                    .tabItem { Label("云端", systemImage: "cloud") }.tag(MainTab.cloud)
+            }
             ReviewStack()
                 .tabItem { Label("复盘", systemImage: "clock.arrow.circlepath") }.tag(MainTab.review)
             NavigationStack { MeView() }

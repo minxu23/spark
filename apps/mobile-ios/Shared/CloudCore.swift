@@ -471,3 +471,64 @@ enum CloudImage {
         return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
     }
 }
+
+// MARK: 云端页的栏
+
+/// 云端页的栏怎么分：只有纯逻辑（Foundation），不碰界面；iOS 和 Mac 共用。
+/// 栏：星标、稍后再读、广场、论文、会议、播客、信息、报告、（其他）、我的。订阅的种类认得五个，别的种类归「其他」，有才列
+enum CloudKinds {
+    static let starred = "starred", later = "later", square = "square", mine = "mine"
+    private static let kindPrefix = "kind:"
+    static let other = "other"
+    /// 认得的种类（目录里订阅的种类）和栏名，按栏的顺序
+    static let known: [(kind: String, label: String)] = [("papers", "论文"), ("meetings", "会议"), ("podcast", "播客"), ("track", "信息"), ("reports", "报告")]
+    /// 没存过栏时看哪一栏
+    static var defaultTab: String { tab("papers") }
+
+    /// 种类归到哪一栏：订阅的种类和最新里单条的种类（单数、episode、article）都认；认不得的返回 other，空串返回 nil
+    static func canonical(_ kind: String) -> String? {
+        switch kind {
+        case "": nil
+        case "papers", "paper": "papers"
+        case "meetings", "meeting": "meetings"
+        case "podcast", "episode": "podcast"
+        case "track", "article": "track"
+        case "reports", "report": "reports"
+        default: other
+        }
+    }
+
+    /// 栏名。认不得的种类叫「其他」，不显示种类原文
+    static func label(_ kind: String) -> String {
+        known.first { $0.kind == canonical(kind) }?.label ?? "其他"
+    }
+
+    /// 栏的取值：种类栏是 "kind:podcast"
+    static func tab(_ kind: String) -> String { kindPrefix + kind }
+    static func kind(of tab: String) -> String? { tab.hasPrefix(kindPrefix) ? String(tab.dropFirst(kindPrefix.count)) : nil }
+
+    /// 目录里有没有认不得的非空种类
+    static func hasOther(_ catalog: [CloudCatalogItem]) -> Bool { catalog.contains { canonical($0.kind) == other } }
+
+    /// 栏的列表（登录后）：认得的五栏总在，「其他」有才在
+    static func tabs(_ catalog: [CloudCatalogItem]) -> [(value: String, label: String)] {
+        [(starred, "星标"), (later, "稍后再读"), (square, "广场")]
+            + known.map { (tab($0.kind), $0.label) }
+            + (hasOther(catalog) ? [(tab(other), "其他")] : [])
+            + [(mine, "我的")]
+    }
+
+    /// 存着的栏现在没有了（旧的最新、推荐、关注，或没了的种类栏）：回到论文；没了的种类栏有「其他」就去「其他」
+    static func shown(_ stored: String, catalog: [CloudCatalogItem]) -> String {
+        let all = tabs(catalog)
+        if all.contains(where: { $0.value == stored }) { return stored }
+        if let k = kind(of: stored), k != "papers", all.contains(where: { $0.value == tab(other) }) { return tab(other) }
+        return defaultTab
+    }
+
+    /// 最新里属于这个种类栏的：按单条的订阅号在目录里查订阅的种类；目录里找不到订阅的不算。不按单条自己的种类筛，什么种类的单条都不丢
+    static func items(_ latest: [CloudLatestItem], kind: String, catalog: [CloudCatalogItem]) -> [CloudLatestItem] {
+        let ids = Set(catalog.filter { canonical($0.kind) == kind || (kind == other && $0.kind.isEmpty) }.map(\.id))
+        return latest.filter { ids.contains($0.subID) }
+    }
+}

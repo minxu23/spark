@@ -68,6 +68,15 @@ enum CloudFixtureStub {
             let id = String(path.dropFirst(9)).removingPercentEncoding ?? ""
             follows.remove(id)
             return json(200, "{\"sub_id\": \"\(id)\", \"following\": false}")
+        case ("GET", "/private/tree"):
+            let names = ["Spark/笔记/随手记.md", "Spark/笔记/读书/第一章.md", "Spark/论文/示例论文笔记.md"]
+            let files = names.map { "{\"path\": \"\($0)\", \"sha\": \"0000000000000000000000000000000000000000\", \"size\": 120, \"mtime_ms\": 1796000000000}" }
+            return json(200, "{\"version\": 1, \"files\": [" + files.joined(separator: ", ") + "]}")
+        case ("GET", "/private/file"):
+            let p = q["path"] ?? ""
+            guard p.hasSuffix(".md") else { return error(404, "not_found", "没有这个文件") }
+            let text = "# 我的样例笔记\n\n这是私有区的样例文件，只读。\n\n- 路径：\(p)\n- 在这里不能改、不能删\n"
+            return CloudResponse(status: 200, body: Data(text.utf8), headers: ["content-type": "text/markdown"])
         case ("GET", "/public/file"):
             let p = q["path"] ?? ""
             if p.hasSuffix(".png") { return CloudResponse(status: 200, body: png, headers: ["content-type": "image/png"]) }

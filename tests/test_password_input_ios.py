@@ -79,7 +79,7 @@ def _field(src, anchor, end):
 
 def _sheet():
     cloud = swift_src("Spark/CloudViews.swift")
-    return cloud[cloud.index("struct CloudAuthSheet"):cloud.index("// MARK: 书架的云端页签")]
+    return cloud[cloud.index("struct CloudAuthSheet"):cloud.index("// MARK: 云端页")]
 
 
 def test_vault_field_rejects_and_reverts():
@@ -134,7 +134,7 @@ def test_no_password_text_in_hints_or_logs():
 
 def test_cloud_failure_clears_password_not_email():
     cloud = swift_src("Spark/CloudViews.swift")
-    sheet = cloud[cloud.index("struct CloudAuthSheet"):cloud.index("// MARK: 书架的云端页签")]
+    sheet = cloud[cloud.index("struct CloudAuthSheet"):cloud.index("// MARK: 云端页")]
     submit = sheet[sheet.index("private func submit()"):]
     catch_all = submit[submit.index("} catch {"):]
     assert "note = cloudMessage(error)" in catch_all and 'password = ""' in catch_all

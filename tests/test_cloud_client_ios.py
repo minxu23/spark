@@ -828,6 +828,8 @@ def test_静态_令牌只经钥匙串_不落盘_UserDefaults白名单():
             if re.search(r"UserDefaults|AppStorage|SceneStorage|\bd\.setValue\(|\.removeObject|\.set\(|\bforKey:", line):
                 if "let d = UserDefaults.standard" in line or "private enum Key" in line:
                     continue
+                if '@AppStorage("cloud.tab") private var tabRaw' in line:     # 云端页选了哪一栏（界面偏好，不是账号数据）
+                    continue
                 m = re.search(r"\b(?:d|UserDefaults\.standard)\.(set|removeObject|string|double)\(([^\n]*?)(?:, )?forKey: Key\.(host|email|expires)\)", line) or \
                     re.search(r"\bd\.removeObject\(forKey: Key\.(host|email|expires)\)", line)
                 assert m, f"{name}:{n} UserDefaults 只许存 host、email、expires：{line.strip()}"
@@ -881,16 +883,20 @@ def test_静态_URLSession拒绝重定向_不缓存_证书照常校验():
 
 
 def test_静态_云端内容不进笔记库_搜索_最新页_同步():
-    mentions = {p.name for p in [*SPARK.glob("*.swift"), *SHARED.glob("*.swift")] if re.search(r"\bCloud(Store|Session|Shelf|ArticleRef|ArticleView|Cache|HTTP|Path|Parse|Request|Image|Race)\b|mdCloudImage", p.read_text(encoding="utf-8"))}
-    assert mentions <= {"CloudCore.swift", "CloudClient.swift", "CloudHTTP.swift", "CloudViews.swift", "CloudFixtureStub.swift", "LibraryView.swift", "MeView.swift", "Markdown.swift"}, mentions
+    mentions = {p.name for p in [*SPARK.glob("*.swift"), *SHARED.glob("*.swift")] if re.search(r"\bCloud(Store|Session|View|ArticleRef|ArticleView|Cache|HTTP|Path|Parse|Request|Image|Race)\b|mdCloudImage", p.read_text(encoding="utf-8"))}
+    assert mentions <= {"CloudCore.swift", "CloudClient.swift", "CloudHTTP.swift", "CloudViews.swift", "CloudFixtureStub.swift", "SparkApp.swift", "MeView.swift", "Markdown.swift"}, mentions
     for n in ["Vault.swift", "LibrarySearch.swift", "LatestView.swift", "DeviceSync.swift", "Library.swift", "LocalNotes.swift", "ServerLink.swift"]:
         assert n not in mentions, n
     for name in ALL_CLOUD + ["CloudFixtureStub.swift"]:
         t = _text(name)
+        if name == "CloudFixtureStub.swift":
+            t = t.replace('("GET", "/private/tree")', "").replace('("GET", "/private/file")', "")
+        if name == "CloudViews.swift":      # 我的（云端私有区）只读：只有这两个 GET 请求路径，别的 /private 不许出现（test_cloud_tab_ios.py 查没有写、删）
+            t = t.replace('path: "/private/tree"', "").replace('path: "/private/file"', "")
         for bad in ["Vault.root", "@Environment(Vault.self)", "vault.", "LibrarySearch", "Outbox", "ServerTasks", "ClipProcessor", "/private"]:
             assert bad not in t, (name, bad)
     lib = (SPARK / "LibraryView.swift").read_text(encoding="utf-8")
-    assert lib.index("(Self.cloudTab, \"云端\")") < lib.index("(Self.vaultTab, \"保险箱\")")
+    assert "CloudShelf" not in lib and "cloudTab" not in lib                  # 云端已搬到底栏（细查在 test_cloud_tab_ios.py）
     view = _text("CloudViews.swift")
     art = view[view.index("struct CloudArticleView"):]
     assert "mdEdit" not in art and "highlight" not in art.lower() and "ReaderShell" not in art
@@ -941,13 +947,12 @@ def test_静态_登录过期_换地址_退出_清干净():
 
 def test_静态_界面_重取_不重建List_文章退回():
     view = _text("CloudViews.swift")
-    shelf = _block(view, "struct CloudShelf")
+    shelf = _block(view, "struct CloudView")
     assert re.search(r"\.task\(id: [^\n]*latestLoaded", shelf)           # 修 4：关注变了，最新重取
     art = _block(view, "struct CloudArticleView")
     assert "session.generation" in art and "dismiss()" in art and ".onChange(of: session.generation" in art   # 修 7
-    lib = _text("LibraryView.swift")
-    assert "CloudPullRefresh" not in lib                                # 修 6：不再用会换视图标识的 if/else 修饰器
-    assert len(re.findall(r"\.refreshable\s*\{", lib)) == 1 and "CloudStore.shared.reloadLatest()" in lib
+    assert "CloudPullRefresh" not in view                               # 修 6：不再用会换视图标识的 if/else 修饰器
+    assert len(re.findall(r"\.refreshable\s*\{", shelf)) == 1 and "store.reloadLatest()" in shelf
     md = _text("Markdown.swift")
     cloud = md[md.index("if offline, let cloudImage"):md.index("if offline {")]
     assert "CloudImage.thumbnail" in cloud and "UIImage(data:" not in cloud   # 修 3
@@ -986,7 +991,7 @@ def test_IP地址_钥匙串account和缓存文件夹名不涉及(probe):
     assert "kSecAttrAccount as String: account" in client                                                # account 直接用 endpoint.id
 
 
-KEY_NAMES = {"spark.cloud.token", "cloud.host", "cloud.email", "cloud.expires"}     # 钥匙串 service 和 UserDefaults 键名，不是域名
+KEY_NAMES = {"spark.cloud.token", "cloud.host", "cloud.email", "cloud.expires", "cloud.tab", "doc.text"}   # doc.text 是 SF Symbol 名     # 钥匙串 service 和 UserDefaults 键名，不是域名
 
 
 def test_静态_Cloud代码里没有域名字面量():

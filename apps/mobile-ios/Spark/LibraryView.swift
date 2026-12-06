@@ -13,17 +13,12 @@ struct LibraryView: View {
     static let later = "later"
     /// 「保险箱」页签：只在笔记库里有保险箱时出现，排在最后（报告后面）
     static let vaultTab = "vault"
-    /// 「云端」页签（Spark Cloud 公共内容，只读）：登录后才出现，排在保险箱前面（保险箱永远最后）
-    static let cloudTab = "cloud"
-    @State private var cloud = CloudSession.shared
-    /// 登录了、或刚因登录过期被清掉（页签上显示「登录过期了」）才显示
-    private var cloudShown: Bool { cloud.loggedIn || cloud.notice != nil }
     /// 保险箱页签现在能不能用（笔记库里没有保险箱就不显示；存着的「vault」当作默认页签）
     private var vaultShown: Bool { VaultBoxSession.exists(vault) }
     /// 真正显示的页签：存的是保险箱但保险箱没了，回到默认的剪藏
     private var shownTab: String {
         if tabRaw == Self.vaultTab && !vaultShown { return Category.clip.rawValue }
-        if tabRaw == Self.cloudTab && !cloudShown { return Category.clip.rawValue }
+        if tabRaw == "cloud" { return Category.clip.rawValue }   // 云端早先是书架的一个页签，现在是底栏的页签；存着的当作剪藏
         return tabRaw
     }
     @Environment(\.scenePhase) private var scenePhase
@@ -116,7 +111,6 @@ struct LibraryView: View {
             if needle.isEmpty {
                 PageStatus(text: shelfNote, warning: badge.failed)
                 SectionTabs(items: [(Self.starred, "星标"), (Self.later, "稍后再读")] + Self.order.map { ($0.rawValue, $0.label) }
-                                + (cloudShown ? [(Self.cloudTab, "云端")] : [])
                                 + (vaultShown ? [(Self.vaultTab, "保险箱")] : []),
                             selection: Binding(get: { shownTab }, set: { tabRaw = $0 }))
             }
@@ -125,8 +119,6 @@ struct LibraryView: View {
 
             if !needle.isEmpty {
                 searchResults
-            } else if shownTab == Self.cloudTab {
-                CloudShelf()
             } else if shownTab == Self.vaultTab {
                 VaultBoxContent(lockRow: true)
             } else if tabRaw == Self.starred {
@@ -214,15 +206,8 @@ struct LibraryView: View {
             if shownTab == Self.vaultTab { await VaultBoxSession.shared.load(vault) }
         }
         .task(id: needle.isEmpty ? "" : "search|\(vault.libraryVersion)") { if !needle.isEmpty { await loadCorpus() } }
-        // 一直挂着（按页签换 if/else 会让整个 List 重建）；只有云端页签有动作，别的页签下拉什么也不做（书架原来没有下拉刷新）
-        .refreshable {
-            guard shownTab == Self.cloudTab && needle.isEmpty else { return }
-            await CloudStore.shared.reloadLatest()
-            await CloudStore.shared.reloadCatalog()
-        }
         .searchable(text: $query, prompt: "搜索笔记、节目、文章、剪藏和报告")
         .navigationDestination(for: Show.self) { ShowView(show: $0) }
-        .navigationDestination(for: CloudArticleRef.self) { CloudArticleView(ref: $0) }
         .navigationDestination(for: FoldRoute.self) { FoldDigestView(ruleID: $0.ruleID) }
         .navigationDestination(for: Episode.self) { ReaderView(episode: $0) }
         .navigationDestination(for: Doc.self) { DocReaderView(doc: $0) }
