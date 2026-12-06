@@ -8,6 +8,9 @@ import tempfile
 
 import pytest
 
+# temp/ 下是 git worktree、备份、交接存档（.gitignore 里有 /temp/）：里面有整份仓库的测试，同名模块会撞，不收集
+collect_ignore_glob = ["temp/*"]
+
 # ---- 整个测试进程：不许打开浏览器 ----
 # 个人版服务启动后 1.2 秒会在线程里调 webbrowser.open（server/server.py）。漏设 SPARK_NO_BROWSER 的测试
 # 一旦跑到那里，就会在用户的浏览器里弹出 Spark 窗口。所以 webbrowser 的打开函数一律换成调用就抛错的替身。
