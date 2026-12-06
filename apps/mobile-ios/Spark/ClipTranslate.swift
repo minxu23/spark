@@ -42,6 +42,13 @@ enum ClipTranslate {
         return ka.unicodeScalars.contains { $0.value >= 97 && $0.value <= 122 } && ka == keep(b)
     }
 
+    /// 去掉空白和 * _ 强调符号以后，a 跟 others 里某一个完全一样（汉字也要一样），而且不是空的
+    static func sameText(_ a: String, _ others: [String]) -> Bool {
+        func k(_ s: String) -> String { s.replacingOccurrences(of: #"[\s*_]"#, with: "", options: .regularExpression) }
+        let ka = k(a)
+        return !ka.isEmpty && others.contains { k($0) == ka }
+    }
+
     private static func pieces(_ markdown: String) -> [Piece] {
         var out: [Piece] = [], code: [String]?
         // 连着的列表项在原文里只隔一个换行：拆开，一项一段译文
@@ -59,6 +66,16 @@ enum ClipTranslate {
                 continue
             }
             if b.hasPrefix("```"), !b.dropFirst(3).contains("```") { code = [b]; continue }
+            // 前面那段原文已经有译文，这一段「> 」跟那段译文一样（不看空白和 * _ 强调符号）：
+            // 是以前补译叠出来的重复译文（12-06 两篇论文的参考文献叠了 34 段），原样留着，不再送去翻译
+            if b.hasPrefix("> "), let last = out.indices.last {
+                let owner = out[last].dupOf ?? last
+                if !out[owner].plain, let tr = out[owner].translated, !tr.isEmpty,
+                   sameText(String(b.dropFirst(2)), [out[owner].marker + tr, tr]) {
+                    out.append(Piece(original: b, plain: true, dupOf: owner))
+                    continue
+                }
+            }
             // 已经译过的（补译时）：带汉字的「> 」段紧跟在原文后面，就是它的译文，留着不再送去翻译
             if b.hasPrefix("> "), b.range(of: #"\p{Han}"#, options: .regularExpression) != nil,
                let last = out.indices.last, !out[last].plain, out[last].translated == nil {
@@ -72,7 +89,9 @@ enum ClipTranslate {
             // 前面那段已经有译文了，这一段是以前补译叠出来的重复（12-06 一篇剪藏的署名叠到 8 行）：原样留着，不再翻译
             if b.hasPrefix("> "), let last = out.indices.last {
                 let owner = out[last].dupOf ?? last
-                if !out[owner].plain, sameLetters(String(b.dropFirst(2)), out[owner].source) {
+                // 原文以「33. 」这类编号开头时 source 去掉了编号，译文还带着：连编号一起也比一次
+                if !out[owner].plain, sameLetters(String(b.dropFirst(2)), out[owner].source)
+                    || sameLetters(String(b.dropFirst(2)), out[owner].marker + out[owner].source) {
                     if out[owner].translated == nil {
                         let tr = String(b.dropFirst(2))
                         let marker = out[owner].marker
