@@ -65,6 +65,10 @@ struct CloudSettingsCard: View {
                         }
                         .buttonStyle(.plain)
                     }
+                    if session.tokenOnlyInMemory {
+                        divider
+                        Text(CloudSession.tokenOnlyInMemoryNotice).font(.system(size: 13)).foregroundStyle(p.danger).padding(.vertical, 10)
+                    }
                     if let exp = session.expiresAt {
                         divider
                         HStack { Text("登录有效期到 \(exp.formatted(cloudDateStyle))").foregroundStyle(p.ink2); Spacer() }.frame(minHeight: 48)

@@ -285,7 +285,7 @@ final class CloudLogicTests: XCTestCase {
         XCTAssertEqual(CloudLogic.emptyLatest(noFollows: true), "还没有关注的订阅。到「管理关注」里打开几个。")
         XCTAssertEqual(CloudLogic.emptyLatest(noFollows: false), "这里还没有内容")
         XCTAssertTrue(CloudSession.keychainDeleteNotice.contains("钥匙串访问"))
-        XCTAssertTrue(CloudSession.keychainWriteError.contains("钥匙串访问"))
+        XCTAssertTrue(CloudSession.tokenOnlyInMemoryNotice.contains("钥匙串访问"))
         XCTAssertTrue(CloudLogic.keychainLockedHelp.contains("钥匙串访问"))
     }
 

@@ -15,7 +15,15 @@ struct CloudView: View {
             case .gate:
                 CloudGate()
             case .content:
-                CloudBrowser(model: model, body: CloudLogic.tabBody(tab, catalog: store.catalog, squareSupported: store.squareSupported))
+                VStack(spacing: 0) {
+                    if session.tokenOnlyInMemory {
+                        Text(CloudSession.tokenOnlyInMemoryNotice).font(.callout).foregroundStyle(SparkTheme.statusWarn)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 8)
+                        Divider()
+                    }
+                    CloudBrowser(model: model, body: CloudLogic.tabBody(tab, catalog: store.catalog, squareSupported: store.squareSupported))
+                }
                     // 目录在哪一栏都要有：侧栏「其他」和存着的栏回落都靠它
                     .task(id: session.generation) { if !store.catalogLoaded { await store.reloadCatalog() } }
                     // 昵称、广场也问一次：推荐按钮要知道服务器有没有这两个功能

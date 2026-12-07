@@ -1139,12 +1139,30 @@ def test_make_app_选签名身份_假security_覆盖四种输出(name, tmp_path)
     assert "Apple" not in r.stdout and "Name" not in r.stdout   # 不输出身份名
 
 
-def test_静态_finishAuth写钥匙串失败_先作废令牌再报错():
+def test_静态_finishAuth写钥匙串失败_令牌放内存照常登录():
+    """12-07 用户：Mac 上拒绝钥匙串授权，手动输邮箱密码也要能登录"""
     session = _block(_text("CloudClient.swift"), "final class CloudSession")
     fa = _block(session, "private func finishAuth")
-    assert fa.index("CloudTokenStore.write") < fa.index("/auth/logout") < fa.index("throw CloudFormError(Self.keychainWriteError)")
-    assert "Task.detached" in fa
-    assert not re.search(r"CloudFormError\([^)]*token", fa)
+    assert "memoryToken = CloudTokenStore.write(auth.token, account: ep.id) ? nil : (ep.id, auth.token)" in fa
+    assert "throw" not in fa[fa.index("CloudTokenStore.write"):]          # 存不进不再报错
+    assert "/auth/logout" not in fa and "keychainWriteError" not in session
+    assert fa.index("CloudTokenStore.write") < fa.index("loggedIn = true")
+    assert not re.search(r"CloudFormError\([^)]*token", session)
+    # 内存令牌：authed 先用它（同一地址），logout 用它作废，clearAll 清掉（退出、换地址、401 都经 clearAll）
+    au = _block(session, "func authed(")
+    assert au.index("memoryToken") < au.index("CloudTokenStore.lookup") and "m.account == ep.id" in au
+    assert "currentToken(ep)" in _block(session, "func logout()")
+    assert "keychainLocked = false" in fa      # 内存登录后 retryKeychain 不能把人踢回登录卡片
+    ct = _block(session, "private func currentToken")
+    assert ct.index("memoryToken") < ct.index("CloudTokenStore.lookup") and "m.account == ep.id" in ct
+    ios = (ROOT / "apps" / "mobile-ios" / "Spark" / "CloudViews.swift").read_text(encoding="utf-8")
+    assert "session.tokenOnlyInMemory" in ios and "CloudSession.tokenOnlyInMemoryNotice" in ios
+    assert "memoryToken = nil" in _block(session, "private func clearAll")
+    assert "clearAll(" in _block(session, "func setAddress") and "clearAll(" in _block(session, "func expire()")
+    # 内存令牌不进 UserDefaults、日志
+    for line in session.split("\n"):
+        if "memoryToken" in line or "auth.token" in line:
+            assert "UserDefaults" not in line and "print(" not in line and "Logger" not in line and "d.set" not in line
     assert "keychainLocked = false" in _block(session, "private func clearAll")
     assert "keychainDeleteNotice" in _block(session, "func expire()")
 

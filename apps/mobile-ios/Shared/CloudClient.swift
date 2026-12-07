@@ -7,7 +7,8 @@ import UIKit
 
 /// Spark Cloud 客户端（公共这一侧）：令牌、会话、联网、缓存。纯逻辑在 CloudCore.swift。
 ///
-/// 令牌只在三个地方出现：钥匙串（CloudTokenStore）、内存里这一次请求的局部变量、Authorization 请求头。
+/// 令牌只在四个地方出现：钥匙串（CloudTokenStore）、钥匙串存不进时 CloudSession 的内存兜底（memoryToken，退出 App 就没了）、
+/// 内存里这一次请求的局部变量、Authorization 请求头。
 /// 不进 UserDefaults、文件、日志、崩溃记录、网址。UserDefaults 里只有服务器地址、邮箱、令牌到期时刻（都不是秘密）。
 /// 样例库模式（Fixture.isOn）：钥匙串换成内存、联网换成 CloudFixtureStub（DEBUG 构建），不发真实请求。
 
@@ -176,6 +177,12 @@ final class CloudSession {
     /// 钥匙串暂时读不了：资料留着，这次不加载令牌（retryKeychain 再试）
     private(set) var keychainLocked = false
 
+    /// 登录时令牌存不进钥匙串（比如 Mac 上拒绝了钥匙串授权）：令牌只放在内存里，照常登录；退出 App 后要重新登录。
+    /// 只给 authed 和 logout 用；不进 UserDefaults、文件、日志、错误文字。退出、换地址、401 时清掉
+    private var memoryToken: (account: String, token: String)?
+    /// 这次登录只在内存里（界面显示 tokenOnlyInMemoryNotice）
+    var tokenOnlyInMemory: Bool { memoryToken != nil }
+
     /// 昵称只在内存里：登录、注册时从账号对象取；以前登录的，进设置页或云端页时问一次 /auth/session
     private(set) var nickname: CloudNickname = .unknown
 
@@ -266,13 +273,9 @@ final class CloudSession {
             throw CloudText.parseError(status: r.status, body: r.body, retryAfter: r.headers["retry-after"])
         }
         let auth = try CloudParse.auth(r.body)
-        guard CloudTokenStore.write(auth.token, account: ep.id) else {
-            // 存不进钥匙串：服务端那边这个令牌已经发出。先在后台作废它（照 logout()，结果不管），再报错。令牌不进日志和错误文字
-            if let out = try? CloudRequest.make(ep, method: "POST", path: "/auth/logout", token: auth.token) {
-                Task.detached { _ = try? await CloudHTTP.send(out) }
-            }
-            throw CloudFormError(Self.keychainWriteError)
-        }
+        // 存不进钥匙串（拒绝授权、条目归旧签名）：令牌只放内存，照常登录，界面提示退出 App 后要重新登录。令牌不进日志和错误文字
+        memoryToken = CloudTokenStore.write(auth.token, account: ep.id) ? nil : (ep.id, auth.token)
+        keychainLocked = false
         email = auth.email
         expiresAt = auth.expiresAt
         nickname = auth.nickname
@@ -287,12 +290,19 @@ final class CloudSession {
     /// 先取出令牌、立刻清本机（令牌、缓存、界面状态），再在后台请服务端作废这个令牌；后台那一步失败不管
     func logout() {
         var spec: CloudRequestSpec?
-        if let ep = endpoint, case .token(let token) = CloudTokenStore.lookup(account: ep.id) {
+        if let ep = endpoint, let token = currentToken(ep) {
             spec = try? CloudRequest.make(ep, method: "POST", path: "/auth/logout", token: token)
         }
         clearAll(keepNotice: false)
         generation += 1
         if let spec { Task.detached { _ = try? await CloudHTTP.send(spec) } }
+    }
+
+    /// 退出时要作废的令牌：先看内存兜底，再看钥匙串
+    private func currentToken(_ ep: CloudEndpoint) -> String? {
+        if let m = memoryToken, m.account == ep.id { return m.token }
+        if case .token(let t) = CloudTokenStore.lookup(account: ep.id) { return t }
+        return nil
     }
 
     /// 401：令牌没用了。清令牌、缓存、界面状态，提示重新登录
@@ -305,15 +315,16 @@ final class CloudSession {
 
     #if os(macOS)
     static let keychainDeleteNotice = "钥匙串里旧的登录信息删不掉。请打开「钥匙串访问」，删除名为 spark.cloud.token 的条目"
-    static let keychainWriteError = "令牌存不进钥匙串。请打开「钥匙串访问」，删除名为 spark.cloud.token 的条目后再登录"
+    static let tokenOnlyInMemoryNotice = "这次登录没存进钥匙串，只在这次打开 App 时有效；退出 App 后要重新登录。想下次不用再登录：允许 Spark 访问钥匙串，或在「钥匙串访问」里删除名为 spark.cloud.token 的条目，再退出登录、重新登录"
     #else
     static let keychainDeleteNotice = "钥匙串里旧的登录信息这次没删掉，请解锁设备后再试"
-    static let keychainWriteError = "令牌存不进钥匙串"
+    static let tokenOnlyInMemoryNotice = "这次登录没存进钥匙串，只在这次打开 App 时有效；退出 App 后要重新登录"
     #endif
 
     @discardableResult
     private func clearAll(keepNotice: Bool) -> Bool {
         var failed = false
+        memoryToken = nil
         if let ep = endpoint { failed = CloudTokenStore.deleteFailed(CloudTokenStore.delete(account: ep.id)) }
         CloudCache.clearAll()
         CloudStore.shared.reset()
@@ -369,7 +380,9 @@ final class CloudSession {
     func authed(maxBytes: Int = 8_000_000, _ make: (CloudEndpoint, String) throws -> CloudRequestSpec) async throws -> CloudResponse {
         guard let ep = endpoint else { throw CloudError.unauthorized }
         let token: String
-        switch CloudTokenStore.lookup(account: ep.id) {
+        let found: CloudTokenStore.Lookup
+        if let m = memoryToken, m.account == ep.id { found = .token(m.token) } else { found = CloudTokenStore.lookup(account: ep.id) }
+        switch found {
         case .token(let t): token = t
         case .missing: throw CloudError.unauthorized
         case .unavailable: keychainLocked = true; throw CloudError.network     // 钥匙串暂时读不了：这次不加载，不当成登录过期

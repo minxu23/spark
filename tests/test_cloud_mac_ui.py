@@ -215,6 +215,9 @@ def test_静态_密码框只收英文键盘字符_不转换():
 def test_静态_登录卡片_钥匙串提示_通知_忘记密码():
     gate = _block(_text("CloudView.swift"), "struct CloudGate")
     assert "session.keychainLocked" in gate and "CloudLogic.keychainLockedHelp" in gate and "session.retryKeychain()" in gate
+    # 登录只在内存里时，云端各栏顶上提示退出 App 后要重新登录
+    view = (MAC / "CloudView.swift").read_text(encoding="utf-8")
+    assert "session.tokenOnlyInMemory" in view and "CloudSession.tokenOnlyInMemoryNotice" in view
     assert "session.notice" in gate
     assert "忘了密码请联系管理员" in gate
     assert "用邀请码注册" in gate and "注册并登录" in gate
