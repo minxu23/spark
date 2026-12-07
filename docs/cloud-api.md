@@ -176,7 +176,7 @@
 
 ## 剪藏推荐进广场（Spark Cloud v0.3 第 c 批）
 
-代码在 `cloud/api/square_clips.py`（接口）、`cloud/public/square_clips.py`（规则、文件）；去笔记在 `core/annotations.py`（`strip_notes`、`notes_left`）。规格：`temp/cloud-分类订阅和广场-spec.md` 4.2–4.5 节。
+代码在 `cloud/api/square_clips.py`（接口）、`cloud/public/square_clips.py`（规则、文件）；去笔记在 `core/annotations.py`（`strip_notes`、`notes_left`）。规格：`docs/云端规格/v0.3-分类订阅和广场.md` 4.2–4.5 节。
 
 **能力探测**：`POST /square/clips` 回 404 `not_found`，表示这台服务器还不能推荐剪藏（v0.3 第 b 批及以前）。
 

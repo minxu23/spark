@@ -596,7 +596,7 @@ def annotated_docs(root: str = "") -> list[tuple[str, float, dict]]:
     return sorted(out, key=lambda r: r[1], reverse=True)
 
 
-# ---- 推荐到云端广场前去掉笔记（Spark Cloud v0.3，temp/cloud-分类订阅和广场-spec.md 4.2 节）
+# ---- 推荐到云端广场前去掉笔记（Spark Cloud v0.3，docs/云端规格/v0.3-分类订阅和广场.md 4.2 节）
 # 剪藏推荐上云前，客户端先调 strip_notes：划线还原成原文，批注号、批注脚注、读后感、「以前的划线」一节、
 # 正文开头的「- 备注：」一行都去掉；文件头只留 SHARE_FRONT_KEYS。服务端用 notes_left 再查一遍。
 # 两边都跳过代码块和行内代码（同一行里成对的单个反引号）。代码块照 CommonMark 的围栏（反引号 ``` 和波浪号 ~~~）：

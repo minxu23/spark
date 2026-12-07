@@ -1,4 +1,4 @@
-"""推荐公共条目（Spark Cloud v0.3；规则来自 temp/cloud-v0.4-spec.md 第 4 节、cloud-分类订阅和广场-spec.md 第 4 节）。
+"""推荐公共条目（Spark Cloud v0.3；规则来自 docs/云端规格/v0.3-昵称和推荐.md 第 4 节、v0.3-分类订阅和广场.md 第 4 节）。
 
 这里只管表和规则，不看文件系统：「这个 path 能不能推荐」由接口层（cloud/api/square.py）查。
 

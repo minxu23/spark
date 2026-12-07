@@ -1,4 +1,4 @@
-"""Spark Cloud v0.3 第 c 批：剪藏推荐进广场、Python 去笔记（temp/cloud-分类订阅和广场-spec.md 4.2–4.5、8 节）。
+"""Spark Cloud v0.3 第 c 批：剪藏推荐进广场、Python 去笔记（docs/云端规格/v0.3-分类订阅和广场.md 4.2–4.5、8 节）。
 
 核对：去笔记对表（tests/fixtures/strip_notes_cases.json，Swift 读同一个文件）；服务端拒收带笔记的；文件头白名单；
 同一篇两人推荐只有一份；原链接是公共文章时推荐落到那篇；图片的头、sha、上限、缺图；草稿只有本人能动；

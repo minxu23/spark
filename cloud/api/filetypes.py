@@ -36,7 +36,7 @@ def apply(resp, name: str) -> None:
 
 
 def magic_ok(name: str, data: bytes) -> bool:
-    """图片的文件头跟扩展名对得上（temp/cloud-v0.5-spec.md 1.1 节）：png、jpg/jpeg、gif、webp。别的扩展名一律不对。
+    """图片的文件头跟扩展名对得上（docs/云端规格/v0.4-私有区上传和回收区.md 1.1 节）：png、jpg/jpeg、gif、webp。别的扩展名一律不对。
     广场剪藏的图片（cloud/public/square_clips）用它；SVG 不收。"""
     lower = name.lower()
     dot = lower.rfind(".")

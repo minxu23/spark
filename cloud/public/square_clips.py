@@ -1,4 +1,4 @@
-"""广场里的剪藏副本（Spark Cloud v0.3 第 c 批；temp/cloud-分类订阅和广场-spec.md 4.3、4.4 节）。
+"""广场里的剪藏副本（Spark Cloud v0.3 第 c 批；docs/云端规格/v0.3-分类订阅和广场.md 4.3、4.4 节）。
 
 三步：建草稿（create_draft）→ 传图（put_image）→ 发布（publish）。最后一个推荐人撤回时副本进回收区（after_withdraw）。
 24 小时没发布的草稿由 worker 清掉（purge_drafts）。接口层（cloud/api/square_clips.py）只做请求解析和限速。

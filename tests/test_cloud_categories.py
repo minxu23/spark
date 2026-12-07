@@ -1,4 +1,4 @@
-"""云端 v0.3 第 a 批：会议、论文分类订阅（temp/cloud-分类订阅和广场-spec.md 第 1、2 节，第 8 节「分类订阅」）。
+"""云端 v0.3 第 a 批：会议、论文分类订阅（docs/云端规格/v0.3-分类订阅和广场.md 第 1、2 节，第 8 节「分类订阅」）。
 
 核对：
 - --kind meetings / papers 加得上；subscriptions.json 里 kind 是 podcast / track，cloud_kind 是 meetings / papers；

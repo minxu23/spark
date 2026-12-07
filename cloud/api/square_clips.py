@@ -1,4 +1,4 @@
-"""/api/v1/square/clips：把本地剪藏推荐进广场（Spark Cloud v0.3 第 c 批；temp/cloud-分类订阅和广场-spec.md 4.3 节）。
+"""/api/v1/square/clips：把本地剪藏推荐进广场（Spark Cloud v0.3 第 c 批；docs/云端规格/v0.3-分类订阅和广场.md 4.3 节）。
 
 三步，都要登录，账号一律取自令牌：
 - POST /square/clips {markdown, note, images: [{name, sha256, size}]} → {id, path, need, existing}
