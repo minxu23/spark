@@ -19,7 +19,8 @@
 #   5. 系统用户 spark（不能登录）
 #   6. 数据盘（--data-device）。完全空白才格式化成 ext4；已有 ext4 就跳过；
 #      有别的东西（分区表、别的文件系统）就停下。按 UUID 写进 /etc/fstab，挂到 /mnt/spark，归 spark，0700
-#   7. 目录 /opt/spark、/opt/spark/releases、/opt/spark/bin、/etc/spark（root 0700，放钥匙文件 keys.env、
+#   7. 目录 /opt/spark、/opt/spark/releases、/opt/spark/bin、/etc/spark（root 0700；建管理后台两步验证的钥匙
+#      console-totp.key，root:spark 0640，已有不覆盖；放钥匙文件 keys.env、
 #      发信密码文件 mailer.env、发信服务器配置 mailer.conf 用；后两者本脚本不建、不写真实值）；
 #      装 /opt/spark/bin/spark-release
 #   8. 站点设置 /etc/spark/site.env（root 0644，不保密：SPARK_CLOUD_DOMAIN、SPARK_CLOUD_DOMAIN_ALIASES、SPARK_DEPLOY_NAME）；
@@ -388,6 +389,27 @@ if [ "$APPLY" = 1 ] && [ -d /etc/spark ]; then
 	run chmod 0700 /etc/spark
 else
 	run install -d -o root -g root -m 0700 /etc/spark
+fi
+# 管理后台两步验证的加密钥匙（v0.3 第 d 批，方案 6a.5）：root:spark 0640，管理后台经 LoadCredential 读。
+# 已有就只改属主和权限，绝不覆盖（覆盖了，库里存的动态码密钥全都解不开）。spark-release switch 也会补建。
+TOTP_KEY=/etc/spark/console-totp.key
+if [ "$APPLY" = 1 ]; then
+	if [ -L "$TOTP_KEY" ]; then
+		die "$TOTP_KEY 是符号链接：不用它。人工核对后删掉，再跑一次"
+	elif [ -f "$TOTP_KEY" ]; then
+		say "已有：$TOTP_KEY（内容不动）"
+		run chown root:spark "$TOTP_KEY"
+		run chmod 0640 "$TOTP_KEY"
+	else
+		totp_tmp="$(mktemp "$TOTP_KEY.XXXXXX")"
+		chmod 0600 "$totp_tmp"
+		head -c 32 /dev/urandom | base64 | tr -d '\n' >"$totp_tmp"
+		printf '\n' >>"$totp_tmp"
+		run install -o root -g spark -m 0640 "$totp_tmp" "$TOTP_KEY"
+		rm -f -- "$totp_tmp"
+	fi
+else
+	plan install -o root -g spark -m 0640 '<32 字节随机数，一行 Base64>' "$TOTP_KEY"
 fi
 SRC_RELEASE="$HERE/host-release.sh"
 [ -f "$SRC_RELEASE" ] || die "找不到 ${SRC_RELEASE}（它跟本脚本放在同一个目录）"

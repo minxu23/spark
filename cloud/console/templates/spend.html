@@ -2,6 +2,14 @@
 {% block title %}费用 · Spark Cloud 管理后台{% endblock %}
 {% block main %}
 <h1>费用</h1>
+{% if limited %}
+<h2>本月（{{ st.month }}，UTC）</h2>
+<table class="grid">
+  <tr><th>本月模型花费</th><td>{% if st.spend is none %}未知：本月还没有快照{% else %}{{ usd(st.spend) }} 美元{% endif %}</td></tr>
+  <tr><th>每月上限</th><td>{{ usd(st.budget) }} 美元</td></tr>
+</table>
+<p class="note">这里只能看。改上限、看明细要系统管理员经隧道打开管理后台。</p>
+{% else %}
 {% include "_messages.html" %}
 {% include "_budget_banner.html" %}
 {% if st.config_warning %}<p class="error" role="alert">{{ st.config_warning }}</p>{% endif %}
@@ -18,7 +26,7 @@
 <p class="note">本月花费按 OpenRouter 返回的这把钥匙的本月用量（usage_monthly）算；换过钥匙时，旧钥匙本月最后一次查到的值也加上。转写费用未计入（Spark Cloud 暂不处理需要转写的节目）。各服务后台的硬额度是最后一道保险。</p>
 
 <h2>改每月上限</h2>
-<form method="post" action="/spend/budget" class="stack">
+<form method="post" action="{{ root }}/spend/budget" class="stack">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <label>上限（美元，0 到 {{ max_budget }}）<input name="budget_usd" value="{{ form_value }}" maxlength="40" inputmode="decimal" required></label>
   <button type="submit">保存</button>
@@ -49,4 +57,5 @@
   {% for e in events %}<tr><td>{{ e.at | when }}</td><td>{{ e.month }}</td><td>{{ e.label }}</td><td class="wrap">{{ e.detail }}</td></tr>{% endfor %}
 </table>
 {% else %}<p class="note">没有。</p>{% endif %}
+{% endif %}
 {% endblock %}

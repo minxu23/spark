@@ -1,13 +1,18 @@
 # Spark Cloud 的管理后台进程（云端第 2 步方案 4.2 节，第 9 批）。
 # 放到 /etc/systemd/system/spark-console.service。只听 127.0.0.1:8781（端口来自 cloud.json 的 console_port，
 # 默认 8781；cloud/console/server.py 没有改监听地址的选项）。
-# 外面连不到：Caddyfile 里没有任何通向它的规则，防火墙也不开这个端口。管理员经 SSH 隧道访问（README 4.3 节）。
-# 这个进程不需要钥匙：没有 EnvironmentFile，不读取钥匙的那个文件。
+# 默认外面连不到：Caddy 没有通向它的规则，防火墙也不开这个端口。管理员经 SSH 隧道访问（README 4.3 节）。
+# v0.3 第 d 批：site.env 里 SPARK_CONSOLE_PUBLIC=1 时，Caddy 把 https://<域名>/admin/ 转到这里（只有订阅这一块，
+# 登录要两步验证，方案 6a）。进程本身仍只听 127.0.0.1。
+# 这个进程不需要模型的钥匙：不读 keys.env，也不取 Secret Manager。
+# EnvironmentFile 只有站点设置 site.env（不保密：主域名、旧域名、部署名、SPARK_CONSOLE_PUBLIC），公网模式按它核对 Host。
+# LoadCredential：两步验证的加密钥匙 /etc/spark/console-totp.key（root:spark 0640，/etc/spark 是 root 0700）。
+# systemd 以 root 读，交到 $CREDENTIALS_DIRECTORY/console-totp.key，只有本服务读得到。spark-release switch 先建它再起服务。
 # 不设个人版的三个目录变量：云端不读个人版的目录和设置。
 # 加固项照 spark-api.service 写；两个文件的加固项由 tests/test_cloud_deploy_files.py 核对一致。
 
 [Unit]
-Description=Spark Cloud console (127.0.0.1:8781, via SSH tunnel only)
+Description=Spark Cloud console (127.0.0.1:8781; SSH tunnel, or /admin/ via Caddy when SPARK_CONSOLE_PUBLIC=1)
 Documentation=file:/opt/spark/app/cloud/deploy/README.md
 After=network.target
 # 数据盘没挂上就不起，免得在系统盘的空目录里新建一个库
@@ -25,6 +30,8 @@ Environment=SPARK_CLOUD_DATA=/mnt/spark
 Environment=TZ=Europe/London
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONDONTWRITEBYTECODE=1
+EnvironmentFile=-/etc/spark/site.env
+LoadCredential=console-totp.key:/etc/spark/console-totp.key
 ExecStart=/opt/spark/app/venv/bin/python /opt/spark/app/bin/spark-cloud console
 Restart=on-failure
 RestartSec=5

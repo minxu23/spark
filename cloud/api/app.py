@@ -25,7 +25,7 @@ from werkzeug.exceptions import HTTPException
 
 from core import web_guard
 from core.api_v1.errors import ApiError, error_response, for_http_status, from_api_error
-from cloud.accounts import sessions
+from cloud.accounts import sessions, store
 from cloud.api import guard
 from cloud.db.connection import connect, db_path
 from cloud.private import files as private_files
@@ -115,7 +115,7 @@ def create_app(data_root: str, domain: str, *, aliases=(), source_limiter: guard
             return None
         token = guard.bearer_token(request.headers.get("Authorization"))
         session = sessions.validate(db(), token) if token else None
-        if session is not None and session.role != "user":    # 管理员不用接口令牌；set-role 已作废会话，这里兜底
+        if session is not None and session.role not in store.APP_ROLES:   # 管理员不用接口令牌（editor 算普通用户）；set-role 已作废会话，这里兜底
             session = None
         if session is None:
             return error_response(401, "unauthorized", "需要有效的令牌", {"WWW-Authenticate": "Bearer"})

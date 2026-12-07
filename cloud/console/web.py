@@ -5,6 +5,9 @@
 - page()：渲染模板，带上页头要的管理员邮箱和 CSRF 令牌。
 - error_page()：出错页。
 - form_text()：从表单取一项文字，只认字符串、去两头空白、限长。
+- 公网模式（方案 6a，第 d 批）：is_public()、root()、to()、client_ip()、audit_note()。
+  请求经 Caddy 的 /admin/ 来时带 X-Spark-Via（Caddy 覆盖客户端带的），app.py 的 WSGI 外层把路径去掉 /admin
+  前缀、在 environ 里记 PUBLIC_ENV_KEY。页面里的链接、表单、跳转都要加 root() 前缀。
 - 模板过滤器 when（UTC 时间）、size（字节数）、scrub（把数据根目录换成「<数据根目录>」，
   外来文字里万一带了主机上的路径也不露出来）。
 
@@ -23,6 +26,36 @@ from cloud.console import guard
 from cloud.db.connection import connect, db_path
 
 ROOT_PLACEHOLDER = "<数据根目录>"
+PUBLIC_PREFIX = "/admin"
+PUBLIC_ENV_KEY = "spark.console.public"
+
+
+def is_public() -> bool:
+    """本次请求经公网来（Caddy 的 /admin/）。只看 app.py 的 WSGI 外层写的标记，不看请求头本身。"""
+    return request.environ.get(PUBLIC_ENV_KEY) is True
+
+
+def root() -> str:
+    return PUBLIC_PREFIX if is_public() else ""
+
+
+def to(path: str) -> str:
+    """站内路径加上前缀（公网模式是 /admin）。跳转、Cookie 路径用。"""
+    return root() + path
+
+
+def client_ip() -> str:
+    """来源 IP。公网模式下是 Caddy 写的 X-Forwarded-For（直连方是本机时才认）；隧道里是 127.0.0.1。"""
+    from cloud.api import guard as api_guard
+    return api_guard.client_ip(request.remote_addr, request.headers.get("X-Forwarded-For"))
+
+
+def audit_note() -> str:
+    """改动的审计详情后面加的一段：公网模式写 via=public 和来源 IP，隧道里空。"""
+    if not is_public():
+        return ""
+    ip = "".join(c for c in client_ip() if c.isprintable() and not c.isspace())
+    return f" via=public ip={ip}"
 
 
 def db() -> sqlite3.Connection:
@@ -49,6 +82,11 @@ def common() -> dict:
     if s is None:
         return {"admin_email": None, "csrf": ""}
     return {"admin_email": s.email, "csrf": guard.csrf_for(g.token)}
+
+
+def mode_context() -> dict:
+    """每个模板都有的三项：root（链接前缀）、public（是不是公网模式）、limited（只看受限白名单：公网或 editor）。"""
+    return {"root": root(), "public": is_public(), "limited": g.get("limited", True)}
 
 
 def page(template: str, code: int = 200, **ctx):
@@ -105,3 +143,4 @@ def install_filters(app) -> None:
     app.jinja_env.filters["when"] = when
     app.jinja_env.filters["size"] = size
     app.jinja_env.filters["scrub"] = scrub
+    app.context_processor(mode_context)

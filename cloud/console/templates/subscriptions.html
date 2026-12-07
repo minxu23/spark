@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}公共订阅 · Spark Cloud 管理后台{% endblock %}
 {% macro sub_form(action, sub_id, label, value="") -%}
-<form method="post" action="{{ action }}" class="inline">
+<form method="post" action="{{ root }}{{ action }}" class="inline">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <input type="hidden" name="sub_id" value="{{ sub_id }}">
   {% if value %}<input type="hidden" name="value" value="{{ value }}">{% endif %}
@@ -12,7 +12,7 @@
 <h1>公共订阅</h1>
 {% include "_messages.html" %}
 <h2>新增</h2>
-<form method="post" action="/subscriptions/add" class="stack">
+<form method="post" action="{{ root }}/subscriptions/add" class="stack">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <label>链接 <input type="url" name="url" value="{{ form.url }}" required maxlength="{{ max_url }}"></label>
   <label>种类
@@ -45,9 +45,15 @@
     <td>{{ s.last_status or "—" }}{% if s.last_error %}<br><span class="note">{{ s.last_error | scrub }}</span>{% endif %}</td>
     <td>
       {{ sub_form("/subscriptions/default", s.sub_id, "取消默认" if s.is_default else "设成默认", "off" if s.is_default else "on") }}
-      {% if s.auto_check == false %}{{ sub_form("/subscriptions/auto-check", s.sub_id, "恢复自动检查", "on") }}{% else %}{{ sub_form("/subscriptions/auto-check", s.sub_id, "暂停自动检查", "off") }}{% endif %}
+      {% if not limited %}{% if s.auto_check == false %}{{ sub_form("/subscriptions/auto-check", s.sub_id, "恢复自动检查", "on") }}{% else %}{{ sub_form("/subscriptions/auto-check", s.sub_id, "暂停自动检查", "off") }}{% endif %}{% endif %}
       {{ sub_form("/subscriptions/check", s.sub_id, "立刻检查") }}
       {{ sub_form("/subscriptions/remove", s.sub_id, "拿掉") }}
+      <form method="post" action="{{ root }}/subscriptions/description" class="inline">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="sub_id" value="{{ s.sub_id }}">
+        <input type="text" name="description" value="{{ s.description }}" maxlength="{{ max_description }}" aria-label="简介">
+        <button type="submit">改简介</button>
+      </form>
     </td>
   </tr>
   {% endfor %}

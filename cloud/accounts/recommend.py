@@ -182,28 +182,31 @@ def _find(conn: sqlite3.Connection, rec_id: str) -> sqlite3.Row:
     return rows[0]
 
 
-def hide(conn: sqlite3.Connection, rec_id: str, actor: str = ADMIN_ACTOR, now: Optional[int] = None) -> dict:
+def hide(conn: sqlite3.Connection, rec_id: str, actor: str = ADMIN_ACTOR, now: Optional[int] = None,
+         note: str = "") -> dict:
     """下架一条推荐（附言不当时用）。重复调结果一样。写审计 recommend.hide。"""
     t = _now(now)
     with transaction(conn):
         row = _find(conn, rec_id)
         if row["hidden_at"] is None:
             conn.execute("UPDATE recommendations SET hidden_at = ? WHERE id = ?", (t, row["id"]))
-            audit(conn, actor, "recommend.hide", row["id"], f"path={row['path']}", at=t)
+            audit(conn, actor, "recommend.hide", row["id"], f"path={row['path']}{note}", at=t)
         return {"id": row["id"], "path": row["path"], "hidden": True}
 
 
-def unhide(conn: sqlite3.Connection, rec_id: str, actor: str = ADMIN_ACTOR, now: Optional[int] = None) -> dict:
+def unhide(conn: sqlite3.Connection, rec_id: str, actor: str = ADMIN_ACTOR, now: Optional[int] = None,
+           note: str = "") -> dict:
     t = _now(now)
     with transaction(conn):
         row = _find(conn, rec_id)
         if row["hidden_at"] is not None:
             conn.execute("UPDATE recommendations SET hidden_at = NULL WHERE id = ?", (row["id"],))
-            audit(conn, actor, "recommend.unhide", row["id"], f"path={row['path']}", at=t)
+            audit(conn, actor, "recommend.unhide", row["id"], f"path={row['path']}{note}", at=t)
         return {"id": row["id"], "path": row["path"], "hidden": False}
 
 
-def block_path(conn: sqlite3.Connection, path: str, actor: str = ADMIN_ACTOR, now: Optional[int] = None) -> bool:
+def block_path(conn: sqlite3.Connection, path: str, actor: str = ADMIN_ACTOR, now: Optional[int] = None,
+               note: str = "") -> bool:
     """整个条目不显示（square hide）：这个 path 的推荐都不显示，也不能再推荐。
     广场里的剪藏副本（square_items）同时标 hidden。返回是不是新下架的。写审计 square.hide。"""
     if not isinstance(path, str) or not path or len(path) > 1024 or "\x00" in path:
@@ -214,17 +217,18 @@ def block_path(conn: sqlite3.Connection, path: str, actor: str = ADMIN_ACTOR, no
                            (path, actor, t)).rowcount == 1
         conn.execute("UPDATE square_items SET status = 'hidden' WHERE path = ? AND status = 'active'", (path,))
         if new:
-            audit(conn, actor, "square.hide", path, "", at=t)
+            audit(conn, actor, "square.hide", path, note.strip(), at=t)
         return new
 
 
-def unblock_path(conn: sqlite3.Connection, path: str, actor: str = ADMIN_ACTOR, now: Optional[int] = None) -> bool:
+def unblock_path(conn: sqlite3.Connection, path: str, actor: str = ADMIN_ACTOR, now: Optional[int] = None,
+                 note: str = "") -> bool:
     t = _now(now)
     with transaction(conn):
         gone = conn.execute("DELETE FROM recommend_blocks WHERE path = ?", (path,)).rowcount == 1
         conn.execute("UPDATE square_items SET status = 'active' WHERE path = ? AND status = 'hidden'", (path,))
         if gone:
-            audit(conn, actor, "square.unhide", path, "", at=t)
+            audit(conn, actor, "square.unhide", path, note.strip(), at=t)
         return gone
 
 

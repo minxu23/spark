@@ -53,7 +53,8 @@ PAGES = {("invites_list", "GET"), ("invites_create", "POST"), ("invites_created"
          ("jobs_list", "GET"),
          ("spend_page", "GET"), ("spend_budget", "POST"),   # 第 8 批（tests/test_cloud_spend.py）
          ("square_list", "GET"), ("square_hide", "POST"), ("square_unhide", "POST"),   # v0.3 第 b 批（tests/test_cloud_recommend.py）
-         ("recommend_hide", "POST"), ("recommend_unhide", "POST")}
+         ("recommend_hide", "POST"), ("recommend_unhide", "POST"),
+         ("subscriptions_description", "POST")}   # v0.3 第 d 批（tests/test_cloud_console_public.py）
 BASE = {("index", "GET"), ("logout", "POST"), ("login_form", "GET"), ("login_submit", "POST"), ("stylesheet", "GET")}
 
 
@@ -269,6 +270,7 @@ def _valid_forms(root):
         "subscriptions_check": {"sub_id": SUB_A},
         "subscriptions_auto_check": {"sub_id": SUB_A, "value": "off"},
         "subscriptions_default": {"sub_id": SUB_A, "value": "on"},
+        "subscriptions_description": {"sub_id": SUB_A, "description": "简介"},
         "spend_budget": {"budget_usd": "750"},
         "square_hide": {"path": "Spark/播客/播客甲/x.md"},
         "square_unhide": {"path": "Spark/播客/播客甲/x.md"},
@@ -825,7 +827,7 @@ def test_每个管理动作都有一条审计_actor是管理员的账号id(app, 
                 "accounts_revoke_sessions": "session.revoke_all", "subscriptions_add": "admin_request.submit",
                 "subscriptions_remove": "admin_request.submit", "subscriptions_check": "admin_request.submit",
                 "subscriptions_auto_check": "admin_request.submit", "subscriptions_default": "catalog.set_default",
-                "spend_budget": "budget.set"}
+                "subscriptions_description": "catalog.set_description", "spend_budget": "budget.set"}
     own = {"square_hide", "square_unhide", "recommend_hide", "recommend_unhide"}   # 审计在 tests/test_cloud_recommend.py 里核对
     assert set(expected) == {e for e, m in PAGES if m == "POST"} - own
     for endpoint, action in expected.items():

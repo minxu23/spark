@@ -17,7 +17,7 @@ from __future__ import annotations
 from flask import redirect, request
 
 from cloud import config
-from cloud.console.web import admin, data_root, db, form_text, page
+from cloud.console.web import admin, data_root, db, form_text, page, to
 from cloud.public import spend_store
 
 MESSAGES = {"budget_set": "已改上限。worker 下一次要处理新内容时按新上限判断"}
@@ -67,7 +67,7 @@ def set_budget():
         return _page(400, error=f"没有改：{e}", form_value=raw)
     cfg, _warning = budget_defaults()
     spend_store.set_budget(db(), micros, admin().account_id, cfg.budget_micros)
-    return redirect("/spend?msg=budget_set", code=303)
+    return redirect(to("/spend?msg=budget_set"), code=303)
 
 
 ROUTES = [

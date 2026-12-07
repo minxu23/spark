@@ -5,6 +5,8 @@
 - 每一号迁移一个 BEGIN IMMEDIATE 事务：先在锁里重查做到哪一号，再执行，再记号。
   两个进程同时跑迁移时，后来的那个等锁，拿到锁后发现已经做过，就跳过。
 - 库里的版本比代码认得的新（换回了旧代码），报错，不往下跑。
+- 要重建表的迁移（0007 起）第一行写 FK_OFF_MARKER：事务外先关外键（事务里改 PRAGMA foreign_keys 不起作用），
+  照样一个 BEGIN IMMEDIATE 事务做完；提交前 PRAGMA foreign_key_check 不为空就回滚、报错；不管成败，最后把外键打开。
 
 只用标准库。
 """
@@ -20,6 +22,7 @@ from cloud.db.connection import transaction
 
 MIGRATIONS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "migrations")
 _NAME = re.compile(r"^(\d{4})_[a-z0-9_]+\.sql$")
+FK_OFF_MARKER = "-- spark:foreign_keys=off"
 
 
 class MigrationError(RuntimeError):
@@ -88,12 +91,24 @@ def migrate(conn: sqlite3.Connection, folder: str = MIGRATIONS_DIR) -> int:
         if current_version(conn) >= number:      # 锁外先看一眼，省得每次都拿写锁
             continue
         with open(path, encoding="utf-8") as f:
-            statements = _statements(f.read())
-        with transaction(conn):
-            if current_version(conn) >= number:  # 锁里再看一次：别的进程可能刚做完
-                continue
-            for stmt in statements:
-                conn.execute(stmt)
-            conn.execute("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
-                         (number, int(time.time())))
+            text = f.read()
+        statements = _statements(text)
+        fk_off = text.startswith(FK_OFF_MARKER + "\n")
+        if fk_off:
+            conn.execute("PRAGMA foreign_keys = OFF")
+        try:
+            with transaction(conn):
+                if current_version(conn) >= number:  # 锁里再看一次：别的进程可能刚做完
+                    continue
+                for stmt in statements:
+                    conn.execute(stmt)
+                if fk_off:
+                    bad = conn.execute("PRAGMA foreign_key_check").fetchall()
+                    if bad:
+                        raise MigrationError(f"迁移 {number:04d} 做完外键对不上（{len(bad)} 处），已回滚")
+                conn.execute("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                             (number, int(time.time())))
+        finally:
+            if fk_off:
+                conn.execute("PRAGMA foreign_keys = ON")
     return current_version(conn)

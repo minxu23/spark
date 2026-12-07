@@ -38,7 +38,7 @@
 |---|---|---|---|
 | `GET /health` | 否 | | `{"ok": true, "api": 1}`。`api` 是整数，接口兼容版本（`cloud/api/app.py` 的 `API_COMPAT_VERSION`）；接口有不兼容的改动时才加 1，不放提交号和别的版本字符串 |
 | `POST /auth/register` | 否 | `invite_code`、`email`、`password`、`device_name`（可选）、`nickname`（可选） | 201，`{"token", "expires_at", "account": {"id", "email", "role", "nickname"}}`。`nickname` 是可选请求字段（见「昵称、推荐、广场」），账号对象里没设时是 `null` |
-| `POST /auth/login` | 否 | `email`、`password`、`device_name`（可选） | `{"token", "expires_at", "account"}`。管理员账号不能用接口登录，只能用管理后台和主机上的命令：密码对也回 401 `login_failed`，跟密码错逐字节相同，也照样算哈希、计入限速 |
+| `POST /auth/login` | 否 | `email`、`password`、`device_name`（可选） | `{"token", "expires_at", "account"}`。`account.role` 可能是 `user` 或 `editor`（内容管理员，v0.3 第 d 批起；接口里跟 `user` 一样，客户端不要按 `role == "user"` 拦）。系统管理员（`admin`）账号不能用接口登录，只能用管理后台和主机上的命令：密码对也回 401 `login_failed`，跟密码错逐字节相同，也照样算哈希、计入限速 |
 | `POST /auth/logout` | 是 | | `{"ok": true}`，当前令牌作废 |
 | `GET /auth/session` | 是 | | `{"account": {"id", "email", "role", "nickname"}, "device_name", "expires_at"}` |
 | `POST /auth/password` | 是 | `old_password`、`new_password`（管理员账号一律被拒；接口令牌对管理员无效） | `{"token", "expires_at", "sessions_revoked"}` |
@@ -169,7 +169,7 @@
   - `recommenders`：最多 20 个，最近的在前；`rec_count` 是全部显示的推荐人数。`last_at`：这个条目最近一次推荐的时刻。
 - 分页：`next_cursor` 是不透明的字符串，原样放进下一次的 `cursor`；没有下一页时是 `null`。游标是上一页最后一条的 `(last_at, path)`。翻页期间有新推荐的条目会移到最前面，这一轮翻页可能漏掉它；**客户端按 `path` 去重，下次从头取时补上**。写法不对 400 `bad_cursor`。
 - `GET /latest` 每条加 `rec_count`（整数，没有推荐是 0）。只加字段，不影响排序和分页。订阅不在目录里（已拿掉）的旧条目一律是 0，跟广场一致。
-- 管理（主机命令和管理后台，只在隧道里开）：`spark-admin square list`、`square hide <path>`（整篇不显示）、`square unhide <path>`、`recommend list`、`recommend hide <推荐 id>`（只藏一条附言）、`recommend unhide <推荐 id>`、`account set-nickname <邮箱> <昵称>`。都写审计。
+- 管理（主机命令和管理后台）：广场审核（整篇隐藏、恢复，单条推荐下架、恢复）在管理后台里系统管理员和内容管理员都能做，v0.3 第 d 批起公网入口 `/admin/` 也能做。主机命令：`spark-admin square list`、`square hide <path>`（整篇不显示）、`square unhide <path>`、`recommend list`、`recommend hide <推荐 id>`（只藏一条附言）、`recommend unhide <推荐 id>`、`account set-nickname <邮箱> <昵称>`。都写审计。
 
 ## 私有区（第 2 步）
 

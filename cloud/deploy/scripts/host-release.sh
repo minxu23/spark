@@ -56,6 +56,10 @@ MARKER=".spark-installed"
 SITE_ENV="/etc/spark/site.env"
 CADDY_SITES="/etc/caddy/spark-sites.caddy"          # 主域名加旧域名的站点块，从 site.env 生成（Caddyfile 里 import 它）
 CADDY_DROPIN="/etc/systemd/system/caddy.service.d/spark.conf"
+# 管理后台两步验证的加密钥匙（v0.3 第 d 批，方案 6a.5）。root:spark 0640；管理后台经 systemd 的 LoadCredential 读。
+# switch 时不在就建（32 字节随机数，一行 Base64）；在就只核对属主和权限，绝不覆盖（覆盖了，库里的密钥全都解不开）。
+TOTP_KEY="/etc/spark/console-totp.key"
+SITE_CONSOLE_PUBLIC=""
 RE_DOMAIN='^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$'
 RE_NAME='^[a-z][a-z0-9-]{1,25}[a-z0-9]$'
 
@@ -274,6 +278,11 @@ read_site() {
 	SITE_PRIMARY="$(site_value SPARK_CLOUD_DOMAIN)"
 	SITE_ALIASES="$(site_value SPARK_CLOUD_DOMAIN_ALIASES)"
 	SITE_NAME="$(site_value SPARK_DEPLOY_NAME)"
+	SITE_CONSOLE_PUBLIC="$(site_value SPARK_CONSOLE_PUBLIC)"
+	case "$SITE_CONSOLE_PUBLIC" in
+	"" | 1) ;;
+	*) die "$SITE_ENV 里的 SPARK_CONSOLE_PUBLIC 只能是 1（打开管理后台的公网入口），或者不写这一行（关）：$SITE_CONSOLE_PUBLIC" ;;
+	esac
 	[[ $SITE_PRIMARY =~ $RE_DOMAIN ]] || die "$SITE_ENV 里的 SPARK_CLOUD_DOMAIN 不是小写域名：${SITE_PRIMARY:-（空）}"
 	for a in $SITE_ALIASES; do
 		[[ $a =~ $RE_DOMAIN ]] || die "$SITE_ENV 里的 SPARK_CLOUD_DOMAIN_ALIASES 有不是小写域名的项：$a"
@@ -281,14 +290,50 @@ read_site() {
 	[[ $SITE_NAME =~ $RE_NAME ]] || die "$SITE_ENV 里的 SPARK_DEPLOY_NAME 不合规（3 到 27 个字符，小写字母开头，只有小写字母、数字、连字符）：${SITE_NAME:-（空）}"
 }
 
+# 第 4 个参数是 1 时多写一行 SPARK_CONSOLE_PUBLIC=1（set-domain 改写 site.env 时不能把这个开关丢掉）
 site_env_content() {
 	printf '%s\n' "# Spark 站点设置（spark-release 写的；改域名用 spark-release set-domain，不要手改）。不保密。" \
 		"SPARK_CLOUD_DOMAIN=$1" "SPARK_CLOUD_DOMAIN_ALIASES=$2" "SPARK_DEPLOY_NAME=$3"
+	if [ "${4:-}" = 1 ]; then
+		printf '%s\n' "# 管理后台的公网入口 https://<主域名>/admin/（只有订阅、任务、只读费用；登录要两步验证）。关：删掉这一行再跑 spark-release switch" \
+			"SPARK_CONSOLE_PUBLIC=1"
+	fi
 }
 
-# Caddy 的站点块：主域名加旧域名，内容是 Caddyfile 里的片段 spark_site
+# Caddy 的站点块：主域名加旧域名，内容是 Caddyfile 里的片段 spark_site。
+# 第 3 个参数是 1（site.env 里 SPARK_CONSOLE_PUBLIC=1）时多 import 管理后台的公网入口 spark_console_public；
+# 不是 1 就没有这一行，/admin/ 落到 spark_site 兜底的 404。
 sites_content() {
-	printf '%s\n' "# spark-release 从 $SITE_ENV 生成的，不要手改。" "$1${2:+ $2} {" "	import spark_site" "}"
+	if [ "${3:-}" = 1 ]; then
+		printf '%s\n' "# spark-release 从 $SITE_ENV 生成的，不要手改。" "$1${2:+ $2} {" "	import spark_site" "	import spark_console_public" "}"
+	else
+		printf '%s\n' "# spark-release 从 $SITE_ENV 生成的，不要手改。" "$1${2:+ $2} {" "	import spark_site" "}"
+	fi
+}
+
+# 管理后台两步验证的钥匙：不在就建（root:spark 0640），在就只把属主和权限改对，不改内容。
+ensure_totp_key() {
+	if [ "$APPLY" != 1 ]; then
+		say "将核对 ${TOTP_KEY}：不在就建（32 字节随机数，一行 Base64，root:spark 0640）；在就只核对属主和权限，不改内容"
+		return 0
+	fi
+	if [ -L "$TOTP_KEY" ]; then
+		die "$TOTP_KEY 是符号链接：不用它。人工核对后删掉，再跑一次（什么都没改）"
+	fi
+	if [ -f "$TOTP_KEY" ]; then
+		run chown root:spark "$TOTP_KEY"
+		run chmod 0640 "$TOTP_KEY"
+		say "已有：${TOTP_KEY}（内容不动）"
+		return 0
+	fi
+	local tmp
+	tmp="$(mktemp "$TOTP_KEY.XXXXXX")"
+	chmod 0600 "$tmp"
+	head -c 32 /dev/urandom | base64 | tr -d '\n' >"$tmp"
+	printf '\n' >>"$tmp"
+	run install -o root -g spark -m 0640 "$tmp" "$TOTP_KEY"
+	rm -f -- "$tmp"
+	say "已建：${TOTP_KEY}（管理后台两步验证的加密钥匙；跟数据盘快照分开备份，丢了就要重新 totp-setup）"
 }
 
 # caddy 单元的附加配置：EnvironmentFile（读 site.env）、Environment=SPARK_DOMAIN=<主域名>、ExecReload=（Caddyfile 关了管理接口，reload 用不了）。
@@ -358,7 +403,7 @@ word_in() {
 SITES_CHANGED=0
 DROPIN_CHANGED=0
 install_site_files() {
-	if write_root_file "$CADDY_SITES" 0644 "$(sites_content "$SITE_PRIMARY" "$SITE_ALIASES")"; then SITES_CHANGED=1; fi
+	if write_root_file "$CADDY_SITES" 0644 "$(sites_content "$SITE_PRIMARY" "$SITE_ALIASES" "$SITE_CONSOLE_PUBLIC")"; then SITES_CHANGED=1; fi
 	if write_root_file "$CADDY_DROPIN" 0644 "$(dropin_content "$SITE_PRIMARY")"; then DROPIN_CHANGED=1; fi
 }
 
@@ -507,6 +552,11 @@ cmd_switch() {
 	# Caddy 的站点块和单元附加配置也在这里写好、核对好：核对不过就还原，停下，链接和服务都还没动
 	install_site_files "$dir/cloud/deploy/Caddyfile"
 	validate_caddy "$dir/cloud/deploy/Caddyfile" "$SITE_PRIMARY"
+	if [ "$SITE_CONSOLE_PUBLIC" = 1 ]; then
+		say "管理后台的公网入口：开（SPARK_CONSOLE_PUBLIC=1）。https://${SITE_PRIMARY}/admin/，登录要两步验证（spark-admin admin totp-setup <邮箱>）"
+	else
+		say "管理后台的公网入口：关（$SITE_ENV 里没有 SPARK_CONSOLE_PUBLIC=1）。/admin/ 回 404"
+	fi
 
 	step "停 worker（当前这一条做完才退，最长 10 分钟）"
 	if [ "$APPLY" = 1 ] && [ -x "$APP/venv/bin/python" ] && [ -f "$DATA/cloud.json" ]; then
@@ -534,6 +584,10 @@ cmd_switch() {
 	else
 		say "目标就是现在的发布，不改链接"
 	fi
+
+	# 管理后台的单元用 LoadCredential 读它：起管理后台以前要在。服务都停了以后才建（停 worker 失败时什么都不装）
+	step "管理后台两步验证的钥匙 ${TOTP_KEY}"
+	ensure_totp_key
 
 	step "装脚本、systemd 单元、Caddyfile（内容变了才装）"
 	local src="$APP/cloud/deploy"
@@ -733,7 +787,7 @@ cmd_set_domain() {
 	step "写站点设置"
 	SITE_PRIMARY="$new"
 	SITE_ALIASES="$new_aliases"
-	write_root_file "$SITE_ENV" 0644 "$(site_env_content "$SITE_PRIMARY" "$SITE_ALIASES" "$SITE_NAME")" || true
+	write_root_file "$SITE_ENV" 0644 "$(site_env_content "$SITE_PRIMARY" "$SITE_ALIASES" "$SITE_NAME" "$SITE_CONSOLE_PUBLIC")" || true
 	install_site_files "$APP/cloud/deploy/Caddyfile"
 	if [ "$APPLY" = 1 ] && [ ! -f "$APP/cloud/deploy/Caddyfile" ]; then
 		restore_written
@@ -769,10 +823,12 @@ cmd_set_domain() {
 		say "没有 $DATA/cloud.json：不用同步"
 	fi
 
-	step "重启 caddy、spark-api、spark-mailer"
+	step "重启 caddy、spark-api、spark-mailer、spark-console"
 	local unit
-	for unit in caddy.service spark-api.service spark-mailer.service; do
+	# 管理后台的公网模式按 site.env 的主域名、旧域名核对 Host（v0.3 第 d 批），改了域名也要重启它
+	for unit in caddy.service spark-api.service spark-mailer.service spark-console.service; do
 		if [ "$unit" = spark-mailer.service ] && [ "$APPLY" = 1 ] && [ ! -f "$MAILER_UNIT_FILE" ]; then continue; fi
+		if [ "$unit" = spark-console.service ] && [ "$APPLY" = 1 ] && [ ! -f "$CONSOLE_UNIT_FILE" ]; then continue; fi
 		if ! run systemctl restart "$unit"; then
 			set_domain_abort "重启 ${unit} 失败"
 		fi

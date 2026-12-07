@@ -5,23 +5,26 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <title>{% block title %}Spark Cloud 管理后台{% endblock %}</title>
-<link rel="stylesheet" href="/static/console.css">
+<link rel="stylesheet" href="{{ root }}/static/console.css">
 </head>
 <body>
 <header class="top">
   <span class="brand">Spark Cloud 管理后台</span>
   {% if admin_email %}
   <nav class="nav">
-    <a href="/">首页</a>
-    <a href="/invites">邀请码</a>
-    <a href="/accounts">账号</a>
-    <a href="/square">广场</a>
-    <a href="/subscriptions">公共订阅</a>
-    <a href="/jobs">任务</a>
-    <a href="/spend">费用</a>
+    {% if not limited %}
+    <a href="{{ root }}/">首页</a>
+    <a href="{{ root }}/invites">邀请码</a>
+    <a href="{{ root }}/accounts">账号</a>
+    <a href="{{ root }}/square">广场</a>
+    {% endif %}
+    <a href="{{ root }}/subscriptions">公共订阅</a>
+    {% if limited %}<a href="{{ root }}/square">广场</a>{% endif %}
+    <a href="{{ root }}/jobs">任务</a>
+    <a href="{{ root }}/spend">费用</a>
   </nav>
   <span class="who">{{ admin_email }}</span>
-  <form method="post" action="/logout" class="inline">
+  <form method="post" action="{{ root }}/logout" class="inline">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <button type="submit">退出</button>
   </form>

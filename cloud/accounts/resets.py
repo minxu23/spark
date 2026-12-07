@@ -87,7 +87,7 @@ def request(conn: sqlite3.Connection, email: str, source: str = "", now: Optiona
                       limit=FORGOT_EMAIL_LIMIT, window=FORGOT_EMAIL_WINDOW)
     with transaction(conn):
         row = conn.execute("SELECT id, role, status FROM accounts WHERE email = ?", (addr,)).fetchone()
-        if row is None or row["status"] != "active" or row["role"] != "user":
+        if row is None or row["status"] != "active" or row["role"] not in store.APP_ROLES:
             return False
         conn.execute("INSERT INTO password_resets (id, account_id, status, created_at, next_try_at)"
                      " VALUES (?, ?, 'pending', ?, ?)", (new_id(), row["id"], t, t))
@@ -136,7 +136,7 @@ def claim_next(conn: sqlite3.Connection, now: Optional[int] = None,
                 (t,)).fetchone()
             if row is None:
                 return None
-            if row["acct"] != "active" or row["role"] != "user":
+            if row["acct"] != "active" or row["role"] not in store.APP_ROLES:
                 _void(conn, "id = ?", (row["id"],), "ineligible", t)
                 continue
             if int(row["send_attempts"]) >= MAX_SEND_ATTEMPTS:
@@ -224,7 +224,7 @@ def reset_with_code(conn: sqlite3.Connection, email: str, code: str, new_passwor
                                (acct["id"],)).fetchone()
         if row is None or not row["code_salt"] or not row["code_hash"]:
             pass
-        elif acct["status"] != "active" or acct["role"] != "user":
+        elif acct["status"] != "active" or acct["role"] not in store.APP_ROLES:
             _void(conn, "id = ?", (row["id"],), "ineligible", t)
         elif int(row["expires_at"] or 0) <= t:
             _void(conn, "id = ?", (row["id"],), "expired", t)

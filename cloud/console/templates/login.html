@@ -3,11 +3,12 @@
 {% block main %}
 <h1>管理员登录</h1>
 {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
-<form method="post" action="/login" class="login">
+<form method="post" action="{{ root }}/login" class="login">
   <input type="hidden" name="csrf" value="{{ login_csrf }}">
   <label>邮箱 <input type="email" name="email" value="{{ email }}" autocomplete="username" required maxlength="254"></label>
   <label>密码 <input type="password" name="password" autocomplete="current-password" required maxlength="1024"></label>
+  {% if public %}<label>动态码（验证器 App 里的 6 位数字） <input type="text" name="code" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{6}" required maxlength="6"></label>{% endif %}
   <button type="submit">登录</button>
 </form>
-<p class="note">只有管理员账号能登录。忘了密码，请在主机上用命令重设。</p>
+<p class="note">只有管理员账号能登录。忘了密码，请在主机上用命令重设。{% if public %}两步验证只能在主机上设：spark-admin admin totp-setup &lt;邮箱&gt;。{% endif %}</p>
 {% endblock %}

@@ -179,9 +179,9 @@ def fail_stale(conn: sqlite3.Connection, now: Optional[int] = None) -> int:
 
 
 def requester_ok(conn: sqlite3.Connection, account_id: str) -> bool:
-    """提交请求的人现在还是在用的管理员吗（执行前再核一次：提交后被降级或停用的，请求不执行）。"""
+    """提交请求的人现在还是在用的管理员（admin 或 editor）吗（执行前再核一次：提交后被降级或停用的，请求不执行）。"""
     r = conn.execute("SELECT role, status FROM accounts WHERE id = ?", (account_id,)).fetchone()
-    return r is not None and r["role"] == "admin" and r["status"] == "active"
+    return r is not None and r["role"] in ("admin", "editor") and r["status"] == "active"
 
 
 # ---------------------------------------------------------------- worker_state

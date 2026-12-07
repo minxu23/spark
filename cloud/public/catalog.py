@@ -134,7 +134,7 @@ def reconcile(conn: sqlite3.Connection, data_root: str, now: Optional[int] = Non
 
 
 def set_default(conn: sqlite3.Connection, sub_id: str, is_default: bool, actor: str = ADMIN_ACTOR,
-                now: Optional[int] = None) -> bool:
+                now: Optional[int] = None, note: str = "") -> bool:
     """标成或取消默认关注。只改表，不套给已有用户（第 2 步方案 8.2 第 2 条）。
     设成默认只认 active 的订阅；取消默认不管状态。改了返回 True；没有这一行或订阅已拿掉（设默认时）返回 False。"""
     if not isinstance(is_default, bool):
@@ -146,13 +146,14 @@ def set_default(conn: sqlite3.Connection, sub_id: str, is_default: bool, actor: 
     with transaction(conn):
         if conn.execute(sql, (1 if is_default else 0, sub_id)).rowcount != 1:
             return False
-        audit(conn, actor, "catalog.set_default", sub_id, f"is_default={int(is_default)}", at=t)
+        audit(conn, actor, "catalog.set_default", sub_id, f"is_default={int(is_default)}{note}", at=t)
     return True
 
 
 def set_description(conn: sqlite3.Connection, sub_id: str, text: str, actor: str = ADMIN_ACTOR,
-                    now: Optional[int] = None) -> bool:
-    """改简介（去两头空白，去掉不可打印的字符，换行留着，最多 MAX_DESCRIPTION 个字）。没有这一行返回 False。"""
+                    now: Optional[int] = None, note: str = "") -> bool:
+    """改简介（去两头空白，去掉不可打印的字符，换行留着，最多 MAX_DESCRIPTION 个字）。没有这一行返回 False。
+    note：审计详情后面加的一段（管理后台公网模式写 via=public ip=…）。"""
     if not isinstance(text, str):
         raise ValueError("简介要是文字")
     clean = "".join(ch for ch in text.strip() if ch.isprintable() or ch == "\n")
@@ -162,5 +163,5 @@ def set_description(conn: sqlite3.Connection, sub_id: str, text: str, actor: str
     with transaction(conn):
         if conn.execute("UPDATE public_catalog SET description = ? WHERE sub_id = ?", (clean, sub_id)).rowcount != 1:
             return False
-        audit(conn, actor, "catalog.set_description", sub_id, f"length={len(clean)}", at=t)
+        audit(conn, actor, "catalog.set_description", sub_id, f"length={len(clean)}{note}", at=t)
     return True

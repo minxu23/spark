@@ -69,6 +69,7 @@ def register(conn: sqlite3.Connection, code: str, email: str, password: str, dev
 
 
 USER_ROLE = "user"
+APP_ROLES = store.APP_ROLES        # editor 也是普通用户（v0.3 第 d 批，方案 6a.6）
 
 
 def _verify_or_fail(row: Optional[sqlite3.Row], password: str) -> None:
@@ -79,7 +80,7 @@ def _verify_or_fail(row: Optional[sqlite3.Row], password: str) -> None:
         passwords.dummy_verify(password)
         raise LoginFailed()
     ok = passwords.verify_password(password, row["password_hash"])
-    if not ok or row["status"] != "active" or row["role"] != USER_ROLE:
+    if not ok or row["status"] != "active" or row["role"] not in APP_ROLES:
         raise LoginFailed()
 
 
@@ -96,7 +97,7 @@ def login(conn: sqlite3.Connection, email: str, password: str, device_name: str 
         cur = conn.execute("SELECT password_hash, status, role FROM accounts WHERE id = ?",
                            (row["id"],)).fetchone()
         if (cur is None or cur["password_hash"] != row["password_hash"] or cur["status"] != "active"
-                or cur["role"] != USER_ROLE):
+                or cur["role"] not in APP_ROLES):
             raise LoginFailed()                            # 核对之后密码被换了，或账号被停用了
         if rehash:
             conn.execute("UPDATE accounts SET password_hash = ? WHERE id = ?", (rehash, row["id"]))

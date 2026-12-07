@@ -49,7 +49,7 @@ PROTECTED = {("index", "GET"), ("logout", "POST"),
              ("accounts_revoke_sessions", "POST"),
              ("subscriptions_list", "GET"), ("subscriptions_add", "POST"), ("subscriptions_remove", "POST"),
              ("subscriptions_check", "POST"), ("subscriptions_auto_check", "POST"),
-             ("subscriptions_default", "POST"),
+             ("subscriptions_default", "POST"), ("subscriptions_description", "POST"),   # v0.3 第 d 批
              ("jobs_list", "GET"),
              # 第 8 批的费用页（tests/test_cloud_spend.py 另有带数据的检查）
              ("spend_page", "GET"), ("spend_budget", "POST"),

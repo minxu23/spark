@@ -669,7 +669,7 @@ cloud/deploy/scripts/gcp/rollback.sh --apply <提交号前12位>     # 切到更
 
 ### 4.3 管理后台（第 2 步才有）
 
-管理后台是单独的进程 `spark-console`，只听主机的 `127.0.0.1:8781`。Caddyfile 里没有通向它的规则，防火墙也不开这个端口，从外网连不到。你要先开隧道，再登录：隧道和登录是两道。
+管理后台是单独的进程 `spark-console`，只听主机的 `127.0.0.1:8781`。默认 Caddy 里没有通向它的规则（公网入口见本节后面，默认关），防火墙也不开这个端口，从外网连不到。你要先开隧道，再登录：隧道和登录是两道。
 
 **开隧道**（在你自己的电脑上，仓库根目录）。两种都行，先不加 `--apply` 看一遍命令：
 
@@ -696,6 +696,24 @@ cloud/deploy/scripts/ssh-tunnel.sh --apply --target <用户名>@<主机地址>
 **Cookie 的现状（核对过 `cloud/console/guard.py`）**：会话 Cookie 叫 `spark_console`，登录页另有一个只给 `/login` 的 `spark_console_login`。属性都是 `HttpOnly`、`SameSite=Strict`、写明 `Path`。经隧道走的是 http，所以不加 `Secure`。没有用 `__Host-` 前缀：这个前缀要求带 `Secure`，浏览器在 http 的 `127.0.0.1` 上收不收带 `Secure` 的 Cookie 各家不同（Safari 未验证），用了可能整个登录不上；而且它也不按端口隔离。别的端口的页面不能替你提交表单：非 GET 请求要带跟本页一样的 Origin（含端口）和 CSRF 令牌。
 
 **登录**：用第 3.13 步建的管理员账号。不是管理员、已停用、密码不对、邮箱不存在，都回同一句话。
+
+**两种管理员（v0.3 第 d 批）**：`admin` 是系统管理员，隧道里全开。`editor` 是内容管理员：管理后台里只有订阅、广场审核、任务（只读）、本月花费（只读），别的页面 404；接口里跟普通用户一样（手机、Mac 照常登录、订阅、推荐）。角色只在主机上改：`spark-admin account set-role <邮箱> editor`（全部会话作废，写审计）。
+
+**公网入口 `https://<主域名>/admin/`（v0.3 第 d 批，默认关）**：不开隧道就能管订阅。公网上不管是谁登录，都只有 editor 那几页；账号、邀请码、预算、发信一律 404。登录要邮箱、密码加 6 位动态码。打开的步骤：
+
+1. 给每个要用公网入口的管理员设两步验证（`/etc/spark` 是 root 0700，钥匙经标准输入交给它）：`sudo cat /etc/spark/console-totp.key | /opt/spark/bin/spark-admin admin totp-setup <邮箱> --key-file -`。设置码和二维码只显示这一次（主机上装了 `qrencode` 才画二维码），用手机上的验证器 App 扫或手输。丢了手机：同一条命令加 `--reset` 换新的；不用了：`spark-admin admin totp-clear <邮箱> --yes`。两条都作废这个人的管理后台会话，写审计。
+2. 在 `/etc/spark/site.env` 里加一行 `SPARK_CONSOLE_PUBLIC=1`（只认 `1`；关就删掉这一行）。
+3. `sudo spark-release switch <现在的发布> --apply`：它重新生成 `/etc/caddy/spark-sites.caddy`（多 `import spark_console_public`），重启 Caddy。
+
+规矩：没设动态码的管理员公网登录直接拒绝。所有失败都回同一句「邮箱、密码或动态码不对。还没设两步验证的，先在主机上设。」，不透露是哪一步错；哪一步错写在审计里（来源 IP、邮箱、`step=`）。一个动态码只能用一次。
+
+限速（四层）：
+- 同一来源加邮箱：15 分钟错 5 次（密码错、动态码错都算）锁到窗口过去。记在库里。
+- 同一个账号：24 小时里动态码错（含重放）到 10 次，公网登录锁住这个账号（回同一句话，审计 `step=totp_locked`），直到在主机上解锁：`spark-admin admin totp-unlock <邮箱>`，或者 `totp-setup <邮箱> --reset`。次数从审计表数，重启不清零。
+- 同一个来源 IP：15 分钟 10 次，先查这一层；再查进程里的总数（所有公网来源合计 15 分钟 20 次）。一个 IP 用不完大家共用的总数。
+- 警告：后两层（按 IP、总数）只在内存里，`spark-console` 重启就清零。大量来源一起刷时，总数会满，公网登录暂时全被挡住，到窗口过去为止；隧道登录另记，不受影响。
+
+公网的 Cookie 带 `Secure`、`Path=/admin`，会话 30 分钟不用就失效，最长 12 小时；隧道登录发的会话在公网上无效，反过来也一样。公网上的每个改动审计里带 `via=public ip=<来源>`。加密钥匙 `/etc/spark/console-totp.key`（root:spark 0640）由 `spark-release switch` 在没有时生成，以后不覆盖；它跟数据盘快照分开，要单独备份，丢了就要所有人重新 `totp-setup`。
 
 **预算**：后台的费用页显示本月模型花费和上限，改上限也在这里。警告：worker 向 OpenRouter 查用量一直失败时，预算闸门按本月最后一次成功查到的值判断；本月一次都没查到就照常处理（第 2 步方案 6.4 节「已知取舍」）。这时只有 OpenRouter 后台给钥匙设的硬额度兜底，所以服务器用的那把钥匙一定要设硬额度（第 1.5 节、第 6 节）。后台告警条变红（24 小时没查到用量）时先查 `journalctl -u spark-worker`。
 
@@ -846,6 +864,8 @@ cloud/deploy/scripts/gcp/change-domain.sh <新域名> --drop-old --apply
 - **主机上不放 git，也不放部署钥匙。** 代码是开发机打好的包，主机上核对 SHA-256 才装。
 
 ## 6. 要在主机上核对的（都还没有验证）
+
+- 管理后台公网入口（v0.3 第 d 批，都还没有验证）：`LoadCredential=console-totp.key:…` 在主机的 systemd 上能读到（`spark-console` 起得来，公网登录不报「钥匙」类失败）；片段 `spark_console_public` 过 `caddy validate`；`header_up X-Spark-Via public` 盖掉客户端自己带的同名头（`curl -H 'X-Spark-Via: x' https://<主域名>/admin/login` 仍是公网登录页）；没开 `SPARK_CONSOLE_PUBLIC` 时 `curl -sS -o /dev/null -w '%{http_code}' https://<主域名>/admin/` 是 404。
 
 这一节也是第 2 步第 10 批和上线时要跑的清单。语法检查只在主机上做：开发机上不装 caddy，测试里只做静态核对。
 

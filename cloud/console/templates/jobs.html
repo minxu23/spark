@@ -29,7 +29,7 @@
 {% if waiting %}{{ job_table(waiting) }}{% else %}<p class="note">没有。</p>{% endif %}
 
 <h2>最近的任务</h2>
-<form method="get" action="/jobs" class="inline">
+<form method="get" action="{{ root }}/jobs" class="inline">
   <label class="row">按状态筛
     <select name="status">
       <option value=""{% if not status %} selected{% endif %}>全部</option>

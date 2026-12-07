@@ -16,6 +16,7 @@
 - job list：最近的任务记录和条数。
 - account set-role（云端第 2 步第 1 批）：改角色，auth_epoch 加一，这个账号的全部会话（接口令牌、
   管理后台会话）作废。管理员只能用这条命令或 account add --role admin 设，管理后台里没有这个功能。
+  v0.3 第 d 批加 editor（内容管理员：管理后台里只有订阅、广场审核、只读的任务和花费；接口里跟普通用户一样）。
 - follow apply-defaults（云端第 2 步第 1 批）：给一个已有账号套一次默认关注。取消过的不重新套上。
   只按 public_catalog 现在的内容套，不读 subscriptions.json。
 - mail set / mail check：改 cloud.json 的 mail 段、核对发信配置（cloud/admin/mail.py）。
@@ -50,6 +51,7 @@ COMMANDS = {
     "follow": "关注：apply-defaults 给一个账号套一次默认关注",
     "site": "站点：sync-domain 把 cloud.json 的 domain 改成新主域名（站点设置本身在 /etc/spark/site.env）",
     "mail": "发信：set 改 cloud.json 的 mail 段（核对后原子写，记审计）、check 核对发信配置（只读）",
+    "admin": "管理员两步验证：totp-setup 设（设置码只显示一次）、totp-unlock 解锁、totp-clear 清掉（公网登录管理后台要用）",
 }
 ALIASES = {"sub": "subscription"}
 
@@ -109,7 +111,7 @@ def add_parsers(asub, add_common: Callable) -> None:
     add_common(x)
     x.add_argument("email")
     x.add_argument("--password-stdin", action="store_true", help="从标准输入读第一行当密码")
-    x = s.add_parser("set-role", help="改角色（admin 或 user），全部会话作废")
+    x = s.add_parser("set-role", help="改角色（admin 系统管理员、editor 内容管理员、user 普通用户），全部会话作废")
     add_common(x)
     x.add_argument("email")
     x.add_argument("role", choices=store.ROLES)
@@ -212,6 +214,9 @@ def add_parsers(asub, add_common: Callable) -> None:
                    help="mailer.conf 的路径（默认 config.MAILER_CONF）。写 - 从标准输入读："
                    "sudo cat /etc/spark/mailer.conf | spark-admin mail check --mailer-conf -")
 
+    from cloud.admin import totp_cli
+    totp_cli.add_parsers(asub, add_common, COMMANDS["admin"])
+
 
 def _read_password(args, stdin=None) -> str:
     if getattr(args, "password_stdin", False):
@@ -243,6 +248,9 @@ def run(args, data_root: str, out=None, err=None, stdin=None, *, cfg=None, env=N
         from cloud.admin import mail
         return (mail.run_set(args, data_root, out, err) if action == "set"
                 else mail.run_check(args, data_root, out, err, stdin, cfg))
+    if group == "admin":
+        from cloud.admin import totp_cli
+        return totp_cli.run(args, data_root, out, err, stdin)
     if group == "subscription":
         return _subscription(args, action, data_root, out, err, cfg, env)
     try:

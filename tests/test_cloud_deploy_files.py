@@ -496,7 +496,8 @@ def test_api_unit_has_no_secrets():
 
 
 # 接口单元里跟进程本身有关、管理后台可以不一样的键；其余的键（加固项、重启策略、挂载条件）两个单元要一样
-_API_ONLY_KEYS = {("Unit", "Description"), ("Service", "ExecStart"), ("Service", "EnvironmentFile")}
+_API_ONLY_KEYS = {("Unit", "Description"), ("Service", "ExecStart"), ("Service", "EnvironmentFile"),
+                  ("Service", "LoadCredential")}
 
 
 def _unit_pairs(unit: dict) -> set:
@@ -507,8 +508,10 @@ def test_console_unit_like_api_without_secrets():
     """第 2 步方案 7.2 节第 9 批的验收：没有钥匙文件，IPAddressDeny=any，没有 SPARK_HOME 这几个环境变量。"""
     u = parse_unit(CONSOLE_UNIT)
     text = _text(CONSOLE_UNIT)
-    # 没有钥匙文件，也不取钥匙
-    assert not values(u, "Service", "EnvironmentFile")
+    # 没有模型的钥匙文件，也不取钥匙。EnvironmentFile 只有站点设置（v0.3 第 d 批：公网模式按它核对 Host）；
+    # LoadCredential 只有两步验证的加密钥匙
+    assert values(u, "Service", "EnvironmentFile") == ["-/etc/spark/site.env"]
+    assert values(u, "Service", "LoadCredential") == ["console-totp.key:/etc/spark/console-totp.key"]
     assert not values(u, "Service", "ExecStartPre")
     assert not values(u, "Unit", "Requires")
     code = "\n".join(f"{k}={v}" for items in u.values() for k, v in items)
@@ -586,8 +589,28 @@ def test_backup_uses_online_backup_not_copy():
 
 # ---------------------------------------------------------------- Caddy
 
+_CONSOLE_SNIPPET = re.compile(r"^\(spark_console_public\) \{\n.*?^\}\n", re.M | re.S)
+
+
+def _caddy_all_code() -> str:
+    return "\n".join(line for line in _text(CADDYFILE).splitlines() if not line.strip().startswith("#")) + "\n"
+
+
 def _caddy_code() -> str:
-    return "\n".join(line for line in _text(CADDYFILE).splitlines() if not line.strip().startswith("#"))
+    """Caddyfile 去掉注释，再去掉管理后台的公网入口片段 spark_console_public（v0.3 第 d 批，
+    只有开关打开时由 spark-sites.caddy import；tests/test_cloud_deploy_console_public.py 单独核对它）。
+    剩下的部分：站点块 spark_site 和全局设置，跟第 d 批以前一样不通向管理后台。"""
+    code, n = _CONSOLE_SNIPPET.subn("", _caddy_all_code())
+    assert n == 1, "没有片段 spark_console_public"
+    return code
+
+
+def _caddy_text_without_console_snippet() -> str:
+    """含注释的全文，去掉片段 spark_console_public 和紧挨在它上面的那段注释。"""
+    text = _text(CADDYFILE)
+    head, rest = text.split("(spark_console_public) {\n", 1)
+    head = head.rstrip("\n").rsplit("\n\n", 1)[0] + "\n\n"
+    return head + rest.split("\n}\n", 1)[1]
 
 
 def _handle_block(code: str, matcher: str) -> str:
@@ -714,7 +737,7 @@ def test_caddy_read_body_long_enough_for_private_file():
 
 def test_caddy_has_no_route_to_console():
     """第 2 步方案 4.2 节：管理后台不经 Caddy。Caddyfile 里（含注释）不出现它的端口，也不转给 8780 以外的地方。"""
-    text = _text(CADDYFILE)
+    text = _caddy_text_without_console_snippet()
     assert str(config.DEFAULT_CONSOLE_PORT) not in text
     code = _caddy_code()
     assert set(re.findall(r"reverse_proxy\s+(\S+)", code)) == {f"127.0.0.1:{config.DEFAULT_PORT}"}
@@ -1083,7 +1106,7 @@ def test_caddy_everything_else_is_still_404_and_nothing_reaches_console():
     # reverse_proxy 仍然只有两个，都是 8780；找回密码那一段里没有
     assert "reverse_proxy" not in _reset_handle()
     assert re.findall(r"reverse_proxy\s+(\S+)", code) == [f"127.0.0.1:{config.DEFAULT_PORT}"] * 2
-    assert str(config.DEFAULT_CONSOLE_PORT) not in _text(CADDYFILE)
+    assert str(config.DEFAULT_CONSOLE_PORT) not in _caddy_text_without_console_snippet()
     assert not re.search(r"(?<!\d)87(8[1-9]|9\d)(?!\d)", code)
     # @api_other 的条件没动
     other = [line.strip() for line in _matcher_body(code, "@api_other").splitlines() if line.strip()]

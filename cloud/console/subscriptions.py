@@ -6,6 +6,8 @@
 - POST /subscriptions/remove          拿掉（表单里带 sub_id）。
 - POST /subscriptions/check           立刻检查一次。
 - POST /subscriptions/auto-check      暂停或恢复自动检查（value=on / off）。
+- POST /subscriptions/description   改简介（public_catalog.description，cloud/public/catalog.set_description；
+                                      只改数据库，审计 catalog.set_description）。v0.3 第 d 批加。
 - POST /subscriptions/default         设成或取消默认关注（value=on / off）。只改数据库，立刻生效，
                                       不套给已有用户（方案 8.2 第 2 条）。审计 catalog.set_default（cloud/public/catalog 写）。
 
@@ -31,7 +33,7 @@ from flask import redirect, request
 
 from cloud.accounts.common import audit
 from cloud.console import jobs as console_jobs
-from cloud.console.web import admin, data_root, db, error_page, form_text, page
+from cloud.console.web import admin, audit_note, data_root, db, error_page, form_text, page, to
 from cloud.db.connection import transaction
 from cloud.public import admin_requests, catalog
 from cloud.public.library import subscriptions_path
@@ -40,7 +42,8 @@ MAX_SUBS_FILE_BYTES = 8 * 1024 * 1024
 REQUEST_LIMIT = 30
 ACTION_LABELS = {"sub_add": "新增", "sub_remove": "拿掉", "sub_check": "立刻检查", "sub_auto_check": "自动检查开关"}
 MESSAGES = {"queued": "已排队，等 worker 执行（worker 正在处理别的订阅时，要等它做完那一条）",
-            "default_on": "已设成默认关注（只对以后注册的人生效）", "default_off": "已取消默认关注"}
+            "default_on": "已设成默认关注（只对以后注册的人生效）", "default_off": "已取消默认关注",
+            "description_set": "已改简介"}
 
 
 def auto_check_flags(root: str) -> dict[str, bool]:
@@ -103,6 +106,7 @@ def _list_page(code: int = 200, *, error: str = "", form: dict | None = None):
         sid = c["sub_id"]
         job = last.get(sid)
         subs.append({"sub_id": sid, "name": c["name"], "kind": c["kind"], "status": c["status"],
+                     "description": c.get("description") or "",
                      "is_default": c["is_default"], "followers": counts.get(sid, 0),
                      "auto_check": flags.get(sid), "queued": queued.get(sid, []),
                      "last_at": job["started_at"] if job else None,
@@ -114,7 +118,8 @@ def _list_page(code: int = 200, *, error: str = "", form: dict | None = None):
     return page("subscriptions.html", code, active=active, removed=removed,
                 requests=[_request_view(r) for r in reqs], error=error, message=msg,
                 form=form or {"url": "", "kind": "podcast", "name": ""},
-                max_url=admin_requests.MAX_URL_CHARS, max_name=admin_requests.MAX_NAME_CHARS)
+                max_url=admin_requests.MAX_URL_CHARS, max_name=admin_requests.MAX_NAME_CHARS,
+                max_description=catalog.MAX_DESCRIPTION)
 
 
 def list_subscriptions():
@@ -128,8 +133,9 @@ def _submit(action: str, payload: dict, sub_id: str = ""):
     with transaction(conn):
         req_id = admin_requests.submit(conn, action, payload, me.account_id, in_transaction=True)
         audit(conn, me.account_id, "admin_request.submit", sub_id,
-              f"request={req_id} action={action}" + (f" kind={payload.get('kind')}" if action == "sub_add" else ""))
-    return redirect("/subscriptions?msg=queued", code=303)
+              f"request={req_id} action={action}" + (f" kind={payload.get('kind')}" if action == "sub_add" else "")
+              + audit_note())
+    return redirect(to("/subscriptions?msg=queued"), code=303)
 
 
 def add_subscription():
@@ -193,9 +199,25 @@ def default_subscription():
     sid = form_text("sub_id", admin_requests.MAX_SUB_ID_CHARS)
     if not sid:
         return error_page(400, "缺订阅 id")
-    if not catalog.set_default(db(), sid, value, actor=admin().account_id):
+    if not catalog.set_default(db(), sid, value, actor=admin().account_id, note=audit_note()):
         return _list_page(404, error="目录里没有这个订阅，或已经拿掉（拿掉的不能设成默认）")
-    return redirect("/subscriptions?msg=" + ("default_on" if value else "default_off"), code=303)
+    return redirect(to("/subscriptions?msg=" + ("default_on" if value else "default_off")), code=303)
+
+
+def description_subscription():
+    sid = form_text("sub_id", admin_requests.MAX_SUB_ID_CHARS)
+    if not sid:
+        return error_page(400, "缺订阅 id")
+    v = request.form.get("description", "")
+    if not isinstance(v, str) or len(v) > catalog.MAX_DESCRIPTION * 4:
+        return _list_page(400, error=f"没有改：简介最多 {catalog.MAX_DESCRIPTION} 个字")
+    try:
+        ok = catalog.set_description(db(), sid, v, actor=admin().account_id, note=audit_note())
+    except ValueError as e:
+        return _list_page(400, error=f"没有改：{e}")
+    if not ok:
+        return _list_page(404, error="目录里没有这个订阅")
+    return redirect(to("/subscriptions?msg=description_set"), code=303)
 
 
 ROUTES = [
@@ -205,4 +227,5 @@ ROUTES = [
     ("/subscriptions/check", "subscriptions_check", check_subscription, ["POST"]),
     ("/subscriptions/auto-check", "subscriptions_auto_check", auto_check_subscription, ["POST"]),
     ("/subscriptions/default", "subscriptions_default", default_subscription, ["POST"]),
+    ("/subscriptions/description", "subscriptions_description", description_subscription, ["POST"]),
 ]

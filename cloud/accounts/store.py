@@ -13,7 +13,11 @@ from cloud.accounts import sessions
 from cloud.accounts.common import ADMIN_ACTOR, audit, new_id, normalize_email, now as _now
 from cloud.db.connection import transaction
 
-ROLES = ("admin", "user")
+ROLES = ("admin", "editor", "user")
+# 角色（v0.3 第 d 批，方案 6a.6）：admin 系统管理员（全集）；editor 内容管理员（管理后台只有订阅、广场审核、只读的任务和花费，
+# 同时也是普通用户，能用接口）；user 普通用户。
+CONSOLE_ROLES = ("admin", "editor")        # 能登录管理后台的
+APP_ROLES = ("user", "editor")             # 能用接口（手机、Mac）的「普通用户」
 
 
 class AccountExists(Exception):
@@ -114,7 +118,8 @@ def set_status(conn: sqlite3.Connection, email: str, status: str, actor: str = A
 
 def set_role(conn: sqlite3.Connection, email: str, role: str, actor: str = ADMIN_ACTOR,
              now: Optional[int] = None) -> dict:
-    """改角色（admin 或 user）。auth_epoch 加一并作废这个账号的全部会话（两种会话都作废）。
+    """改角色（admin、editor 或 user）。auth_epoch 加一并作废这个账号的全部会话（两种会话都作废）。
+    改成 user 时清掉两步验证（totp_secret_enc、totp_last_step）：以后再升回管理员要重新 totp-setup（审查 12-07）。
     角色没变也照样作废，结果可预期。只给主机上的命令用（云端第 2 步方案 4.3 节：后台不能改角色）。
     返回改后的账号。"""
     if role not in ROLES:
@@ -126,8 +131,14 @@ def set_role(conn: sqlite3.Connection, email: str, role: str, actor: str = ADMIN
             raise AccountNotFound(email)
         conn.execute("UPDATE accounts SET role = ?, auth_epoch = auth_epoch + 1 WHERE id = ?", (role, row["id"]))
         n = sessions.revoke_all(conn, row["id"], now=t, in_transaction=True)
-        audit(conn, actor, "account.set_role", row["id"], f"from={row['role']} to={role} sessions_revoked={n}",
-              at=t)
+        totp_cleared = 0
+        if role == "user":
+            totp_cleared = conn.execute("UPDATE accounts SET totp_secret_enc = NULL, totp_last_step = NULL WHERE id = ?"
+                                        " AND (totp_secret_enc IS NOT NULL OR totp_last_step IS NOT NULL)",
+                                        (row["id"],)).rowcount
+        audit(conn, actor, "account.set_role", row["id"],
+              f"from={row['role']} to={role} sessions_revoked={n}"
+              + (f" totp_cleared={totp_cleared}" if role == "user" else ""), at=t)
         return _public(conn.execute("SELECT * FROM accounts WHERE id = ?", (row["id"],)).fetchone())
 
 

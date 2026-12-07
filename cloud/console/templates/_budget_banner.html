@@ -1,6 +1,6 @@
-{% if st.level == "over" %}<p class="alert bad" role="alert">本月预算已到上限（{{ usd(st.spend) }} / {{ usd(st.budget) }} 美元）：worker 暂停处理新内容，已有内容照常能读。<a href="/spend">费用</a></p>
-{% elif st.level == "warn" %}<p class="alert" role="alert">本月花费已到提醒线（{{ usd(st.spend) }} / {{ usd(st.budget) }} 美元，提醒线 {{ st.warn_percent }}%）。<a href="/spend">费用</a></p>
+{% if st.level == "over" %}<p class="alert bad" role="alert">本月预算已到上限（{{ usd(st.spend) }} / {{ usd(st.budget) }} 美元）：worker 暂停处理新内容，已有内容照常能读。<a href="{{ root }}/spend">费用</a></p>
+{% elif st.level == "warn" %}<p class="alert" role="alert">本月花费已到提醒线（{{ usd(st.spend) }} / {{ usd(st.budget) }} 美元，提醒线 {{ st.warn_percent }}%）。<a href="{{ root }}/spend">费用</a></p>
 {% endif %}
-{% if st.stale_red %}<p class="alert bad" role="alert">{% if st.stale_hours is none %}还没有成功查到过用量{% else %}用量已有 {{ st.stale_hours }} 小时没更新{% endif %}：处理照常，预算按最后一次查到的值判断。<a href="/spend">费用</a></p>
+{% if st.stale_red %}<p class="alert bad" role="alert">{% if st.stale_hours is none %}还没有成功查到过用量{% else %}用量已有 {{ st.stale_hours }} 小时没更新{% endif %}：处理照常，预算按最后一次查到的值判断。<a href="{{ root }}/spend">费用</a></p>
 {% elif st.stale_hours is not none and st.stale_hours >= 1 %}<p class="note">用量已有 {{ st.stale_hours }} 小时没更新。</p>
 {% endif %}

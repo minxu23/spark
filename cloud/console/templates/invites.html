@@ -4,7 +4,7 @@
 <h1>邀请码</h1>
 {% include "_messages.html" %}
 <h2>发邀请码</h2>
-<form method="post" action="/invites/create" class="stack">
+<form method="post" action="{{ root }}/invites/create" class="stack">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <label>邮箱 <input type="email" name="email" value="{{ email }}" required maxlength="254"></label>
   <label>有效天数（1 到 {{ max_days }}） <input type="number" name="days" value="{{ days }}" min="1" max="{{ max_days }}" required></label>
@@ -22,7 +22,7 @@
     <td>{{ i.created_at | when }}</td>
     <td>{{ i.expires_at | when }}</td>
     <td>{% if i.status == "unused" %}
-      <form method="post" action="/invites/revoke" class="inline">
+      <form method="post" action="{{ root }}/invites/revoke" class="inline">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <input type="hidden" name="invite_id" value="{{ i.id }}">
         <button type="submit">作废</button>

@@ -52,6 +52,14 @@ def origin_ok(origin: Optional[str], host_header: Optional[str], secure: bool) -
                                f"{scheme}://{host_header.strip().lower()}".encode("utf-8"))
 
 
+def public_origin_ok(origin: Optional[str], host_header: Optional[str]) -> bool:
+    """公网模式（Host 已经按站点域名核过）：Origin 要正好是 https://<Host>。"""
+    if not isinstance(origin, str) or not isinstance(host_header, str) or not host_header.strip():
+        return False
+    return hmac.compare_digest(origin.strip().lower().encode("utf-8", "replace"),
+                               f"https://{host_header.strip().lower()}".encode("utf-8", "replace"))
+
+
 def fetch_site_ok(value: Optional[str]) -> bool:
     """Sec-Fetch-Site：没带的放行（老浏览器、测试客户端，Origin 已经核过），带了必须是 same-origin。"""
     return value is None or value.strip().lower() == "same-origin"

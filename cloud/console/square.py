@@ -5,9 +5,9 @@
 - POST /square/unhide      恢复。审计 square.unhide。
 - POST /recommend/hide     只藏一条推荐（表单里带 rec_id）。审计 recommend.hide。
 - POST /recommend/unhide   恢复。审计 recommend.unhide。
-审计的 actor 是当前管理员的账号 id。都只有隧道里的管理员能用：昵称和广场的管理在公网上不开
-（第 d 批加公网模式时，这几条仍然不进公网白名单）。
-页面只放白名单里的字段：路径、昵称、附言、状态、邮箱（管理员界面可以看邮箱）。外来文字经模板自动转义。
+审计的 actor 是当前管理员的账号 id。v0.3 第 d 批（方案 6a.6）：广场审核是内容管理员（editor）的本职，
+这几条进了受限白名单（app.LIMITED_ENDPOINTS）：editor 和公网模式都能用，公网时审计详情带 via=public 和来源 IP。
+页面只放白名单里的字段：路径、昵称、附言、状态；邮箱只给隧道里的 admin 看（受限模式不显示）。外来文字经模板自动转义。
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from __future__ import annotations
 from flask import redirect
 
 from cloud.accounts import recommend
-from cloud.console.web import admin, db, error_page, form_text, page
+from cloud.console.web import admin, audit_note, db, error_page, form_text, page, to
 
 MESSAGES = {"square_hidden": "已整篇隐藏，这个条目的推荐都不再显示", "square_shown": "已恢复",
             "rec_hidden": "这条推荐已下架", "rec_shown": "这条推荐已恢复"}
@@ -42,16 +42,16 @@ def hide_square():
     path = _path()
     if not path or len(path) > MAX_PATH:
         return error_page(400, "缺条目的 path")
-    recommend.block_path(db(), path, actor=admin().account_id)
-    return redirect("/square?msg=square_hidden", code=303)
+    recommend.block_path(db(), path, actor=admin().account_id, note=audit_note())
+    return redirect(to("/square?msg=square_hidden"), code=303)
 
 
 def unhide_square():
     path = _path()
     if not path or len(path) > MAX_PATH:
         return error_page(400, "缺条目的 path")
-    recommend.unblock_path(db(), path, actor=admin().account_id)
-    return redirect("/square?msg=square_shown", code=303)
+    recommend.unblock_path(db(), path, actor=admin().account_id, note=audit_note())
+    return redirect(to("/square?msg=square_shown"), code=303)
 
 
 def _rec(kind: str):
@@ -59,10 +59,10 @@ def _rec(kind: str):
     if not rid:
         return error_page(400, "缺推荐的 id")
     try:
-        (recommend.hide if kind == "hide" else recommend.unhide)(db(), rid, actor=admin().account_id)
+        (recommend.hide if kind == "hide" else recommend.unhide)(db(), rid, actor=admin().account_id, note=audit_note())
     except recommend.NotFound:
         return _list_page(404, error="没有这条推荐")
-    return redirect(f"/square?msg={'rec_hidden' if kind == 'hide' else 'rec_shown'}", code=303)
+    return redirect(to(f"/square?msg={'rec_hidden' if kind == 'hide' else 'rec_shown'}"), code=303)
 
 
 def hide_recommend():

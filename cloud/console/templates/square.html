@@ -1,14 +1,14 @@
 {% extends "base.html" %}
 {% block title %}广场 · Spark Cloud 管理后台{% endblock %}
 {% macro path_form(action, path, label) -%}
-<form method="post" action="{{ action }}" class="inline">
+<form method="post" action="{{ root }}{{ action }}" class="inline">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <input type="hidden" name="path" value="{{ path }}">
   <button type="submit">{{ label }}</button>
 </form>
 {%- endmacro %}
 {% macro rec_form(action, rec_id, label) -%}
-<form method="post" action="{{ action }}" class="inline">
+<form method="post" action="{{ root }}{{ action }}" class="inline">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <input type="hidden" name="rec_id" value="{{ rec_id }}">
   <button type="submit">{{ label }}</button>
@@ -32,19 +32,19 @@
   {% endfor %}
 </table>
 <h2>整篇隐藏一个条目</h2>
-<form method="post" action="/square/hide">
+<form method="post" action="{{ root }}/square/hide">
   <input type="hidden" name="csrf" value="{{ csrf }}">
   <label>条目的 path <input type="text" name="path" maxlength="1024" size="60"></label>
   <button type="submit">整篇隐藏</button>
 </form>
 <h2>最近的推荐</h2>
 <table class="grid">
-  <tr><th>时间</th><th>昵称</th><th>邮箱</th><th>条目</th><th>附言</th><th>状态</th><th></th></tr>
+  <tr><th>时间</th><th>昵称</th>{% if not limited %}<th>邮箱</th>{% endif %}<th>条目</th><th>附言</th><th>状态</th><th></th></tr>
   {% for r in recs %}
   <tr>
     <td>{{ r.at | when }}</td>
     <td>{{ r.nickname or "—" }}</td>
-    <td>{{ r.email }}</td>
+    {% if not limited %}<td>{{ r.email }}</td>{% endif %}
     <td>{{ r.path }}</td>
     <td>{{ r.note }}</td>
     <td>{{ {"shown": "显示中", "withdrawn": "已撤回", "hidden": "已下架", "disabled": "账号已停用"}.get(r.state, r.state) }}</td>

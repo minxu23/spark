@@ -13,7 +13,10 @@
 # 做的事：
 # - 只把 /api/v1/* 转到 127.0.0.1:8780，其余路径一律 404。分两个 handle（第 2 步第 9 批）：
 #   私有区写文件不缓冲请求体；别的 /api/v1/* 由 Caddy 收完请求体再转（request_buffers），慢慢发也占不住接口进程的线程。
-# - 管理后台（spark-console）不经 Caddy：这里没有任何通向它的规则，也不写它的端口（第 2 步方案 4.2 节，测试核对）。
+# - 管理后台（spark-console）默认不经 Caddy：站点块 spark_site 里没有任何通向它的规则（第 2 步方案 4.2 节，测试核对）。
+#   v0.3 第 d 批：/etc/spark/site.env 里写了 SPARK_CONSOLE_PUBLIC=1 时，spark-release 生成的 spark-sites.caddy
+#   在站点块里多 import 一个片段 spark_console_public（只有订阅这一块，要两步验证，方案 6a）。没写这一行：
+#   不 import，/admin/ 照旧落到兜底的 404。这个文件自己不 import 它（测试核对）。
 # - 请求体上限 64 KiB（跟 cloud/api/app.py 的 MAX_BODY_BYTES 一样，测试核对）。
 #   只有 PUT /api/v1/private/file（私有区写文件）放大到 8 MiB，跟 cloud.json 的 private_file_mb 默认值 8 一样
 #   （接口进程按 private_file_mb × 1024 × 1024 字节限，测试核对）。见下面 request_body 那两段的注释。
@@ -161,6 +164,24 @@
 				resp_headers delete
 				request>uri regexp "\?.*$" "?…"
 			}
+		}
+	}
+}
+
+# 管理后台的公网入口（v0.3 第 d 批，方案 6a.2）。只有 spark-sites.caddy 在开关打开时 import 它。
+# - 只认 /admin/ 开头的路径，原样（不去前缀）转给 127.0.0.1:8781；管理后台自己去前缀，别的路径它回 404。
+# - X-Spark-Via 一律写成 public，盖掉客户端自己带的：管理后台看到这个头就进公网模式（只放行订阅、任务、只读费用，
+#   登录要动态码）。客户端伪造不了「没有这个头」，也就降不到隧道的全权模式。
+# - X-Forwarded-For 只给真实来源（限速、审计用），Host 只留域名（管理后台只认 site.env 里的主域名和旧域名）。
+# - 请求体由 Caddy 收完再转（跟 @api_other 一样的理由：慢慢发的只占 Caddy 的连接）。上限沿用站点块的 64 KiB。
+(spark_console_public) {
+	@console_public path /admin/*
+	handle @console_public {
+		reverse_proxy 127.0.0.1:8781 {
+			request_buffers 64KiB
+			header_up X-Spark-Via public
+			header_up X-Forwarded-For {remote_host}
+			header_up Host {host}
 		}
 	}
 }
