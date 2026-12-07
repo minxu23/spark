@@ -572,6 +572,21 @@ private struct ReaderPane: View {
     /// 「放进保险箱」先确认（docs/方案-保险箱.md §8.1：已同步到 GitHub 的旧版本不会被抹掉）
     @State private var vaulting: Item?
     @State private var errorTitle = "没改成"
+    @State private var cloudShare: CloudClipShareRequest?
+
+    /// 推荐到广场：先从本机笔记库读这篇的原文（去笔记、挑图都在本机做），再打开面板
+    private func shareToCloud(_ item: Item) {
+        Task {
+            guard let d = await model.localFile(item.id) else {
+                errorTitle = "没打开"; renameError = "没读到这篇的原文，请确认 Spark 服务在运行"
+                return
+            }
+            let folder = (item.id as NSString).deletingLastPathComponent
+            cloudShare = CloudClipShareRequest(title: item.title, text: String(decoding: d, as: UTF8.self)) { [model] name in
+                await model.localFile(folder + "/attachments/" + name)
+            }
+        }
+    }
 
     var body: some View {
         WebHost(pane: pane)
@@ -607,6 +622,7 @@ private struct ReaderPane: View {
             } message: { _ in
                 Text("放进后要输入保险箱密码才能看，也不再发给模型、不进搜索。这篇之前已同步到 GitHub 的版本不会被抹掉。")
             }
+            .sheet(item: $cloudShare) { CloudClipSharePanel($0) }
             .alert(errorTitle, isPresented: Binding(get: { renameError != nil }, set: { if !$0 { renameError = nil } })) {
                 Button("好") {}
             } message: {
@@ -682,6 +698,10 @@ private struct ReaderPane: View {
                                             if let origin = item.origin, let url = URL(string: origin) { model.loginSite = .init(url: url, item: item) }
                                         }.disabled(model.filling)
                                     }
+                                }
+                                if CloudClipShareRequest.allowed(id: item.id, stub: item.stub == true) {
+                                    Divider()
+                                    Button("推荐到广场…") { shareToCloud(item) }
                                 }
                                 Divider()
                                 if isClip {

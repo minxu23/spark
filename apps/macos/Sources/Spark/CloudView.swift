@@ -550,6 +550,76 @@ struct CloudRecommendButton: View {
     }
 }
 
+/// 「推荐到广场」：自己的一篇剪藏去掉划线、批注、读后感，带上正文里的图，放进云端广场（CloudClipShareModel，手机同一套）
+struct CloudClipShareRequest: Identifiable {
+    let id = UUID()
+    let title: String
+    let text: String
+    /// 按图片名取本篇 attachments/ 里的图
+    let loadImage: (String) async -> Data?
+
+    /// 阅读页「更多」里放不放「推荐到广场…」：剪藏（不是论文、订阅里的文章）、不是占位剪藏；登录了云端、服务器没说不支持
+    @MainActor
+    static func allowed(id: String, stub: Bool) -> Bool {
+        id.hasPrefix("剪藏/") && id.hasSuffix(".md") && !stub && CloudSession.shared.endpoint != nil
+            && CloudStore.shared.squareSupported != false && CloudSession.shared.nickname != .unsupported
+    }
+}
+
+struct CloudClipSharePanel: View {
+    @State private var model: CloudClipShareModel
+    @Environment(\.dismiss) private var dismiss
+
+    init(_ r: CloudClipShareRequest) { _model = State(initialValue: CloudClipShareModel(title: r.title, text: r.text, loadImage: r.loadImage)) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("推荐到广场").font(.headline)
+            Text(model.title).font(.callout).foregroundStyle(SparkTheme.inkSecondary).lineLimit(2)
+            if let e = model.problem {
+                Text(e).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            } else if !model.ready {
+                ProgressView().frame(maxWidth: .infinity)
+            } else if model.unsupported {
+                Text("这台服务器还不能推荐剪藏").font(.callout).foregroundStyle(SparkTheme.inkSecondary)
+            } else if model.done {
+                Text("已推荐到广场").font(.callout).foregroundStyle(SparkTheme.inkSecondary)
+            } else if model.needsNickname {
+                Text("推荐之前先设昵称。大家看到的是昵称，看不到邮箱。").font(.callout).foregroundStyle(SparkTheme.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                TextField("昵称（2 到 20 个字）", text: $model.nicknameDraft).textFieldStyle(.roundedBorder).autocorrectionDisabled()
+                HStack {
+                    Spacer()
+                    Button("保存昵称") { Task { await model.saveNickname() } }.keyboardShortcut(.defaultAction)
+                        .disabled(model.busy || CloudLimits.nicknameProblem(model.nicknameDraft) != nil)
+                }
+            } else {
+                Text("放进广场的是去掉划线、批注、读后感以后的正文和图片，大家都能看到。推荐人显示昵称。")
+                    .font(.callout).foregroundStyle(SparkTheme.inkSecondary).fixedSize(horizontal: false, vertical: true)
+                TextField("附言（可不写，最多 140 字）", text: $model.note).textFieldStyle(.roundedBorder).disabled(model.noteLocked)
+                if let p = model.noteProblem { Text(p).font(.caption).foregroundStyle(.red) }
+                HStack {
+                    if let s = model.step, model.busy { Text(s).font(.caption).foregroundStyle(SparkTheme.inkMuted) }
+                    Spacer()
+                    if model.busy { ProgressView().controlSize(.small) }
+                    Button(model.submitTitle) { Task { await model.submit() } }.keyboardShortcut(.defaultAction)
+                        .disabled(model.busy || model.noteProblem != nil)
+                }
+            }
+            if let l = model.leftOut { Text(l).font(.callout).foregroundStyle(SparkTheme.inkSecondary) }
+            if let e = model.error { Text(e).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+            HStack {
+                Spacer()
+                Button(model.done ? "完成" : "取消") { dismiss() }.keyboardShortcut(.cancelAction).disabled(model.busy)
+            }
+        }
+        .padding(16)
+        .frame(width: 380)
+        .interactiveDismissDisabled(model.busy)
+        .task { await model.load() }
+    }
+}
+
 private struct CloudRecommendPanel: View {
     @State private var model: CloudRecommendModel
     @State private var session = CloudSession.shared

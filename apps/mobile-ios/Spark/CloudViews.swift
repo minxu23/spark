@@ -612,6 +612,65 @@ struct CloudNicknameSheet: View {
 }
 
 /// 阅读页右上角「推荐」：列出推荐的人，写附言、推荐或撤回。没昵称先设昵称
+/// 把自己的一篇剪藏推荐到广场：去掉划线、批注、读后感，带上正文里的图（CloudClipShareModel）
+struct CloudClipShareSheet: View {
+    @State private var model: CloudClipShareModel
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.palette) private var p
+
+    init(title: String, text: String, loadImage: @escaping (String) async -> Data?) {
+        _model = State(initialValue: CloudClipShareModel(title: title, text: text, loadImage: loadImage))
+    }
+
+    /// 阅读页「更多」里放不放「推荐到广场」：登录了云端、服务器没说不支持，不是占位剪藏
+    static func allowed(text: String) -> Bool {
+        CloudSession.shared.endpoint != nil && CloudStore.shared.squareSupported != false
+            && CloudSession.shared.nickname != .unsupported && !CloudShare.isStub(text)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section { Text(model.title).foregroundStyle(p.ink2).lineLimit(2) }
+                if let e = model.problem {
+                    Section { Text(e).foregroundStyle(p.danger) }
+                } else if !model.ready {
+                    Section { ProgressView().frame(maxWidth: .infinity) }
+                } else if model.unsupported {
+                    Section { Text("这台服务器还不能推荐剪藏").foregroundStyle(p.ink2) }
+                } else if model.done {
+                    Section {
+                        Text("已推荐到广场").foregroundStyle(p.ink2)
+                        if let l = model.leftOut { Text(l).foregroundStyle(p.ink2) }
+                    }
+                } else if model.needsNickname {
+                    Section {
+                        TextField("昵称（2 到 20 个字）", text: $model.nicknameDraft).autocorrectionDisabled()
+                        Button(model.busy ? "请稍等…" : "保存昵称") { Task { await model.saveNickname() } }
+                            .disabled(model.busy || CloudLimits.nicknameProblem(model.nicknameDraft) != nil)
+                    } footer: { Text("推荐之前先设昵称。大家看到的是昵称，看不到邮箱。") }
+                } else {
+                    Section {
+                        TextField("附言（可不写，最多 140 字）", text: $model.note).disabled(model.noteLocked)
+                        if let e = model.noteProblem { Text(e).foregroundStyle(p.danger) }
+                        Button(model.busy ? (model.step ?? "请稍等…") : model.submitTitle) { Task { await model.submit() } }
+                            .disabled(model.busy || model.noteProblem != nil)
+                        if let l = model.leftOut { Text(l).foregroundStyle(p.ink2) }
+                    } footer: {
+                        Text("放进广场的是去掉划线、批注、读后感以后的正文和图片，大家都能看到。推荐人显示昵称。")
+                    }
+                }
+                if let e = model.error { Section { Text(e).foregroundStyle(p.danger) } }
+            }
+            .navigationTitle("推荐到广场")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() }.disabled(model.busy) } }
+            .interactiveDismissDisabled(model.busy)
+            .task { await model.load() }
+        }
+    }
+}
+
 struct CloudRecommendSheet: View {
     let title: String
     @State private var model: CloudRecommendModel

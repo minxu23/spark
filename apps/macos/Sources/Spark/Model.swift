@@ -1229,6 +1229,16 @@ final class AppModel: ObservableObject {
         pane(.settings).load(URL(string: "settings#" + anchor, relativeTo: SparkServer.baseURL)!)
     }
 
+    /// 本机笔记库里的一个文件，原样（Spark/ 下的相对路径，如 剪藏/x.md、剪藏/attachments/<名>.png）。
+    /// .md 走 /read/f/<路径>?raw=1（只读）；取不到给 nil。「推荐到广场」用
+    func localFile(_ rel: String) async -> Data? {
+        guard let enc = rel.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+              let url = URL(string: "read/f/" + enc + (rel.hasSuffix(".md") ? "?raw=1" : ""), relativeTo: SparkServer.baseURL),
+              let (data, resp) = try? await SparkServer.session.data(from: url),
+              (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return data
+    }
+
     private func post(_ req: URLRequest) async -> [String: Any]? {
         guard let (data, _) = try? await SparkServer.session.data(for: req) else { return nil }
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]

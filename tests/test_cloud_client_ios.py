@@ -30,7 +30,7 @@ from cloud.accounts import invites  # noqa: E402
 pytestmark = [needs_swiftc]
 SPARK = ROOT / "apps" / "mobile-ios" / "Spark"
 SHARED = ROOT / "apps" / "mobile-ios" / "Shared"
-MOVED = {"CloudCore.swift", "CloudClient.swift", "CloudHTTP.swift", "CloudFixtureStub.swift"}
+MOVED = {"CloudCore.swift", "CloudClient.swift", "CloudHTTP.swift", "CloudFixtureStub.swift", "CloudClipFlow.swift", "CloudShare.swift"}
 
 
 def _path(name):
@@ -786,7 +786,7 @@ def _block(text, header):
     raise ValueError(header)
 
 
-ALL_CLOUD = ["CloudCore.swift", "CloudClient.swift", "CloudHTTP.swift", "CloudViews.swift"]
+ALL_CLOUD = ["CloudCore.swift", "CloudClient.swift", "CloudHTTP.swift", "CloudViews.swift", "CloudClipFlow.swift", "CloudShare.swift"]
 
 
 def test_静态_strip_注释和字符串():
@@ -849,7 +849,10 @@ def test_静态_http只有回环分支能产生():
     assert 'var scheme: String { isLoopback ? "http" : "https" }' in core
     assert len(re.findall(r"\bscheme\s*=", core)) == 1 and "c.scheme = scheme" in core       # 拼网址只用 scheme 属性
     lits = {}
-    for name in ALL_CLOUD:
+    # CloudShare.swift 只核对剪藏文件头里的原链接是不是 http(s) 网址（同服务端 link_of），不拼请求、不联网
+    share = _text("CloudShare.swift")
+    assert "URL(" not in share and "CloudRequest" not in share and "CloudHTTP" not in share and "URLSession" not in share
+    for name in [n for n in ALL_CLOUD if n != "CloudShare.swift"]:
         for n, line in _code(name):
             for m in re.finditer(r'"http"', line):
                 lits.setdefault(name, []).append(line.strip())
@@ -868,9 +871,15 @@ def test_静态_URLSession拒绝重定向_不缓存_证书照常校验():
     send = _block(http, "enum CloudHTTP")
     for need in ["URLSessionConfiguration.ephemeral", "cfg.urlCache = nil", "cfg.requestCachePolicy = .reloadIgnoringLocalCacheData",
                  "cfg.httpCookieStorage = nil", "cfg.urlCredentialStorage = nil", "cfg.httpShouldSetCookies = false",
-                 "delegate: collector", "timeoutInterval: CloudRequest.timeout", "cfg.timeoutIntervalForRequest = CloudRequest.timeout",
+                 "delegate: collector", "timeoutInterval: spec.timeout ?? CloudRequest.timeout",
+                 "cfg.timeoutIntervalForRequest = spec.timeout ?? CloudRequest.timeout",
+                 "cfg.timeoutIntervalForResource = spec.timeout ?? CloudRequest.timeout",
                  "try NetGate.check()"]:
         assert need in send, need
+    # 放宽等待时间的只有推荐剪藏的建草稿、传图、发布三步（上传大），别的请求照旧 CloudRequest.timeout
+    core = _text("CloudCore.swift")
+    assert core.count("spec.timeout = uploadTimeout") == 3 and core.count(".timeout = ") == 3
+    assert "static let timeout: TimeInterval = 30" in core
     assert "h.expectedContentLength > Int64(maxBytes)" in redir and "dataTask.cancel()" in redir
     assert send.index("try NetGate.check()") < send.index("URLRequest(") < send.index("session.dataTask(with:")
     assert "(300..<400).contains(h.statusCode)" in redir and "CloudError.redirect" in redir
@@ -884,7 +893,8 @@ def test_静态_URLSession拒绝重定向_不缓存_证书照常校验():
 
 def test_静态_云端内容不进笔记库_搜索_最新页_同步():
     mentions = {p.name for p in [*SPARK.glob("*.swift"), *SHARED.glob("*.swift")] if re.search(r"\bCloud(Store|Session|View|ArticleRef|ArticleView|Cache|HTTP|Path|Parse|Request|Image|Race)\b|mdCloudImage", p.read_text(encoding="utf-8"))}
-    assert mentions <= {"CloudCore.swift", "CloudClient.swift", "CloudHTTP.swift", "CloudViews.swift", "CloudFixtureStub.swift", "SparkApp.swift", "MeView.swift", "Markdown.swift"}, mentions
+    assert mentions <= {"CloudCore.swift", "CloudClient.swift", "CloudHTTP.swift", "CloudViews.swift", "CloudFixtureStub.swift", "SparkApp.swift", "MeView.swift", "Markdown.swift",
+                        "CloudClipFlow.swift"}, mentions
     for n in ["Vault.swift", "LibrarySearch.swift", "LatestView.swift", "DeviceSync.swift", "Library.swift", "LocalNotes.swift", "ServerLink.swift"]:
         assert n not in mentions, n
     for name in ALL_CLOUD + ["CloudFixtureStub.swift"]:

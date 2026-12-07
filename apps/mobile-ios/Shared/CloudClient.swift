@@ -595,6 +595,43 @@ final class CloudStore {
         recommended(path, count: try CloudParse.recommendCount(r.body))
     }
 
+    // MARK: 推荐剪藏（docs/cloud-api.md「剪藏推荐进广场」）
+
+    /// 第一步：建草稿。服务端回 404：这台服务器还不能推荐剪藏
+    func createClip(_ p: CloudShare.Prepared, note: String, images: [CloudShare.Image]) async throws -> CloudClipDraft {
+        if let e = CloudLimits.noteProblem(note) { throw CloudFormError(e) }
+        do {
+            let r = try await CloudSession.shared.authed { try CloudRequest.createClip($0, markdown: p.markdown, note: CloudLimits.trimmedNote(note),
+                                                                                       images: images.map { ($0.name, $0.sha256, $0.size) }, token: $1) }
+            return try CloudParse.clipDraft(r.body)
+        } catch CloudError.api(404, _, _, _) {
+            throw CloudFormError("这台服务器还不能推荐剪藏")
+        } catch CloudError.api(403, "nickname_required", _, _) {
+            CloudSession.shared.markNicknameUnset()
+            throw CloudFormError("推荐之前要先设昵称")
+        }
+    }
+
+    /// 第二步：传一张图（重传同一张照样成功）
+    func putClipImage(_ id: String, name: String, data: Data) async throws {
+        _ = try await CloudSession.shared.authed {
+            try CloudRequest.putClipImage($0, id: id, name: name, data: data, contentType: CloudShare.contentType(name), token: $1)
+        }
+    }
+
+    /// 第三步：发布。成功后广场下次重取，最新里这一条的人数跟着改
+    func publishClip(_ id: String) async throws -> String {
+        do {
+            let r = try await CloudSession.shared.authed { try CloudRequest.publishClip($0, id: id, token: $1) }
+            let (path, n) = try CloudParse.clipPublished(r.body)
+            recommended(path, count: n)
+            return path
+        } catch CloudError.api(403, "nickname_required", _, _) {
+            CloudSession.shared.markNicknameUnset()
+            throw CloudFormError("推荐之前要先设昵称")
+        }
+    }
+
     private func recommended(_ path: String, count: Int) {
         if let i = latest.firstIndex(where: { $0.path == path }) { latest[i].recCount = count }
         squareLoaded = false
@@ -629,6 +666,82 @@ final class CloudStore {
               (r.headers["content-type"] ?? "").lowercased().hasPrefix("image/") else { return nil }
         CloudCache.write(ep.id, key, r.body)
         return r.body
+    }
+}
+
+// MARK: 推荐剪藏的表单（手机、Mac 共用的状态）
+
+/// 把自己的一篇剪藏推荐到广场：本机先去笔记、挑图（CloudShare），再建草稿、传图、发布。
+/// 没有删草稿的接口：没做完的草稿记在这里，「再试一次」从传图或发布接着做，不再建新草稿（每人最多 3 个、占推荐次数）
+@MainActor
+@Observable
+final class CloudClipShareModel {
+    let title: String
+    private let text: String
+    private let loadImage: (String) async -> Data?
+    var note = ""
+    var nicknameDraft = ""
+    private(set) var ready = false
+    private(set) var busy = false
+    /// 正在做的一步（「正在传图 2/5」）
+    private(set) var step: String?
+    private(set) var error: String?
+    /// 推荐成功
+    private(set) var done = false
+    /// 「2 张图太大没带上」
+    private(set) var leftOut: String?
+    /// 本机检查就不能推荐的原因（占位剪藏、没原链接……）
+    private(set) var problem: String?
+    private var flow: CloudClipFlow?
+    /// 草稿建好了、还没发布（flow 不是 @Observable，跑完一遍抄过来给界面）
+    private(set) var hasDraft = false
+    /// 这台服务器能不能推荐（广场 404、昵称接口没有：不能）
+    var unsupported: Bool { CloudStore.shared.squareSupported == false || CloudSession.shared.nickname == .unsupported }
+
+    /// text：剪藏文件的全文；loadImage：按图片名取本篇 attachments/ 里的图，取不到给 nil
+    init(title: String, text: String, loadImage: @escaping (String) async -> Data?) {
+        self.title = title
+        self.text = text
+        self.loadImage = loadImage
+        do { flow = CloudClipFlow(prepared: try CloudShare.prepare(text), load: loadImage) } catch { problem = cloudMessage(error) }
+    }
+
+    var needsNickname: Bool { CloudSession.shared.nickname == .unset }
+    var noteProblem: String? { CloudLimits.noteProblem(note) }
+    /// 草稿建好以后附言就定了
+    var noteLocked: Bool { hasDraft }
+    var submitTitle: String { hasDraft ? "再试一次" : "推荐到广场" }
+
+    func load() async {
+        await CloudSession.shared.refreshAccount()
+        await CloudStore.shared.probeSquareIfUnknown()
+        ready = true
+    }
+
+    func saveNickname() async {
+        await run { try await CloudSession.shared.setNickname(self.nicknameDraft) }
+    }
+
+    func submit() async {
+        await run {
+            guard let flow = self.flow else { throw CloudFormError(self.problem ?? "这篇不能推荐") }
+            let steps = CloudClipFlow.Steps(
+                create: { try await CloudStore.shared.createClip($0, note: $1, images: $2) },
+                put: { try await CloudStore.shared.putClipImage($0, name: $1, data: $2) },
+                publish: { try await CloudStore.shared.publishClip($0) })
+            defer { self.hasDraft = flow.draft != nil; self.leftOut = flow.picked?.leftOut }
+            _ = try await flow.run(note: self.note, steps: steps) { self.step = $0 }
+            self.done = true
+        }
+    }
+
+    private func run(_ op: () async throws -> Void) async {
+        guard !busy else { return }
+        busy = true; error = nil
+        defer { busy = false; step = nil }
+        do { try await op() } catch is CancellationError {} catch {
+            self.error = cloudMessage(error)
+        }
     }
 }
 

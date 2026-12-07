@@ -44,9 +44,11 @@
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				CloudClient.swift,
+				CloudClipFlow.swift,
 				CloudCore.swift,
 				CloudFixtureStub.swift,
 				CloudHTTP.swift,
+				CloudShare.swift,
 			);
 			target = 5A0000000000000000000013 /* SparkShare */;
 		};

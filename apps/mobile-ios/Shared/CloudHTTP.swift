@@ -81,13 +81,13 @@ enum CloudHTTP {
         // 只许 https；http 只给回环地址（Release 也一样）
         let host = spec.url.host(percentEncoded: false) ?? ""
         guard spec.url.scheme == "https" || (spec.url.scheme == "http" && CloudAddress.loopbackHosts.contains(host)) else { throw CloudError.network }
-        var req = URLRequest(url: spec.url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: CloudRequest.timeout)
+        var req = URLRequest(url: spec.url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: spec.timeout ?? CloudRequest.timeout)
         req.httpMethod = spec.method
         for (k, v) in spec.headers { req.setValue(v, forHTTPHeaderField: k) }
         req.httpBody = spec.body
         let cfg = URLSessionConfiguration.ephemeral     // 不落盘：没有缓存、Cookie、凭据存储
-        cfg.timeoutIntervalForRequest = CloudRequest.timeout
-        cfg.timeoutIntervalForResource = CloudRequest.timeout
+        cfg.timeoutIntervalForRequest = spec.timeout ?? CloudRequest.timeout
+        cfg.timeoutIntervalForResource = spec.timeout ?? CloudRequest.timeout
         cfg.waitsForConnectivity = false
         cfg.urlCache = nil
         cfg.httpCookieStorage = nil

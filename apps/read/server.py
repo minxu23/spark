@@ -1263,6 +1263,9 @@ def view(rel: str):
         return _dir_page(path, rel)
     if not path.endswith(".md"):
         return send_file(path)
+    if request.args.get("raw") == "1":
+        # 原文（只读）：Mac App「推荐到广场」在本机去笔记、读图用。路径检查同上（_resolve：不出 Spark/、不给保险箱和点开头的）
+        return send_file(path, mimetype="text/markdown; charset=utf-8")
     return _file_page(path, rel)
 
 

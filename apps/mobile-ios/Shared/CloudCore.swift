@@ -208,13 +208,17 @@ struct CloudRequestSpec: Equatable {
     var method: String
     var headers: [String: String]
     var body: Data?
+    /// 整个请求（含上传）最多等多久；nil 用 CloudRequest.timeout。只给推荐剪藏的建草稿、传图、发布放宽
+    var timeout: TimeInterval? = nil
 }
 
 enum CloudRequest {
     static let apiPrefix = "/api/v1"
     static let timeout: TimeInterval = 30
 
-    enum BuildError: Error, Equatable { case badBase, forbiddenQuery }
+    enum BuildError: Error, Equatable { case badBase, forbiddenQuery, badName }
+    /// 推荐剪藏：建草稿、传图、发布放宽的等待时间（一张图最多 20 MB，手机上传慢）
+    static let uploadTimeout: TimeInterval = 300
 
     /// path 是 /api/v1 之后的部分（如 "/latest"）。query 的值会做百分号编码；叫 token 或 access_token 的参数一律拒绝。
     /// 令牌只放 Authorization 头
@@ -268,6 +272,47 @@ enum CloudRequest {
 
     static func setNickname(_ ep: CloudEndpoint, nickname: String, token: String) throws -> CloudRequestSpec {
         try make(ep, method: "PUT", path: "/account/nickname", token: token, json: ["nickname": nickname])
+    }
+
+    // MARK: 推荐剪藏（POST /square/clips → PUT 图 → publish）
+
+    /// 草稿 id：同服务端 ^[0-9a-f]{6,64}$
+    static func validDraftID(_ id: String) -> Bool {
+        (6...64).contains(id.utf8.count) && id.utf8.allSatisfy { ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x61 && $0 <= 0x66) }
+    }
+
+    /// 图片名：同服务端 ^[0-9a-f]{16}\.(jpg|png|gif|webp)$
+    static func validImageName(_ name: String) -> Bool {
+        let parts = name.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 2, ["jpg", "png", "gif", "webp"].contains(String(parts[1])) else { return false }
+        return validDraftID(String(parts[0])) && parts[0].utf8.count == 16
+    }
+
+    static func createClip(_ ep: CloudEndpoint, markdown: String, note: String, images: [(name: String, sha256: String, size: Int)],
+                           token: String) throws -> CloudRequestSpec {
+        var spec = try make(ep, method: "POST", path: "/square/clips", token: token, json: [
+            "markdown": markdown, "note": note,
+            "images": images.map { ["name": $0.name, "sha256": $0.sha256, "size": $0.size] as [String: Any] },
+        ])
+        spec.timeout = uploadTimeout
+        return spec
+    }
+
+    /// 传一张图：请求体是图片原始字节
+    static func putClipImage(_ ep: CloudEndpoint, id: String, name: String, data: Data, contentType: String, token: String) throws -> CloudRequestSpec {
+        guard validDraftID(id), validImageName(name) else { throw BuildError.badName }
+        var spec = try make(ep, method: "PUT", path: "/square/clips/" + id + "/images/" + name, token: token)
+        spec.body = data
+        spec.headers["Content-Type"] = contentType
+        spec.timeout = uploadTimeout
+        return spec
+    }
+
+    static func publishClip(_ ep: CloudEndpoint, id: String, token: String) throws -> CloudRequestSpec {
+        guard validDraftID(id) else { throw BuildError.badName }
+        var spec = try make(ep, method: "POST", path: "/square/clips/" + id + "/publish", token: token)
+        spec.timeout = uploadTimeout
+        return spec
     }
 
     static func follow(_ ep: CloudEndpoint, id: String, on: Bool, token: String) throws -> CloudRequestSpec {
@@ -335,9 +380,18 @@ enum CloudText {
         "bad_note": "附言最多 140 个字，只能一行",
         "recommend_hidden": "这一条已被管理员下架，不能推荐",
         "too_many_recommendations": "推荐的条目太多了，先撤回一些旧的",
+        // v0.3：推荐剪藏（文字跟服务端的 message 一致）
+        "has_notes": "先去掉划线和批注再推荐",
+        "no_source": "这篇没有原链接，不能推荐",
+        "type_mismatch": "文件内容跟扩展名对不上",
+        "sha_mismatch": "图片跟第一步报的 sha256 不一样",
+        "images_missing": "图片还没传完",
+        "too_many_drafts": "没发布的草稿最多 3 个，先发布或等它过期",
+        "too_large": "这篇或它的图片太大了，服务器没收",
     ]
 
     static func message(status: Int, code: String, message: String, retryAfter: Int?) -> String {
+        if code == "too_many_drafts", let t = byCode[code] { return t }       // 429 但不是试得太频繁
         if code == "rate_limited" || status == 429 {
             if let s = retryAfter, s > 0 { return "试得太频繁了，请 \(s) 秒后再试" }
             return "试得太频繁了，请稍后再试"
@@ -487,6 +541,14 @@ struct CloudLatestPage: Equatable {
     let nextBefore: String?
 }
 
+/// 推荐剪藏的草稿：existing 为真时这篇已在广场或公共库里，不用传图，直接发布
+struct CloudClipDraft: Equatable {
+    var id: String
+    var path: String
+    var need: [String]
+    var existing: Bool
+}
+
 enum CloudParse {
     private static func object(_ data: Data) throws -> [String: Any] {
         guard let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { throw CloudError.badResponse }
@@ -545,6 +607,22 @@ enum CloudParse {
     static func recommendCount(_ data: Data) throws -> Int {
         guard let n = (try object(data)["count"] as? NSNumber)?.intValue else { throw CloudError.badResponse }
         return n
+    }
+
+    /// POST /square/clips 的返回。id、need 里的名字先过客户端的检查（拼进网址）
+    static func clipDraft(_ data: Data) throws -> CloudClipDraft {
+        let o = try object(data)
+        guard let id = o["id"] as? String, CloudRequest.validDraftID(id), let path = o["path"] as? String,
+              let need = o["need"] as? [String], need.allSatisfy(CloudRequest.validImageName), let existing = o["existing"] as? Bool
+        else { throw CloudError.badResponse }
+        return CloudClipDraft(id: id, path: path, need: need, existing: existing)
+    }
+
+    /// POST /square/clips/<id>/publish 的返回
+    static func clipPublished(_ data: Data) throws -> (path: String, recCount: Int) {
+        let o = try object(data)
+        guard let path = o["path"] as? String, let n = (o["rec_count"] as? NSNumber)?.intValue else { throw CloudError.badResponse }
+        return (path, n)
     }
 
     /// /auth/session 的返回：邮箱和令牌到期时刻

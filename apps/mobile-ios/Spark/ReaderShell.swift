@@ -39,6 +39,8 @@ struct ReaderShell: View {
     @State private var title: String?
     @State private var renaming = false
     @State private var sharing: ShareRequest?
+    /// 「推荐到广场」（Spark Cloud v0.3）：自己的剪藏去掉笔记后放进云端广场
+    @State private var cloudSharing = false
     @State private var asking = false
     @State private var paperAsking = false   // 论文的追问（PaperAskView）
     @State private var summarizing = false
@@ -386,6 +388,16 @@ struct ReaderShell: View {
             }
         }
         .sheet(item: $sharing) { ShareSheet(request: $0).presentationDetents([.medium, .large]) }
+        .sheet(isPresented: $cloudSharing) {
+            if let path, let text = vault.localText(path) {
+                // 本篇的图：剪藏文件夹的 attachments/<名>，手机上没有就先下（下不到就不带）。张数满了 CloudShare.pick 不再来取
+                let folder = (path as NSString).deletingLastPathComponent
+                CloudClipShareSheet(title: title ?? input.title, text: text) { [vault] name in
+                    guard let url = await vault.fileURL(forDownloading: folder + "/attachments/" + name) else { return nil }
+                    return try? Data(contentsOf: url, options: .alwaysMapped)   // 映射，不整张读进内存；超限的只看大小
+                }
+            }
+        }
         .sheet(isPresented: $renaming) {
             RenameSheet(current: title ?? input.title) { [tab] t in
                 guard let path = input.path(tab), let text = vault.localText(path) else { return }
@@ -607,6 +619,12 @@ struct ReaderShell: View {
         return t.isEmpty ? input.tldr : t
     }
 
+    /// 推荐到广场：剪藏文件夹里的、手机上有文件；登录、服务器支不支持、是不是占位剪藏由 CloudClipShareSheet.allowed 判断
+    private var canCloudShare: Bool {
+        guard let p = path, p.hasPrefix(PathRules.clipFolder + "/"), let t = vault.localText(p) else { return false }
+        return CloudClipShareSheet.allowed(text: t)
+    }
+
     private func share() {
         let t = title ?? input.title
         sharing = ShareRequest(items: DocShare<EmptyView>.activityItems(title: t, url: linkURL?.absoluteString ?? "", tldr: shareTldr, text: { shareBody }), subject: t)
@@ -641,6 +659,9 @@ struct ReaderShell: View {
             }
             if canShare {
                 Button("分享", systemImage: "square.and.arrow.up") { share() }
+            }
+            if canCloudShare {
+                Button("推荐到广场", systemImage: "heart") { cloudSharing = true }
             }
             if current != nil && !isMath {
                 Button("怎么划重点、批注", systemImage: "highlighter") { markTip = true }
