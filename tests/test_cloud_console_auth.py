@@ -52,7 +52,10 @@ PROTECTED = {("index", "GET"), ("logout", "POST"),
              ("subscriptions_default", "POST"),
              ("jobs_list", "GET"),
              # 第 8 批的费用页（tests/test_cloud_spend.py 另有带数据的检查）
-             ("spend_page", "GET"), ("spend_budget", "POST")}
+             ("spend_page", "GET"), ("spend_budget", "POST"),
+             # Spark Cloud v0.3 第 b 批：广场、推荐（tests/test_cloud_recommend.py 另有带数据的检查）
+             ("square_list", "GET"), ("square_hide", "POST"), ("square_unhide", "POST"),
+             ("recommend_hide", "POST"), ("recommend_unhide", "POST")}
 
 
 @pytest.fixture(autouse=True)

@@ -417,7 +417,8 @@ def test_我的最新_只含关注的_顺序和字段(world):
     items = c.json("GET", "/api/v1/latest", ta)["items"]
     assert [x["title"] for x in items] == ["第二期", "第一期", "没日期"]
     assert items[1] == {"sub_id": "p1", "sub_name": "节目一", "kind": "episode", "title": "第一期",
-                        "date": "2026-11-01", "path": "Spark/播客/节目一/notes/001_第一期.md", "scope": "public"}
+                        "date": "2026-11-01", "path": "Spark/播客/节目一/notes/001_第一期.md", "scope": "public",
+                        "rec_count": 0}
     assert items[2]["date"] == ""
     _follow_all(world, ta)
     data = c.json("GET", "/api/v1/latest", ta)

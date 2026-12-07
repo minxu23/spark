@@ -11,10 +11,11 @@
 <h1>账号</h1>
 {% include "_messages.html" %}
 <table class="grid">
-  <tr><th>邮箱</th><th>角色</th><th>状态</th><th>注册</th><th>私有库文件数</th><th>私有库大小</th><th></th></tr>
+  <tr><th>邮箱</th><th>昵称</th><th>角色</th><th>状态</th><th>注册</th><th>私有库文件数</th><th>私有库大小</th><th></th></tr>
   {% for a in accounts %}
   <tr>
     <td>{{ a.email }}</td>
+    <td>{{ a.nickname or "—" }}</td>
     <td>{{ "管理员" if a.role == "admin" else "用户" }}</td>
     <td>{{ "在用" if a.status == "active" else "已停用" }}</td>
     <td>{{ a.created_at | when }}</td>

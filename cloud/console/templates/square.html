@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}广场 · Spark Cloud 管理后台{% endblock %}
+{% macro path_form(action, path, label) -%}
+<form method="post" action="{{ action }}" class="inline">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="path" value="{{ path }}">
+  <button type="submit">{{ label }}</button>
+</form>
+{%- endmacro %}
+{% macro rec_form(action, rec_id, label) -%}
+<form method="post" action="{{ action }}" class="inline">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="rec_id" value="{{ rec_id }}">
+  <button type="submit">{{ label }}</button>
+</form>
+{%- endmacro %}
+{% block main %}
+<h1>广场</h1>
+{% include "_messages.html" %}
+<h2>有推荐的条目</h2>
+<table class="grid">
+  <tr><th>条目</th><th>推荐人数</th><th>最近一次推荐</th><th></th></tr>
+  {% for it in items %}
+  <tr>
+    <td>{{ it.path }}</td>
+    <td>{{ it.count }}</td>
+    <td>{{ it.last_at | when }}</td>
+    <td>{% if it.blocked %}<span class="note">已整篇隐藏</span> {{ path_form("/square/unhide", it.path, "恢复") }}{% else %}{{ path_form("/square/hide", it.path, "整篇隐藏") }}{% endif %}</td>
+  </tr>
+  {% else %}
+  <tr><td colspan="4" class="note">广场里还没有推荐</td></tr>
+  {% endfor %}
+</table>
+<h2>整篇隐藏一个条目</h2>
+<form method="post" action="/square/hide">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <label>条目的 path <input type="text" name="path" maxlength="1024" size="60"></label>
+  <button type="submit">整篇隐藏</button>
+</form>
+<h2>最近的推荐</h2>
+<table class="grid">
+  <tr><th>时间</th><th>昵称</th><th>邮箱</th><th>条目</th><th>附言</th><th>状态</th><th></th></tr>
+  {% for r in recs %}
+  <tr>
+    <td>{{ r.at | when }}</td>
+    <td>{{ r.nickname or "—" }}</td>
+    <td>{{ r.email }}</td>
+    <td>{{ r.path }}</td>
+    <td>{{ r.note }}</td>
+    <td>{{ {"shown": "显示中", "withdrawn": "已撤回", "hidden": "已下架", "disabled": "账号已停用"}.get(r.state, r.state) }}</td>
+    <td>{% if r.state == "hidden" %}{{ rec_form("/recommend/unhide", r.id, "恢复") }}{% elif r.state != "withdrawn" %}{{ rec_form("/recommend/hide", r.id, "下架这一条") }}{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table>
+<p class="note">整篇隐藏：这个条目的推荐都不显示，也不能再推荐。下架一条：只藏这一条推荐（附言不当时用）。都不删数据，恢复后照常显示。</p>
+<p class="note">昵称和广场的管理只在隧道里开，公网上不开。</p>
+{% endblock %}

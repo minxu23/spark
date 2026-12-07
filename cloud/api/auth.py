@@ -23,7 +23,7 @@ import functools
 from flask import Blueprint, current_app, g, jsonify, request
 
 from core.api_v1.errors import ApiError
-from cloud.accounts import resets, service, sessions
+from cloud.accounts import nicknames, resets, service, sessions
 from cloud.accounts.common import EmailError
 from cloud.accounts.invites import InviteInvalid
 from cloud.accounts.passwords import PasswordPolicyError
@@ -82,7 +82,7 @@ def hashing(view):
 
 
 def _account(acct: dict) -> dict:
-    return {"id": acct["id"], "email": acct["email"], "role": acct["role"]}
+    return {"id": acct["id"], "email": acct["email"], "role": acct["role"], "nickname": acct.get("nickname")}
 
 
 def _issued(acct: dict, issued: sessions.Issued) -> dict:
@@ -91,7 +91,7 @@ def _issued(acct: dict, issued: sessions.Issued) -> dict:
 
 @bp.route("/register", methods=["POST"], provide_automatic_options=False)
 def register():
-    body = _body("invite_code", "email", "password", optional=("device_name",))
+    body = _body("invite_code", "email", "password", optional=("device_name", "nickname"))
     return _register(body)
 
 
@@ -100,9 +100,14 @@ def _register(body: dict):
     _count_source()                     # 过了闸门才计数：被 503 挡回的不算一次
     try:
         acct, issued = service.register(db(), body["invite_code"], body["email"], body["password"],
-                                        body["device_name"], source=guard.rate_source(g.source))
+                                        body["device_name"], source=guard.rate_source(g.source),
+                                        nickname=body["nickname"])
     except RateLimited as e:
         raise _rate_limited(e.retry_after) from None
+    except nicknames.NicknameError as e:
+        raise ApiError(400, "bad_nickname", str(e)) from None
+    except nicknames.NicknameTaken:
+        raise ApiError(409, "nickname_taken", nicknames.TAKEN_MESSAGE) from None
     except InviteInvalid:
         raise ApiError(400, "invite_invalid", "邀请码无效") from None
     except EmailError:
@@ -142,7 +147,8 @@ def logout():
 @bp.route("/session", methods=["GET"], provide_automatic_options=False)
 def session():
     s = g.session
-    return jsonify({"account": {"id": s.account_id, "email": s.email, "role": s.role},
+    return jsonify({"account": {"id": s.account_id, "email": s.email, "role": s.role,
+                                "nickname": nicknames.get(db(), s.account_id)},
                     "device_name": s.device_name, "expires_at": s.expires_at})
 
 

@@ -28,7 +28,7 @@ def _public(row: sqlite3.Row) -> dict:
     """对外可见的字段。不含密码哈希。"""
     return {"id": row["id"], "email": row["email"], "role": row["role"], "status": row["status"],
             "created_at": row["created_at"], "password_changed_at": row["password_changed_at"],
-            "disabled_at": row["disabled_at"]}
+            "disabled_at": row["disabled_at"], "nickname": row["nickname"]}
 
 
 def get_row(conn: sqlite3.Connection, email: str) -> Optional[sqlite3.Row]:

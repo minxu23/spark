@@ -245,3 +245,129 @@ def test_事务里出错_连接不留在事务里(tmp_path):
     assert not conn.in_transaction
     assert conn.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0] == 0
     conn.close()
+
+
+# ---------------------------------------------------------------- 迁移 0006（Spark Cloud v0.3 第 b 批）
+
+def _folder_upto(tmp_path, n):
+    """只含 0001 到 000n 的迁移文件夹：模拟只认得到 n 号的旧代码。"""
+    import shutil
+    folder = tmp_path / f"migrations_upto_{n}"
+    folder.mkdir()
+    for number, path in migrate.available():
+        if number <= n:
+            shutil.copy(path, folder / os.path.basename(path))
+    return folder
+
+
+def _db_at_0005(tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    conn = connection.connect(connection.db_path(str(data)))
+    assert migrate.migrate(conn, str(_folder_upto(tmp_path, 5))) == 5
+    return data, conn
+
+
+def test_迁移0006_从0005升上来_已有账号昵称为空_新表都是STRICT(tmp_path):
+    data, conn = _db_at_0005(tmp_path)
+    conn.execute("INSERT INTO accounts (id, email, password_hash, role, status, auth_epoch, created_at,"
+                 " password_changed_at) VALUES ('a1', 'a@example.com', 'x', 'user', 'active', 0, 1, 1)")
+    jobs_before = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'jobs'").fetchone()[0]
+    assert migrate.migrate(conn) == migrate.latest_version() and migrate.latest_version() >= 6
+    row = conn.execute("SELECT nickname, nickname_key, totp_secret_enc, totp_last_step FROM accounts").fetchone()
+    assert tuple(row) == (None, None, None, None)
+    strict = ("nickname_changes", "recommendations", "recommend_blocks", "square_items", "accounts")
+    for name in strict:
+        assert conn.execute("SELECT strict FROM pragma_table_list WHERE name = ?", (name,)).fetchone()[0] == 1, name
+    assert conn.execute("SELECT sql FROM sqlite_master WHERE name = 'jobs'").fetchone()[0] == jobs_before   # jobs 不动
+    idx = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}
+    assert {"accounts_nickname_key", "square_items_link_live", "recommendations_path"} <= idx
+    conn.close()
+
+
+def test_迁移0006_部分唯一索引_昵称键可以有很多NULL_同一个键不行(tmp_path):
+    conn = db.open_db(str(tmp_path))
+    for i in range(3):
+        conn.execute("INSERT INTO accounts (id, email, password_hash, role, status, auth_epoch, created_at,"
+                     " password_changed_at) VALUES (?, ?, 'x', 'user', 'active', 0, 1, 1)", (f"u{i}", f"u{i}@example.com"))
+    conn.execute("UPDATE accounts SET nickname = 'a', nickname_key = 'a' WHERE id = 'u0'")
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute("UPDATE accounts SET nickname = 'A', nickname_key = 'a' WHERE id = 'u1'")
+    conn.close()
+
+
+def test_迁移0006_square_items_同一篇只能有一行active或hidden_草稿和removed不占(tmp_path):
+    conn = db.open_db(str(tmp_path))
+    conn.execute("INSERT INTO accounts (id, email, password_hash, role, status, auth_epoch, created_at,"
+                 " password_changed_at) VALUES ('u0', 'u0@example.com', 'x', 'user', 'active', 0, 1, 1)")
+
+    def add(i, status, link="k", path=None):
+        conn.execute("INSERT INTO square_items (id, path, link_key, title, created_by, created_at, status)"
+                     " VALUES (?, ?, ?, 't', 'u0', 1, ?)", (f"s{i}", path or f"Spark/广场/{i}.md", link, status))
+    add(1, "draft")
+    add(2, "draft")                      # 两个人各有一份草稿
+    add(3, "removed")
+    add(4, "active")
+    add(40, "draft", link="k9", path="Spark/广场/4.md")       # 草稿的路径可以跟已公开的副本相同
+    add(41, "draft", link="k9", path="Spark/广场/41.md")
+    add(42, "draft", link="k9", path="Spark/广场/41.md")      # 也可以跟别的草稿相同
+    with pytest.raises(sqlite3.IntegrityError):
+        add(43, "hidden", link="k8", path="Spark/广场/4.md")  # 但 active、hidden 的路径要唯一
+    with pytest.raises(sqlite3.IntegrityError):
+        add(5, "active")
+    with pytest.raises(sqlite3.IntegrityError):
+        add(6, "hidden")
+    with pytest.raises(sqlite3.IntegrityError):
+        add(7, "bogus", link="k2")       # CHECK
+    conn.execute("UPDATE square_items SET status = 'removed' WHERE id = 's4'")
+    add(8, "active")                     # 撤到回收区以后，同一篇可以重新进来
+    conn.close()
+
+
+def test_迁移0006_重复跑只做一次(tmp_path):
+    data, conn = _db_at_0005(tmp_path)
+    conn.close()
+    for _ in range(3):
+        conn = connection.connect(connection.db_path(str(data)))
+        assert migrate.migrate(conn) == migrate.latest_version()
+        conn.close()
+    conn = connection.connect(connection.db_path(str(data)))
+    n = conn.execute("SELECT COUNT(*) FROM schema_migrations WHERE version = 6").fetchone()[0]
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(accounts)")]
+    conn.close()
+    assert n == 1 and cols.count("nickname") == 1             # 再跑一次 ALTER 会报重复列；这里证明没再跑
+
+
+def test_迁移0006_两个进程同时升级_后到的跳过(tmp_path):
+    data, conn = _db_at_0005(tmp_path)
+    conn.close()
+    script = textwrap.dedent("""
+        import sys, time
+        sys.path.insert(0, %r)
+        from cloud.db import connection, migrate
+        conn = connection.connect(connection.db_path(%r))
+        while time.time() < float(sys.argv[1]):
+            time.sleep(0.001)
+        print(migrate.migrate(conn))
+        conn.close()
+    """) % (str(ROOT), str(data))
+    import time
+    start = str(time.time() + 1.5)
+    procs = [subprocess.Popen([sys.executable, "-c", script, start], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True) for _ in range(2)]
+    outs = [p.communicate(timeout=60) for p in procs]
+    assert [p.returncode for p in procs] == [0, 0], outs
+    assert [o[0].strip() for o in outs] == [str(migrate.latest_version())] * 2
+    conn = connection.connect(connection.db_path(str(data)))
+    assert conn.execute("SELECT COUNT(*) FROM schema_migrations WHERE version = 6").fetchone()[0] == 1
+    conn.close()
+
+
+def test_迁移0006_只认得到0005的代码在0006的库上拒绝启动(tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    conn = db.open_db(str(data))                                # 升到最新（0006 以上）
+    assert migrate.current_version(conn) >= 6
+    with pytest.raises(migrate.MigrationError, match="比代码认得的"):
+        migrate.migrate(conn, str(_folder_upto(tmp_path, 5)))
+    conn.close()

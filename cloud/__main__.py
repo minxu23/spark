@@ -32,6 +32,8 @@ ADMIN_COMMANDS = {
     "follow": admin_cli.COMMANDS["follow"],
     "mail": admin_cli.COMMANDS["mail"],
     "site": admin_cli.COMMANDS["site"],
+    "square": admin_cli.COMMANDS["square"],
+    "recommend": admin_cli.COMMANDS["recommend"],
 }
 
 

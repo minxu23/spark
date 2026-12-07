@@ -61,6 +61,9 @@ LOGGED_IN_PUBLIC = {
     ("public.subscriptions", "GET"), ("public.tree", "GET"), ("public.get_file", "GET"),
     ("catalog.get_catalog", "GET"), ("catalog.get_follows", "GET"), ("catalog.put_follow", "PUT"),
     ("catalog.delete_follow", "DELETE"), ("catalog.latest", "GET"),
+    # Spark Cloud v0.3 第 b 批：昵称、推荐、广场（账号只取自令牌；B 撤不了 A 的推荐见 tests/test_cloud_recommend.py）
+    ("account.put_nickname", "PUT"), ("square.post_recommend", "POST"), ("square.delete_recommend", "DELETE"),
+    ("square.get_recommendations", "GET"), ("square.get_square", "GET"),
 }
 LOGGED_IN_PRIVATE = {
     ("private.tree", "GET"), ("private.get_file", "GET"), ("private.put_file", "PUT"),

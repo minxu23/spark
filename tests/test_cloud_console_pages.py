@@ -51,7 +51,9 @@ PAGES = {("invites_list", "GET"), ("invites_create", "POST"), ("invites_created"
          ("subscriptions_list", "GET"), ("subscriptions_add", "POST"), ("subscriptions_remove", "POST"),
          ("subscriptions_check", "POST"), ("subscriptions_auto_check", "POST"), ("subscriptions_default", "POST"),
          ("jobs_list", "GET"),
-         ("spend_page", "GET"), ("spend_budget", "POST")}   # 第 8 批（tests/test_cloud_spend.py）
+         ("spend_page", "GET"), ("spend_budget", "POST"),   # 第 8 批（tests/test_cloud_spend.py）
+         ("square_list", "GET"), ("square_hide", "POST"), ("square_unhide", "POST"),   # v0.3 第 b 批（tests/test_cloud_recommend.py）
+         ("recommend_hide", "POST"), ("recommend_unhide", "POST")}
 BASE = {("index", "GET"), ("logout", "POST"), ("login_form", "GET"), ("login_submit", "POST"), ("stylesheet", "GET")}
 
 
@@ -268,6 +270,10 @@ def _valid_forms(root):
         "subscriptions_auto_check": {"sub_id": SUB_A, "value": "off"},
         "subscriptions_default": {"sub_id": SUB_A, "value": "on"},
         "spend_budget": {"budget_usd": "750"},
+        "square_hide": {"path": "Spark/播客/播客甲/x.md"},
+        "square_unhide": {"path": "Spark/播客/播客甲/x.md"},
+        "recommend_hide": {"rec_id": "a" * 32},
+        "recommend_unhide": {"rec_id": "a" * 32},
         "logout": {},
     }
 
@@ -539,7 +545,7 @@ def test_账号页_只有邮箱状态时间和私有库的数目(app, root):
     assert SECRET_FILE not in page and "秘密名字" not in page and "笔记" not in page
     # 私有库还没建的账号显示「—」
     admin_row = re.search(re.escape(ADMIN2) + r".*?</tr>", page, re.S).group(0)
-    assert admin_row.count("<td>—</td>") == 2
+    assert admin_row.count("<td>—</td>") == 3      # 昵称、私有库文件数、私有库大小
 
 
 def test_账号页_私有库里的符号链接不跟随(app, root, tmp_path):
@@ -820,7 +826,8 @@ def test_每个管理动作都有一条审计_actor是管理员的账号id(app, 
                 "subscriptions_remove": "admin_request.submit", "subscriptions_check": "admin_request.submit",
                 "subscriptions_auto_check": "admin_request.submit", "subscriptions_default": "catalog.set_default",
                 "spend_budget": "budget.set"}
-    assert set(expected) == {e for e, m in PAGES if m == "POST"}
+    own = {"square_hide", "square_unhide", "recommend_hide", "recommend_unhide"}   # 审计在 tests/test_cloud_recommend.py 里核对
+    assert set(expected) == {e for e, m in PAGES if m == "POST"} - own
     for endpoint, action in expected.items():
         since = _last_audit_id(root)
         r = b.post(_rule_of(app, endpoint), data=dict(forms[endpoint], csrf=b.csrf))

@@ -171,6 +171,9 @@ def create_app(data_root: str, domain: str, *, aliases=(), source_limiter: guard
     app.register_blueprint(public.bp, url_prefix=f"{PREFIX}/public")
     from cloud.api import catalog
     app.register_blueprint(catalog.bp, url_prefix=PREFIX)        # 第 2 步第 3 批：/catalog、/follows、/latest
+    from cloud.api import account, square
+    app.register_blueprint(account.bp, url_prefix=f"{PREFIX}/account")   # v0.3 第 b 批：昵称
+    app.register_blueprint(square.bp, url_prefix=PREFIX)                 # v0.3 第 b 批：/recommend、/recommendations、/square
     from cloud.api import private
     app.register_blueprint(private.bp, url_prefix=f"{PREFIX}/private")   # 第 2 步第 4 批：私有区
     if private.PUT_ENDPOINT != PRIVATE_PUT_ENDPOINT:

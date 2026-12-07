@@ -64,7 +64,7 @@ def _rows() -> list[dict]:
     out = []
     for a in store.list_all(db()):
         stats = private_stats(root, a["id"])
-        out.append({"id": a["id"], "email": a["email"], "role": a["role"], "status": a["status"],
+        out.append({"id": a["id"], "email": a["email"], "nickname": a["nickname"], "role": a["role"], "status": a["status"],
                     "created_at": a["created_at"], "disabled_at": a["disabled_at"],
                     "files": None if stats is None else stats[0], "bytes": None if stats is None else stats[1]})
     return out

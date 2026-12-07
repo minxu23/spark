@@ -16,7 +16,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Optional
 
-from cloud.accounts import follows, invites, passwords, ratelimit, sessions, store
+from cloud.accounts import follows, invites, nicknames, passwords, ratelimit, sessions, store
 from cloud.accounts.common import ADMIN_ACTOR, EmailError, audit, normalize_email, now as _now
 from cloud.accounts.invites import InviteInvalid
 from cloud.accounts.passwords import PasswordPolicyError
@@ -35,11 +35,18 @@ class LoginFailed(Exception):
 
 
 def register(conn: sqlite3.Connection, code: str, email: str, password: str, device_name: str = "",
-             source: str = "", now: Optional[int] = None) -> tuple[dict, sessions.Issued]:
+             source: str = "", now: Optional[int] = None, nickname: str = "") -> tuple[dict, sessions.Issued]:
     """用邀请码建账号并登录。返回 (账号, 新令牌)。
-    同一个事务里套上当时全部默认关注（cloud/accounts/follows.apply_defaults）；没有默认订阅时照常注册。"""
+    同一个事务里套上当时全部默认关注（cloud/accounts/follows.apply_defaults）；没有默认订阅时照常注册。
+    nickname（可选）：在限速和邀请码检查之前就查（不合规 NicknameError；重名 NicknameTaken），不占邀请码。
+    两个注册同时抢同一个昵称：唯一索引挡住后到的，整个注册回滚（NicknameTaken），邀请码不占。"""
     addr = normalize_email(email)
     passwords.check_policy(password)
+    nick = None
+    if nickname:
+        nick = nicknames.normalize(nickname)             # 不合规：直接抛，不碰库
+        if nicknames.is_taken(conn, nick[1]):
+            raise nicknames.NicknameTaken()
     t = _now(now)
     attempt = ratelimit.reserve(conn, ratelimit.key("register", source, addr), now=t)
     invites.check(conn, code, addr, now=t)                 # 失败时这次尝试留着，算一次错
@@ -49,6 +56,8 @@ def register(conn: sqlite3.Connection, code: str, email: str, password: str, dev
     try:
         with transaction(conn):
             aid = store.insert(conn, addr, new_hash, "user", actor="register", now=t)
+            if nick is not None:
+                nicknames.assign(conn, aid, nick[0], nick[1])
             iid = invites.redeem(conn, code, addr, aid, now=t)
             audit(conn, aid, "account.register", aid, f"invite={iid}", at=t)
             follows.apply_defaults(conn, aid, now=t, in_transaction=True)    # 默认关注（第 2 步方案 2.5 节）

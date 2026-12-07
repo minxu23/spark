@@ -96,7 +96,8 @@ def test_迁移_从0002带数据升到0003_一行不少_旧会话仍有效(data_
     try:
         assert "kind" not in {r["name"] for r in c.execute("PRAGMA table_info(sessions)")}
         # 新代码发令牌要写 kind 列，0002 的库里没有，所以会话照第 1 步代码的写法直接插
-        acc = service.create_account(c, "old@example.com", PW, now=T0)
+        with connection.transaction(c):   # 0002 的库没有昵称列：不经 service（它会读新列），直接用 store.insert 建
+            acc = {"id": store.insert(c, "old@example.com", passwords.hash_password(PW), now=T0)}
         inv = invites.create(c, "new@example.com", now=T0)
         invites.create(c, "other@example.com", now=T0)
         tokens = {"tok-old-1": "s1", "tok-old-2": "s2"}
@@ -129,6 +130,9 @@ def test_迁移_从0002带数据升到0003_一行不少_旧会话仍有效(data_
             elif t == "jobs":                             # 迁移 0004 在末尾加了 cost_micros、asr_cost_micros
                 assert [r[:-2] for r in after] == rows
                 assert [r[-2:] for r in after] == [(0, 0)] * len(rows)
+            elif t == "accounts":                         # 迁移 0006 在末尾加了 nickname、nickname_key、totp_secret_enc、totp_last_step
+                assert [r[:-4] for r in after] == rows
+                assert [r[-4:] for r in after] == [(None, None, None, None)] * len(rows)
             else:
                 assert after == rows, t
         for tok in tokens:

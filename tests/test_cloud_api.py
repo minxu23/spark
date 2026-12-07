@@ -44,6 +44,9 @@ STEP2_CATALOG = [("GET", "/api/v1/catalog"), ("GET", "/api/v1/follows"), ("PUT",
 # 云端第 2 步第 4 批加的私有区接口（方案 3.5 节），都要登录；测试在 tests/test_cloud_api_private.py、test_cloud_isolation.py
 STEP2_PRIVATE = [("GET", "/api/v1/private/tree"), ("GET", "/api/v1/private/file"), ("PUT", "/api/v1/private/file"),
                  ("DELETE", "/api/v1/private/file"), ("GET", "/api/v1/private/usage")]
+# Spark Cloud v0.3 第 b 批：昵称、推荐、广场，都要登录；测试在 tests/test_cloud_nickname.py、test_cloud_recommend.py
+V03B = [("PUT", "/api/v1/account/nickname"), ("POST", "/api/v1/recommend"), ("DELETE", "/api/v1/recommend"),
+        ("GET", "/api/v1/recommendations"), ("GET", "/api/v1/square")]
 
 
 @pytest.fixture(autouse=True)
@@ -136,7 +139,7 @@ def test_接口清单_只有方案5_2节列的():
     for rule in app.url_map.iter_rules():
         for m in rule.methods - {"HEAD"}:
             got.add((m, rule.rule))
-    assert got == set(OPEN + PROTECTED + STEP2_CATALOG + STEP2_PRIVATE)
+    assert got == set(OPEN + PROTECTED + STEP2_CATALOG + STEP2_PRIVATE + V03B)
 
 
 @pytest.mark.parametrize("path", ["/", "/api/v1", "/api/v1/", "/api/v1/nope", "/api/v1/health/", "/api/v1/auth",
@@ -331,7 +334,7 @@ def test_登录_返回令牌和账号_不含密码哈希(client):
     r = client.login()
     body = r.get_json()
     assert set(body) == {"token", "expires_at", "account"}
-    assert set(body["account"]) == {"id", "email", "role"}
+    assert set(body["account"]) == {"id", "email", "role", "nickname"} and body["account"]["nickname"] is None
     assert "scrypt" not in r.get_data(as_text=True)
 
 

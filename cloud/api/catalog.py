@@ -29,6 +29,7 @@
   （两个订阅指向同一个文件夹时只留一份），所以这是全序：翻页不重不漏。
 - 分页：limit 默认 50，最多 200（超了按 200）；before 是上一页返回的 next_before，原样带回。
   next_before 是这一页最后一条的 (date, path) 编成的不透明字符串；没有下一页时是 null。
+- 每条带 rec_count：这一条现在显示的推荐人数（cloud/accounts/recommend），没有是 0。订阅不在目录里的条目一律 0（跟 /square 一致）。
 - 缓存：按订阅文件夹缓存推导结果，键里带处理记录的 (大小, 修改时刻, inode) 和文件夹、notes/ speech/ transcripts/
   的修改时刻。这是公共数据，跟账号无关；各人的范围在取出来以后再按关注过滤。
 """
@@ -54,7 +55,7 @@ from core.api_v1.errors import ApiError
 from core.filenames import sanitize_filename
 from core.subscriptions_store import default_folder
 
-from cloud.accounts import follows
+from cloud.accounts import follows, recommend
 from cloud.api.app import db
 from cloud.api.public import SUBSCRIPTION_FIELDS, _real_ok, _skipped
 from cloud.public import catalog as public_catalog
@@ -304,20 +305,14 @@ def _limit() -> int:
     return min(int(raw), MAX_LIMIT)
 
 
-@bp.route("/latest", methods=["GET"], provide_automatic_options=False)
-def latest():
-    limit = _limit()
-    before_raw = _one_arg("before")
-    before = _decode_cursor(before_raw) if before_raw not in (None, "") else None
-    conn = db()
-    ids = follows.following(conn, g.session.account_id)
-    if not ids:
-        return jsonify({"items": [], "next_before": None})
-    subs = _read_subscriptions()
+def _merge_items(conn, sids, subs: dict[str, dict], listed_paths: Optional[set] = None) -> dict[str, dict]:
+    """这些订阅的全部条目，按 path 合并（同一个 path 只留先遇到的）：{path: 条目}。
+    已拿掉的订阅（JSON 里没有）按表里的名字和种类推文件夹，旧内容照样出现。
+    listed_paths：给了就把「在目录里的订阅」的条目 path 收进去（/latest 的 rec_count 只算这些）。"""
     lib = locate_library(current_app.config["SPARK_DATA_ROOT"])
     cache = current_app.extensions.setdefault("spark_latest_cache", {})
     merged: dict[str, dict] = {}
-    for sid in ids:
+    for sid in sids:
         row = public_catalog.get(conn, sid)
         if row is None:
             continue
@@ -327,14 +322,42 @@ def latest():
             continue
         name = item.get("name") if item and isinstance(item.get("name"), str) else row["name"]
         for date, path, title, kind in _items_of(lib, folder, cache):
+            if listed_paths is not None and item is not None:
+                listed_paths.add(path)
             if path in merged:
                 continue
             merged[path] = {"sub_id": sid, "sub_name": name, "kind": kind, "title": title, "date": date,
                             "path": path, "scope": SCOPE_PUBLIC}
+    return merged
+
+
+def public_items(conn) -> dict[str, dict]:
+    """在目录里的全部订阅的条目：{path: 条目}。推荐、广场用它判断「这个 path 是不是可推荐的公共条目」：
+    只有出现在某个在目录里的订阅里的主文件才算；图片、散文档、已拿掉的订阅的文件都不算。"""
+    subs = _read_subscriptions()
+    sids = [r["sub_id"] for r in public_catalog.list_all(conn) if _listed(r, subs)]
+    return _merge_items(conn, sids, subs)
+
+
+@bp.route("/latest", methods=["GET"], provide_automatic_options=False)
+def latest():
+    limit = _limit()
+    before_raw = _one_arg("before")
+    before = _decode_cursor(before_raw) if before_raw not in (None, "") else None
+    conn = db()
+    ids = follows.following(conn, g.session.account_id)
+    if not ids:
+        return jsonify({"items": [], "next_before": None})
+    listed_paths: set = set()
+    merged = _merge_items(conn, ids, _read_subscriptions(), listed_paths)
     ordered = sorted(merged.values(), key=lambda x: (x["date"], x["path"]), reverse=True)
     if before is not None:
         ordered = [x for x in ordered if (x["date"], x["path"]) < before]
     page = ordered[:limit]
     more = len(ordered) > limit
     nxt = _encode_cursor(page[-1]["date"], page[-1]["path"]) if more else None
+    # 只加字段，不影响排序和分页。订阅不在目录里（已拿掉）的条目不可推荐、广场也不显示：rec_count 回 0，跟 /square 一致
+    recs = recommend.counts(conn, [x["path"] for x in page if x["path"] in listed_paths])
+    for x in page:
+        x["rec_count"] = recs.get(x["path"], 0)
     return jsonify({"items": page, "next_before": nxt})

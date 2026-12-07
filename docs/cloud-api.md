@@ -37,10 +37,10 @@
 | 接口 | 要登录 | 请求 | 返回 |
 |---|---|---|---|
 | `GET /health` | 否 | | `{"ok": true, "api": 1}`。`api` 是整数，接口兼容版本（`cloud/api/app.py` 的 `API_COMPAT_VERSION`）；接口有不兼容的改动时才加 1，不放提交号和别的版本字符串 |
-| `POST /auth/register` | 否 | `invite_code`、`email`、`password`、`device_name`（可选） | 201，`{"token", "expires_at", "account": {"id", "email", "role"}}` |
+| `POST /auth/register` | 否 | `invite_code`、`email`、`password`、`device_name`（可选）、`nickname`（可选） | 201，`{"token", "expires_at", "account": {"id", "email", "role", "nickname"}}`。`nickname` 是可选请求字段（见「昵称、推荐、广场」），账号对象里没设时是 `null` |
 | `POST /auth/login` | 否 | `email`、`password`、`device_name`（可选） | `{"token", "expires_at", "account"}`。管理员账号不能用接口登录，只能用管理后台和主机上的命令：密码对也回 401 `login_failed`，跟密码错逐字节相同，也照样算哈希、计入限速 |
 | `POST /auth/logout` | 是 | | `{"ok": true}`，当前令牌作废 |
-| `GET /auth/session` | 是 | | `{"account": {"id", "email", "role"}, "device_name", "expires_at"}` |
+| `GET /auth/session` | 是 | | `{"account": {"id", "email", "role", "nickname"}, "device_name", "expires_at"}` |
 | `POST /auth/password` | 是 | `old_password`、`new_password`（管理员账号一律被拒；接口令牌对管理员无效） | `{"token", "expires_at", "sessions_revoked"}` |
 | `POST /auth/password/forgot` | 否 | `email` | 202，`{"ok": true, "message"}`，见「忘记密码」 |
 | `POST /auth/password/reset` | 否 | `email`、`code`、`new_password` | `{"ok": true, "sessions_revoked"}`，见「忘记密码」 |
@@ -53,6 +53,11 @@
 | `PUT /follows/<订阅 id>` | 是 | | `{"sub_id", "following": true}` |
 | `DELETE /follows/<订阅 id>` | 是 | | `{"sub_id", "following": false}` |
 | `GET /latest?before=&limit=` | 是 | `limit`：1–200，默认 50；`before`：上一页的 `next_before` | `{"items": [...], "next_before"}`，见下 |
+| `PUT /account/nickname` | 是 | `nickname` | `{"nickname"}`，见「昵称、推荐、广场」 |
+| `POST /recommend` | 是 | `path`、`note`（可选） | `{"path", "recommended": true, "created", "note", "count"}` |
+| `DELETE /recommend?path=…` | 是 | `path`：只能给一个 | `{"path", "recommended": false, "count"}` |
+| `GET /recommendations?path=…` | 是 | `path`：只能给一个 | `{"path", "count", "items": [{"nickname", "note", "at", "mine"}]}` |
+| `GET /square?cursor=…` | 是 | `cursor`：上一页的 `next_cursor` | `{"items": [...], "next_cursor"}` |
 | `GET /private/tree` | 是 | | `{"version": 1, "files": [{"path", "sha", "size", "mtime_ms"}]}`，见下 |
 | `GET /private/file?path=…` | 是 | `path`：相对本人私有库的路径，只能给一个 | 文件内容，`ETag: "<sha>"` |
 | `PUT /private/file?path=…` | 是 | 请求体是 UTF-8 正文；`If-None-Match: *`（新建）或 `If-Match: <sha>`（覆盖） | 201（新建）或 200，`{"path", "sha", "size", "mtime_ms", "created"}` |
@@ -117,7 +122,7 @@
 `GET /latest`（我的最新）：
 
 - 范围：本人正关注着的订阅，含已拿掉的（旧内容还看得到）。第 2 步只有公共内容，每条 `scope` 是 `"public"`。
-- 每条：`{"sub_id", "sub_name", "kind", "title", "date", "path", "scope"}`。
+- 每条：`{"sub_id", "sub_name", "kind", "title", "date", "path", "scope", "rec_count"}`。`rec_count` 是这一条现在显示的推荐人数（见「昵称、推荐、广场」），没有是 0。
   - `kind`：这一条的种类，`episode`（单集）、`article`（信息文章）、`meeting`（会议）或 `paper`（论文）。订阅的种类看 `/catalog`。**客户端遇到不认得的条目 `kind`，一律归「其他」，不报错。**
   - 论文的 PDF 原件在论文文件夹的 `attachments/` 下，`GET /public/file` 回 `application/pdf` 加 `Content-Disposition: attachment`（仍带 `nosniff` 和 CSP）。
   - `date`：`YYYY-MM-DD`，取处理记录里的日期（没有就看文件名开头的日期），原样返回；都没有是空串。
@@ -129,6 +134,42 @@
 - 分页：`next_before` 是不透明的字符串，原样放进下一次的 `before`；没有下一页时是 `null`。翻页期间出的新内容不会插进后面的页，回到第一页才看得到。`limit` 超过 200 按 200。`limit`、`before` 写法不对或给了两个：400。
 - 缓存：推导结果按订阅文件夹缓存在进程里，处理记录（大小、修改时刻、inode）或文件夹、`notes/`、`speech/`、`transcripts/` 的修改时刻变了就重算。这是公共数据，跟账号无关。
 - 不做已读（第 5 步）。
+
+## 昵称、推荐、广场（Spark Cloud v0.3 第 b 批）
+
+代码在 `cloud/api/account.py`（昵称）、`cloud/api/square.py`（推荐、广场）；规则在 `cloud/accounts/nicknames.py`、`cloud/accounts/recommend.py`。账号一律取自令牌。
+
+**能力探测**：`PUT /account/nickname`、`GET /square` 回 404 `not_found`，表示这台服务器还没有这个功能（v0.2 及以前）：客户端隐藏昵称入口，广场栏显示「广场还在做」。账号对象里没有 `nickname` 这个键（不是 `null`，是没有）也是同一个意思。不改 `/health`，`api` 保持 1。
+
+昵称：
+
+- 去掉首尾空白后 2–20 个字符（按 NFC 码位数）；中间连续的空白合成一个空格。允许 Unicode 字母、数字、组合符号、空格，以及 `_`、`-`、`.`、`·`。不允许 `@`、表情、控制字符、零宽字符、双向控制字符、别的标点符号；不能全是数字；至少有一个字母或数字；组合符号不能打头、连续最多 2 个；看不见的字符（Unicode 的 Default_Ignorable_Code_Point，如 U+3164 填充符、变体选择符）一律不收；保留名（`管理员`、`admin`、`administrator`、`spark`、`sparkcloud`、`系统`、`system`、`官方`，比较时按下面的规整写法）不能用。
+- **不能重名**：比较用规整写法 `nickname_key`（NFKC → 不分大小写 → 去掉全部空格）。`张 三` 和 `张三`、`Ａｌｉｃｅ` 和 `alice` 算同名。存的是 NFC 写法，显示用它。
+- `PUT /account/nickname`：返回 `{"nickname"}`。新昵称跟现在的一样（按规整写法比）：直接 200，不算改名次数。**设了不能清空**（空、缺、`null` 都是 400 `bad_nickname`）。每个账号滚动 24 小时最多改 3 次，第 4 次 429 `rate_limited`，带 `Retry-After`。改名后旧名字马上能被别人用。
+- 注册可以带 `nickname`：不合规 400 `bad_nickname`、重名 409 `nickname_taken`，都不建账号、不占邀请码。两个注册同时抢同一个昵称，后到的 409，整个注册回滚。
+- `/auth/register`、`/auth/login`、`/auth/session` 返回的 `account` 都有 `nickname`，没设时是 `null`。
+- 昵称只在推荐相关的返回里出现。任何接口都不返回别人的邮箱、账号 id。推荐只存账号 id，显示时取当前昵称，所以改名后以前的推荐显示新昵称。
+
+推荐（对象是公共库里的条目）：
+
+- **可推荐的 `path`**：出现在某个「在目录里」的订阅里的条目主文件（跟 `/latest` 的 `path` 同一套），或广场里已经公开的剪藏副本。图片、散文档、已拿掉的订阅的文件、文件夹、`..`、绝对路径、私有库的路径，一律 404 `not_found`「没有这个条目」，不区分原因，响应逐字节相同。检查只在公共库里做。
+- `POST /recommend`：要先设昵称，否则 403 `nickname_required`（不占限速名额）。第一次推荐 `created: true`；已经推荐过：更新 `note`，`created: false`；撤回后再推荐算新推荐，`created: true`，推荐时刻更新。`count` 是这个条目现在显示的推荐人数。
+- `DELETE /recommend?path=…`：撤回自己的推荐，没推荐过、已撤回都成功，只动自己的。不计入限速。返回的 `count`：条目还可推荐时是显示的推荐人数；不可推荐了（订阅拿掉等）是 0。
+- `note`：去首尾空白后最多 140 个字符（NFC 码位数），只能一行，不能有控制、零宽、双向字符和别的看不见的字符（Unicode 的 Default_Ignorable_Code_Point，如 U+3164、变体选择符）；超了 400 `bad_note`。客户端一律当纯文本显示。
+- **限速**：每个账号滚动 24 小时最多 20 次 `POST /recommend`（新推荐、改附言、撤回后再推荐都算一次；撤回不算），第 21 次 429 `rate_limited`，带 `Retry-After`。被 400、403、404、409 拒绝的请求退回名额，不算。以后剪藏推荐跟它共用这 20 次。
+- 同时有效的推荐最多 500 条，再推荐新的 409 `too_many_recommendations`；已有的改附言不受限。
+- **显示规则**：一条推荐显示，要同时满足：没撤回、没被管理员下架、这个条目没被管理员整篇隐藏、推荐人账号是在用的、推荐人现在有昵称。不显示的推荐不删，条件恢复后再显示。被下架的那一条，推荐人再 `POST` 回 409 `recommend_hidden`（`DELETE` 照常成功）；整篇隐藏的条目，任何人 `POST` 都回 409 `recommend_hidden`。
+- `GET /recommendations?path=…`：这个条目的全部显示的推荐，最近的在前，最多 200 条；`count` 是总人数。每条只有 `nickname`、`note`、`at`（Unix 秒）、`mine`。
+
+广场：
+
+- `GET /square?cursor=`：按最近一次推荐的时刻从新到旧，每页 50 条，范围是全部可推荐条目，不按关注过滤。每条 `{"path", "kind", "title", "source", "date", "sub_name", "rec_count", "recommenders": [{"nickname", "note", "at"}], "last_at"}`：
+  - `kind`：条目种类（`episode`、`article`、`meeting`、`paper`；广场里的剪藏是 `clip`）。**客户端遇到不认得的 `kind` 当普通文档显示，不报错。**
+  - `source`：原链接。公共订阅的条目没有，是空串；剪藏是原文链接。`sub_name` 是订阅名（剪藏是空串）。`date`：`YYYY-MM-DD` 或空串。
+  - `recommenders`：最多 20 个，最近的在前；`rec_count` 是全部显示的推荐人数。`last_at`：这个条目最近一次推荐的时刻。
+- 分页：`next_cursor` 是不透明的字符串，原样放进下一次的 `cursor`；没有下一页时是 `null`。游标是上一页最后一条的 `(last_at, path)`。翻页期间有新推荐的条目会移到最前面，这一轮翻页可能漏掉它；**客户端按 `path` 去重，下次从头取时补上**。写法不对 400 `bad_cursor`。
+- `GET /latest` 每条加 `rec_count`（整数，没有推荐是 0）。只加字段，不影响排序和分页。订阅不在目录里（已拿掉）的旧条目一律是 0，跟广场一致。
+- 管理（主机命令和管理后台，只在隧道里开）：`spark-admin square list`、`square hide <path>`（整篇不显示）、`square unhide <path>`、`recommend list`、`recommend hide <推荐 id>`（只藏一条附言）、`recommend unhide <推荐 id>`、`account set-nickname <邮箱> <昵称>`。都写审计。
 
 ## 私有区（第 2 步）
 
@@ -198,15 +239,21 @@
 | 400 | `code_invalid` | 凭验证码重设时：验证码不对、过期、用过、作废，或邮箱没有可用的码，都是「验证码无效」 |
 | 400 | `invite_invalid` | 邀请码没有、过期、用过、作废、邮箱对不上、邮箱已注册：都是「邀请码无效」 |
 | 400 | `bad_path` | 见「`/public/file` 的路径检查」 |
-| 400 | `bad_cursor` | `/latest` 的 `before` 不是上一页给的 `next_before` |
+| 400 | `bad_cursor` | `/latest` 的 `before` 不是上一页给的 `next_before`；`/square` 的 `cursor` 不是上一页给的 `next_cursor` |
 | 400 | `bad_precondition` | 私有区的 `If-Match`、`If-None-Match` 写法不对，或两个都带了 |
 | 400 | `not_markdown`、`name_too_long`、`not_utf8`、`too_deep` | 私有区写入：不是 `.md`、某一段超过 200 字节、正文不是 UTF-8、`Spark/` 往下超过 12 层 |
+| 400 | `bad_nickname` | 昵称不合规：长度、字符、保留名、全数字，或缺了、空了 |
+| 400 | `bad_note` | 推荐的附言超过 140 个字符，或有换行、控制字符 |
 | 401 | `unauthorized` | 没有有效的令牌 |
 | 401 | `login_failed` | 邮箱不存在、密码不对、账号停用：都是「邮箱或密码不对」，状态码和返回体逐字节相同 |
 | 403 | `wrong_password` | 改密码时旧密码不对 |
+| 403 | `nickname_required` | 没设昵称就推荐 |
 | 404 | `not_found` | 没有这个接口，或没有这个文件，或要关注的订阅不在目录里 |
 | 405 | `method_not_allowed` | 方法不对 |
 | 409 | `name_conflict`、`path_conflict`、`not_regular` | 私有区写入：只差大小写或 NFC/NFD 的同名；路径上有不是文件夹的东西；位置上不是普通文件 |
+| 409 | `nickname_taken` | 昵称已被占用（按规整写法比） |
+| 409 | `recommend_hidden` | 这条推荐或这个条目被管理员下架了 |
+| 409 | `too_many_recommendations` | 同时显示的推荐到了 500 条 |
 | 409 | `changed` | 私有区写、删：核对条件时文件正好被换掉了。重试即可 |
 | 412 | `precondition_failed` | 私有区的条件对不上，返回体带 `current_sha` |
 | 413 | `payload_too_large` | 请求体超过 64 KB（`PUT /private/file` 是 `private_file_mb`，默认 8 MB） |
