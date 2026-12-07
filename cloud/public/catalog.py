@@ -68,7 +68,7 @@ def list_all(conn: sqlite3.Connection, status: Optional[str] = None) -> list[dic
 
 
 def read_items(data_root: str) -> Optional[list[dict]]:
-    """只读地取 subscriptions.json 里的订阅：[{"id", "name", "kind"}]。id 不是非空文字的条目跳过，
+    """只读地取 subscriptions.json 里的订阅：[{"id", "name", "kind"}]（kind 取 cloud_kind，没有就取 kind）。id 不是非空文字的条目跳过，
     同一个 id 只取第一条。文件不存在返回 None。读不出来或不是列表：抛 CatalogSourceError。"""
     path = subscriptions_path(data_root)
     try:
@@ -88,7 +88,10 @@ def read_items(data_root: str) -> Optional[list[dict]]:
         if not isinstance(sid, str) or not sid.strip() or sid in seen:
             continue
         seen.add(sid)
-        name, kind = item.get("name"), item.get("kind")
+        name, kind, cloud_kind = item.get("name"), item.get("kind"), item.get("cloud_kind")
+        # 目录里的种类：cloud_kind（meetings、papers）优先，没有就是 kind（podcast、track）。jobs.kind 不受影响
+        if isinstance(cloud_kind, str) and cloud_kind in ("meetings", "papers"):
+            kind = cloud_kind
         out.append({"id": sid, "name": name if isinstance(name, str) else "",
                     "kind": kind if isinstance(kind, str) else ""})
     return out

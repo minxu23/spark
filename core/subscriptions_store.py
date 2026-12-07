@@ -241,12 +241,16 @@ def get(sub_id: str, *, location: Optional[Location] = None) -> dict | None:
 
 def add(*, url: str, name: str, category: str, output_dir: str, source_type: str,
         auto_check: bool = True, kind: str = "track", skip_shorts: bool = False,
-        location: Optional[Location] = None, max_name_bytes: Optional[int] = None) -> dict:
+        location: Optional[Location] = None, max_name_bytes: Optional[int] = None,
+        folder_parent: Optional[str] = None, extra: Optional[dict] = None) -> dict:
     """加一条订阅。Podcast 订阅的名字是库里已有的节目文件夹时沿用原名和原文件夹（_final_name）；
     别的按 core/layout.show_name 的规则定（去掉「 - Videos」，重名时播客加「 Podcast」，再重名接「 2」「 3」）：
     在锁里拿订阅列表和磁盘上已有的名字算，name 和 folder 都用定下来的名字。
     传了 location 时不查也不记取名对照表（core/show_names 是 $SPARK_HOME 下整台一份）。
-    max_name_bytes（云端传，个人版不传）：文件夹名按 UTF-8 不超过这么多字节（layout.show_name 的 max_bytes）。"""
+    max_name_bytes（云端传，个人版不传）：文件夹名按 UTF-8 不超过这么多字节（layout.show_name 的 max_bytes）。
+    folder_parent、extra（云端传，个人版不传）：folder_parent 是订阅文件夹的上一级（绝对路径，如 Spark/会议），
+    给了就用 <folder_parent>/<定下的名字> 当文件夹，不走 default_folder；extra 是多存进订阅的字段（如 cloud_kind），
+    不许盖掉已有的键。不传时跟以前逐字节一样。"""
     kind = normalize_kind(kind)
     item = {
         "id": uuid.uuid4().hex,
@@ -268,12 +272,17 @@ def add(*, url: str, name: str, category: str, output_dir: str, source_type: str
     with _store(location):
         items = _load_locked()
         # 同一个链接可以既在信息跟进里、又在 Podcast 跟进里，各订各的
-        if any(it.get("url") == url and it.get("kind") == kind for it in items):
+        # 云端：同一个链接可以既订成播客、又订成会议（cloud_kind 不同）；个人版两边都是 None，跟以前一样
+        want_ck = (extra or {}).get("cloud_kind")
+        if any(it.get("url") == url and it.get("kind") == kind and it.get("cloud_kind") == want_ck for it in items):
             raise DuplicateSubscription(url)
         final = _final_name(output_dir, name, kind, items, names_table=location is None,
                             max_name_bytes=max_name_bytes)
         item["name"] = final
-        item["folder"] = default_folder(output_dir, final, kind)
+        item["folder"] = (os.path.join(folder_parent, sanitize_filename(final)) if folder_parent
+                          else default_folder(output_dir, final, kind))
+        for k, v in (extra or {}).items():
+            item.setdefault(k, v)
         items.append(item)
         _save_locked(items)
     if final != name and location is None:   # 改了名：记进取名对照表，同一个原名下次落回这里（core/show_names）

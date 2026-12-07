@@ -35,8 +35,10 @@ from core import manifest as core_manifest
 from core import sources
 from core import subscriptions_store as store
 
+from cloud.processing import papers_run
 from cloud.processing import policy as _policy
 from cloud.public import subscriptions as public_subs
+from cloud.worker import urlguard
 from cloud.public.library import NAME_MAX_BYTES, PublicLibrary
 
 COOKIES = pipeline.NO_COOKIES
@@ -47,9 +49,14 @@ MAX_CHARS = pipeline.DEFAULT_MAX_TRANSCRIPT_CHARS
 # 播客的一条被 YouTube 拦了时，process_job 记在这一行上的错误（pipeline.subtitle_error_message）
 _BLOCKED_ROW_ERRORS = tuple(pipeline.subtitle_error_message(r) for r in tracking.YOUTUBE_BLOCKED_REASONS)
 
+_PAPER_FETCH = None   # 测试里换掉取论文内容的函数（core/papers.fetch_link）；None 用真的
+
 ProgressCB = Callable[[str], None]
 
 ALLOW_ASR = False   # Spark Cloud 暂不支持转写：处理代码遇到没字幕的一律记成等转写
+# admin subscription add 加会议订阅时给的提醒（v0.3 规格 2.1 节）
+MEETINGS_NOTICE = ("提醒：会议订阅按播客那条线处理，放在「会议」文件夹。只有 YouTube 的会议，"
+                   "在补取做好以前可能出不来内容（单集停在等补取）")
 # admin subscription add 加播客订阅、看得出只有音频没有文字时给的提醒（audio_only_hint）
 AUDIO_ONLY_NOTICE = ("提醒：这个订阅的节目需要转写，Spark Cloud 暂不处理。订阅源里每期只有很短的简介，"
                      "处理时会去每期的网页上找文字：找到就按文字出笔记，找不到的那期记成失败")
@@ -102,9 +109,27 @@ def audio_only_hint(entries: list[dict]) -> bool:
 
 
 def check(lib: PublicLibrary, sub: dict) -> dict:
-    """tracking.check：订阅列表、处理记录的锁都在公共库里；YouTube 不带 cookie。总是重新抓列表（fresh）。"""
+    """tracking.check：订阅列表、处理记录的锁都在公共库里；YouTube 不带 cookie。总是重新抓列表（fresh）。
+    论文订阅（cloud_kind papers）不走 tracking 的积压界线，按每天名额算今天能处理几篇（papers_run.plan）。"""
+    if sub.get("cloud_kind") == "papers":
+        return _check_papers(lib, sub)
     return tracking.check(sub, fresh=True, subscriptions=public_subs.location(lib),
                           manifest_locks_dir=lib.locks_dir, cookies=COOKIES)
+
+
+def _check_papers(lib: PublicLibrary, sub: dict) -> dict:
+    try:
+        got = tracking.list_entries(sub, cookies=COOKIES)
+        entries = got.get("entries") or []
+        p = papers_run.plan(sub, entries)
+        store.touch_checked(sub["id"], location=public_subs.location(lib))
+    except Exception as e:  # noqa: BLE001
+        return {"id": sub["id"], "error": str(e), "new_count": 0, "new_entries": [], "total": 0}
+    new = p.pending
+    return {"id": sub["id"], "error": None, "warnings": [], "new_count": len(new),
+            "new_entries": [{"id": e["id"], "title": e.get("title"), "publish_date": e.get("publish_date"),
+                             "url": e.get("url"), "last_error": e.get("last_error")} for e in new],
+            "total": len(entries), "waiting_count": 0, "waiting_entries": [], "older_count": 0, "capped": False}
 
 
 def _ok_ids(folder: str) -> set[str]:
@@ -170,6 +195,10 @@ def process(lib: PublicLibrary, sub: dict, policy: _policy.Policy, *, max_items:
             progress(_scrub(kw["log"], secrets))
 
     cfg = asr_config()
+    if sub.get("cloud_kind") == "papers":   # 论文订阅：kind 是 track，但走自己的处理线
+        entries = tracking.list_entries(sub, cookies=COOKIES).get("entries") or []
+        return papers_run.run(lib, sub, entries, policy, max_items=max_items, stop_flag=stop_flag,
+                              progress=report, fetch=_PAPER_FETCH, url_check=urlguard.check)
     if sub.get("kind") == "podcast":
         entries = tracking.podcast_entries(sub, cookies=COOKIES).get("entries") or []
         new = _podcast_new(sub, entries)
@@ -219,7 +248,7 @@ def _process_podcast(lib: PublicLibrary, sub: dict, entries: list[dict], chosen:
     picked = sorted((dict(e) for e in chosen), key=lambda e: order.get(e.get("id"), 0))   # 按源里原来的先后
     for e in picked:
         e.pop("last_error", None)
-        if store.is_dialogue(sub):
+        if store.is_dialogue(sub) and sub.get("cloud_kind") != "meetings":
             e["session_type_override"] = e.get("session_type_override") or "discussion"
     try:
         host = core_manifest.load(folder).get("host_name") or ""
@@ -234,7 +263,7 @@ def _process_podcast(lib: PublicLibrary, sub: dict, entries: list[dict], chosen:
             overall_model=m.overall_model, max_transcript_chars=MAX_CHARS, lang_prefs=list(LANG_PREFS),
             do_summary=True, do_overall_summary=True, regenerate_summary=True,
             do_speaker_label=True, do_speech_script=True, speech_lang_mode=SPEECH_LANG_MODE,
-            skip_existing=True, content_type="series", summary_length=SUMMARY_LENGTH,
+            skip_existing=True, content_type="summit" if sub.get("cloud_kind") == "meetings" else "series", summary_length=SUMMARY_LENGTH,
             index_title=sub.get("name") or None, host_name=sub.get("host_name") or host,
             topic_plan=None,   # 公共订阅没有输出计划
             stop_flag=stop_flag, progress_cb=report,

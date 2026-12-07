@@ -47,7 +47,7 @@
 | `GET /info` | 是 | | `{"server": "Spark Server", "version", "format_version": 1}` |
 | `GET /public/subscriptions` | 是 | | `{"subscriptions": [...], "count"}`。用 `/catalog` 代替，第 3 步删 |
 | `GET /public/tree` | 是 | | `{"files": [{"path", "sha", "size"}], "count"}` |
-| `GET /public/file?path=…` | 是 | `path`：相对公共库的路径，只能给一个 | 文件内容。`.md` 是 `text/markdown`；png、jpg、jpeg、gif、webp 按图片类型发；其余（含 `.html`、`.svg`、`.js`）一律 `application/octet-stream` 加 `Content-Disposition: attachment`。`/private/file` 同 |
+| `GET /public/file?path=…` | 是 | `path`：相对公共库的路径，只能给一个 | 文件内容。`.md` 是 `text/markdown`；png、jpg、jpeg、gif、webp 按图片类型发；`.pdf` 发 `application/pdf` 加 `Content-Disposition: attachment`；其余（含 `.html`、`.svg`、`.js`）一律 `application/octet-stream` 加 `Content-Disposition: attachment`。`/private/file` 同（私有区的 `.pdf` 也是 `application/pdf` 加 attachment） |
 | `GET /catalog` | 是 | | `{"subscriptions": [...], "count"}`，见下 |
 | `GET /follows` | 是 | | `{"follows": ["<订阅 id>", …], "count"}` |
 | `PUT /follows/<订阅 id>` | 是 | | `{"sub_id", "following": true}` |
@@ -104,7 +104,7 @@
 `GET /catalog`：
 
 - 列出在目录里的全部订阅，加上我正关注着、已经拿掉的。按表里加入的先后排，同时加入的按 id 排。
-- 每条：`subscriptions.json` 里白名单的字段（同 `/public/subscriptions`），加 `description`、`is_default`、`following`（本人）、`removed`。已拿掉的只有 `id`、`kind`、`name` 加这四项。
+- 每条：`subscriptions.json` 里白名单的字段（同 `/public/subscriptions`），加 `description`、`is_default`、`following`（本人）、`removed`。`kind` 的取值：`podcast`（播客）、`track`（信息）、`meetings`（会议）、`papers`（论文）。**客户端遇到不认得的 `kind`，一律归「其他」，不报错、不丢订阅。**已拿掉的只有 `id`、`kind`、`name` 加这四项。
 - 不回 `folder`、`output_dir`，不回关注人数。
 
 关注：
@@ -118,7 +118,8 @@
 
 - 范围：本人正关注着的订阅，含已拿掉的（旧内容还看得到）。第 2 步只有公共内容，每条 `scope` 是 `"public"`。
 - 每条：`{"sub_id", "sub_name", "kind", "title", "date", "path", "scope"}`。
-  - `kind`：这一条的种类，`episode`（单集）或 `article`（信息文章）。订阅的种类看 `/catalog`。
+  - `kind`：这一条的种类，`episode`（单集）、`article`（信息文章）、`meeting`（会议）或 `paper`（论文）。订阅的种类看 `/catalog`。**客户端遇到不认得的条目 `kind`，一律归「其他」，不报错。**
+  - 论文的 PDF 原件在论文文件夹的 `attachments/` 下，`GET /public/file` 回 `application/pdf` 加 `Content-Disposition: attachment`（仍带 `nosniff` 和 CSP）。
   - `date`：`YYYY-MM-DD`，取处理记录里的日期（没有就看文件名开头的日期），原样返回；都没有是空串。
   - `path`：这一条的主文件（小结、整理稿、文字记录、文章、英文整理稿里第一个在的），相对公共库根目录，能直接交给 `GET /public/file`。按 `/public/file` 的规则下载不了的条目不列。
 - 条目从订阅文件夹的处理记录推导（`core/catalog.scan`，书架用的同一份），只取处理成功、文件在的行，不含散文档。处理记录读不出来的订阅跳过，别的照常返回。

@@ -19,11 +19,15 @@
     <select name="kind">
       <option value="podcast"{% if form.kind == "podcast" %} selected{% endif %}>播客</option>
       <option value="track"{% if form.kind in ("track", "info") %} selected{% endif %}>信息</option>
+      <option value="meetings"{% if form.kind == "meetings" %} selected{% endif %}>会议</option>
+      <option value="papers"{% if form.kind == "papers" %} selected{% endif %}>论文</option>
     </select>
   </label>
   <label>名字（可空，空着由 worker 去取） <input type="text" name="name" value="{{ form.name }}" maxlength="{{ max_name }}"></label>
   <button type="submit">提交</button>
 </form>
+<p class="note">会议：公开的会议演讲，按播客那条线处理，放在「会议」文件夹；只有 YouTube 的会议，在补取做好以前可能出不来内容。
+论文：来源要是返回论文链接的 RSS 或 Atom（例如 arXiv 的分类订阅），每天最多处理 5 篇（命令行 --max-per-day 可改，1 到 30）；一篇论文按长文章算，比一篇新闻贵。</p>
 <p class="note">新增、拿掉、立刻检查、自动检查开关都交给 worker 执行，这里只排队。默认关注只改数据库，立刻生效，只对以后注册的人生效。</p>
 
 <h2>在用</h2>
@@ -33,7 +37,7 @@
   {% for s in active %}
   <tr>
     <td>{{ s.name or s.sub_id }}{% if s.queued %}<br><span class="note">已排队：{{ s.queued | join("、") }}</span>{% endif %}</td>
-    <td>{{ {"podcast": "播客", "track": "信息"}.get(s.kind, s.kind) }}</td>
+    <td>{{ {"podcast": "播客", "track": "信息", "meetings": "会议", "papers": "论文"}.get(s.kind, s.kind) }}</td>
     <td>{{ s.followers }}</td>
     <td>{{ "是" if s.is_default else "否" }}</td>
     <td>{{ "—" if s.auto_check is none else ("开" if s.auto_check else "暂停") }}</td>
@@ -59,7 +63,7 @@
   {% for s in removed %}
   <tr>
     <td>{{ s.name or s.sub_id }}</td>
-    <td>{{ {"podcast": "播客", "track": "信息"}.get(s.kind, s.kind) }}</td>
+    <td>{{ {"podcast": "播客", "track": "信息", "meetings": "会议", "papers": "论文"}.get(s.kind, s.kind) }}</td>
     <td>{{ s.followers }}</td>
     <td>{{ "是" if s.is_default else "否" }}</td>
     <td>{% if s.is_default %}{{ sub_form("/subscriptions/default", s.sub_id, "取消默认", "off") }}{% endif %}</td>

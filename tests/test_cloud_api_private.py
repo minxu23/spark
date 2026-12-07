@@ -672,6 +672,18 @@ def test_私有_下载_非md一律octet_stream加attachment(world, name):
     assert r.headers["Content-Disposition"] == "attachment"
 
 
+def test_私有_下载_pdf发application_pdf加attachment(world):
+    c, ta = world["c"], world["ta"]
+    c.tree(ta)
+    path = f"Spark/{vaults.PRIVATE_TOP_DIRS[0]}/x.pdf"
+    (_user_dir(world) / vaults.VAULT_DIR / path).write_bytes(b"%PDF-1.4 x")
+    r = c.get(ta, path)
+    assert r.status_code == 200
+    assert r.headers["Content-Type"] == "application/pdf"
+    assert r.headers["Content-Disposition"] == "attachment"
+    assert r.headers["X-Content-Type-Options"] == "nosniff"
+
+
 def test_私有_下载_md不带attachment(world):
     c, ta = world["c"], world["ta"]
     assert c.put(ta, NOTE, "# x\n").status_code == 201

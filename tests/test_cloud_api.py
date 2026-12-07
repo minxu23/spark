@@ -944,7 +944,7 @@ def test_管理员照常登录管理后台(root):
 
 # ---------------------------------------------------------------- 下载的 Content-Type（review 修复 3）
 
-@pytest.mark.parametrize("name", ["x.html", "x.htm", "x.svg", "x.js", "x.xml", "x.json", "x.txt", "x.pdf",
+@pytest.mark.parametrize("name", ["x.html", "x.htm", "x.svg", "x.js", "x.xml", "x.json", "x.txt",
                                   "x.HTML", "x.SVG", "x.svgz", "noext", "x.md.html", "x.png.svg"])
 def test_公共_下载_非md非图片一律octet_stream加attachment(client, root, name):
     (root / "public" / "vault" / "Spark" / name).write_bytes(b"<script>alert(1)</script>")
@@ -954,6 +954,18 @@ def test_公共_下载_非md非图片一律octet_stream加attachment(client, roo
     assert r.headers["Content-Disposition"] == "attachment"
     assert r.headers["X-Content-Type-Options"] == "nosniff"
     assert r.get_data() == b"<script>alert(1)</script>"
+
+
+@pytest.mark.parametrize("name", ["x.pdf", "X.PDF", "论文.Pdf"])
+def test_公共_下载_pdf发application_pdf加attachment(client, root, name):
+    (root / "public" / "vault" / "Spark").mkdir(parents=True, exist_ok=True)
+    (root / "public" / "vault" / "Spark" / name).write_bytes(b"%PDF-1.4 <script>alert(1)</script>")
+    r = client.call("GET", "/api/v1/public/file", token=client.token(), query={"path": f"Spark/{name}"})
+    assert r.status_code == 200
+    assert r.headers["Content-Type"] == "application/pdf"
+    assert r.headers["Content-Disposition"] == "attachment"
+    assert r.headers["X-Content-Type-Options"] == "nosniff"
+    assert "Content-Security-Policy" in r.headers
 
 
 @pytest.mark.parametrize("name,ctype", [("a.png", "image/png"), ("a.JPG", "image/jpeg"), ("a.jpeg", "image/jpeg"),

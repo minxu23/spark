@@ -57,7 +57,9 @@ def _scrub(text: str, secrets: list[str]) -> str:
 def _add(worker: "Worker", p: dict) -> tuple[bool, str]:
     url = urlguard.check(p["url"])
     kind = p["kind"]
-    if any(it.get("url") == url and it.get("kind") == kind for it in public_subs.list_all(worker.lib)):
+    k, ck = public_subs.normalize_kind(kind)
+    if any(it.get("url") == url and it.get("kind") == k and (it.get("cloud_kind") or "") == ck
+           for it in public_subs.list_all(worker.lib)):
         return False, "这个链接已经订阅过了"
     name, source_type = p.get("name") or "", p.get("source_type") or ""
     if not (name and source_type):
@@ -65,8 +67,8 @@ def _add(worker: "Worker", p: dict) -> tuple[bool, str]:
         name = name or got.get("name") or "Untitled"
         source_type = source_type or got.get("source_type") or "unknown"
     item = public_subs.add(worker.lib, url=url, name=name, kind=kind, source_type=source_type,
-                           category=p.get("category") or "")
-    return True, f"已加：{item['id']}  {item['name']}（{item['kind']}，{item['source_type']}）"
+                           category=p.get("category") or "", max_per_day=p.get("max_per_day"))
+    return True, f"已加：{item['id']}  {item['name']}（{public_subs.catalog_kind(item)}，{item['source_type']}）"
 
 
 def _remove(worker: "Worker", p: dict) -> tuple[bool, str]:

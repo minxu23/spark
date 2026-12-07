@@ -430,27 +430,36 @@ def fetch_file(data: bytes, filename: str) -> tuple[dict, bytes, list[str]]:
 
 # ---------------------------------------------------------------- 查重
 
-def find_existing(root: str, aid: str = "", url: str = "", pdf: str = "") -> dict | None:
-    """论文文件夹里已有的同一篇：{path, title}，没有返回 None。同一个 arXiv 编号（不分版本）、同一个网址、同一份 PDF。"""
-    folder = os.path.join(root, *clips.PAPERS_DIR.split("/"))
+def find_existing(root: str, aid: str = "", url: str = "", pdf: str = "", folder: str = clips.PAPERS_DIR) -> dict | None:
+    """论文文件夹里已有的同一篇：{path, title}，没有返回 None。同一个 arXiv 编号（不分版本）、同一个网址、同一份 PDF。
+    folder（云端传，个人版不传）：论文放在笔记库里的哪个文件夹（相对 root，如 Spark/论文/某订阅），默认 Spark/论文。"""
+    full_dir = os.path.join(root, *folder.split("/"))
     want = clips.link_identity(url) if url else ""
-    for c in clips.load_clips(root, clips.PAPERS_DIR):
+    if folder == clips.PAPERS_DIR:
+        found = [(c["name"], c["title"]) for c in clips.load_clips(root, clips.PAPERS_DIR)]
+    else:   # 订阅文件夹不是剪藏式文件夹，load_clips 不认：自己列顶层的 .md
         try:
-            with open(os.path.join(folder, c["name"]), encoding="utf-8") as f:
+            names = sorted(n for n in os.listdir(full_dir) if n.endswith(".md") and not n.startswith("."))
+        except OSError:
+            names = []
+        found = [(n, "") for n in names]
+    for name, title in found:
+        try:
+            with open(os.path.join(full_dir, name), encoding="utf-8") as f:
                 fm = clips.frontmatter(f.read(16384))
         except OSError:
             continue
         have = fm.get("url") or ""
         if (aid and (fm.get("arxiv") == aid or arxiv_id(have) == aid)) \
                 or (want and have and clips.link_identity(have) == want) or (pdf and fm.get("pdf") == pdf):
-            return {"path": f"{clips.PAPERS_DIR}/{c['name']}", "title": c["title"]}
+            return {"path": f"{folder}/{name}", "title": title or fm.get("title") or name}
     return None
 
 
 # ---------------------------------------------------------------- 写一篇
 
-def _write_pdf(root: str, name: str, data: bytes) -> None:
-    full = os.path.join(root, *clips.PAPERS_DIR.split("/"), *name.split("/"))
+def _write_pdf(root: str, name: str, data: bytes, folder: str = clips.PAPERS_DIR) -> None:
+    full = os.path.join(root, *folder.split("/"), *name.split("/"))
     if os.path.exists(full):
         return
     os.makedirs(os.path.dirname(full), exist_ok=True)
@@ -523,6 +532,70 @@ def start_upload(data: bytes, filename: str, later: bool = False) -> dict:
     threading.Thread(target=_run, args=(job_id, root, stamp, {"pdf": pdf_name(data)}, lambda: fetch_file(data, filename)),
                      daemon=True).start()
     return clip_capture.status(job_id)
+
+
+# ---------------------------------------------------------------- 存进指定文件夹（云端的论文订阅）
+
+def save_to_folder(root: str, url: str, *, folder: str, ask, translate: bool = True, max_name_bytes: int | None = None,
+                   fetch=None, captured=None) -> dict:
+    """一条论文链接（arXiv、PDF 链接、普通网页，认法同 fetch_link）按这里的规则存进 root 下的 folder，同步做完。
+    不碰个人版的设置、任务位、笔记库位置：模型调用由 ask 给（ask(prompt, max_tokens=, timeout=, images=) -> 文字），
+    folder 是相对 root 的文件夹（如 Spark/论文/某订阅），PDF 原件放在它下面的 attachments/。个人版的存论文（start、_run）不走这里。
+    不重建剪藏索引、不通知笔记库事件。网络请求走 GET（测试里换掉）。
+    translate：全英文的正文逐段译成中文（对照稿）。max_name_bytes：文件名按 UTF-8 不超过这么多字节。
+    fetch、captured：测试用。返回 {"path": 相对 root 的路径, "name": 文件名, "title", "published": YYYYMMDD 或 "",
+    "existed": 是不是原来就有, "notes": [提示]}。取不到正文抛 RuntimeError。"""
+    aid = arxiv_id(url)
+    keys = {"aid": aid} if aid else {"url": url}
+    old = find_existing(root, folder=folder, **keys)
+    if old:
+        return {"path": old["path"], "name": old["path"].rsplit("/", 1)[-1], "title": old["title"], "published": "",
+                "existed": True, "notes": [EXISTS_MESSAGE]}
+    article, data, notes = (fetch or fetch_link)(url)
+    if article.get("arxiv") and not aid:
+        old = find_existing(root, aid=article["arxiv"], folder=folder)
+        if old:
+            return {"path": old["path"], "name": old["path"].rsplit("/", 1)[-1], "title": old["title"], "published": "",
+                    "existed": True, "notes": [EXISTS_MESSAGE]}
+    notes = list(notes)
+    summary = None
+    why = ""
+    for _ in range(2):   # 模型偶尔不按格式写或者超时，再试一次
+        try:
+            summary = clip_compose.summarize(article, [], ask, paper=True, ask_meta=True)
+            break
+        except Exception as e:  # noqa: BLE001
+            why = str(e)
+    if summary is None:
+        notes.append(f"摘要没写成（{why}），正文已经存了")
+    else:
+        if summary["title"] and article["titleGuessed"]:
+            article["title"] = summary["title"]
+        if summary.get("published") and clip_compose.published_of(article) is None:
+            article["published"] = summary["published"]
+        if summary.get("authors") and not article.get("authors"):
+            article["authors"] = summary["authors"]
+    if translate and clip_compose.needs_translation(article["markdown"]):
+        try:
+            article["markdown"], missed = clip_compose.translate(article["markdown"], ask)
+            if missed:
+                notes.append(f"有 {missed} 段没译成")
+        except Exception as e:  # noqa: BLE001
+            notes.append(f"没翻译：{e}")
+    if data and article.get("pdf"):
+        _write_pdf(root, article["pdf"], data, folder)
+    when = captured or doctime.now()
+    name = clip_compose.file_name(article["title"], clip_compose.name_day(article, when))
+    if max_name_bytes is not None:
+        from core.filenames import fit_bytes
+        name = fit_bytes(name[:-3], max_name_bytes - len(".md") - 4) + ".md"   # 留 4 字节给重名的 _2 ... _99
+    rel = clip_capture._unique_path(root, name, folder)
+    from core import atomic
+    atomic.write_text(os.path.join(root, *rel.split("/")), compose(article, summary, when))
+    published = clip_compose.published_of(article)
+    return {"path": rel, "name": rel.rsplit("/", 1)[-1], "title": article["title"],
+            "published": doctime.day(published).strftime("%Y%m%d") if published is not None else "",
+            "existed": False, "notes": notes}
 
 
 # ---------------------------------------------------------------- 真实试跑用（不进主流程，见 tools/paper_trial.py）

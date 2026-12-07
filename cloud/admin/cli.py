@@ -127,7 +127,10 @@ def add_parsers(asub, add_common: Callable) -> None:
     a = s.add_parser("add", help="加一个公共订阅（会联网探一下链接）")
     add_common(a)
     a.add_argument("url")
-    a.add_argument("--kind", required=True, help="podcast（播客）或 track / info（信息）")
+    a.add_argument("--kind", required=True,
+                   help="podcast（播客）、track / info（信息）、meetings（会议）或 papers（论文）")
+    a.add_argument("--max-per-day", dest="max_per_day", type=int, default=None,
+                   help="每天最多处理几篇，只有论文（papers）订阅能设，1 到 30（默认 5）")
     a.add_argument("--name", help="名字（不给就用探到的）")
     a.add_argument("--source-type", dest="source_type", help="来源类型（rss、article、substack、youtube……；不给就用探到的）")
     a.add_argument("--category", default="", help="类别（默认「公共」）")
@@ -333,11 +336,16 @@ def _subscription(args, action, data_root, out, err, cfg, env) -> int:
                 print("没有公共订阅", file=out)
             for it in items:
                 folder = os.path.relpath(it.get("folder") or "", lib.vault_root)
-                print(f"{it['id']}  {it.get('kind'):<7}  {it.get('source_type') or '-':<9}  {it.get('name')}  "
+                print(f"{it['id']}  {subs.catalog_kind(it):<8}  {it.get('source_type') or '-':<9}  {it.get('name')}  "
                       f"{it.get('url')}  → {folder}  上次检查 {it.get('last_checked_at') or '-'}", file=out)
             return EXIT_OK
         if action == "add":
-            kind = subs.normalize_kind(args.kind)
+            kind = args.kind
+            k, ck = subs.normalize_kind(kind)
+            if args.max_per_day is not None:
+                if ck != "papers":
+                    raise subs.SubscriptionError("--max-per-day 只有论文（papers）订阅能设")
+                subs.check_max_per_day(args.max_per_day)
             url = subs.check_url(args.url)
             name, source_type = (args.name or "").strip(), (args.source_type or "").strip()
             notice = ""   # 播客订阅看得出只有音频时的提醒（Spark Cloud 暂不支持转写）；只提醒，不拒绝
@@ -350,10 +358,14 @@ def _subscription(args, action, data_root, out, err, cfg, env) -> int:
                     return EXIT_FAIL
                 name = name or got["name"] or "Untitled"
                 source_type = source_type or got["source_type"]
-                notice = seam.AUDIO_ONLY_NOTICE if kind == "podcast" and got.get("audio_only") else ""
+                notice = seam.AUDIO_ONLY_NOTICE if k == "podcast" and got.get("audio_only") else ""
+            if ck == "meetings":
+                from cloud.processing import seam
+                notice = (notice + "\n" if notice else "") + seam.MEETINGS_NOTICE
             library.ensure(lib)
-            item = subs.add(lib, url=url, name=name, kind=kind, source_type=source_type, category=args.category)
-            print(f"已加：{item['id']}  {item['name']}（{item['kind']}，{item['source_type']}）"
+            item = subs.add(lib, url=url, name=name, kind=kind, source_type=source_type, category=args.category,
+                            max_per_day=args.max_per_day)
+            print(f"已加：{item['id']}  {item['name']}（{subs.catalog_kind(item)}，{item['source_type']}）"
                   f"→ {os.path.relpath(item['folder'], lib.vault_root)}", file=out)
             if notice:
                 print(notice, file=out)

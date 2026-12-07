@@ -51,12 +51,14 @@ from core import catalog as core_catalog
 from core import manifest as core_manifest
 from core.api_v1 import sandbox
 from core.api_v1.errors import ApiError
+from core.filenames import sanitize_filename
 from core.subscriptions_store import default_folder
 
 from cloud.accounts import follows
 from cloud.api.app import db
 from cloud.api.public import SUBSCRIPTION_FIELDS, _real_ok, _skipped
 from cloud.public import catalog as public_catalog
+from cloud.public import subscriptions as public_subs
 from cloud.public.library import locate as locate_library
 
 bp = Blueprint("catalog", __name__)
@@ -120,6 +122,7 @@ def get_catalog():
             continue
         if listed:
             item = {k: subs[row["sub_id"]][k] for k in SUBSCRIPTION_FIELDS if k in subs[row["sub_id"]]}
+            item["kind"] = public_subs.catalog_kind(subs[row["sub_id"]]) or item.get("kind", "")   # 会议、论文取 cloud_kind
         else:
             item = {"id": row["sub_id"], "kind": row["kind"], "name": row["name"]}
         item.update({"description": row["description"], "is_default": row["is_default"],
@@ -162,11 +165,14 @@ def _folder_of(lib, item: Optional[dict], row: dict) -> Optional[str]:
     src = item if item else {"name": row["name"], "kind": row["kind"]}
     folder = src.get("folder")
     if not isinstance(folder, str) or not os.path.isabs(folder) or "\x00" in folder:
-        name, kind = src.get("name"), src.get("kind")
+        name, kind = src.get("name"), public_subs.catalog_kind(src)
         if not isinstance(name, str) or not name.strip():
             return None
         try:
-            folder = default_folder(lib.spark_dir, name, kind if kind == "podcast" else "track")
+            if kind in public_subs.CLOUD_KINDS:   # 会议、论文：放在自己的文件夹下
+                folder = os.path.join(lib.spark_dir, public_subs.CLOUD_KIND_FOLDERS[kind], sanitize_filename(name))
+            else:
+                folder = default_folder(lib.spark_dir, name, kind if kind == "podcast" else "track")
         except (OSError, ValueError):
             return None
     spark_real = os.path.realpath(lib.spark_dir)
@@ -214,6 +220,16 @@ def _encodable(text: str) -> bool:
         return False
 
 
+_FOLDER_ITEM_KINDS = {public_subs.CLOUD_KIND_FOLDERS[ck]: ik for ck, ik in public_subs.CLOUD_KIND_ITEM_KINDS.items()}
+
+
+def _item_kind(base: str, scanned: str) -> str:
+    """条目的种类：Spark/会议/ 下的是 meeting，Spark/论文/ 下的是 paper，别的照 core/catalog 认出来的（article、episode）。
+    按文件夹认：订阅被拿掉以后旧内容仍然看得到，种类不变。base 是订阅文件夹相对公共库根目录的路径（Spark/<第一层>/<名>）。"""
+    parts = base.split("/")
+    return _FOLDER_ITEM_KINDS.get(parts[1], scanned) if len(parts) >= 3 and parts[0] == "Spark" else scanned
+
+
 def _derive(lib, folder: str) -> list[tuple[str, str, str, str]]:
     """一个订阅文件夹的条目：[(date, path, title, kind)]。path 相对公共库根目录。"""
     vault_real = os.path.realpath(lib.vault_root)
@@ -229,7 +245,7 @@ def _derive(lib, folder: str) -> list[tuple[str, str, str, str]]:
         if not _encodable(rel) or not _fetchable(lib.vault_root, rel):
             continue
         title = it.title if _encodable(it.title) else it.title.encode("utf-8", "replace").decode("utf-8")
-        out.append((it.date if _DAY.match(it.date or "") else "", rel, title, it.kind))
+        out.append((it.date if _DAY.match(it.date or "") else "", rel, title, _item_kind(base, it.kind)))
     return out
 
 

@@ -61,7 +61,7 @@ def normalize(action: str, payload) -> dict:
         raise RequestError(f"不认识的请求种类：{action!r}")
     if not isinstance(payload, dict):
         raise RequestError("请求内容要是一个对象")
-    allowed = {"sub_add": {"url", "kind", "name", "source_type", "category"},
+    allowed = {"sub_add": {"url", "kind", "name", "source_type", "category", "max_per_day"},
                "sub_remove": {"sub_id"}, "sub_check": {"sub_id"},
                "sub_auto_check": {"sub_id", "auto_check"}}[action]
     extra = set(payload) - allowed
@@ -71,11 +71,20 @@ def normalize(action: str, payload) -> dict:
         url = _text(payload, "url", MAX_URL_CHARS, required=True)
         try:
             url = public_subs.check_url(url)
-            kind = public_subs.normalize_kind(_text(payload, "kind", 20, required=True))
+            k, ck = public_subs.normalize_kind(_text(payload, "kind", 20, required=True))
+            per_day = payload.get("max_per_day")
+            if per_day is not None:
+                if ck != "papers":
+                    raise public_subs.SubscriptionError("每天最多处理的篇数只有论文订阅能设")
+                public_subs.check_max_per_day(per_day)
         except public_subs.SubscriptionError as e:
             raise RequestError(str(e)) from None
-        return {"url": url, "kind": kind, "name": _text(payload, "name", MAX_NAME_CHARS),
-                "source_type": _text(payload, "source_type", 40), "category": _text(payload, "category", 60)}
+        # 请求里存用户写的种类（meetings、papers 原样留着），执行时再拆成 kind 和 cloud_kind
+        out = {"url": url, "kind": ck or k, "name": _text(payload, "name", MAX_NAME_CHARS),
+               "source_type": _text(payload, "source_type", 40), "category": _text(payload, "category", 60)}
+        if per_day is not None:
+            out["max_per_day"] = per_day
+        return out
     out = {"sub_id": _text(payload, "sub_id", MAX_SUB_ID_CHARS, required=True)}
     if action == "sub_auto_check":
         v = payload.get("auto_check")

@@ -1,6 +1,7 @@
 """下载文件的 Content-Type（public 和 private 的 GET /file 共用）。
 
-只放行两类：.md（text/markdown）和 png、jpg、jpeg、gif、webp 图片。
+只放行三类：.md（text/markdown）、png、jpg、jpeg、gif、webp 图片，和 .pdf（application/pdf，一定加 attachment：
+不让浏览器在站内直接打开，论文原件只用来下载）。
 其余一律 application/octet-stream 加 Content-Disposition: attachment，不让浏览器当网页、脚本、SVG 打开
 （公共库的内容来自订阅源，.html、.svg、.js 里可能有脚本）。
 """
@@ -9,6 +10,7 @@ from __future__ import annotations
 
 MARKDOWN = "text/markdown; charset=utf-8"
 OCTET = "application/octet-stream"
+PDF = "application/pdf"
 IMAGES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
           ".webp": "image/webp"}
 
@@ -21,6 +23,8 @@ def download_type(name: str) -> tuple[str, bool]:
     dot = lower.rfind(".")
     if dot >= 0 and lower[dot:] in IMAGES:
         return IMAGES[lower[dot:]], False
+    if lower.endswith(".pdf"):
+        return PDF, True
     return OCTET, True
 
 
