@@ -194,6 +194,7 @@
    - 图片：最多 30 张、每张 20 MB、一篇共 50 MB，超了 413 `too_large`。名字不合格、重复、正文没引用，400 `bad_request`。
    - 同一篇按 `core/clips.link_identity(原链接)` 认。广场里已有、或是公共订阅里的文章：`existing: true`，`need` 为空，`path` 是那一篇。直接 publish 即算你的推荐。
    - 每个账号同时最多 3 个没发布的草稿，超了 429 `too_many_drafts`。
+   - 重试安全（v0.3.1）：同一账号、同一原链接已有没过期的草稿时，复用这个草稿，回同一个 `id`。正文、图片清单、附言换成这次的；`need` 只列还没传或 sha256 对不上的图。复用不算新草稿，不回 429，不占新的推荐名额，过期时间不顺延。回包丢了直接再 POST 一次即可。
    - 没昵称 403 `nickname_required`。这一步占一次推荐名额（跟 `POST /recommend` 共用 24 小时 20 次）；被拒的退回，没发布的草稿不退。
 2. `PUT /square/clips/<id>/images/<name>`：传 `need` 里的图。文件头跟扩展名对不上 400 `type_mismatch`；sha256 或大小跟第一步报的不一样 400 `sha_mismatch`；第一步没报的名字 404 `not_found`。`existing` 为真的草稿不收图，409 `conflict`。重传同一张照样 200。
 3. `POST /square/clips/<id>/publish`：图片没传齐 409 `images_missing`，返回体多一个 `need`。被管理员隐藏 409 `recommend_hidden`；推荐满 500 条 409 `too_many_recommendations`；同一篇刚被别人放进广场 409 `conflict`（再发布一次就落到那一篇）。已发布过的再调一次，结果一样。放文件和记推荐在同一个事务里，任何一步失败都整体回滚，文件回到草稿，草稿可以再发布。

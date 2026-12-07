@@ -8,7 +8,8 @@
 
 限速：建草稿时占一次推荐名额（跟 POST /recommend 共用 recommend.limit_key，24 小时 20 次）。一次剪藏推荐只占这一次：
 publish 不再占。建草稿被拒（400、403、409、413、429）的退回名额；建好了没发布的草稿不退（算一次尝试）。
-每个账号同时最多 3 个没发布的草稿（429 too_many_drafts）。建草稿和传图都过读请求体的闸门（spark_private_read_gate）。
+每个账号同时最多 3 个没发布的草稿（429 too_many_drafts）。
+同一账号、同一原链接已有没过期的草稿时复用它（v0.3.1）：回同一个 id，不占新名额、不算 429；名额满了也照样复用。建草稿和传图都过读请求体的闸门（spark_private_read_gate）。
 没昵称 403 nickname_required，不占名额。
 请求体上限：POST /square/clips 放大到 CREATE_BODY_MAX（正文 2 MB，JSON 转义后可能变大几倍，解出来再按 2 MB 比），
 PUT 图片放大到 20 MB；都在登录检查之后才放大（cloud/api/app.py）。
@@ -125,12 +126,19 @@ def create():
     try:
         slot = recommend.reserve(conn, me)
     except RateLimited as e:
-        raise _rate_limited(e.retry_after) from None
+        # 名额满了：重试同一篇（复用本人的草稿）照样放行，不新建
+        out = store.create_draft(conn, _lib(), me, body["markdown"], note, images, _lookup(conn), reuse_only=True)
+        if out is None:
+            raise _rate_limited(e.retry_after) from None
+        out.pop("reused", None)
+        return jsonify(out)
     try:
         out = store.create_draft(conn, _lib(), me, body["markdown"], note, images, _lookup(conn))
     except BaseException:
         recommend.release_slot(conn, slot)
         raise
+    if out.pop("reused", False):        # 复用草稿是同一次尝试的重试：不占新名额
+        recommend.release_slot(conn, slot)
     return jsonify(out)
 
 

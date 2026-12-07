@@ -680,3 +680,128 @@ def test_满500条但已推荐过那一篇_建草稿和发布都不409(w):
     r = _create(w, "A", _clip(url="https://example.com/other/2"))
     assert r.status_code == 409 and _code(r) == "too_many_recommendations"
     assert _slots(w, "A") == before
+
+
+# ---------------------------------------------------------------- v0.3.1：重试复用草稿
+
+def test_回包丢了重试_复用同一个草稿_不占名额_不429(w):
+    md = _clip(images=(IMG1,))
+    first = _create(w, "A", md, [_meta(IMG1, PNG)]).get_json()
+    for _ in range(4):                          # 超过 3 个草稿的上限也不 429
+        r = _create(w, "A", md, [_meta(IMG1, PNG)])
+        assert r.status_code == 200, r.get_json()
+        assert r.get_json() == first            # 同一个 id、同样的回包
+        assert set(r.get_json()) == {"id", "path", "need", "existing"}   # 内部键 reused 不外漏
+    assert _slots(w, "A") == 1
+    conn = _conn(w)
+    try:
+        n = conn.execute("SELECT COUNT(*) FROM square_items WHERE created_by = ? AND status = 'draft'",
+                         (w["ids"]["A"],)).fetchone()[0]
+    finally:
+        conn.close()
+    assert n == 1
+    assert _create(w, "A", _clip(url="https://example.com/other")).status_code == 200
+
+
+def test_复用草稿_已传的图不重传_换了图清单和附言(w):
+    out = _create(w, "A", _clip(images=(IMG1,)), [_meta(IMG1, PNG)]).get_json()
+    assert out["need"] == [IMG1]
+    assert _put(w, "A", out["id"], IMG1, PNG).status_code == 200
+    again = _create(w, "A", _clip(images=(IMG1, IMG2)), [_meta(IMG1, PNG), _meta(IMG2, JPG)], note="改过").get_json()
+    assert again["id"] == out["id"] and again["need"] == [IMG2]
+    row = _row(w, out["id"])
+    assert row["note"] == "改过"
+    assert [i["name"] for i in json.loads(row["images"])] == [IMG1, IMG2]
+    assert _put(w, "A", out["id"], IMG2, JPG).status_code == 200
+    assert _publish(w, "A", out["id"]).status_code == 200
+
+
+def _clock(monkeypatch, t):
+    monkeypatch.setattr(store, "_now", lambda now=None: t if now is None else now)
+
+
+def _draft_dir(w, did):
+    return pathlib.Path(w["lib"].tmp_dir) / "square" / did
+
+
+def test_复用草稿_不顺延过期(w, monkeypatch):
+    out = _create(w, "A", _clip()).get_json()
+    before = _row(w, out["id"])["created_at"]
+    _clock(monkeypatch, before + 3600)
+    assert _create(w, "A", _clip()).get_json()["id"] == out["id"]
+    assert _row(w, out["id"])["created_at"] == before
+
+
+def test_过期的草稿不复用(w, monkeypatch):
+    out = _create(w, "A", _clip()).get_json()
+    _clock(monkeypatch, _row(w, out["id"])["created_at"] + store.DRAFT_TTL + 1)
+    again = _create(w, "A", _clip())
+    assert again.status_code == 200 and again.get_json()["id"] != out["id"]
+
+
+def test_草稿文件夹没了_不复用(w):
+    import shutil
+    out = _create(w, "A", _clip()).get_json()
+    shutil.rmtree(_draft_dir(w, out["id"]))
+    again = _create(w, "A", _clip()).get_json()
+    assert again["id"] != out["id"] and _draft_dir(w, again["id"]).is_dir()
+
+
+def test_复用时正文换成这次的(w):
+    out = _create(w, "A", _clip(body="旧的正文。\n")).get_json()
+    assert _create(w, "A", _clip(body="新的正文。\n")).get_json()["id"] == out["id"]
+    text = (_draft_dir(w, out["id"]) / store.DRAFT_FILE).read_text(encoding="utf-8")
+    assert "新的正文。" in text and "旧的正文。" not in text
+
+
+def test_复用时删掉新清单里没有的旧图(w):
+    out = _create(w, "A", _clip(images=(IMG1,)), [_meta(IMG1, PNG)]).get_json()
+    assert _put(w, "A", out["id"], IMG1, PNG).status_code == 200
+    d = _draft_dir(w, out["id"])
+    assert (d / IMG1).exists()
+    again = _create(w, "A", _clip(images=(IMG2,)), [_meta(IMG2, JPG)]).get_json()
+    assert again["id"] == out["id"] and again["need"] == [IMG2]
+    assert not (d / IMG1).exists() and (d / store.DRAFT_FILE).exists()
+
+
+def test_复用时那一篇没了_去掉existing_要传图(w, monkeypatch):
+    _share(w, "B", _clip(images=(IMG1,)), {IMG1: PNG})
+    a = _create(w, "A", _clip(images=(IMG1,)), [_meta(IMG1, PNG)]).get_json()
+    assert a["existing"] is True
+    monkeypatch.setattr(store, "_target", lambda conn, key, lookup: None)
+    again = _create(w, "A", _clip(images=(IMG1,)), [_meta(IMG1, PNG)]).get_json()
+    assert again["id"] == a["id"] and again["existing"] is False and again["need"] == [IMG1]
+    assert not (_draft_dir(w, a["id"]) / store.EXISTING_MARK).exists()
+    assert _put(w, "A", a["id"], IMG1, PNG).status_code == 200
+
+
+def test_别人的草稿和已发布的不复用(w):
+    a = _create(w, "A", _clip()).get_json()
+    b = _create(w, "B", _clip()).get_json()
+    assert b["id"] != a["id"]
+    assert _publish(w, "A", a["id"]).status_code == 200
+    again = _create(w, "A", _clip()).get_json()
+    assert again["id"] != a["id"] and again["existing"] is True
+
+
+def test_名额满了重试同一篇_仍复用(w):
+    out = _create(w, "A", _clip()).get_json()
+    conn = _conn(w)
+    try:
+        for _ in range(19):
+            recommend.reserve(conn, w["ids"]["A"])
+    finally:
+        conn.close()
+    r = _create(w, "A", _clip())
+    assert r.status_code == 200 and r.get_json() == out      # 回包里没有内部键 reused
+    r = _create(w, "A", _clip(url="https://example.com/other"))
+    assert r.status_code == 429
+
+
+def test_复用时那一篇进了广场_改成existing不收图(w):
+    a = _create(w, "A", _clip(images=(IMG1,)), [_meta(IMG1, PNG)]).get_json()
+    assert a["existing"] is False
+    _share(w, "B", _clip(images=(IMG1,)), {IMG1: PNG})
+    again = _create(w, "A", _clip(images=(IMG1,)), [_meta(IMG1, PNG)]).get_json()
+    assert again["id"] == a["id"] and again["existing"] is True and again["need"] == []
+    assert _publish(w, "A", a["id"]).status_code == 200

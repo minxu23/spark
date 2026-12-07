@@ -10,6 +10,7 @@
   副本文件头不写账号 id（第 b 批规定不对外露）；建立人只记在 square_items.created_by。
 - 草稿落到已有的一篇（existing）时，草稿文件夹里放一个 EXISTING_MARK：这种草稿不收图。发布时那一篇没了，标记去掉，按缺图回 409。
 - 每个账号同时最多 MAX_DRAFTS 个没发布的草稿，超了 429 too_many_drafts。
+- 同一账号、同一原链接已有没过期的草稿时，建草稿复用它（同一个 id，见 _reuse_draft），不另建、不算 429。
 - 回收区：trash/square/<YYYYMMDD-HHMMSS>-<草稿 id>/，放撤下来的 .md 和只有它用的图片。不删文件。
 
 锁：广场锁 state/locks/square.lock（flock，阻塞等，最多 LOCK_TIMEOUT 秒）。写公共库、改 square_items 的状态、
@@ -304,8 +305,10 @@ def _free_path(conn: sqlite3.Connection, lib: library.PublicLibrary, title: str,
 # ---------------------------------------------------------------- 第一步：草稿
 
 def create_draft(conn: sqlite3.Connection, lib: library.PublicLibrary, me: str, markdown, note: str, images_raw,
-                 lookup: Lookup, now: Optional[int] = None) -> dict:
-    """建草稿。markdown、images 不对抛 ClipError。已有同一篇时 existing 为真、need 为空，path 是那一篇。"""
+                 lookup: Lookup, now: Optional[int] = None, reuse_only: bool = False) -> Optional[dict]:
+    """建草稿。markdown、images 不对抛 ClipError。已有同一篇时 existing 为真、need 为空，path 是那一篇。
+    复用了本人没过期的同一原链接草稿时，回包多一个内部键 reused=True（接口层拿掉，不回给客户端）。
+    reuse_only：只复用不新建，没有可复用的返回 None（接口层推荐名额满了时用）。"""
     t = _now(now)
     md = clean_markdown(markdown)
     images = clean_images(images_raw, md)
@@ -314,6 +317,11 @@ def create_draft(conn: sqlite3.Connection, lib: library.PublicLibrary, me: str, 
     title = title_of(md)
     draft_id = new_id()
     with square_lock(lib):
+        reused = _reuse_draft(conn, lib, me, key, md, note, images, link, title, lookup, t)
+        if reused is not None:
+            return {**reused, "reused": True}
+        if reuse_only:
+            return None
         open_drafts = conn.execute("SELECT COUNT(*) FROM square_items WHERE created_by = ? AND status = 'draft'"
                                    " AND created_at > ?", (me, t - DRAFT_TTL)).fetchone()[0]
         if open_drafts >= MAX_DRAFTS:
@@ -337,6 +345,45 @@ def create_draft(conn: sqlite3.Connection, lib: library.PublicLibrary, me: str, 
             shutil.rmtree(d, ignore_errors=True)
             raise
     need = [] if target else [i["name"] for i in images]
+    return {"id": draft_id, "path": path, "need": need, "existing": target is not None}
+
+
+def _reuse_draft(conn: sqlite3.Connection, lib: library.PublicLibrary, me: str, key: str, md: str, note: str,
+                 images: list[dict], link: str, title: str, lookup: Lookup, t: int) -> Optional[dict]:
+    """同一账号、同一原链接已有没过期的草稿：复用它（v0.3.1）。回包丢了客户端重试，不再另建草稿、不算进 MAX_DRAFTS。
+    正文、图片清单、附言换成这次的；已传好且 sha256 对得上的图不用重传；过期时间不顺延（created_at 不改）。
+    草稿文件夹没了（被清过）就不复用，返回 None 照常新建。调用方已持广场锁。"""
+    row = conn.execute("SELECT id, created_at FROM square_items WHERE created_by = ? AND status = 'draft'"
+                       " AND link_key = ? AND created_at > ? ORDER BY created_at DESC, id LIMIT 1",
+                       (me, key, t - DRAFT_TTL)).fetchone()
+    if row is None:
+        return None
+    draft_id = row["id"]
+    d = draft_dir(lib, draft_id)
+    if not os.path.isdir(d) or os.path.islink(d):
+        return None
+    target = _target(conn, key, lookup)
+    _precheck(conn, me, target)
+    day = _day(row["created_at"])
+    path = target or f"{_month_rel(day)}/{_file_name(title, day, 1)}"
+    mark = os.path.join(d, EXISTING_MARK)
+    with transaction(conn):                 # 先改行再写文件：写文件失败整个回滚，行里还是旧清单
+        conn.execute("UPDATE square_items SET path = ?, title = ?, source = ?, date = ?, images = ?, note = ?"
+                     " WHERE id = ? AND status = 'draft'",
+                     (path, title, link, date_of(md), json.dumps(images, ensure_ascii=False), note, draft_id))
+        _write_atomic(os.path.join(d, DRAFT_FILE), md.encode("utf-8"))
+        if target:
+            _write_atomic(mark, b"")
+        elif os.path.lexists(mark):
+            os.remove(mark)
+    # 新清单里没有的旧图删掉（tmp/ 里的上传残留，不是公共内容；purge_drafts 本来也整个删）。
+    # 不删的话反复复用、每次换图名，草稿文件夹会一直变大，绕过一篇 50 MB 的上限。
+    keep = {DRAFT_FILE, EXISTING_MARK} | {i["name"] for i in images}
+    for name in os.listdir(d):
+        full = os.path.join(d, name)
+        if name not in keep and (os.path.islink(full) or os.path.isfile(full)):
+            os.remove(full)
+    need = [] if target else _missing(lib, draft_id, images)
     return {"id": draft_id, "path": path, "need": need, "existing": target is not None}
 
 
