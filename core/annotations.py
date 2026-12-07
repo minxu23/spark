@@ -594,3 +594,134 @@ def annotated_docs(root: str = "") -> list[tuple[str, float, dict]]:
         for gone in set(_CACHE) - seen:
             _CACHE.pop(gone, None)
     return sorted(out, key=lambda r: r[1], reverse=True)
+
+
+# ---- 推荐到云端广场前去掉笔记（Spark Cloud v0.3，temp/cloud-分类订阅和广场-spec.md 4.2 节）
+# 剪藏推荐上云前，客户端先调 strip_notes：划线还原成原文，批注号、批注脚注、读后感、「以前的划线」一节、
+# 正文开头的「- 备注：」一行都去掉；文件头只留 SHARE_FRONT_KEYS。服务端用 notes_left 再查一遍。
+# 两边都跳过代码块和行内代码（同一行里成对的单个反引号）。代码块照 CommonMark 的围栏：
+#   开头行：行首最多 3 个空格，3 个以上反引号，后面的信息串里不能有反引号；
+#   关闭行：行首最多 3 个空格，反引号个数不少于开头行，后面只能有空格；
+#   没关上的开头行不算代码，当正文（免得一个落单的 ``` 把后面的笔记全藏起来）。
+# 服务端 notes_left 另在不跳过代码的正文上查行首的「## 读后感」「[^note-」，代码里有这两样也拒（只多一次 400）。
+# 手机、Mac 的 Swift 版读同一组用例 tests/fixtures/strip_notes_cases.json 对表。个人版别的函数不受影响。
+SHARE_FRONT_KEYS = ("title", "source", "url", "author", "date", "published", "lang")
+CODE_MASK = ""
+_FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,})[^`]*$")
+_FENCE_CLOSE_RE = re.compile(r"^ {0,3}(`{3,})[ \t]*$")
+_INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
+_SHARE_DROP_HEAD_RE = re.compile(r"^## (?:读后感|以前的划线)[ \t]*$", re.M)
+_SHARE_REFLECTION_RE = re.compile(r"^## 读后感[ \t]*$", re.M)
+_SHARE_SECTION_END_RE = re.compile(r"^#{1,2} ", re.M)
+_SHARE_DEF_RE = re.compile(r"^\[\^note-[^\]\n]*\]:.*(?:\n|\Z)(?:[ \t]*\n)*", re.M)
+_SHARE_REF_RE = re.compile(r"\[\^note-[^\]\n]*\]")
+_SHARE_REMARK_RE = re.compile(r"^- 备注：.*(?:\n|\Z)", re.M)
+_FIRST_H2_RE = re.compile(r"^## ", re.M)
+_RAW_NOTE_LINE_RE = re.compile(r"^(?:## 读后感[ \t]*$|\[\^note-)", re.M)
+
+
+def mask_code(text: str) -> str:
+    """代码块、行内代码里的字换成 CODE_MASK（换行不换），长度不变。去笔记、服务端检查都在它上面找。"""
+    lines = text.split("\n")
+    code = _fenced_lines(lines)
+    return "\n".join(CODE_MASK * len(ln) if i in code else _INLINE_CODE_RE.sub(lambda m: CODE_MASK * len(m.group(0)), ln)
+                     for i, ln in enumerate(lines))
+
+
+def _fenced_lines(lines: list[str]) -> set[int]:
+    """代码块占的行号（含开头行、关闭行）。规则见上面的说明。"""
+    n = len(lines)
+    closes = [len(m.group(1)) if (m := _FENCE_CLOSE_RE.match(ln)) else 0 for ln in lines]
+    later = [0] * (n + 1)                    # later[i]：第 i 行及以后最长的关闭行
+    for i in range(n - 1, -1, -1):
+        later[i] = max(closes[i], later[i + 1])
+    code: set[int] = set()
+    i = 0
+    while i < n:
+        m = _FENCE_OPEN_RE.match(lines[i])
+        if m and later[i + 1] >= len(m.group(1)):
+            k = len(m.group(1))
+            j = next(j for j in range(i + 1, n) if closes[j] >= k)
+            code.update(range(i, j + 1))
+            i = j + 1
+            continue
+        i += 1
+    return code
+
+
+def split_front(text: str) -> tuple[str, str]:
+    """(文件头那一段，含两条 ---；没有是空串, 后面的正文)。"""
+    m = _FRONT_RE.match(text or "")
+    return (text[:m.end()], text[m.end():]) if m else ("", text or "")
+
+
+def share_front(text: str) -> str:
+    """文件头只留 SHARE_FRONT_KEYS（键后面缩进的续行跟着键走）；一个都不剩就整段去掉。正文不动。"""
+    m = _FRONT_RE.match(text or "")
+    if not m:
+        return text
+    keep, on = [], False
+    for ln in m.group(1).split("\n"):
+        if ln[:1] in (" ", "\t") or (ln.startswith("- ") and ":" not in ln):
+            if on:
+                keep.append(ln)
+            continue
+        on = ":" in ln and ln.split(":", 1)[0].strip() in SHARE_FRONT_KEYS
+        if on:
+            keep.append(ln)
+    rest = text[m.end():]
+    if not keep:
+        return rest.lstrip("\n")
+    return "---\n" + "\n".join(keep) + "\n---\n" + rest
+
+
+def _strip_body(body: str) -> str:
+    masked = mask_code(body)
+    drop = bytearray(len(body))
+
+    def cut(a: int, b: int) -> None:
+        drop[a:b] = b"\x01" * (b - a)
+
+    for h in _SHARE_DROP_HEAD_RE.finditer(masked):
+        nxt = _SHARE_SECTION_END_RE.search(masked, h.end())
+        cut(h.start(), nxt.start() if nxt else len(body))
+    for m in _SHARE_DEF_RE.finditer(masked):
+        cut(m.start(), m.end())
+    first = _FIRST_H2_RE.search(masked)
+    for m in _SHARE_REMARK_RE.finditer(masked, 0, first.start() if first else len(masked)):
+        cut(m.start(), m.end())
+    for m in MARK_RE.finditer(masked):
+        if drop[m.start()]:
+            continue
+        cut(m.start(), m.start(1))
+        cut(m.end(1), m.end())
+    for m in _SHARE_REF_RE.finditer(masked):
+        cut(m.start(), m.end())
+    out = "".join(c for c, d in zip(body, drop) if not d)
+    return out.rstrip("\n") + "\n" if out.strip() else ""
+
+
+def strip_notes(text: str) -> str:
+    """推荐剪藏前去掉自己的笔记（见上面的说明）。纯函数：不读文件、不看设置。"""
+    front, body = split_front(share_front(text or ""))
+    return front + _strip_body(body)
+
+
+def notes_left(text: str) -> list[str]:
+    """服务端检查：正文（文件头后面）还剩的笔记，没有是空列表。mark、note、reflection 在代码以外查；
+    raw_line：不跳过代码时行首还有「## 读后感」或「[^note-」；remark：第一个「## 」前还有「- 备注：」一行。"""
+    body = split_front(text or "")[1]
+    masked = mask_code(body)
+    out = []
+    if MARK_TEXT_RE.search(masked):
+        out.append("mark")
+    if "[^note-" in masked:
+        out.append("note")
+    if _SHARE_REFLECTION_RE.search(masked):
+        out.append("reflection")
+    if _RAW_NOTE_LINE_RE.search(body):
+        out.append("raw_line")               # 不跳过代码也查：行首的读后感标题或批注脚注（在代码块里也拒，从严）
+    first = _FIRST_H2_RE.search(masked)
+    if _SHARE_REMARK_RE.search(masked, 0, first.start() if first else len(masked)):
+        out.append("remark")
+    return out

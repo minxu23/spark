@@ -28,11 +28,11 @@
 3. **路径**不在下表里回 404 `not_found`（双斜杠、末尾多斜杠也是 404，不跳转）；路径对、方法不对回 405。不自动回 OPTIONS。
 4. **登录**：除了 `/health`、`/auth/register`、`/auth/login`、`/auth/password/forgot`、`/auth/password/reset`，都要 `Authorization: Bearer <令牌>`。
    没有、写法不对、过期、被作废、账号停用、改过密码：一律 401 `unauthorized`，带 `WWW-Authenticate: Bearer`。
-5. **请求体上限**：登录通过的 `PUT /private/file` 是私有区单个文件的上限（默认 8 MB，`private_file_mb`）；别的接口一律 64 KB。超了回 413。
+5. **请求体上限**：登录通过的 `PUT /private/file` 是私有区单个文件的上限（默认 8 MB，`private_file_mb`）；登录通过的 `POST /square/clips` 是 13 MB，`PUT /square/clips/<id>/images/<name>` 是 20 MB；别的接口一律 64 KB。超了回 413。
 
 ## 接口
 
-路径前缀 `/api/v1`。请求体都是 JSON 对象，上限 64 KB（超了回 413）。例外只有 `PUT /private/file`：请求体是文件正文，上限 8 MB。
+路径前缀 `/api/v1`。请求体都是 JSON 对象，上限 64 KB（超了回 413）。例外：`PUT /private/file` 的请求体是文件正文，上限 8 MB；`POST /square/clips` 上限 13 MB；`PUT /square/clips/<id>/images/<name>` 的请求体是图片，上限 20 MB。
 
 | 接口 | 要登录 | 请求 | 返回 |
 |---|---|---|---|
@@ -58,6 +58,9 @@
 | `DELETE /recommend?path=…` | 是 | `path`：只能给一个 | `{"path", "recommended": false, "count"}` |
 | `GET /recommendations?path=…` | 是 | `path`：只能给一个 | `{"path", "count", "items": [{"nickname", "note", "at", "mine"}]}` |
 | `GET /square?cursor=…` | 是 | `cursor`：上一页的 `next_cursor` | `{"items": [...], "next_cursor"}` |
+| `POST /square/clips` | 是 | `markdown`、`note`（可选）、`images`（可选）：`[{"name", "sha256", "size"}]` | `{"id", "path", "need", "existing"}`，见「剪藏推荐进广场」 |
+| `PUT /square/clips/<id>/images/<name>` | 是 | 请求体：图片原始字节 | `{"name", "sha256"}` |
+| `POST /square/clips/<id>/publish` | 是 | | `{"path", "rec_count"}` |
 | `GET /private/tree` | 是 | | `{"version": 1, "files": [{"path", "sha", "size", "mtime_ms"}]}`，见下 |
 | `GET /private/file?path=…` | 是 | `path`：相对本人私有库的路径，只能给一个 | 文件内容，`ETag: "<sha>"` |
 | `PUT /private/file?path=…` | 是 | 请求体是 UTF-8 正文；`If-None-Match: *`（新建）或 `If-Match: <sha>`（覆盖） | 201（新建）或 200，`{"path", "sha", "size", "mtime_ms", "created"}` |
@@ -171,6 +174,37 @@
 - `GET /latest` 每条加 `rec_count`（整数，没有推荐是 0）。只加字段，不影响排序和分页。订阅不在目录里（已拿掉）的旧条目一律是 0，跟广场一致。
 - 管理（主机命令和管理后台）：广场审核（整篇隐藏、恢复，单条推荐下架、恢复）在管理后台里系统管理员和内容管理员都能做，v0.3 第 d 批起公网入口 `/admin/` 也能做。主机命令：`spark-admin square list`、`square hide <path>`（整篇不显示）、`square unhide <path>`、`recommend list`、`recommend hide <推荐 id>`（只藏一条附言）、`recommend unhide <推荐 id>`、`account set-nickname <邮箱> <昵称>`。都写审计。
 
+## 剪藏推荐进广场（Spark Cloud v0.3 第 c 批）
+
+代码在 `cloud/api/square_clips.py`（接口）、`cloud/public/square_clips.py`（规则、文件）；去笔记在 `core/annotations.py`（`strip_notes`、`notes_left`）。规格：`temp/cloud-分类订阅和广场-spec.md` 4.2–4.5 节。
+
+**能力探测**：`POST /square/clips` 回 404 `not_found`，表示这台服务器还不能推荐剪藏（v0.3 第 b 批及以前）。
+
+客户端上传前（Python `core/annotations.strip_notes`；Swift 版跟它用同一组用例 `tests/fixtures/strip_notes_cases.json` 对表）：
+- 划线 `==…==` 还原成原文；批注号 `[^note-N]`、批注脚注定义行去掉；整节 `## 读后感`、整节 `## 以前的划线` 去掉；正文第一个 `## ` 前面的 `- 备注：` 一行去掉。
+- 代码块和行内代码（同一行里成对的单个反引号）里的不动。代码块照 CommonMark 的围栏：开头行最多 3 个空格缩进、3 个以上反引号、信息串里没有反引号；关闭行只有反引号和空格，反引号不少于开头行。**没关上的不算代码**，当正文处理。
+- 文件头只留 `title`、`source`、`url`、`author`、`date`、`published`、`lang`。
+- 只报本篇引用的 `attachments/<16 位十六进制>.<jpg|png|gif|webp>`。占位剪藏、空正文不推荐。
+
+三步：
+1. `POST /square/clips`：建草稿。
+   - `markdown` 解出来最多 2 MB（请求体上限 13 MB，留给 JSON 转义）。超了 413 `too_large`。
+   - 服务器跳过代码再查一遍：还有划线、`[^note-`、`## 读后感`、第一个 `## ` 前的 `- 备注：` 行，400 `has_notes`。另外不跳过代码查行首的 `## 读后感` 和 `[^note-`：代码块里有这两样也拒（从严）。文件头不在白名单的键丢掉，不报错。换行先统一成 `\n` 再判断。
+   - 原链接取文件头 `url`，没有再取 `source`，都要是 http(s) 网址，否则 400 `no_source`。占位剪藏、空正文 400 `bad_request`。
+   - 图片：最多 30 张、每张 20 MB、一篇共 50 MB，超了 413 `too_large`。名字不合格、重复、正文没引用，400 `bad_request`。
+   - 同一篇按 `core/clips.link_identity(原链接)` 认。广场里已有、或是公共订阅里的文章：`existing: true`，`need` 为空，`path` 是那一篇。直接 publish 即算你的推荐。
+   - 每个账号同时最多 3 个没发布的草稿，超了 429 `too_many_drafts`。
+   - 没昵称 403 `nickname_required`。这一步占一次推荐名额（跟 `POST /recommend` 共用 24 小时 20 次）；被拒的退回，没发布的草稿不退。
+2. `PUT /square/clips/<id>/images/<name>`：传 `need` 里的图。文件头跟扩展名对不上 400 `type_mismatch`；sha256 或大小跟第一步报的不一样 400 `sha_mismatch`；第一步没报的名字 404 `not_found`。`existing` 为真的草稿不收图，409 `conflict`。重传同一张照样 200。
+3. `POST /square/clips/<id>/publish`：图片没传齐 409 `images_missing`，返回体多一个 `need`。被管理员隐藏 409 `recommend_hidden`；推荐满 500 条 409 `too_many_recommendations`；同一篇刚被别人放进广场 409 `conflict`（再发布一次就落到那一篇）。已发布过的再调一次，结果一样。放文件和记推荐在同一个事务里，任何一步失败都整体回滚，文件回到草稿，草稿可以再发布。
+
+- 草稿只有本人能传图、发布；别人的草稿 id 跟不存在的一样，404 `not_found`。草稿不出现在广场。24 小时没发布的草稿由 worker 清掉。
+- 存放：`public/vault/Spark/广场/<YYYY-MM>/<YYYYMMDD>_<标题>.md`（日期按 UTC 发布那天，重名加 `_2`），图片在同目录 `attachments/`。同名不同内容的图另取一个没用过的名字（先试内容 sha256 前 16 位 + 扩展名），正文里的 `](attachments/<名>)` 引用一次换好。副本文件头不写账号 id，建立人只记在库里。
+- 新副本的路径避开管理员隐藏过的路径和推荐表里有记录的路径（撤到回收区的旧副本的推荐不会被新副本继承）。
+- 管理员隐藏的剪藏副本：`/public/tree` 不列，`/public/file` 回 404，恢复后照旧。只被隐藏副本引用的图片（同目录 `attachments/<名>`）同样不列、回 404；有 active 副本也引用的照旧能看。公共订阅的文章被隐藏只从广场去掉，照旧能下载。对剪藏副本 `POST /recommend` 时它要是 active，不是回 409 `recommend_hidden`。
+- 撤回：`DELETE /recommend?path=`。剪藏的最后一个推荐人撤回，副本和只有它用的图片移进 `public/trash/square/`，不删；广场不再显示，同一篇以后可以重新推荐。
+- 管理：剪藏条目跟公共条目一样出现在 `spark-admin square list` 和管理后台「广场」页，`square hide <path>` 同样管用。
+
 ## 私有区（第 2 步）
 
 代码在 `cloud/api/private.py`，文件操作在 `cloud/private/files.py`。这是给第 5 步客户端直连打底的最小一版，不是完整的同步协议（没有墓碑，第 5 步可能大改）。
@@ -244,6 +278,10 @@
 | 400 | `not_markdown`、`name_too_long`、`not_utf8`、`too_deep` | 私有区写入：不是 `.md`、某一段超过 200 字节、正文不是 UTF-8、`Spark/` 往下超过 12 层 |
 | 400 | `bad_nickname` | 昵称不合规：长度、字符、保留名、全数字，或缺了、空了 |
 | 400 | `bad_note` | 推荐的附言超过 140 个字符，或有换行、控制字符 |
+| 400 | `has_notes` | 推荐的剪藏里还有划线、批注或读后感（代码里的不算） |
+| 400 | `no_source` | 推荐的剪藏没有原链接 |
+| 400 | `type_mismatch` | 剪藏图片的文件头跟扩展名对不上 |
+| 400 | `sha_mismatch` | 剪藏图片跟第一步报的 sha256 或大小不一样 |
 | 401 | `unauthorized` | 没有有效的令牌 |
 | 401 | `login_failed` | 邮箱不存在、密码不对、账号停用：都是「邮箱或密码不对」，状态码和返回体逐字节相同 |
 | 403 | `wrong_password` | 改密码时旧密码不对 |
@@ -254,14 +292,17 @@
 | 409 | `nickname_taken` | 昵称已被占用（按规整写法比） |
 | 409 | `recommend_hidden` | 这条推荐或这个条目被管理员下架了 |
 | 409 | `too_many_recommendations` | 同时显示的推荐到了 500 条 |
+| 409 | `images_missing` | 发布剪藏时图片还没传完，返回体带 `need` |
+| 409 | `conflict` | 发布剪藏时同一篇刚被别人放进广场，或同名文件、图片刚出现。再发布一次 |
 | 409 | `changed` | 私有区写、删：核对条件时文件正好被换掉了。重试即可 |
 | 412 | `precondition_failed` | 私有区的条件对不上，返回体带 `current_sha` |
-| 413 | `payload_too_large` | 请求体超过 64 KB（`PUT /private/file` 是 `private_file_mb`，默认 8 MB） |
-| 413 | `quota_exceeded`、`too_large`、`too_many_entries` | 私有区总量到了上限；单个文件超过上限；条目数到了上限 |
+| 413 | `payload_too_large` | 请求体超过 64 KB（`PUT /private/file` 是 `private_file_mb`，默认 8 MB；`POST /square/clips` 13 MB；剪藏图片 20 MB） |
+| 413 | `quota_exceeded`、`too_large`、`too_many_entries` | 私有区总量到了上限；单个文件超过上限；条目数到了上限。`too_large` 也用于剪藏：正文超过 2 MB、图片超过张数或大小 |
 | 428 | `precondition_required` | 私有区写、删没带条件 |
 | 429 | `rate_limited` | 限速，带 `Retry-After`（秒） |
+| 429 | `too_many_drafts` | 同时没发布的剪藏草稿到了 3 个 |
 | 500 | `internal_error` | 服务端出错 |
-| 503 | `busy` | 同时在算密码哈希的请求满了，或同时在传、在写的私有文件满了，或数据库忙，或私有库的锁 10 秒内拿不到，带 `Retry-After`（私有库的锁拿不到时可能不带） |
+| 503 | `busy` | 同时在算密码哈希的请求满了，或同时在传、在写的私有文件满了，或数据库忙，或私有库的锁 10 秒内拿不到，或广场锁 30 秒内拿不到，带 `Retry-After`（私有库的锁拿不到时可能不带） |
 | 503 | `public_unavailable`、`subscriptions_unavailable` | 公共库还没建，或订阅列表读不出来（`/catalog`、`/latest`、`PUT /follows/…` 也会回后者） |
 | 503 | `private_unavailable` | `users/` 不在，私有库建不了 |
 | 503 | `reset_unavailable` | 没开发信：「现在不能自助找回密码，请联系管理员」 |

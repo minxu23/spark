@@ -88,30 +88,35 @@ def post(conn: sqlite3.Connection, account_id: str, path: str, note: str, now: O
     同时有效的到了 500 条 TooMany。note 要先过 clean_note。"""
     t = _now(now)
     with transaction(conn):
-        acct = conn.execute("SELECT nickname, status FROM accounts WHERE id = ?", (account_id,)).fetchone()
-        if acct is None or acct["status"] != "active" or acct["nickname"] is None:
-            raise NicknameRequired()
-        if conn.execute("SELECT 1 FROM recommend_blocks WHERE path = ?", (path,)).fetchone():
-            raise Hidden()
-        row = conn.execute("SELECT id, note, withdrawn_at, hidden_at FROM recommendations"
-                           " WHERE account_id = ? AND path = ?", (account_id, path)).fetchone()
-        if row is not None and row["hidden_at"] is not None:
-            raise Hidden()
-        if row is not None and row["withdrawn_at"] is None:
-            if row["note"] != note:
-                conn.execute("UPDATE recommendations SET note = ?, updated_at = ? WHERE id = ?", (note, t, row["id"]))
-            return False
-        active = conn.execute("SELECT COUNT(*) FROM recommendations WHERE account_id = ?"
-                              " AND withdrawn_at IS NULL AND hidden_at IS NULL", (account_id,)).fetchone()[0]
-        if active >= MAX_ACTIVE:
-            raise TooMany()
-        if row is not None:
-            conn.execute("UPDATE recommendations SET note = ?, first_at = ?, updated_at = ?, withdrawn_at = NULL"
-                         " WHERE id = ?", (note, t, t, row["id"]))
-        else:
-            conn.execute("INSERT INTO recommendations (id, account_id, path, note, first_at, updated_at)"
-                         " VALUES (?, ?, ?, ?, ?, ?)", (new_id(), account_id, path, note, t, t))
-        return True
+        return post_in_transaction(conn, account_id, path, note, t)
+
+
+def post_in_transaction(conn: sqlite3.Connection, account_id: str, path: str, note: str, t: int) -> bool:
+    """同 post，但在调用方的写事务里做（广场剪藏发布时跟 draft → active 放在同一个事务，失败一起回滚）。"""
+    acct = conn.execute("SELECT nickname, status FROM accounts WHERE id = ?", (account_id,)).fetchone()
+    if acct is None or acct["status"] != "active" or acct["nickname"] is None:
+        raise NicknameRequired()
+    if conn.execute("SELECT 1 FROM recommend_blocks WHERE path = ?", (path,)).fetchone():
+        raise Hidden()
+    row = conn.execute("SELECT id, note, withdrawn_at, hidden_at FROM recommendations"
+                       " WHERE account_id = ? AND path = ?", (account_id, path)).fetchone()
+    if row is not None and row["hidden_at"] is not None:
+        raise Hidden()
+    if row is not None and row["withdrawn_at"] is None:
+        if row["note"] != note:
+            conn.execute("UPDATE recommendations SET note = ?, updated_at = ? WHERE id = ?", (note, t, row["id"]))
+        return False
+    active = conn.execute("SELECT COUNT(*) FROM recommendations WHERE account_id = ?"
+                          " AND withdrawn_at IS NULL AND hidden_at IS NULL", (account_id,)).fetchone()[0]
+    if active >= MAX_ACTIVE:
+        raise TooMany()
+    if row is not None:
+        conn.execute("UPDATE recommendations SET note = ?, first_at = ?, updated_at = ?, withdrawn_at = NULL"
+                     " WHERE id = ?", (note, t, t, row["id"]))
+    else:
+        conn.execute("INSERT INTO recommendations (id, account_id, path, note, first_at, updated_at)"
+                     " VALUES (?, ?, ?, ?, ?, ?)", (new_id(), account_id, path, note, t, t))
+    return True
 
 
 def withdraw(conn: sqlite3.Connection, account_id: str, path: str, now: Optional[int] = None) -> None:

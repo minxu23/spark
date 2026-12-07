@@ -107,7 +107,12 @@ def post_recommend():
     except RateLimited as e:
         raise _rate_limited(e.retry_after) from None
     try:
-        created = recommend.post(conn, me, path, note)
+        if conn.execute("SELECT 1 FROM square_items WHERE path = ? AND status != 'draft'", (path,)).fetchone():
+            # 第 c 批：广场里的剪藏副本在广场锁里查它还是 active 再记（不是就 409 recommend_hidden）
+            from cloud.api import square_clips
+            created = square_clips.post_on_clip(conn, path, note)
+        else:
+            created = recommend.post(conn, me, path, note)
     except recommend.NicknameRequired:
         recommend.release_slot(conn, slot)
         raise ApiError(403, "nickname_required", "先在设置里填昵称，再推荐") from None
@@ -129,6 +134,8 @@ def delete_recommend():
     path = _one_path()
     conn = db()
     recommend.withdraw(conn, g.session.account_id, path)
+    from cloud.api import square_clips          # 第 c 批：剪藏的最后一个推荐人撤回，副本移进 public/trash/
+    square_clips.after_withdraw(conn, path)
     # 不再可推荐的条目（订阅拿掉了等）广场不显示：count 回 0，跟 /square、/latest 一致
     count = recommend.counts(conn, [path]).get(path, 0) if _lookup(conn, path) is not None else 0
     return jsonify({"path": path, "recommended": False, "count": count})

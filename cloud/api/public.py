@@ -10,7 +10,7 @@
 路径检查复用个人版的沙箱 core/api_v1/sandbox.resolve：
 `..`、绝对路径、盘符、`~`、反斜杠、控制字符、任何以点开头的段（含点开头的文件夹和文件）、
 解开符号链接后落到库外的，都回 400 bad_path。清单也按同一套规则过滤，清单里有的都能下载。
-另外跳过 .log、.tmp、.partial（处理到一半的文件）。
+另外跳过 .log、.tmp、.partial（处理到一半的文件），和管理员隐藏的广场剪藏副本（v0.3 第 c 批，square_items 里 hidden 的 path，连同只被它们引用的图片）。
 
 不导入 core/cable_sync（边界测试不许）：清单和指纹在这里自己算。指纹跟个人版一样，是 git 的 blob sha
 （sha1("blob <大小>\\0" + 内容)），按 (大小, 修改时刻, inode) 缓存在进程内存里。
@@ -129,9 +129,23 @@ def list_files(root: str, cache: dict) -> list[dict]:
     return out
 
 
+def _hidden() -> set[str]:
+    """管理员隐藏的广场剪藏副本（v0.3 第 c 批）：清单不列、下载回 404。unhide 后恢复。"""
+    from cloud.api.app import db
+    from cloud.public import square_clips
+    return square_clips.hidden_paths(db())
+
+
+def _is_hidden(root: str, rel: str, full: str) -> bool:
+    hidden = _hidden()
+    real = os.path.relpath(full, os.path.realpath(root)).replace(os.sep, "/")
+    return rel in hidden or real in hidden
+
+
 @bp.route("/tree", methods=["GET"], provide_automatic_options=False)
 def tree():
-    files = list_files(_root(), current_app.extensions["spark_sha_cache"])
+    hidden = _hidden()
+    files = [f for f in list_files(_root(), current_app.extensions["spark_sha_cache"]) if f["path"] not in hidden]
     return jsonify({"files": files, "count": len(files)})
 
 
@@ -143,7 +157,7 @@ def get_file():
     rel = values[0]
     root = _root()
     full = sandbox.resolve(root, rel)
-    if _skipped(rel.rsplit("/", 1)[-1]) or not _real_ok(root, full):
+    if _skipped(rel.rsplit("/", 1)[-1]) or not _real_ok(root, full) or _is_hidden(root, rel, full):
         raise ApiError(404, "not_found", "没有这个文件")
     opened = _open_regular(full)
     if opened is None:

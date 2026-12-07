@@ -47,6 +47,9 @@ STEP2_PRIVATE = [("GET", "/api/v1/private/tree"), ("GET", "/api/v1/private/file"
 # Spark Cloud v0.3 第 b 批：昵称、推荐、广场，都要登录；测试在 tests/test_cloud_nickname.py、test_cloud_recommend.py
 V03B = [("PUT", "/api/v1/account/nickname"), ("POST", "/api/v1/recommend"), ("DELETE", "/api/v1/recommend"),
         ("GET", "/api/v1/recommendations"), ("GET", "/api/v1/square")]
+# v0.3 第 c 批：剪藏推荐进广场（tests/test_cloud_square_clips.py）
+V03C = [("POST", "/api/v1/square/clips"), ("PUT", "/api/v1/square/clips/<draft_id>/images/<name>"),
+        ("POST", "/api/v1/square/clips/<draft_id>/publish")]
 
 
 @pytest.fixture(autouse=True)
@@ -139,7 +142,7 @@ def test_接口清单_只有方案5_2节列的():
     for rule in app.url_map.iter_rules():
         for m in rule.methods - {"HEAD"}:
             got.add((m, rule.rule))
-    assert got == set(OPEN + PROTECTED + STEP2_CATALOG + STEP2_PRIVATE + V03B)
+    assert got == set(OPEN + PROTECTED + STEP2_CATALOG + STEP2_PRIVATE + V03B + V03C)
 
 
 @pytest.mark.parametrize("path", ["/", "/api/v1", "/api/v1/", "/api/v1/nope", "/api/v1/health/", "/api/v1/auth",

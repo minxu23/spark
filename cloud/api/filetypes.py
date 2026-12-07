@@ -33,3 +33,20 @@ def apply(resp, name: str) -> None:
     resp.headers["Content-Type"] = mimetype
     if attachment:
         resp.headers["Content-Disposition"] = "attachment"
+
+
+def magic_ok(name: str, data: bytes) -> bool:
+    """图片的文件头跟扩展名对得上（temp/cloud-v0.5-spec.md 1.1 节）：png、jpg/jpeg、gif、webp。别的扩展名一律不对。
+    广场剪藏的图片（cloud/public/square_clips）用它；SVG 不收。"""
+    lower = name.lower()
+    dot = lower.rfind(".")
+    ext = lower[dot:] if dot >= 0 else ""
+    if ext == ".png":
+        return data.startswith(b"\x89PNG\r\n\x1a\n")
+    if ext in (".jpg", ".jpeg"):
+        return data.startswith(b"\xff\xd8\xff")
+    if ext == ".gif":
+        return data.startswith((b"GIF87a", b"GIF89a"))
+    if ext == ".webp":
+        return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    return False

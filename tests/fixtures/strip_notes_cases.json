@@ -1,0 +1,116 @@
+{
+ "about": "剪藏推荐上云前去掉笔记（core/annotations.strip_notes；Swift 版读同一个文件对表）。每条 input 去完笔记要逐字等于 expected，expected 要过服务端检查 notes_left（server_rejects 为真的除外：代码块里有行首的读后感标题或批注脚注，服务端从严拒收）。代码块照 CommonMark 围栏，没关上的不算代码。",
+ "cases": [
+  {
+   "name": "代码块里的等号和划线原样留着",
+   "input": "正文 ==划过的== 一句。\n\n```python\nif a == b:\n    x = '==不是划线=='\n```\n\n后面 ==再划一处==[^note-1]。\n\n[^note-1]: 批注\n",
+   "expected": "正文 划过的 一句。\n\n```python\nif a == b:\n    x = '==不是划线=='\n```\n\n后面 再划一处。\n"
+  },
+  {
+   "name": "行内代码里的等号和划线原样留着",
+   "input": "比较用 `a == b`，写法 `==x==` 不是划线；==这句是==划线。\n",
+   "expected": "比较用 `a == b`，写法 `==x==` 不是划线；这句是划线。\n"
+  },
+  {
+   "name": "行内代码里的批注号原样留着",
+   "input": "脚注写法是 `[^note-1]`，==这里==[^note-2]有批注。\n\n[^note-2]: 一条\n",
+   "expected": "脚注写法是 `[^note-1]`，这里有批注。\n"
+  },
+  {
+   "name": "划线跨过粗体和链接，还原后逐字一样",
+   "input": "开头 ==**粗体**和[链接](https://example.com/a?x=1)以及*斜体*== 结尾。\n",
+   "expected": "开头 **粗体**和[链接](https://example.com/a?x=1)以及*斜体* 结尾。\n"
+  },
+  {
+   "name": "划线跨过行内代码",
+   "input": "==调用 `f(a==b)` 以后==[^note-3]就好。\n\n[^note-3]: 记一下\n",
+   "expected": "调用 `f(a==b)` 以后就好。\n"
+  },
+  {
+   "name": "批注号在段中和段尾",
+   "input": "第一段 ==中间一处==[^note-1] 接着写。\n\n第二段写完 ==段尾一处==[^note-2]\n\n[^note-1]: 段中\n[^note-2]: 段尾\n",
+   "expected": "第一段 中间一处 接着写。\n\n第二段写完 段尾一处\n"
+  },
+  {
+   "name": "一处划线挂两条批注",
+   "input": "==两条批注==[^note-1][^note-2]。\n\n[^note-1]: 甲\n[^note-2]: 乙\n",
+   "expected": "两条批注。\n"
+  },
+  {
+   "name": "读后感一节后面还有批注脚注定义",
+   "input": "正文 ==划线==[^note-1]。\n\n[阅读原文](https://example.com/p)\n\n## 读后感\n\n我自己的想法。\n第二行。\n\n[^note-1]: 批注内容\n",
+   "expected": "正文 划线。\n\n[阅读原文](https://example.com/p)\n"
+  },
+  {
+   "name": "读后感夹在中间，后面还有一节",
+   "input": "前面。\n\n## 读后感\n\n想法。\n\n## 后面一节\n\n内容。\n",
+   "expected": "前面。\n\n## 后面一节\n\n内容。\n"
+  },
+  {
+   "name": "以前的划线一节整节去掉",
+   "input": "正文。\n\n## 以前的划线\n\n重新生成后原文里找不到这几处了，批注还在。\n\n- ==旧的一句==[^note-4]\n\n[^note-4]: 旧批注\n",
+   "expected": "正文。\n"
+  },
+  {
+   "name": "划线里有单个等号",
+   "input": "公式 ==Gemini = 沟通== 好记。\n",
+   "expected": "公式 Gemini = 沟通 好记。\n"
+  },
+  {
+   "name": "连着四个等号不算划线",
+   "input": "分隔 ====x==== 原样。\n",
+   "expected": "分隔 ====x==== 原样。\n"
+  },
+  {
+   "name": "泄露一：没关上的 ``` 不算代码，后面的笔记照样去掉",
+   "input": "==划线==\n\n```\na == b\n==在代码里==\n## 读后感\n\n想法\n",
+   "expected": "划线\n\n```\na == b\n在代码里\n"
+  },
+  {
+   "name": "泄露二：行首 ```x``` 是行内代码，不开代码块",
+   "input": "```x``` 之后 ==划线==\n\n==第二行==[^note-1]\n\n[^note-1]: 批注\n",
+   "expected": "```x``` 之后 划线\n\n第二行\n"
+  },
+  {
+   "name": "泄露三：四个反引号的块里有三个反引号，不算关闭",
+   "input": "````md\n```\n==示例==\n````\n\n==划线==\n",
+   "expected": "````md\n```\n==示例==\n````\n\n划线\n"
+  },
+  {
+   "name": "代码块里的读后感标题和脚注行不动（服务端从严拒收）",
+   "input": "```md\n## 读后感\n[^note-1]: 示例\n```\n",
+   "expected": "```md\n## 读后感\n[^note-1]: 示例\n```\n",
+   "server_rejects": true
+  },
+  {
+   "name": "文件头只留白名单",
+   "input": "---\ntitle: \"一篇文章\"\nsource: \"例子网\"\nurl: \"https://example.com/a\"\npublished: 2026-11-30\nclipped: 2026-12-01\nclipped_at: \"2026-12-01T10:00:00+00:00\"\ntags: [\"甲\", \"乙\"]\ntldr: \"一句话\"\nnote: \"自己的备注\"\nstarred: true\nlater: 2026-12-02T09:00:00+00:00\nstub: true\nlocal_path: /Users/x/a.md\nauthor: 张三\nlang: zh\ndate: 2026-11-30\n---\n\n# 一篇文章\n",
+   "expected": "---\ntitle: \"一篇文章\"\nsource: \"例子网\"\nurl: \"https://example.com/a\"\npublished: 2026-11-30\nauthor: 张三\nlang: zh\ndate: 2026-11-30\n---\n\n# 一篇文章\n"
+  },
+  {
+   "name": "文件头的多行值跟着键走",
+   "input": "---\ntitle: 标题\ntags:\n  - 甲\n  - 乙\nauthor:\n  - 张三\n---\n正文\n",
+   "expected": "---\ntitle: 标题\nauthor:\n  - 张三\n---\n正文\n"
+  },
+  {
+   "name": "文件头一个都不剩就整段去掉",
+   "input": "---\nstarred: true\nlater: true\n---\n\n# 标题\n\n正文\n",
+   "expected": "# 标题\n\n正文\n"
+  },
+  {
+   "name": "正文开头的备注行去掉，正文里的同样写法留着",
+   "input": "---\ntitle: 甲\nnote: \"私人备注\"\n---\n\n# 甲\n\n- 来源：例子网\n- 备注：只给自己看的话\n\n## 正文\n\n- 备注：这是文章自己的列表\n",
+   "expected": "---\ntitle: 甲\n---\n\n# 甲\n\n- 来源：例子网\n\n## 正文\n\n- 备注：这是文章自己的列表\n"
+  },
+  {
+   "name": "没有笔记原样不变",
+   "input": "---\ntitle: 甲\nurl: https://example.com/x\n---\n\n# 甲\n\n## 正文\n\n普通正文。\n\n[阅读原文](https://example.com/x)\n",
+   "expected": "---\ntitle: 甲\nurl: https://example.com/x\n---\n\n# 甲\n\n## 正文\n\n普通正文。\n\n[阅读原文](https://example.com/x)\n"
+  },
+  {
+   "name": "整篇剪藏：划线、批注、读后感都去掉后跟原文一样",
+   "input": "---\ntitle: \"文章\"\nsource: \"例子网\"\nurl: \"https://example.com/a\"\npublished: 2026-11-30\nclipped: 2026-12-01\nstarred: true\n---\n\n# 文章\n\n- 来源：例子网\n- 发布时间：2026-11-30\n\n## 摘要\n\n一句话里 ==有划线==。\n\n## 正文\n\n第一段 ==**重点**看[这里](https://example.com/b)==[^note-1]，然后继续。\n\n![图](attachments/0123456789abcdef.png)\n\n第二段 ==再一处==[^note-2]\n\n[阅读原文](https://example.com/a)\n\n## 读后感\n\n读完的想法。\n\n[^note-1]: 第一条批注\n[^note-2]: 第二条\n",
+   "expected": "---\ntitle: \"文章\"\nsource: \"例子网\"\nurl: \"https://example.com/a\"\npublished: 2026-11-30\n---\n\n# 文章\n\n- 来源：例子网\n- 发布时间：2026-11-30\n\n## 摘要\n\n一句话里 有划线。\n\n## 正文\n\n第一段 **重点**看[这里](https://example.com/b)，然后继续。\n\n![图](attachments/0123456789abcdef.png)\n\n第二段 再一处\n\n[阅读原文](https://example.com/a)\n"
+  }
+ ]
+}

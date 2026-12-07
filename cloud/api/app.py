@@ -6,7 +6,8 @@ create_app(data_root, domain) 做出应用。每个请求按这个顺序检查�
 3. 路径不在 5.2 节的清单里回 404，方法不对回 405；
 4. 除了 /health、/auth/register、/auth/login、/auth/password/forgot、/auth/password/reset，一律要有效的 Bearer 令牌，没有回 401。
    默认拒绝：以后新加的接口不在 PUBLIC_ENDPOINTS 里就自动要登录。
-5. 请求体上限按接口分：只有登录后的 PUT /private/file 放大到私有区单个文件的上限（默认 8 MB），
+5. 请求体上限按接口分：登录后的 PUT /private/file 放大到私有区单个文件的上限（默认 8 MB），
+   登录后的广场剪藏两条按 SQUARE_CLIP_BODY_MAX（正文 13 MB、图片 20 MB），
    别的接口一律 MAX_BODY_BYTES（64 KB）。超了回 413。
 
 所有错误都是 {"error": {"code", "message"}}（core/api_v1/errors）。消息里不带路径、令牌、异常原文。
@@ -43,6 +44,8 @@ PUBLIC_ENDPOINTS = frozenset({"health", "auth.register", "auth.login", "auth.for
                               "auth.reset_password"})
 # 请求体上限放大到私有区单个文件上限的唯一一条（cloud/api/private.PUT_ENDPOINT）
 PRIVATE_PUT_ENDPOINT = "private.put_file"
+# 广场剪藏（cloud/api/square_clips.py）：建草稿的正文、传图片。endpoint 名 → 请求体上限（字节）
+SQUARE_CLIP_BODY_MAX = {"square_clips.create": 13 * 1024 * 1024, "square_clips.put_image": 20 * 1024 * 1024}
 
 CSP = web_guard.build_csp({
     "default-src": "'none'", "script-src": None, "style-src": None, "img-src": None, "connect-src": None,
@@ -120,8 +123,10 @@ def create_app(data_root: str, domain: str, *, aliases=(), source_limiter: guard
         if session is None:
             return error_response(401, "unauthorized", "需要有效的令牌", {"WWW-Authenticate": "Bearer"})
         g.session = session
-        if request.endpoint == PRIVATE_PUT_ENDPOINT:      # 只有这一条放大请求体上限，而且要先过登录
+        if request.endpoint == PRIVATE_PUT_ENDPOINT:      # 只有这三条放大请求体上限，而且要先过登录
             request.max_content_length = app.extensions["spark_private_limits"].file_max_bytes
+        elif request.endpoint in SQUARE_CLIP_BODY_MAX:    # v0.3 第 c 批：剪藏正文、剪藏图片
+            request.max_content_length = SQUARE_CLIP_BODY_MAX[request.endpoint]
         return None
 
     @app.after_request
@@ -174,6 +179,11 @@ def create_app(data_root: str, domain: str, *, aliases=(), source_limiter: guard
     from cloud.api import account, square
     app.register_blueprint(account.bp, url_prefix=f"{PREFIX}/account")   # v0.3 第 b 批：昵称
     app.register_blueprint(square.bp, url_prefix=PREFIX)                 # v0.3 第 b 批：/recommend、/recommendations、/square
+    from cloud.api import square_clips
+    app.register_blueprint(square_clips.bp, url_prefix=PREFIX)           # v0.3 第 c 批：/square/clips
+    if {square_clips.CREATE_ENDPOINT: square_clips.CREATE_BODY_MAX,
+            square_clips.IMAGE_ENDPOINT: square_clips.IMAGE_BODY_MAX} != SQUARE_CLIP_BODY_MAX:
+        raise RuntimeError("广场剪藏的 endpoint 名或请求体上限对不上")
     from cloud.api import private
     app.register_blueprint(private.bp, url_prefix=f"{PREFIX}/private")   # 第 2 步第 4 批：私有区
     if private.PUT_ENDPOINT != PRIVATE_PUT_ENDPOINT:

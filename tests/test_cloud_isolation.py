@@ -64,6 +64,8 @@ LOGGED_IN_PUBLIC = {
     # Spark Cloud v0.3 第 b 批：昵称、推荐、广场（账号只取自令牌；B 撤不了 A 的推荐见 tests/test_cloud_recommend.py）
     ("account.put_nickname", "PUT"), ("square.post_recommend", "POST"), ("square.delete_recommend", "DELETE"),
     ("square.get_recommendations", "GET"), ("square.get_square", "GET"),
+    # v0.3 第 c 批：剪藏推荐进广场（草稿按 id + 本人账号查，B 动不了 A 的草稿见 tests/test_cloud_square_clips.py）
+    ("square_clips.create", "POST"), ("square_clips.put_image", "PUT"), ("square_clips.publish", "POST"),
 }
 LOGGED_IN_PRIVATE = {
     ("private.tree", "GET"), ("private.get_file", "GET"), ("private.put_file", "PUT"),

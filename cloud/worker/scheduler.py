@@ -26,6 +26,7 @@
     防止字段名写错、Ops Agent 停了让告警悄悄失效。
   - 同一个订阅的任务连着失败到 JOB_FAIL_STREAK（3）次，打 SPARK_ALERT kind=job_failures。
     只在正好到 3 次的那一次打（从任务表里数，不另存计数）；中间成功一次就重新数。
+- 广场剪藏草稿（v0.3 第 c 批）：每轮开头（不带 only 时）清掉 24 小时没发布的草稿（square_clips.purge_drafts）。
 """
 
 from __future__ import annotations
@@ -46,6 +47,7 @@ from cloud.processing import policy as _policy
 from cloud.public import admin_requests, library
 from cloud.public import subscriptions as public_subs
 from cloud.public import spend_store
+from cloud.public import square_clips
 from cloud.worker import jobs, spend
 from cloud.worker import requests as admin_work
 
@@ -267,6 +269,8 @@ class Worker:
                     self.log(f"上次有 {n} 条任务没收尾，记成 interrupted")
                 admin_work.reconcile(self, conn)
                 if only is None:
+                    self.purge_square_drafts(conn)
+                if only is None:
                     try:
                         admin_work.run_pending(self, conn)
                     except sqlite3.Error as e:   # 库被占太久：请求留到下次，这一轮照常检查订阅
@@ -289,6 +293,17 @@ class Worker:
             finally:
                 conn.close()
         return out
+
+    def purge_square_drafts(self, conn) -> int:
+        """清 24 小时没发布的广场剪藏草稿（cloud/public/square_clips.purge_drafts）。出错只记日志，不挡这一轮。"""
+        try:
+            n = square_clips.purge_drafts(conn, self.lib)
+        except Exception as e:  # noqa: BLE001  清草稿失败不该让这一轮停下
+            self.log(f"清广场草稿时出错：{type(e).__name__}")
+            return 0
+        if n:
+            self.log(f"清掉 {n} 个过期的广场草稿")
+        return n
 
     def poll_requests(self) -> int:
         """两轮之间醒来时调：写心跳；有等着的（或上次没收尾的）管理请求就拿处理锁执行。返回执行了几条。
