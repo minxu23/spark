@@ -67,16 +67,18 @@ enum CloudLogic {
     enum TabBody: Equatable {
         case soon(String)           // 服务器还没有接口
         case kind(String)           // 种类栏：从最新里按订阅的种类挑（kind 是 CloudKinds.items 要的种类）
+        case square                 // 广场：GET /square
         case mine                   // 私有区
     }
 
-    /// 栏里放什么。存着的栏失效先按 CloudKinds.shown 回落
-    static func tabBody(_ tab: String, catalog: [CloudCatalogItem]) -> TabBody {
+    /// 栏里放什么。存着的栏失效先按 CloudKinds.shown 回落。
+    /// 广场：GET /square 回过 404（squareSupported == false）才是「还在做」；还没问过先当有
+    static func tabBody(_ tab: String, catalog: [CloudCatalogItem], squareSupported: Bool? = nil) -> TabBody {
         let shown = CloudKinds.shown(tab, catalog: catalog)
         switch shown {
         case CloudKinds.starred: return .soon("星标还在做")
         case CloudKinds.later: return .soon("稍后再读还在做")
-        case CloudKinds.square: return .soon("广场还在做")
+        case CloudKinds.square: return squareSupported == false ? .soon("广场还在做") : .square
         case CloudKinds.mine: return .mine
         default: return .kind(CloudKinds.kind(of: shown) ?? "papers")
         }
@@ -89,6 +91,16 @@ enum CloudLogic {
         var email = ""
         var expires: Date?
         var host = ""
+        var nickname: CloudNickname = .unknown
+    }
+
+    /// 「···」菜单里昵称那一项。服务器没有昵称功能、还没问到：不显示
+    static func nicknameMenuTitle(_ n: CloudNickname) -> String? {
+        switch n {
+        case .unknown, .unsupported: return nil
+        case .unset: return "设置昵称…"
+        case .named(let name): return "修改昵称（\(name)）…"
+        }
     }
 
     // MARK: 我的（私有区）清单

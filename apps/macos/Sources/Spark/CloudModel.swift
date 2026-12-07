@@ -139,6 +139,8 @@ final class CloudModel: ObservableObject {
         let title: String
         let subName: String
         let date: String
+        /// 公共库的条目（能推荐）；「我的」里的文件是 false
+        var pub = true
     }
     /// 读哪一篇：公共库里的一条，或「我的」里的一个文件
     private enum Target {
@@ -152,6 +154,7 @@ final class CloudModel: ObservableObject {
     @Published private(set) var sourceURL: URL?
     /// 「···」菜单打开的表单和确认框（挂在侧栏上）
     @Published var showFollows = false
+    @Published var showNickname = false
     @Published var confirmChange = false
     /// ⌘R 在「我的」里加一，清单重取
     @Published private(set) var mineReload = 0
@@ -170,7 +173,7 @@ final class CloudModel: ObservableObject {
     var account: CloudLogic.Account {
         let s = CloudSession.shared
         return CloudLogic.Account(hasEndpoint: s.endpoint != nil, loggedIn: s.loggedIn, email: s.email,
-                                  expires: s.expiresAt, host: s.endpoint?.id ?? "")
+                                  expires: s.expiresAt, host: s.endpoint?.id ?? "", nickname: s.nickname)
     }
 
     /// 存着的栏现在没有了：按目录回落（只用来显示和高亮，不写回，存着的「其他」在目录还没取到时不丢）
@@ -207,7 +210,7 @@ final class CloudModel: ObservableObject {
             meta = Meta(path: item.path, title: item.title, subName: item.subName, date: item.date)
         case .mine(let p, let title):
             path = p
-            meta = Meta(path: p, title: title, subName: "我的", date: "")
+            meta = Meta(path: p, title: title, subName: "我的", date: "", pub: false)
         }
         sourceURL = nil
         state = .loading
@@ -271,9 +274,15 @@ final class CloudModel: ObservableObject {
         guard CloudSession.shared.loggedIn else { return }
         if case .failed = state { retry() }   // 正文没打开：⌘R 也重试这一篇
         refreshTask?.cancel()
-        switch CloudLogic.tabBody(tab, catalog: CloudStore.shared.catalog) {
+        // 上次没问到昵称、广场（网络错、503）：⌘R 时再问，「推荐」和「设置昵称…」才会出来
+        Task {
+            await CloudSession.shared.refreshAccount()
+            await CloudStore.shared.probeSquareIfUnknown()
+        }
+        switch CloudLogic.tabBody(tab, catalog: CloudStore.shared.catalog, squareSupported: CloudStore.shared.squareSupported) {
         case .soon: break
         case .mine: mineReload += 1
+        case .square: refreshTask = Task { await CloudStore.shared.reloadSquare() }
         case .kind:
             refreshTask = Task {
                 await CloudStore.shared.reloadLatest()
@@ -282,10 +291,15 @@ final class CloudModel: ObservableObject {
         }
     }
 
-    /// 上一篇、下一篇（菜单「前往」）：只在种类栏里
+    /// 上一篇、下一篇（菜单「前往」）：种类栏和广场
     func step(_ delta: Int, tab: String) {
-        guard case .kind(let kind) = CloudLogic.tabBody(tab, catalog: CloudStore.shared.catalog) else { return }
-        let list = CloudKinds.items(CloudStore.shared.latest, kind: kind, catalog: CloudStore.shared.catalog)
+        let store = CloudStore.shared
+        let list: [CloudLatestItem]
+        switch CloudLogic.tabBody(tab, catalog: store.catalog, squareSupported: store.squareSupported) {
+        case .kind(let kind): list = CloudKinds.items(store.latest, kind: kind, catalog: store.catalog)
+        case .square: list = store.square.map(\.asLatest)
+        default: return
+        }
         guard let at = list.firstIndex(where: { $0.path == picked }), list.indices.contains(at + delta) else { return }
         picked = list[at + delta].path
     }

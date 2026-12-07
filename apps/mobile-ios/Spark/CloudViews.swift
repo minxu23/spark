@@ -20,6 +20,7 @@ struct CloudSettingsCard: View {
     @State private var sheet: CloudAuthSheet.Mode?
     @State private var confirmChange = false
     @State private var confirmLogout = false
+    @State private var editNickname = false
 
     /// 填的地址规范化以后跟已存的是不是同一个
     private var pending: Bool {
@@ -50,6 +51,20 @@ struct CloudSettingsCard: View {
                 if session.loggedIn {
                     divider
                     HStack { Text("已登录：\(session.email)").lineLimit(1); Spacer() }.frame(minHeight: 48)
+                    // 服务器没有昵称功能、还没问到：不显示
+                    if session.nickname != .unsupported && session.nickname != .unknown {
+                        divider
+                        Button { editNickname = true } label: {
+                            HStack {
+                                Text("昵称").foregroundStyle(p.ink)
+                                Spacer()
+                                Text(session.nickname.name ?? "未设置").foregroundStyle(p.ink2).lineLimit(1)
+                                Text(session.nickname.name == nil ? "设置" : "修改").foregroundStyle(p.accent)
+                            }
+                            .frame(minHeight: 48).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
                     if let exp = session.expiresAt {
                         divider
                         HStack { Text("登录有效期到 \(exp.formatted(cloudDateStyle))").foregroundStyle(p.ink2); Spacer() }.frame(minHeight: 48)
@@ -79,6 +94,8 @@ struct CloudSettingsCard: View {
             if draft.isEmpty { draft = session.endpoint?.id ?? "" }
         }
         .sheet(item: $sheet) { CloudAuthSheet(mode: $0) }
+        .sheet(isPresented: $editNickname) { CloudNicknameSheet() }
+        .task(id: session.generation) { await session.refreshAccount() }
         .confirmationDialog("换了服务器地址，会退出登录并清掉云端内容的缓存，要重新登录。", isPresented: $confirmChange, titleVisibility: .visible) {
             Button("换地址", role: .destructive) { apply() }
         }
@@ -238,13 +255,20 @@ struct CloudView: View {
                 loggedOut
             } else {
                 SectionTabs(items: CloudKinds.tabs(store.catalog), selection: Binding(get: { tab }, set: { tabRaw = $0 }))
-                    .task(id: "\(session.generation)|\(store.latestLoaded)") {      // 关注变了（latestLoaded 置 false）也会重取
+                    // 关注变了（latestLoaded 置 false）、推荐后（squareLoaded 置 false）、切到广场，都会重跑
+                    .task(id: "\(session.generation)|\(store.latestLoaded)|\(store.squareLoaded)|\(tab == CloudKinds.square)") {
                         if !store.latestLoaded { await store.reloadLatest() }
                         if !store.catalogLoaded { await store.reloadCatalog() }
+                        // 推荐按钮要知道服务器有没有昵称、广场
+                        await session.refreshAccount()
+                        if store.squareSupported == nil || (tab == CloudKinds.square && !store.squareLoaded) { await store.reloadSquare() }
                     }
                 if tab == CloudKinds.starred { soon("星标还在做") }
                 else if tab == CloudKinds.later { soon("稍后再读还在做") }
-                else if tab == CloudKinds.square { soon("广场还在做") }
+                else if tab == CloudKinds.square {
+                    // 服务器回过 404：还没有广场
+                    if store.squareSupported == false { soon("广场还在做") } else { squarePart }
+                }
                 else if tab == CloudKinds.mine { CloudMinePart() }
                 else if let kind = CloudKinds.kind(of: tab) { kindPart(kind) }
             }
@@ -264,6 +288,9 @@ struct CloudView: View {
         // 一直挂着（按状态换 if/else 会让整个 List 重建）；没登录时下拉什么也不做
         .refreshable {
             guard session.loggedIn else { return }
+            await session.refreshAccount()                 // 上次没问到昵称、广场（网络错）：下拉时再问
+            if tab == CloudKinds.square { await store.reloadSquare(); return }
+            await store.probeSquareIfUnknown()
             await store.reloadLatest()
             await store.reloadCatalog()
         }
@@ -288,6 +315,32 @@ struct CloudView: View {
             .listRowBackground(Color.clear).listRowSeparator(.hidden)
     }
 
+    // MARK: 广场：大家推荐的，按最近一次推荐排
+
+    @ViewBuilder
+    private var squarePart: some View {
+        if let e = store.squareError { note(e, danger: true) }
+        if store.square.isEmpty && store.squareLoaded {
+            note("还没有人推荐。读到好文章，点右上角的「推荐」。")
+        } else if store.square.isEmpty && store.squareError == nil {
+            ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear).listRowSeparator(.hidden)
+                .task(id: session.generation) { if !store.squareLoaded { await store.reloadSquare() } }
+        }
+        ForEach(store.square) { item in
+            PlainLink(value: CloudArticleRef(path: item.path, title: item.title, meta: item.metaLine)) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(item.title).font(.heading(17)).foregroundStyle(p.ink).lineSpacing(2)
+                    if !item.metaLine.isEmpty { Text(item.metaLine).font(.system(size: 13)).foregroundStyle(p.ink2) }
+                    Text(item.recLine).font(.system(size: 13)).foregroundStyle(p.ink2).lineLimit(2)
+                }
+                .padding(.vertical, 6)
+            }
+            .listRowBackground(Color.clear).listRowSeparatorTint(p.rule)
+            .onAppear { if item.id == store.square.last?.id { Task { await store.loadMoreSquare() } } }
+        }
+        if (store.squareLoading || store.squareMoreLoading) && !store.square.isEmpty { ProgressView().frame(maxWidth: .infinity).listRowBackground(Color.clear).listRowSeparator(.hidden) }
+    }
+
     // MARK: 某一类（论文、会议、播客……）：从最新里按订阅的种类挑
 
     @ViewBuilder
@@ -303,7 +356,8 @@ struct CloudView: View {
                                              meta: [item.subName, CloudParse.dayLabel(item.date)].filter { !$0.isEmpty }.joined(separator: " · "))) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(item.title).font(.heading(17)).foregroundStyle(p.ink).lineSpacing(2)
-                    Text([item.subName, CloudParse.dayLabel(item.date)].filter { !$0.isEmpty }.joined(separator: " · "))
+                    Text([item.subName, CloudParse.dayLabel(item.date), item.recCount > 0 ? "\(item.recCount) 人推荐" : ""]
+                        .filter { !$0.isEmpty }.joined(separator: " · "))
                         .font(.system(size: 13)).foregroundStyle(p.ink2)
                 }
                 .padding(.vertical, 6)
@@ -447,7 +501,9 @@ struct CloudArticleView: View {
     @State private var cached = false
     @State private var loaded = false
     @State private var session = CloudSession.shared
+    @State private var store = CloudStore.shared
     @State private var gen0 = CloudSession.shared.generation
+    @State private var recommending = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -475,6 +531,15 @@ struct CloudArticleView: View {
         .readableColumn()
         .pageStyle()
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            // 公共库的条目才能推荐；「我的」里的不行
+            if !ref.priv && store.canRecommend {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { recommending = true } label: { Label("推荐", systemImage: "heart") }
+                }
+            }
+        }
+        .sheet(isPresented: $recommending) { CloudRecommendSheet(path: ref.path, title: ref.title) }
         .task(id: ref.path) { gen0 = session.generation; await load() }
         // 退出登录、换服务器、登录过期：这一篇是旧服务器的内容，清空并退回上一页
         .onChange(of: session.generation) { _, now in
@@ -499,6 +564,107 @@ struct CloudArticleView: View {
         } catch is CancellationError {
         } catch {
             self.error = cloudMessage(error)
+        }
+    }
+}
+
+// MARK: 昵称、推荐
+
+/// 设、改昵称（设置页「昵称」一行）
+struct CloudNicknameSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.palette) private var p
+    @State private var session = CloudSession.shared
+    @State private var draft = ""
+    @State private var busy = false
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("昵称", text: $draft).autocorrectionDisabled().submitLabel(.done).onSubmit { Task { await save() } }
+                } footer: {
+                    Text("推荐到广场时，大家看到的是昵称，看不到邮箱。2 到 20 个字，设了不能清空，24 小时最多改 3 次。")
+                }
+                if let error { Section { Text(error).foregroundStyle(p.danger) } }
+            }
+            .navigationTitle(session.nickname.name == nil ? "设置昵称" : "修改昵称")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(busy ? "请稍等…" : "保存") { Task { await save() } }
+                        .disabled(busy || CloudLimits.nicknameProblem(draft) != nil)
+                }
+            }
+            .onAppear { if draft.isEmpty { draft = session.nickname.name ?? "" } }
+        }
+        .presentationDetents([.medium])
+    }
+
+    private func save() async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do { try await session.setNickname(draft); error = nil; dismiss() } catch is CancellationError {} catch { self.error = cloudMessage(error) }
+    }
+}
+
+/// 阅读页右上角「推荐」：列出推荐的人，写附言、推荐或撤回。没昵称先设昵称
+struct CloudRecommendSheet: View {
+    let title: String
+    @State private var model: CloudRecommendModel
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.palette) private var p
+
+    init(path: String, title: String) {
+        self.title = title
+        _model = State(initialValue: CloudRecommendModel(path: path))
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section { Text(title).foregroundStyle(p.ink2).lineLimit(2) }
+                if model.loadFailed {
+                    Section { Button("重试") { Task { await model.load() } } }
+                } else if !model.loaded {
+                    Section { ProgressView().frame(maxWidth: .infinity) }
+                } else if model.needsNickname {
+                    Section {
+                        TextField("昵称（2 到 20 个字）", text: $model.nicknameDraft).autocorrectionDisabled()
+                        Button(model.busy ? "请稍等…" : "保存昵称") { Task { await model.saveNickname() } }
+                            .disabled(model.busy || CloudLimits.nicknameProblem(model.nicknameDraft) != nil)
+                    } footer: { Text("推荐之前先设昵称。大家看到的是昵称，看不到邮箱。") }
+                } else {
+                    Section {
+                        TextField("附言（可不写，最多 140 字）", text: $model.note)
+                        if let e = model.noteProblem { Text(e).foregroundStyle(p.danger) }
+                        Button(model.busy ? "请稍等…" : model.submitTitle) { Task { await model.submit() } }
+                            .disabled(model.busy || model.noteProblem != nil)
+                        if model.mine != nil {
+                            Button("撤回推荐", role: .destructive) { Task { await model.withdraw() } }.disabled(model.busy)
+                        }
+                    }
+                }
+                if let e = model.error { Section { Text(e).foregroundStyle(p.danger) } }
+                if let d = model.done { Section { Text(d).foregroundStyle(p.ink2) } }
+                if model.loaded && !model.people.isEmpty {
+                    Section("\(model.count) 人推荐") {
+                        ForEach(Array(model.people.enumerated()), id: \.offset) { _, r in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(r.mine ? r.nickname + "（我）" : r.nickname).font(.system(size: 15, weight: .medium))
+                                if !r.note.isEmpty { Text(r.note).font(.system(size: 14)).foregroundStyle(p.ink2) }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("推荐到广场")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            .task { await model.load() }
         }
     }
 }

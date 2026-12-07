@@ -176,6 +176,9 @@ final class CloudSession {
     /// 钥匙串暂时读不了：资料留着，这次不加载令牌（retryKeychain 再试）
     private(set) var keychainLocked = false
 
+    /// 昵称只在内存里：登录、注册时从账号对象取；以前登录的，进设置页或云端页时问一次 /auth/session
+    private(set) var nickname: CloudNickname = .unknown
+
     private init() {
         let d = UserDefaults.standard
         email = d.string(forKey: Key.email) ?? ""
@@ -272,6 +275,7 @@ final class CloudSession {
         }
         email = auth.email
         expiresAt = auth.expiresAt
+        nickname = auth.nickname
         let d = UserDefaults.standard
         d.set(email, forKey: Key.email)
         d.set(auth.expiresAt.timeIntervalSince1970, forKey: Key.expires)
@@ -314,6 +318,7 @@ final class CloudSession {
         CloudCache.clearAll()
         CloudStore.shared.reset()
         forgetProfile()
+        nickname = .unknown
         loggedIn = false
         keychainLocked = false
         if !keepNotice { notice = nil }
@@ -328,6 +333,34 @@ final class CloudSession {
         d.removeObject(forKey: Key.email)
         d.removeObject(forKey: Key.expires)
     }
+
+    // MARK: 昵称
+
+    /// 还不知道昵称时问一次 /auth/session。失败不管（下次再问）
+    func refreshAccount() async {
+        guard loggedIn, nickname == .unknown else { return }
+        do {
+            let r = try await authed { ep, t in try CloudRequest.make(ep, method: "GET", path: "/auth/session", token: t) }
+            nickname = try CloudParse.accountNickname(r.body)
+        } catch {}
+    }
+
+    /// 设、改昵称。先查长度和换行；服务器回 404 说明它还没有昵称功能
+    func setNickname(_ raw: String) async throws {
+        if let p = CloudLimits.nicknameProblem(raw) { throw CloudFormError(p) }
+        let gen = generation
+        do {
+            let r = try await authed { try CloudRequest.setNickname($0, nickname: CloudLimits.trimmed(raw), token: $1) }
+            let name = try CloudParse.nickname(r.body)
+            if gen == generation { nickname = .named(name) }
+        } catch CloudError.api(404, _, _, _) {
+            if gen == generation { nickname = .unsupported }
+            throw CloudFormError("这台服务器还不支持昵称")
+        }
+    }
+
+    /// 推荐时服务端回 403 nickname_required：本机记的昵称过时了
+    func markNicknameUnset() { if nickname != .unsupported { nickname = .unset } }
 
     // MARK: 带令牌的请求
 
@@ -391,10 +424,28 @@ final class CloudStore {
     private(set) var followNote: String?
     private var inFlight = Set<String>()
 
+    // 广场（v0.3）：不缓存
+    private(set) var square: [CloudSquareItem] = []
+    private(set) var squareNext: String?
+    private(set) var squareLoaded = false
+    /// 第一页在取（下拉刷新、推荐后重取）
+    private(set) var squareLoading = false
+    /// 下一页在取。第一页重取时，在飞的下一页结果作废（squareSeq 变了）
+    private(set) var squareMoreLoading = false
+    private var squareSeq = 0
+    private(set) var squareError: String?
+    /// nil：还没问过；false：GET /square 回 404，服务器还没有广场（显示「广场还在做」，不显示推荐）
+    private(set) var squareSupported: Bool?
+
     func reset() {
         latest = []; nextBefore = nil; latestLoaded = false; latestLoading = false; latestError = nil; offline = false
         catalog = []; catalogLoaded = false; catalogError = nil; followNote = nil
+        square = []; squareNext = nil; squareLoaded = false; squareLoading = false; squareMoreLoading = false; squareError = nil; squareSupported = nil
+        squareSeq += 1
     }
+
+    /// 能不能推荐：广场和昵称两个接口服务器都有
+    var canRecommend: Bool { squareSupported == true && CloudSession.shared.nickname != .unsupported }
 
     private func fail(_ e: Error, _ set: (String) -> Void) {
         if e is CancellationError { return }
@@ -472,6 +523,83 @@ final class CloudStore {
         }
     }
 
+    // MARK: 广场、推荐
+
+    /// 广场第一页。也是能力探测：404 表示服务器还没有广场
+    func reloadSquare() async {
+        guard !squareLoading else { return }
+        let gen = CloudSession.shared.generation
+        squareSeq += 1
+        squareLoading = true; squareMoreLoading = false
+        // 等的时候退出、换服务器、登录过期：reset() 已清过，这里不再碰新状态
+        defer { if gen == CloudSession.shared.generation { squareLoading = false } }
+        do {
+            let r = try await CloudSession.shared.authed { try CloudRequest.square($0, token: $1, cursor: nil) }
+            let page = try CloudParse.square(r.body)
+            square = Self.dedupe(page.items); squareNext = page.nextCursor
+            squareSupported = true; squareLoaded = true; squareError = nil
+        } catch CloudError.api(404, _, _, _) {
+            squareSupported = false; squareLoaded = true; squareError = nil
+        } catch {
+            if gen == CloudSession.shared.generation { fail(error) { squareError = $0 } }
+        }
+    }
+
+    /// 下一页：next_cursor 原样放进 cursor。翻页期间有新推荐的条目会移到最前，按 path 去重
+    func loadMoreSquare() async {
+        guard let cursor = squareNext, !squareLoading, !squareMoreLoading else { return }
+        let seq = squareSeq
+        squareMoreLoading = true
+        defer { if seq == squareSeq { squareMoreLoading = false } }
+        do {
+            let r = try await CloudSession.shared.authed { try CloudRequest.square($0, token: $1, cursor: cursor) }
+            let page = try CloudParse.square(r.body)
+            guard seq == squareSeq else { return }      // 第一页已重取：这一页作废
+            square = Self.dedupe(square + page.items); squareNext = page.nextCursor; squareError = nil
+        } catch {
+            if seq == squareSeq { fail(error) { squareError = $0 } }
+        }
+    }
+
+    /// 没问到广场支不支持（上次是网络错、503）：再问一次。刷新时调
+    func probeSquareIfUnknown() async {
+        if squareSupported == nil { await reloadSquare() }
+    }
+
+    /// 按 path 去重，留先出现的
+    nonisolated static func dedupe(_ items: [CloudSquareItem]) -> [CloudSquareItem] {
+        var seen = Set<String>()
+        return items.filter { seen.insert($0.path).inserted }
+    }
+
+    func recommendations(_ path: String) async throws -> CloudRecommendations {
+        let r = try await CloudSession.shared.authed { try CloudRequest.recommendations($0, path: path, token: $1) }
+        return try CloudParse.recommendations(r.body)
+    }
+
+    /// 推荐或改附言。成功后广场下次重取，最新里这一条的人数跟着改
+    func recommend(_ path: String, note: String) async throws {
+        if let p = CloudLimits.noteProblem(note) { throw CloudFormError(p) }
+        do {
+            let r = try await CloudSession.shared.authed { try CloudRequest.recommend($0, path: path, note: CloudLimits.trimmedNote(note), token: $1) }
+            recommended(path, count: try CloudParse.recommendCount(r.body))
+        } catch CloudError.api(403, "nickname_required", _, _) {
+            CloudSession.shared.markNicknameUnset()
+            throw CloudFormError("推荐之前要先设昵称")
+        }
+    }
+
+    /// 撤回自己的推荐
+    func unrecommend(_ path: String) async throws {
+        let r = try await CloudSession.shared.authed { try CloudRequest.unrecommend($0, path: path, token: $1) }
+        recommended(path, count: try CloudParse.recommendCount(r.body))
+    }
+
+    private func recommended(_ path: String, count: Int) {
+        if let i = latest.firstIndex(where: { $0.path == path }) { latest[i].recCount = count }
+        squareLoaded = false
+    }
+
     // MARK: 文章和图片
 
     /// 一篇文章的正文。先问服务端；连不上时用看过的缓存。path 先过客户端的检查（服务端会拒的写法不发）
@@ -501,5 +629,76 @@ final class CloudStore {
               (r.headers["content-type"] ?? "").lowercased().hasPrefix("image/") else { return nil }
         CloudCache.write(ep.id, key, r.body)
         return r.body
+    }
+}
+
+// MARK: 推荐表单（手机、Mac 共用的状态）
+
+/// 一篇文章的推荐：列出已有推荐、写附言、推荐或改附言、撤回自己的。没昵称先设昵称
+@MainActor
+@Observable
+final class CloudRecommendModel {
+    let path: String
+    /// 推荐的人（最近的在前）
+    private(set) var people: [CloudRecommender] = []
+    private(set) var count = 0
+    private(set) var loaded = false
+    private(set) var busy = false
+    private(set) var error: String?
+    /// 刚做成的事（「已推荐」「已撤回」）
+    private(set) var done: String?
+    var note = ""
+    var nicknameDraft = ""
+
+    init(path: String) { self.path = path }
+
+    var mine: CloudRecommender? { people.first { $0.mine } }
+    var needsNickname: Bool { CloudSession.shared.nickname == .unset }
+    var noteProblem: String? { CloudLimits.noteProblem(note) }
+    var submitTitle: String { mine == nil ? "推荐" : "更新附言" }
+
+    func load() async {
+        await CloudSession.shared.refreshAccount()
+        do {
+            let r = try await CloudStore.shared.recommendations(path)
+            people = r.items; count = r.count; loaded = true; error = nil
+            if let m = mine, note.isEmpty { note = m.note }
+        } catch is CancellationError {
+        } catch {
+            // 取不到已有的推荐：不显示表单（否则看不出自己推荐过，空附言会盖掉原来的），只给「重试」
+            self.error = cloudMessage(error)
+        }
+    }
+
+    /// 已有的推荐没取到
+    var loadFailed: Bool { !loaded && error != nil }
+
+    func saveNickname() async {
+        await run { try await CloudSession.shared.setNickname(self.nicknameDraft) }
+    }
+
+    func submit() async {
+        let was = mine != nil
+        if await run({ try await CloudStore.shared.recommend(self.path, note: self.note) }) {
+            done = was ? "附言已更新" : "已推荐"
+            await load()
+        }
+    }
+
+    func withdraw() async {
+        if await run({ try await CloudStore.shared.unrecommend(self.path) }) {
+            done = "已撤回"; note = ""
+            await load()
+        }
+    }
+
+    @discardableResult
+    private func run(_ op: () async throws -> Void) async -> Bool {
+        guard !busy else { return false }
+        busy = true; error = nil; done = nil
+        defer { busy = false }
+        do { try await op(); return true } catch is CancellationError { return false } catch {
+            self.error = cloudMessage(error); return false
+        }
     }
 }

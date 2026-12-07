@@ -69,7 +69,9 @@ final class CloudLogicTests: XCTestCase {
         XCTAssertEqual(CloudLogic.stage(hasEndpoint: true, loggedIn: true), .content)
         XCTAssertEqual(CloudLogic.tabBody(CloudKinds.starred, catalog: []), .soon("星标还在做"))
         XCTAssertEqual(CloudLogic.tabBody(CloudKinds.later, catalog: []), .soon("稍后再读还在做"))
-        XCTAssertEqual(CloudLogic.tabBody(CloudKinds.square, catalog: []), .soon("广场还在做"))
+        XCTAssertEqual(CloudLogic.tabBody(CloudKinds.square, catalog: []), .square)
+        XCTAssertEqual(CloudLogic.tabBody(CloudKinds.square, catalog: [], squareSupported: true), .square)
+        XCTAssertEqual(CloudLogic.tabBody(CloudKinds.square, catalog: [], squareSupported: false), .soon("广场还在做"))
         XCTAssertEqual(CloudLogic.tabBody(CloudKinds.mine, catalog: []), .mine)
         XCTAssertEqual(CloudLogic.tabBody("kind:podcast", catalog: []), .kind("podcast"))
     }
@@ -320,5 +322,108 @@ final class CloudRenderPageTests: XCTestCase {
         }
         XCTAssertFalse(html.contains("<script>"), "文章里的 script 不该进页面")
         XCTAssertFalse(html.contains("src=\"https://"))    // 外链图不加载
+    }
+}
+
+/// Spark Cloud v0.3：昵称、推荐、广场（共用的 CloudCore、CloudClient）
+final class CloudV03Tests: XCTestCase {
+
+    func testNicknameFromAccountObject() throws {
+        XCTAssertEqual(CloudNickname.of(account: ["email": "a@b.c"]), .unsupported)       // 没有这个键：服务器还没有昵称
+        XCTAssertEqual(CloudNickname.of(account: ["nickname": NSNull()]), .unset)
+        XCTAssertEqual(CloudNickname.of(account: ["nickname": ""]), .unset)
+        XCTAssertEqual(CloudNickname.of(account: ["nickname": "张三"]), .named("张三"))
+        let body = Data(#"{"token":"t","expires_at":1,"account":{"id":"x","email":"a@b.c","role":"editor","nickname":null}}"#.utf8)
+        XCTAssertEqual(try CloudParse.auth(body).nickname, .unset)
+        let old = Data(#"{"token":"t","expires_at":1,"account":{"email":"a@b.c"}}"#.utf8)
+        XCTAssertEqual(try CloudParse.auth(old).nickname, .unsupported)
+        XCTAssertEqual(try CloudParse.accountNickname(Data(#"{"account":{"nickname":"李四"}}"#.utf8)), .named("李四"))
+        XCTAssertEqual(try CloudParse.nickname(Data(#"{"nickname":"王五"}"#.utf8)), "王五")
+        XCTAssertNil(CloudLogic.nicknameMenuTitle(.unknown))
+        XCTAssertNil(CloudLogic.nicknameMenuTitle(.unsupported))
+        XCTAssertEqual(CloudLogic.nicknameMenuTitle(.unset), "设置昵称…")
+        XCTAssertEqual(CloudLogic.nicknameMenuTitle(.named("张三")), "修改昵称（张三）…")
+    }
+
+    func testNicknameAndNoteLimits() {
+        XCTAssertNotNil(CloudLimits.nicknameProblem("张"))
+        XCTAssertNil(CloudLimits.nicknameProblem(" 张三 "))
+        XCTAssertNil(CloudLimits.nicknameProblem(String(repeating: "字", count: 20)))
+        XCTAssertNotNil(CloudLimits.nicknameProblem(String(repeating: "字", count: 21)))
+        XCTAssertNotNil(CloudLimits.nicknameProblem("张\n三"))
+        // NFC 后数码点：e + 组合尖音符算 1 个
+        XCTAssertNil(CloudLimits.nicknameProblem("e\u{301}x"))
+        XCTAssertNil(CloudLimits.noteProblem(""))
+        XCTAssertNil(CloudLimits.noteProblem(String(repeating: "a", count: 140)))
+        XCTAssertNotNil(CloudLimits.noteProblem(String(repeating: "a", count: 141)))
+        XCTAssertNotNil(CloudLimits.noteProblem("一行\n两行"))
+        // 粘贴来的一段带结尾换行：服务端 strip() 会去掉，本地也不拦；发出去的是去掉以后的
+        XCTAssertNil(CloudLimits.noteProblem("好文\n"))
+        XCTAssertEqual(CloudLimits.trimmedNote(" 好文\r\n"), "好文")
+        XCTAssertNotNil(CloudLimits.nicknameProblem("张三\n"))       // 昵称：服务端先拒换行
+    }
+
+    func testSquareParseAndLines() throws {
+        let body = Data(#"""
+        {"items":[
+          {"path":"Spark/广场/2026-12/a.md","kind":"clip","title":"A","source":"https://www.example.org/x","date":"2026-12-07","sub_name":"",
+           "rec_count":3,"recommenders":[{"nickname":"张三","note":"好文","at":1765000000},{"nickname":"李四","note":"","at":1764000000}],"last_at":1765000000},
+          {"path":"Spark/播客/x.md","kind":"weird","title":"B","source":"","date":"","sub_name":"某播客","rec_count":1,
+           "recommenders":[{"nickname":"王五","note":"","at":1}],"last_at":1}
+        ],"next_cursor":"abc"}
+        """#.utf8)
+        let page = try CloudParse.square(body)
+        XCTAssertEqual(page.nextCursor, "abc")
+        XCTAssertEqual(page.items.count, 2)
+        let a = page.items[0], b = page.items[1]
+        XCTAssertEqual(a.origin, "example.org")
+        XCTAssertEqual(a.metaLine, "example.org · 12月7日")
+        XCTAssertEqual(a.recLine, "3 人推荐 · 张三：好文")
+        XCTAssertEqual(b.origin, "某播客")
+        XCTAssertEqual(b.metaLine, "某播客")
+        XCTAssertEqual(b.recLine, "1 人推荐 · 王五")
+        XCTAssertEqual(b.kind, "weird")                     // 不认得的种类照样留着
+        XCTAssertEqual(a.asLatest.path, a.path)
+        XCTAssertEqual(a.asLatest.recCount, 3)
+        XCTAssertNil(try CloudParse.square(Data(#"{"items":[],"next_cursor":null}"#.utf8)).nextCursor)
+        XCTAssertThrowsError(try CloudParse.square(Data(#"{"items":[{"title":"no path"}]}"#.utf8)))
+        // 翻页时按 path 去重，留先出现的
+        let d = CloudStore.dedupe(page.items + [page.items[0]])
+        XCTAssertEqual(d.map(\.path), page.items.map(\.path))
+    }
+
+    func testRecommendationsAndCounts() throws {
+        let r = try CloudParse.recommendations(Data(#"{"path":"p","count":2,"items":[{"nickname":"我","note":"n","at":5,"mine":true},{"nickname":"他","note":"","at":4,"mine":false}]}"#.utf8))
+        XCTAssertEqual(r.count, 2)
+        XCTAssertEqual(r.items.first?.mine, true)
+        XCTAssertEqual(r.items.first?.note, "n")
+        XCTAssertEqual(try CloudParse.recommendCount(Data(#"{"path":"p","recommended":true,"created":true,"note":"","count":7}"#.utf8)), 7)
+        XCTAssertThrowsError(try CloudParse.recommendCount(Data(#"{"path":"p"}"#.utf8)))
+        let latest = try CloudParse.latest(Data(#"{"items":[{"path":"a.md","title":"A","rec_count":4},{"path":"b.md","title":"B"}],"next_before":null}"#.utf8))
+        XCTAssertEqual(latest.items.map(\.recCount), [4, 0])
+    }
+
+    func testV03RequestsAndErrorTexts() throws {
+        guard case .success(let ep) = CloudAddress.normalize("cloud.example.com") else { return XCTFail() }
+        let sq = try CloudRequest.square(ep, token: "t", cursor: "a+b")
+        XCTAssertEqual(sq.method, "GET")
+        XCTAssertTrue(sq.url.absoluteString.hasSuffix("/api/v1/square?cursor=a%2Bb"), sq.url.absoluteString)
+        XCTAssertTrue(try CloudRequest.square(ep, token: "t", cursor: nil).url.absoluteString.hasSuffix("/api/v1/square"))
+        let post = try CloudRequest.recommend(ep, path: "Spark/x.md", note: "好", token: "t")
+        XCTAssertEqual(post.method, "POST")
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: post.body ?? Data()) as? [String: String])
+        XCTAssertEqual(json, ["path": "Spark/x.md", "note": "好"])
+        let del = try CloudRequest.unrecommend(ep, path: "Spark/x.md", token: "t")
+        XCTAssertEqual(del.method, "DELETE")
+        XCTAssertNil(del.body)
+        XCTAssertTrue(del.url.absoluteString.contains("/api/v1/recommend?path="))
+        let nick = try CloudRequest.setNickname(ep, nickname: "张三", token: "t")
+        XCTAssertEqual(nick.method, "PUT")
+        XCTAssertTrue(nick.url.absoluteString.hasSuffix("/api/v1/account/nickname"))
+        for code in ["bad_nickname", "nickname_taken", "nickname_required", "bad_note", "recommend_hidden", "too_many_recommendations"] {
+            let t = CloudText.message(status: 400, code: code, message: "", retryAfter: nil)
+            XCTAssertFalse(t.contains(code), code)
+            XCTAssertFalse(t.hasPrefix("服务器没接受"), code)
+        }
     }
 }

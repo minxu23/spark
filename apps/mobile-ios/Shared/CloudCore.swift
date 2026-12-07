@@ -250,6 +250,26 @@ enum CloudRequest {
         return try make(ep, method: "GET", path: "/latest", query: q, token: token)
     }
 
+    static func square(_ ep: CloudEndpoint, token: String, cursor: String?) throws -> CloudRequestSpec {
+        try make(ep, method: "GET", path: "/square", query: cursor.map { [("cursor", $0)] } ?? [], token: token)
+    }
+
+    static func recommendations(_ ep: CloudEndpoint, path: String, token: String) throws -> CloudRequestSpec {
+        try make(ep, method: "GET", path: "/recommendations", query: [("path", path)], token: token)
+    }
+
+    static func recommend(_ ep: CloudEndpoint, path: String, note: String, token: String) throws -> CloudRequestSpec {
+        try make(ep, method: "POST", path: "/recommend", token: token, json: ["path": path, "note": note])
+    }
+
+    static func unrecommend(_ ep: CloudEndpoint, path: String, token: String) throws -> CloudRequestSpec {
+        try make(ep, method: "DELETE", path: "/recommend", query: [("path", path)], token: token)
+    }
+
+    static func setNickname(_ ep: CloudEndpoint, nickname: String, token: String) throws -> CloudRequestSpec {
+        try make(ep, method: "PUT", path: "/account/nickname", token: token, json: ["nickname": nickname])
+    }
+
     static func follow(_ ep: CloudEndpoint, id: String, on: Bool, token: String) throws -> CloudRequestSpec {
         // id 整段是 . 或 .. 时，把点也编成 %2E：不让网址里出现 /follows/.. 这样的路径段
         let enc = id.allSatisfy({ $0 == "." }) && (id == "." || id == "..") ? id.replacingOccurrences(of: ".", with: "%2E") : CloudPath.encode(id)
@@ -308,6 +328,13 @@ enum CloudText {
         "wrong_password": "旧密码不对",
         "reset_unavailable": "现在不能自助找回密码，请联系管理员",
         "private_unavailable": "服务器还没准备好，过一会儿再试",
+        // v0.3：昵称、推荐（文字跟服务端的 message 一致）
+        "bad_nickname": "昵称要 2 到 20 个字，只能用文字、数字、空格和 _ - . ·",
+        "nickname_taken": "这个昵称已经有人用了",
+        "nickname_required": "推荐之前要先设昵称",
+        "bad_note": "附言最多 140 个字，只能一行",
+        "recommend_hidden": "这一条已被管理员下架，不能推荐",
+        "too_many_recommendations": "推荐的条目太多了，先撤回一些旧的",
     ]
 
     static func message(status: Int, code: String, message: String, retryAfter: Int?) -> String {
@@ -338,6 +365,101 @@ struct CloudAuth: Equatable {
     let token: String
     let expiresAt: Date
     let email: String
+    var nickname: CloudNickname = .unknown
+}
+
+/// 账号的昵称。账号对象里没有 nickname 这个键（不是 null）：服务器还没有昵称功能（v0.2 及以前）
+enum CloudNickname: Equatable {
+    case unknown        // 还没问过服务器
+    case unsupported
+    case unset
+    case named(String)
+
+    var name: String? { if case .named(let n) = self { return n }; return nil }
+
+    static func of(account: [String: Any]) -> CloudNickname {
+        guard account.keys.contains("nickname") else { return .unsupported }
+        if let n = account["nickname"] as? String, !n.isEmpty { return .named(n) }
+        return .unset
+    }
+}
+
+/// 昵称、附言的本地检查：只查长度和换行（按 NFC 码位数，同服务端）。字符规则由服务端定
+enum CloudLimits {
+    static let nicknameMin = 2, nicknameMax = 20, noteMax = 140
+
+    static func length(_ s: String) -> Int { s.precomposedStringWithCanonicalMapping.unicodeScalars.count }
+    /// 昵称只去首尾空格：服务端先拒换行再去空白
+    static func trimmed(_ s: String) -> String { s.trimmingCharacters(in: .whitespaces) }
+    /// 附言：服务端 strip() 连首尾换行一起去（粘贴来的一段常带结尾换行）
+    static func trimmedNote(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    static func nicknameProblem(_ raw: String) -> String? {
+        let t = trimmed(raw)
+        if t.contains(where: \.isNewline) { return "昵称只能一行" }
+        let n = length(t)
+        return n < nicknameMin || n > nicknameMax ? "昵称要 2 到 20 个字" : nil
+    }
+
+    static func noteProblem(_ raw: String) -> String? {
+        let t = trimmedNote(raw)
+        if t.contains(where: \.isNewline) { return "附言只能一行" }
+        return length(t) > noteMax ? "附言最多 140 个字" : nil
+    }
+}
+
+/// 一条推荐：昵称、附言、时刻。mine 只在 /recommendations 里有
+struct CloudRecommender: Equatable {
+    let nickname: String
+    let note: String
+    let at: Date
+    var mine = false
+}
+
+/// 广场的一条（GET /square）
+struct CloudSquareItem: Equatable, Identifiable {
+    let path: String
+    let kind: String
+    let title: String
+    let source: String
+    let date: String
+    let subName: String
+    let recCount: Int
+    let recommenders: [CloudRecommender]
+    let lastAt: Date
+    var id: String { path }
+
+    /// 出处：订阅名；剪藏是原文网站的域名（去掉 www.）
+    var origin: String {
+        if !subName.isEmpty { return subName }
+        guard let h = URL(string: source)?.host?.lowercased() else { return "" }
+        return h.hasPrefix("www.") ? String(h.dropFirst(4)) : h
+    }
+
+    /// 列表第二行：出处 · 日期
+    var metaLine: String { [origin, CloudParse.dayLabel(date)].filter { !$0.isEmpty }.joined(separator: " · ") }
+
+    /// 列表第三行：「3 人推荐 · 张三：附言」（最近的那位；没附言只写昵称）
+    var recLine: String {
+        var s = "\(recCount) 人推荐"
+        if let r = recommenders.first { s += " · " + r.nickname + (r.note.isEmpty ? "" : "：" + r.note) }
+        return s
+    }
+
+    /// 交给阅读页（Mac 的 CloudModel.open 收 CloudLatestItem）
+    var asLatest: CloudLatestItem {
+        CloudLatestItem(subID: "", subName: origin, kind: kind, title: title, date: date, path: path, recCount: recCount)
+    }
+}
+
+struct CloudSquarePage: Equatable {
+    let items: [CloudSquareItem]
+    let nextCursor: String?
+}
+
+struct CloudRecommendations: Equatable {
+    let count: Int
+    let items: [CloudRecommender]
 }
 
 struct CloudCatalogItem: Equatable, Identifiable {
@@ -356,6 +478,7 @@ struct CloudLatestItem: Equatable, Identifiable {
     let title: String
     let date: String
     let path: String
+    var recCount = 0
     var id: String { path }
 }
 
@@ -376,7 +499,52 @@ enum CloudParse {
         guard let token = o["token"] as? String, !token.isEmpty, let exp = (o["expires_at"] as? NSNumber)?.doubleValue,
               let acct = o["account"] as? [String: Any], let email = acct["email"] as? String
         else { throw CloudError.badResponse }
-        return CloudAuth(token: token, expiresAt: Date(timeIntervalSince1970: exp), email: email)
+        return CloudAuth(token: token, expiresAt: Date(timeIntervalSince1970: exp), email: email, nickname: CloudNickname.of(account: acct))
+    }
+
+    /// /auth/session 返回里账号的昵称
+    static func accountNickname(_ data: Data) throws -> CloudNickname {
+        guard let acct = try object(data)["account"] as? [String: Any] else { throw CloudError.badResponse }
+        return CloudNickname.of(account: acct)
+    }
+
+    /// PUT /account/nickname 的返回
+    static func nickname(_ data: Data) throws -> String {
+        guard let n = try object(data)["nickname"] as? String, !n.isEmpty else { throw CloudError.badResponse }
+        return n
+    }
+
+    private static func recommender(_ x: [String: Any]) throws -> CloudRecommender {
+        guard let nick = x["nickname"] as? String else { throw CloudError.badResponse }
+        return CloudRecommender(nickname: nick, note: x["note"] as? String ?? "",
+                                at: Date(timeIntervalSince1970: (x["at"] as? NSNumber)?.doubleValue ?? 0), mine: x["mine"] as? Bool ?? false)
+    }
+
+    static func square(_ data: Data) throws -> CloudSquarePage {
+        let o = try object(data)
+        guard let list = o["items"] as? [[String: Any]] else { throw CloudError.badResponse }
+        let items = try list.map { x -> CloudSquareItem in
+            guard let path = x["path"] as? String, let title = x["title"] as? String else { throw CloudError.badResponse }
+            let who = try (x["recommenders"] as? [[String: Any]] ?? []).map(recommender)
+            return CloudSquareItem(path: path, kind: x["kind"] as? String ?? "", title: title, source: x["source"] as? String ?? "",
+                                   date: x["date"] as? String ?? "", subName: x["sub_name"] as? String ?? "",
+                                   recCount: (x["rec_count"] as? NSNumber)?.intValue ?? who.count, recommenders: who,
+                                   lastAt: Date(timeIntervalSince1970: (x["last_at"] as? NSNumber)?.doubleValue ?? 0))
+        }
+        return CloudSquarePage(items: items, nextCursor: o["next_cursor"] as? String)
+    }
+
+    static func recommendations(_ data: Data) throws -> CloudRecommendations {
+        let o = try object(data)
+        guard let list = o["items"] as? [[String: Any]] else { throw CloudError.badResponse }
+        let items = try list.map(recommender)
+        return CloudRecommendations(count: (o["count"] as? NSNumber)?.intValue ?? items.count, items: items)
+    }
+
+    /// POST、DELETE /recommend 返回里的 count
+    static func recommendCount(_ data: Data) throws -> Int {
+        guard let n = (try object(data)["count"] as? NSNumber)?.intValue else { throw CloudError.badResponse }
+        return n
     }
 
     /// /auth/session 的返回：邮箱和令牌到期时刻
@@ -403,7 +571,8 @@ enum CloudParse {
         let items = try list.map { x -> CloudLatestItem in
             guard let path = x["path"] as? String, let title = x["title"] as? String else { throw CloudError.badResponse }
             return CloudLatestItem(subID: x["sub_id"] as? String ?? "", subName: x["sub_name"] as? String ?? "", kind: x["kind"] as? String ?? "",
-                                   title: title, date: x["date"] as? String ?? "", path: path)
+                                   title: title, date: x["date"] as? String ?? "", path: path,
+                                   recCount: (x["rec_count"] as? NSNumber)?.intValue ?? 0)
         }
         return CloudLatestPage(items: items, nextBefore: o["next_before"] as? String)
     }

@@ -1,8 +1,8 @@
 import SwiftUI
 
 /// 侧栏「云端」一节里某一栏的内容：没填地址、没登录、登录过期都是登录卡片（CloudGate，登录后还在这一栏）；
-/// 登录后星标、稍后再读、广场是「还在做」，种类栏左边列表右边阅读页，「我的」是私有区清单。
-/// 只读：没有划线、批注、星标、放进保险箱。内容不进「最新」、搜索、笔记库
+/// 登录后星标、稍后再读是「还在做」；种类栏和广场左边列表右边阅读页（服务器没有广场时也是「还在做」）；「我的」是私有区清单。
+/// 只读：没有划线、批注、星标、放进保险箱；公共条目能推荐到广场。内容不进「最新」、搜索、笔记库
 struct CloudView: View {
     @ObservedObject var model: CloudModel
     let tab: String
@@ -15,9 +15,14 @@ struct CloudView: View {
             case .gate:
                 CloudGate()
             case .content:
-                CloudBrowser(model: model, body: CloudLogic.tabBody(tab, catalog: store.catalog))
+                CloudBrowser(model: model, body: CloudLogic.tabBody(tab, catalog: store.catalog, squareSupported: store.squareSupported))
                     // 目录在哪一栏都要有：侧栏「其他」和存着的栏回落都靠它
                     .task(id: session.generation) { if !store.catalogLoaded { await store.reloadCatalog() } }
+                    // 昵称、广场也问一次：推荐按钮要知道服务器有没有这两个功能
+                    .task(id: "\(session.generation)|account") {
+                        await session.refreshAccount()
+                        if store.squareSupported == nil { await store.reloadSquare() }
+                    }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -38,6 +43,7 @@ struct CloudDialogs: ViewModifier {
     func body(content: Content) -> some View {
         content
             .sheet(isPresented: $cloud.showFollows) { CloudFollowSheet() }
+            .sheet(isPresented: $cloud.showNickname) { CloudNicknameSheet() }
             .confirmationDialog("换服务器会退出登录，并清掉云端内容的缓存，要重新登录。", isPresented: $cloud.confirmChange, titleVisibility: .visible) {
                 Button("退出并换服务器", role: .destructive) { cloud.logout() }
             }
@@ -218,6 +224,17 @@ private struct CloudBrowser: View {
                     .background(SparkTheme.bgList)
                     reader.frame(minWidth: 400)
                 }
+            case .square:
+                HSplitView {
+                    VStack(spacing: 0) {
+                        header(title: "广场", showOffline: false)
+                        Divider()
+                        squareList
+                    }
+                    .frame(minWidth: 280, idealWidth: 340, maxWidth: 420)
+                    .background(SparkTheme.bgList)
+                    reader.frame(minWidth: 400)
+                }
             case .mine:
                 HSplitView {
                     VStack(spacing: 0) {
@@ -237,9 +254,16 @@ private struct CloudBrowser: View {
             if !store.latestLoaded { await store.reloadLatest() }
             if !store.catalogLoaded { await store.reloadCatalog() }
         }
+        .task(id: "\(session.generation)|\(store.squareLoaded)|\(isSquareTab)") {
+            if isSquareTab && !store.squareLoaded { await store.reloadSquare() }
+        }
         .onChange(of: model.picked) {
-            guard case .kind = tabBody, let p = model.picked, let item = store.latest.first(where: { $0.path == p }) else { return }
-            model.open(item)
+            guard let p = model.picked else { return }
+            switch tabBody {
+            case .kind: if let item = store.latest.first(where: { $0.path == p }) { model.open(item) }
+            case .square: if let item = store.square.first(where: { $0.path == p }) { model.open(item.asLatest) }
+            default: break
+            }
         }
     }
 
@@ -247,6 +271,8 @@ private struct CloudBrowser: View {
         if case .kind = tabBody { return true }
         return false
     }
+
+    private var isSquareTab: Bool { tabBody == .square }
 
     private func header(title: String, showOffline: Bool) -> some View {
         HStack(spacing: 8) {
@@ -258,7 +284,7 @@ private struct CloudBrowser: View {
             }
             Button { if let t = tabValue { model.refresh(tab: t) } } label: { Image(systemName: "arrow.clockwise") }
                 .buttonStyle(.borderless).help("刷新（⌘R）")
-                .disabled(store.latestLoading)
+                .disabled(isSquareTab ? store.squareLoading : store.latestLoading)
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
     }
@@ -267,6 +293,7 @@ private struct CloudBrowser: View {
         switch tabBody {
         case .soon: return nil
         case .mine: return CloudKinds.mine
+        case .square: return CloudKinds.square
         case .kind(let k): return CloudKinds.tab(k)
         }
     }
@@ -336,6 +363,41 @@ private struct CloudBrowser: View {
             .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 4)
     }
 
+    // MARK: 广场：大家推荐的，按最近一次推荐排
+
+    private var squareList: some View {
+        VStack(spacing: 0) {
+            if let e = store.squareError { note(e, danger: true) }
+            if store.square.isEmpty && store.squareLoaded {
+                Text("还没有人推荐。读到好文章，点阅读页上方的「推荐」。").foregroundStyle(SparkTheme.inkSecondary)
+                    .multilineTextAlignment(.center).padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if store.square.isEmpty {
+                if store.squareError != nil {
+                    Button("重试") { Task { await store.reloadSquare() } }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            } else {
+                List(selection: $model.picked) {
+                    ForEach(store.square) { item in
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(item.title).lineLimit(2).foregroundStyle(SparkTheme.inkPrimary)
+                            if !item.metaLine.isEmpty {
+                                Text(item.metaLine).font(.caption).foregroundStyle(SparkTheme.inkMuted).lineLimit(1)
+                            }
+                            Text(item.recLine).font(.caption).foregroundStyle(SparkTheme.inkSecondary).lineLimit(2)
+                        }
+                        .padding(.vertical, 3)
+                        .tag(item.path)
+                        .onAppear { if item.id == store.square.last?.id { Task { await store.loadMoreSquare() } } }
+                    }
+                    if store.squareLoading || store.squareMoreLoading { ProgressView().controlSize(.small).frame(maxWidth: .infinity) }
+                }
+                .listStyle(.inset)
+            }
+        }
+    }
+
     // MARK: 阅读页
 
     private var reader: some View {
@@ -349,6 +411,9 @@ private struct CloudBrowser: View {
                     }
                     Spacer()
                     if case .ready(true) = model.state { Text("离线").font(.caption).foregroundStyle(SparkTheme.statusWarn) }
+                    if meta.pub && store.canRecommend {
+                        CloudRecommendButton(path: meta.path)
+                    }
                     if let url = model.sourceURL {
                         Button { NSWorkspace.shared.open(url) } label: { Label("在浏览器打开原文", systemImage: "safari") }
                             .buttonStyle(.borderless)
@@ -429,5 +494,118 @@ private struct CloudMineList: View {
         } catch {
             self.error = cloudMessage(error)
         }
+    }
+}
+
+// MARK: 昵称、推荐
+
+/// 设、改昵称（「···」菜单里打开）。推荐时显示这个名字
+struct CloudNicknameSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var session = CloudSession.shared
+    @State private var draft = ""
+    @State private var busy = false
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(session.nickname.name == nil ? "设置昵称" : "修改昵称").font(.headline)
+            Text("推荐到广场时，大家看到的是昵称，看不到邮箱。2 到 20 个字，设了不能清空，24 小时最多改 3 次。")
+                .font(.callout).foregroundStyle(SparkTheme.inkSecondary).fixedSize(horizontal: false, vertical: true)
+            TextField("昵称", text: $draft).textFieldStyle(.roundedBorder).autocorrectionDisabled().onSubmit(save)
+            if let error { Text(error).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+            HStack {
+                if busy { ProgressView().controlSize(.small) }
+                Spacer()
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("保存", action: save).keyboardShortcut(.defaultAction)
+                    .disabled(busy || CloudLimits.nicknameProblem(draft) != nil)
+            }
+        }
+        .padding(20)
+        .frame(width: 380)
+        .onAppear { if draft.isEmpty { draft = session.nickname.name ?? "" } }
+    }
+
+    private func save() {
+        guard !busy else { return }
+        busy = true; error = nil
+        Task {
+            do { try await session.setNickname(draft); dismiss() } catch is CancellationError {} catch { self.error = cloudMessage(error) }
+            busy = false
+        }
+    }
+}
+
+/// 阅读页上方的「推荐」：弹出框里列出推荐的人，写附言、推荐或撤回
+struct CloudRecommendButton: View {
+    let path: String
+    @State private var open = false
+
+    var body: some View {
+        Button { open = true } label: { Label("推荐", systemImage: "heart") }
+            .buttonStyle(.borderless)
+            .help("推荐到广场")
+            .popover(isPresented: $open, arrowEdge: .bottom) { CloudRecommendPanel(path: path) }
+    }
+}
+
+private struct CloudRecommendPanel: View {
+    @State private var model: CloudRecommendModel
+    @State private var session = CloudSession.shared
+
+    init(path: String) { _model = State(initialValue: CloudRecommendModel(path: path)) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("推荐到广场").font(.headline)
+            if model.loadFailed {
+                Button("重试") { Task { await model.load() } }.frame(maxWidth: .infinity)
+            } else if !model.loaded {
+                ProgressView().frame(maxWidth: .infinity)
+            } else if model.needsNickname {
+                Text("推荐之前先设昵称。大家看到的是昵称，看不到邮箱。").font(.callout).foregroundStyle(SparkTheme.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                TextField("昵称（2 到 20 个字）", text: $model.nicknameDraft).textFieldStyle(.roundedBorder).autocorrectionDisabled()
+                HStack {
+                    Spacer()
+                    Button("保存昵称") { Task { await model.saveNickname() } }.keyboardShortcut(.defaultAction)
+                        .disabled(model.busy || CloudLimits.nicknameProblem(model.nicknameDraft) != nil)
+                }
+            } else {
+                TextField("附言（可不写，最多 140 字）", text: $model.note).textFieldStyle(.roundedBorder)
+                if let p = model.noteProblem { Text(p).font(.caption).foregroundStyle(.red) }
+                HStack {
+                    if model.mine != nil {
+                        Button("撤回推荐", role: .destructive) { Task { await model.withdraw() } }.disabled(model.busy)
+                    }
+                    Spacer()
+                    if model.busy { ProgressView().controlSize(.small) }
+                    Button(model.submitTitle) { Task { await model.submit() } }.keyboardShortcut(.defaultAction)
+                        .disabled(model.busy || model.noteProblem != nil)
+                }
+            }
+            if let e = model.error { Text(e).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+            if let d = model.done { Text(d).font(.callout).foregroundStyle(SparkTheme.inkSecondary) }
+            if model.loaded && !model.people.isEmpty {
+                Divider()
+                Text("\(model.count) 人推荐").font(.caption).foregroundStyle(SparkTheme.inkMuted)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(Array(model.people.enumerated()), id: \.offset) { _, r in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(r.mine ? r.nickname + "（我）" : r.nickname).font(.callout.weight(.medium))
+                                if !r.note.isEmpty { Text(r.note).font(.callout).foregroundStyle(SparkTheme.inkSecondary).textSelection(.enabled) }
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 220)
+            }
+        }
+        .padding(16)
+        .frame(width: 340)
+        .task { await model.load() }
     }
 }

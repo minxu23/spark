@@ -162,6 +162,7 @@ private struct CloudSectionHeader: View {
                     if a.loggedIn {
                         Text("账号：\(a.email)")
                         if let exp = a.expires { Text("有效期到 \(exp.formatted(date: .abbreviated, time: .omitted))") }
+                        if let t = CloudLogic.nicknameMenuTitle(a.nickname) { Button(t) { cloud.showNickname = true } }
                     } else {
                         Text("账号：未登录")
                     }
