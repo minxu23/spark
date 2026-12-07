@@ -319,6 +319,7 @@ def create_draft(conn: sqlite3.Connection, lib: library.PublicLibrary, me: str, 
         if open_drafts >= MAX_DRAFTS:
             raise ClipError(429, "too_many_drafts", f"没发布的草稿最多 {MAX_DRAFTS} 个，先发布或等它过期")
         target = _target(conn, key, lookup)
+        _precheck(conn, me, target)         # 先算 target 再查：已推荐过那一篇的不算超 500 条
         path = target or f"{_month_rel(_day(t))}/{_file_name(title, _day(t), 1)}"
         d = draft_dir(lib, draft_id)
         _mkdirs(os.path.dirname(d), library.PRIVATE_MODE)
@@ -403,11 +404,21 @@ def _recommend(conn: sqlite3.Connection, me: str, path: str, note: str, t: int) 
         raise ClipError(403, "nickname_required", "先在设置里填昵称，再推荐") from None
 
 
+def is_clip_path(conn: sqlite3.Connection, path: str) -> bool:
+    """path 是不是广场剪藏副本：square_items 里有 active/hidden 的行，或在 Spark/广场/ 下面（撤到回收区的旧副本）。
+    draft、removed 行不算：落到已有文章的草稿行写的是那篇文章的 path，发布或过期后是 removed，不能影响那篇文章。"""
+    if isinstance(path, str) and path.startswith(f"Spark/{SQUARE_DIRNAME}/"):
+        return True
+    return conn.execute("SELECT 1 FROM square_items WHERE path = ? AND status IN ('active', 'hidden')",
+                        (path,)).fetchone() is not None
+
+
 def _clip_active_or_409(conn: sqlite3.Connection, path: str) -> None:
     """path 是广场剪藏副本时，它要是 active、没被整篇隐藏；不是就 409 recommend_hidden。不是剪藏的 path 不管。"""
-    rows = conn.execute("SELECT status FROM square_items WHERE path = ? AND status != 'draft'", (path,)).fetchall()
-    if not rows:
+    if not is_clip_path(conn, path):
         return
+    rows = conn.execute("SELECT status FROM square_items WHERE path = ? AND status IN ('active', 'hidden')",
+                        (path,)).fetchall()
     if not any(r["status"] == "active" for r in rows) or _blocked(conn, path):
         raise ClipError(409, "recommend_hidden", "这篇被管理员隐藏或已撤下")
 

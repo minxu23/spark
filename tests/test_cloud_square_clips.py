@@ -49,7 +49,7 @@ def test_去笔记_逐条对表(case):
 def test_用例表至少有规格列的四类():
     names = " ".join(c["name"] for c in CASES)
     for want in ("代码块", "行内代码", "粗体和链接", "段中和段尾", "读后感一节后面还有批注脚注定义",
-                 "泄露一", "泄露二", "泄露三"):
+                 "泄露一", "泄露二", "泄露三", "泄露四", "泄露五", "~~~"):
         assert want in names
 
 
@@ -594,3 +594,89 @@ def test_隐藏副本的图片也藏_别的active副本还在用的照旧能看(
         assert seen(only) == (True, 200)
     finally:
         conn.close()
+
+
+# ---------------------------------------------------------------- v0.3 整段审查后修（12-07）
+
+ART_REL = "Spark/信息/订阅一/20261105_文章一.md"
+ART_URL = "https://example.com/news/1"
+
+
+def _article(w):
+    _write(pathlib.Path(w["lib"].vault_root) / ART_REL,
+           f"---\ntitle: \"文章一\"\nurl: \"{ART_URL}\"\n---\n\n# 文章一\n")
+
+
+@pytest.mark.parametrize("how", ["发布后", "草稿过期清理后"])
+def test_落到已有文章的剪藏_不影响那篇文章的推荐和再剪藏(w, how):
+    """审查第 1 条：落到已有文章的草稿行写的是那篇文章的 path，发布或过期后是 removed。
+    这种行不能让那篇文章变成「广场剪藏」：别人推荐它 200，再剪藏同一篇并发布也成功。"""
+    _article(w)
+    out = _create(w, "A", _clip(url=ART_URL)).get_json()
+    assert out["existing"] is True and out["path"] == ART_REL
+    if how == "发布后":
+        assert _publish(w, "A", out["id"]).status_code == 200
+    else:
+        created = _row(w, out["id"])["created_at"]
+        conn = _conn(w)
+        try:
+            assert store.purge_drafts(conn, w["lib"], now=created + store.DRAFT_TTL + 1) == 1
+        finally:
+            conn.close()
+    assert _row(w, out["id"])["status"] == "removed" and _row(w, out["id"])["path"] == ART_REL
+    r = w["c"].call("POST", "/api/v1/recommend", token=w["tok"]["B"], body={"path": ART_REL, "note": ""})
+    assert r.status_code == 200, r.get_json()
+    again = _create(w, "C", _clip(url=ART_URL)).get_json()
+    assert again["existing"] is True and again["path"] == ART_REL
+    p = _publish(w, "C", again["id"])
+    assert p.status_code == 200, p.get_json()
+    want = 3 if how == "发布后" else 2
+    assert p.get_json() == {"path": ART_REL, "rec_count": want}
+    assert _md_files(w) == []
+
+
+def test_落到已有文章的草稿还没发布_也不影响那篇文章(w):
+    _article(w)
+    out = _create(w, "A", _clip(url=ART_URL)).get_json()
+    assert _row(w, out["id"])["status"] == "draft"
+    r = w["c"].call("POST", "/api/v1/recommend", token=w["tok"]["B"], body={"path": ART_REL, "note": ""})
+    assert r.status_code == 200, r.get_json()
+
+
+def test_撤到回收区的剪藏副本_仍然不能推荐(w):
+    """修第 1 条以后：广场副本撤回进回收区（removed）还是推荐不了（404 或 409，不能 200）。"""
+    _, pub = _share(w, "A", _clip())
+    assert _delete(w, "A", pub["path"]).status_code == 200
+    r = w["c"].call("POST", "/api/v1/recommend", token=w["tok"]["B"], body={"path": pub["path"], "note": ""})
+    assert r.status_code in (404, 409)
+
+
+def _fill_recommendations(w, who, n, also=()):
+    conn = _conn(w)
+    try:
+        with conn:
+            for i in range(n):
+                conn.execute("INSERT INTO recommendations (id, account_id, path, note, first_at, updated_at)"
+                             " VALUES (?, ?, ?, '', 1, 1)", (f"{i:032x}", w["ids"][who], f"x/{i}"))
+            for i, path in enumerate(also):
+                conn.execute("INSERT INTO recommendations (id, account_id, path, note, first_at, updated_at)"
+                             " VALUES (?, ?, ?, '', 1, 1)", (f"f{i:031x}", w["ids"][who], path))
+    finally:
+        conn.close()
+
+
+def test_满500条但已推荐过那一篇_建草稿和发布都不409(w):
+    """审查第 5 条：建草稿时先算 target 再预查。已推荐过那一篇的人满 500 条，再剪藏同一篇不该 409。"""
+    _article(w)
+    _fill_recommendations(w, "A", recommend.MAX_ACTIVE - 1, also=(ART_REL,))
+    r = _create(w, "A", _clip(url=ART_URL))
+    assert r.status_code == 200, r.get_json()
+    out = r.get_json()
+    assert out["existing"] is True and out["path"] == ART_REL
+    p = _publish(w, "A", out["id"])
+    assert p.status_code == 200, p.get_json()
+    # 换一篇没推荐过的：照样 409，名额退回
+    before = _slots(w, "A")
+    r = _create(w, "A", _clip(url="https://example.com/other/2"))
+    assert r.status_code == 409 and _code(r) == "too_many_recommendations"
+    assert _slots(w, "A") == before

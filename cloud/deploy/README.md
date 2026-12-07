@@ -854,7 +854,7 @@ cloud/deploy/scripts/gcp/change-domain.sh <新域名> --drop-old --apply
 - **对公网只开 443。** 22 只对 IAP 开，其余入站一律拒。80 不开：证书走 TLS-ALPN 验证。
 - **接口进程**只听 `127.0.0.1:8780`，`IPAddressDeny=any`，只能跟本机说话。它有自己的 PID 命名空间，读不到 worker 的环境变量。
 - **管理后台**只听 `127.0.0.1:8781`，加固项跟接口进程一样：`IPAddressDeny=any`、自己的 PID 命名空间、没有钥匙文件。Caddyfile 里没有通向它的规则（测试核对），只能经 SSH 隧道访问。worker 的地址限制也挡着 127.0.0.1，worker 连不到它。
-- **请求体上限**：Caddy 对 `PUT /api/v1/private/file` 放到 8 MiB，其余一律 64 KiB；接口进程自己再按同样的数限一遍。8 MiB 跟 `cloud.json` 的 `private_file_mb` 默认值 8 对齐（测试核对）。调小 `private_file_mb` 不用改 Caddyfile；调大要改仓库里的 Caddyfile 再发版本，不要直接改主机上的 `/etc/caddy/Caddyfile`（下次切换会被盖掉）。除私有区写文件以外，`/api/v1/*` 的请求体由 Caddy 先收完再转给接口进程（`request_buffers 64KiB`），慢慢发请求体占不住接口进程的线程；私有区写文件不缓冲，接口进程同时最多 8 个在读请求体、读完才进写盘的闸门（同时最多 4 个）。接口进程和管理后台的单元都设了 `TasksMax=256`，线程越堆越多时到这里为止。Caddy 读请求体的时限是 120 秒（8 MiB 在 0.6 Mbit/s 上行也传得完），写回应的时限是 150 秒（含读请求体的时间，所以要更长）。这两个时限对所有路径都生效。
+- **请求体上限**：Caddy 对 `PUT /api/v1/private/file` 放到 8 MiB，对剪藏推荐的 `POST /api/v1/square/clips` 放到 13 MiB、`PUT /api/v1/square/clips/<id>/images/<名>` 放到 20 MiB（跟 `cloud/api/square_clips.py` 的 `CREATE_BODY_MAX`、`IMAGE_BODY_MAX` 一样，测试核对），其余一律 64 KiB；接口进程自己再按同样的数限一遍。8 MiB 跟 `cloud.json` 的 `private_file_mb` 默认值 8 对齐（测试核对）。调小 `private_file_mb` 不用改 Caddyfile；调大要改仓库里的 Caddyfile 再发版本，不要直接改主机上的 `/etc/caddy/Caddyfile`（下次切换会被盖掉）。除私有区写文件和剪藏的两条以外，`/api/v1/*` 的请求体由 Caddy 先收完再转给接口进程（`request_buffers 64KiB`），慢慢发请求体占不住接口进程的线程；私有区写文件和剪藏的两条不缓冲，接口进程同时最多 8 个在读请求体、读完才进写盘的闸门（同时最多 4 个）。接口进程和管理后台的单元都设了 `TasksMax=256`，线程越堆越多时到这里为止。Caddy 读请求体的时限是 120 秒（8 MiB 在 0.6 Mbit/s 上行也传得完；剪藏一张 20 MiB 的图要约 1.4 Mbit/s 上行），写回应的时限是 150 秒（含读请求体的时间，所以要更长）。这两个时限对所有路径都生效。
 - **处理进程（worker）连不了元数据服务器和内网。** 它要抓订阅链接，链接可能被人指到云主机的内网地址，比如元数据服务器 169.254.169.254（能拿到服务账号的令牌）。worker 单元用 `IPAddressDeny` 挡住这些网段：链路本地 169.254.0.0/16、内网 10.0.0.0/8、172.16.0.0/12、192.168.0.0/16、100.64.0.0/10、本机 127.0.0.0/8 和 0.0.0.0/8、IPv6 的 ::1、fc00::/7、fe80::/10。公网照常放行。按 IP 判断：域名解析成什么都一样挡，ffmpeg、yt-dlp 这些子进程也挡。
 - **worker 只放行两个本机地址**：127.0.0.53（systemd-resolved）和 127.0.0.2（预留给以后的本机转写服务，暂未启用；启用后听 `127.0.0.2:<转写端口>`）。`IPAddressAllow` 只认地址不认端口，放行 127.0.0.1 就等于放行接口进程和管理后台，所以转写服务单独用 127.0.0.2。
 - **DNS**：GCE 默认的 DNS 就是 169.254.169.254，已经被挡。所以 worker 看到的 `/etc/resolv.conf` 换成 systemd-resolved 的那份（`nameserver 127.0.0.53`）；systemd-resolved 不受限制，替它去问上游。
@@ -897,7 +897,7 @@ cloud/deploy/scripts/gcp/change-domain.sh <新域名> --drop-old --apply
   - 配了 `SPARK_CLOUD_PUBLIC_URL` 以后，收到的验证码邮件里有 `<public_url>/account/reset` 那一行；没配的邮件没有。
   - `file_server` 对 `/account/reset`（不带结尾 `/`）、`/account/reset/index.html` 直接回 200，不回 301、308（Caddyfile 里改成了请求 `/` 来避开它的跳转规则；这条没在真 Caddy 上跑过）。
 - `caddy validate` 通过（`spark-release switch` 用 caddy 用户跑）。Debian 13 的 caddy 版本支持 Caddyfile 里的每一条写法（要 2.6 以上；`request_body` 带命名匹配器、`not` 块）。
-- 私有区的请求体上限生效：登录后 `PUT /api/v1/private/file` 传一个 7 MiB 的 `.md` 成功，9 MiB 的回 413；别的路径（比如 `POST /api/v1/auth/login`）超过 64 KiB 回 413。超限时 Caddy 回什么状态码跟 caddy 版本有关（413 或 502，未验证），记下实际结果；不能是 2xx。
+- 私有区的请求体上限生效：登录后 `PUT /api/v1/private/file` 传一个 7 MiB 的 `.md` 成功，9 MiB 的回 413；剪藏推荐：登录后 `POST /api/v1/square/clips` 带 1 MiB 正文的请求成功（不回 413），`PUT /api/v1/square/clips/<id>/images/<名>` 传一张 15 MiB 的图不回 413；别的路径（比如 `POST /api/v1/auth/login`）超过 64 KiB 回 413。超限时 Caddy 回什么状态码跟 caddy 版本有关（413 或 502，未验证），记下实际结果；不能是 2xx。
 - 管理后台在加固下能起来：`systemctl is-active spark-console` 是 active，`sudo ss -tlnp | grep 8781` 只有 `127.0.0.1:8781`。
 - 外网连不到管理后台：从你的电脑访问 `https://<你的域名>/` 和 `https://<你的域名>/login` 都回 404。
 - 隧道能用：开 `gcp/console-tunnel.sh --apply`，在单独的浏览器配置里打开 `http://127.0.0.1:8781/` 能看到登录页，用第 3.13 步的账号能登录。

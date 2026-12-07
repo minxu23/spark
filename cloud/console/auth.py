@@ -94,10 +94,16 @@ def _printable(text: str) -> str:
 def audit_failure(conn: sqlite3.Connection, email: str, source_ip: str, step: str,
                   account_id: str = "", now: Optional[int] = None) -> None:
     """公网登录失败写一条审计 console.login_failed：来源 IP、邮箱、哪一步错。不写密码、动态码。自己开事务。"""
-    shown = _printable(email if isinstance(email, str) else "")[:MAX_AUDIT_EMAIL]
     with transaction(conn):
-        audit(conn, FAIL_ACTOR, "console.login_failed", account_id,
-              f"via=public ip={_printable(source_ip or '-')} email={shown} step={step}", at=_now(now))
+        _audit_failure_row(conn, email, source_ip, step, account_id, _now(now))
+
+
+def _audit_failure_row(conn: sqlite3.Connection, email: str, source_ip: str, step: str, account_id: str,
+                       t: int) -> None:
+    """写一条 console.login_failed。要在调用方的写事务里调。"""
+    shown = _printable(email if isinstance(email, str) else "")[:MAX_AUDIT_EMAIL]
+    audit(conn, FAIL_ACTOR, "console.login_failed", account_id,
+          f"via=public ip={_printable(source_ip or '-')} email={shown} step={step}", at=t)
 
 
 def totp_failures(conn: sqlite3.Connection, account_id: str, now: Optional[int] = None) -> int:
@@ -143,31 +149,48 @@ def login_public(conn: sqlite3.Connection, email: str, password: str, code: str,
         stored = row["totp_secret_enc"]
         if not stored:
             raise TotpMissing()
-        if totp_failures(conn, row["id"], t) >= TOTP_FAIL_CAP:
-            raise LoginFailed(PUBLIC_FAILED_MESSAGE, "totp_locked")
-        if key is None:
-            raise LoginFailed(PUBLIC_FAILED_MESSAGE, "totp_key")
-        try:
-            secret = totp.decrypt_secret(key, row["id"], stored)
-        except (totp.TotpSecretError, totp.TotpKeyError):
-            raise LoginFailed(PUBLIC_FAILED_MESSAGE, "totp_key") from None
-        step = totp.match_step(secret, code, now=t)
-        if step is None:
-            raise LoginFailed(PUBLIC_FAILED_MESSAGE, "totp")
+        secret = None
+        if key is not None:
+            try:
+                secret = totp.decrypt_secret(key, row["id"], stored)
+            except (totp.TotpSecretError, totp.TotpKeyError):
+                secret = None
+        # 数失败次数、核对动态码、记这次失败（或发会话）在同一个写事务（BEGIN IMMEDIATE）里：
+        # 并发登录排队进来，每个都看得到前面记下的失败，总尝试数不超过 TOTP_FAIL_CAP（审查 12-07 第 2 条）。
+        # 失败写进审计以后正常提交事务，出了事务再抛。
+        fail = None
+        issued = None
         with transaction(conn):
-            cur = conn.execute("SELECT password_hash, status, role FROM accounts WHERE id = ?",
-                               (row["id"],)).fetchone()
-            if (cur is None or cur["password_hash"] != row["password_hash"] or cur["status"] != "active"
-                    or cur["role"] not in CONSOLE_ROLES):
-                raise LoginFailed(PUBLIC_FAILED_MESSAGE, "password")
-            if not totp.claim_step(conn, row["id"], stored, step):
-                raise LoginFailed(PUBLIC_FAILED_MESSAGE, "totp_replay")
-            issued = sessions.issue(conn, row["id"], PUBLIC_DEVICE_NAME, now=t, in_transaction=True, kind="console")
-            audit(conn, row["id"], "console.login", row["id"],
-                  f"session={issued.session_id} via=public ip={_printable(source_ip or '-')}", at=t)
-            ratelimit.release(conn, attempt, in_transaction=True)
+            if totp_failures(conn, row["id"], t) >= TOTP_FAIL_CAP:
+                fail = "totp_locked"
+            elif secret is None:
+                fail = "totp_key"
+            else:
+                step = totp.match_step(secret, code, now=t)
+                cur = conn.execute("SELECT password_hash, status, role FROM accounts WHERE id = ?",
+                                   (row["id"],)).fetchone()
+                if step is None:
+                    fail = "totp"
+                elif (cur is None or cur["password_hash"] != row["password_hash"] or cur["status"] != "active"
+                        or cur["role"] not in CONSOLE_ROLES):
+                    fail = "password"
+                elif not totp.claim_step(conn, row["id"], stored, step):
+                    fail = "totp_replay"
+                else:
+                    issued = sessions.issue(conn, row["id"], PUBLIC_DEVICE_NAME, now=t, in_transaction=True,
+                                            kind="console")
+                    audit(conn, row["id"], "console.login", row["id"],
+                          f"session={issued.session_id} via=public ip={_printable(source_ip or '-')}", at=t)
+                    ratelimit.release(conn, attempt, in_transaction=True)
+            if fail is not None:
+                _audit_failure_row(conn, email, source_ip, fail, account_id, t)
+        if fail is not None:
+            e = LoginFailed(PUBLIC_FAILED_MESSAGE, fail)
+            e.audited = True
+            raise e
     except LoginFailed as e:
-        audit_failure(conn, email, source_ip, e.step, account_id, now=t)
+        if not getattr(e, "audited", False):
+            audit_failure(conn, email, source_ip, e.step, account_id, now=t)
         raise
     return row["id"], issued
 

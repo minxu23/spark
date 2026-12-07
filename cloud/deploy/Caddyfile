@@ -17,9 +17,12 @@
 #   v0.3 第 d 批：/etc/spark/site.env 里写了 SPARK_CONSOLE_PUBLIC=1 时，spark-release 生成的 spark-sites.caddy
 #   在站点块里多 import 一个片段 spark_console_public（只有订阅这一块，要两步验证，方案 6a）。没写这一行：
 #   不 import，/admin/ 照旧落到兜底的 404。这个文件自己不 import 它（测试核对）。
-# - 请求体上限 64 KiB（跟 cloud/api/app.py 的 MAX_BODY_BYTES 一样，测试核对）。
-#   只有 PUT /api/v1/private/file（私有区写文件）放大到 8 MiB，跟 cloud.json 的 private_file_mb 默认值 8 一样
-#   （接口进程按 private_file_mb × 1024 × 1024 字节限，测试核对）。见下面 request_body 那两段的注释。
+# - 请求体上限 64 KiB（跟 cloud/api/app.py 的 MAX_BODY_BYTES 一样，测试核对）。放大的只有三条（测试核对）：
+#   PUT /api/v1/private/file（私有区写文件）8 MiB，跟 cloud.json 的 private_file_mb 默认值 8 一样
+#   （接口进程按 private_file_mb × 1024 × 1024 字节限）；
+#   POST /api/v1/square/clips（剪藏推荐建草稿）13 MiB，跟 cloud/api/square_clips.py 的 CREATE_BODY_MAX 一样；
+#   PUT /api/v1/square/clips/<id>/images/<名>（剪藏传图）20 MiB，跟 IMAGE_BODY_MAX 一样（v0.3 审查后补）。
+#   见下面 request_body 那几段的注释。这三条都不在 Caddy 里缓冲请求体。
 # - HSTS。不回 Server 头。
 # - 访问日志不记请求头、响应头，网址里的查询串换成「?…」。
 # - 证书走 Let's Encrypt。防火墙只开 443，所以关掉 HTTP 验证，只走 TLS-ALPN 验证。
@@ -37,6 +40,7 @@
 			read_header 10s
 			# 读完整个请求（含请求体）的时限。原来是 15 秒；私有区一个文件最大 8 MiB，15 秒要 4.5 Mbit/s 以上的上行。
 			# 120 秒：8 MiB 在 0.6 Mbit/s 上行（手机网络差的时候）也传得完；1 Mbit/s 大约 67 秒。
+			# 剪藏传图一张最大 20 MiB：120 秒内传完要约 1.4 Mbit/s 上行，更慢的会超时（客户端重传这一张）。不为它调长。
 			# 这是整个站点的设置，Caddy 不能按路径分。代价：别的路径慢慢发请求体也能占住连接 120 秒，
 			# 但它们的请求体最多 64 KiB，接口进程那边还有 30 秒的读超时（每次读之间）。
 			read_body 120s
@@ -56,16 +60,34 @@
 		}
 	}
 
-	# 请求体上限。两段的匹配条件互斥，每个请求只套一段：
-	# 两段都套上时 Caddy 会把两个上限叠起来，生效的是小的那个（8 MiB 就白放了）。
+	# 请求体上限。四段的匹配条件互斥，每个请求只套一段：
+	# 两段都套上时 Caddy 会把两个上限叠起来，生效的是小的那个（放大的就白放了）。
+	# @not_private_put 是「不是那三条放大的」：三个 not 块要同时成立。
 	@private_put {
 		method PUT
 		path /api/v1/private/file
+	}
+	@clip_create {
+		method POST
+		path /api/v1/square/clips
+	}
+	# 传图的路径中间有 id 和图片名：用 path_regexp，不用 path 加两个 *（Caddy 对以 * 结尾的 path 按前缀匹配，中间的 * 不当通配符）
+	@clip_image {
+		method PUT
+		path_regexp ^/api/v1/square/clips/[^/]+/images/[^/]+$
 	}
 	@not_private_put {
 		not {
 			method PUT
 			path /api/v1/private/file
+		}
+		not {
+			method POST
+			path /api/v1/square/clips
+		}
+		not {
+			method PUT
+			path_regexp ^/api/v1/square/clips/[^/]+/images/[^/]+$
 		}
 	}
 	request_body @not_private_put {
@@ -82,19 +104,36 @@
 	request_body @private_put {
 		max_size 8MiB
 	}
+	# 剪藏推荐（v0.3 第 c 批）：建草稿的 JSON 13 MiB（正文 2 MB，转义后会变大）、每张图 20 MiB。
+	# 数值跟 cloud/api/square_clips.py 的 CREATE_BODY_MAX、IMAGE_BODY_MAX 一起改（测试核对）。
+	# 跟私有区写文件一样：接口进程先查令牌再放大，Caddy 不缓冲，慢慢传的只占接口进程读请求体的闸门。
+	request_body @clip_create {
+		max_size 13MiB
+	}
+	request_body @clip_image {
+		max_size 20MiB
+	}
 
 	header {
 		Strict-Transport-Security "max-age=31536000"
 		-Server
 	}
 
-	# 转给接口进程的两段。匹配条件互斥（@api_other 自己就排除了私有区写文件），跟 handle 的先后无关：
+	# 转给接口进程的四段。匹配条件互斥（@api_other 自己就排除了放大上限的三条），跟 handle 的先后无关：
 	# Caddy 会按路径匹配器的长短给同名指令重排，用命名匹配器、条件互斥就不怕重排。
 	@api_other {
 		path /api/v1/*
 		not {
 			method PUT
 			path /api/v1/private/file
+		}
+		not {
+			method POST
+			path /api/v1/square/clips
+		}
+		not {
+			method PUT
+			path_regexp ^/api/v1/square/clips/[^/]+/images/[^/]+$
 		}
 	}
 
@@ -104,6 +143,20 @@
 			# 只给后端真实的来源地址，不转客户端自己带的 X-Forwarded-For
 			header_up X-Forwarded-For {remote_host}
 			# Host 只留域名，不带端口（接口进程只认域名本身）
+			header_up Host {host}
+		}
+	}
+
+	# 剪藏建草稿、剪藏传图：同样不缓冲（理由同私有区写文件）。
+	handle @clip_create {
+		reverse_proxy 127.0.0.1:8780 {
+			header_up X-Forwarded-For {remote_host}
+			header_up Host {host}
+		}
+	}
+	handle @clip_image {
+		reverse_proxy 127.0.0.1:8780 {
+			header_up X-Forwarded-For {remote_host}
 			header_up Host {host}
 		}
 	}

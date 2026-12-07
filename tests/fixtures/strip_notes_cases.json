@@ -83,6 +83,31 @@
    "server_rejects": true
   },
   {
+   "name": "~~~ 代码块里的划线原样留着",
+   "input": "==划线==\n\n~~~python\nx = '==不是划线=='\n~~~\n\n==再一处==[^note-1]\n\n[^note-1]: 批注\n",
+   "expected": "划线\n\n~~~python\nx = '==不是划线=='\n~~~\n\n再一处\n"
+  },
+  {
+   "name": "泄露四：没关上的 ~~~ 不算代码，后面的笔记照样去掉",
+   "input": "~~~\na == b\n==在代码里==[^note-1]\n\n[^note-1]: 批注\n",
+   "expected": "~~~\na == b\n在代码里\n"
+  },
+  {
+   "name": "泄露五：~~~ 块里的 ``` 不提前关",
+   "input": "~~~\n==甲==\n```\n==乙==\n~~~\n\n==划线==\n",
+   "expected": "~~~\n==甲==\n```\n==乙==\n~~~\n\n划线\n"
+  },
+  {
+   "name": "``` 块里的 ~~~ 也不提前关",
+   "input": "```\n==甲==\n~~~\n==乙==\n```\n\n==划线==[^note-1]\n\n[^note-1]: 批注\n",
+   "expected": "```\n==甲==\n~~~\n==乙==\n```\n\n划线\n"
+  },
+  {
+   "name": "~~~ 开头行的信息串可以有反引号，关闭行个数不少于开头行",
+   "input": "~~~~ `info`\n~~~\n==示例==\n~~~~\n\n==划线==\n",
+   "expected": "~~~~ `info`\n~~~\n==示例==\n~~~~\n\n划线\n"
+  },
+  {
    "name": "文件头只留白名单",
    "input": "---\ntitle: \"一篇文章\"\nsource: \"例子网\"\nurl: \"https://example.com/a\"\npublished: 2026-11-30\nclipped: 2026-12-01\nclipped_at: \"2026-12-01T10:00:00+00:00\"\ntags: [\"甲\", \"乙\"]\ntldr: \"一句话\"\nnote: \"自己的备注\"\nstarred: true\nlater: 2026-12-02T09:00:00+00:00\nstub: true\nlocal_path: /Users/x/a.md\nauthor: 张三\nlang: zh\ndate: 2026-11-30\n---\n\n# 一篇文章\n",
    "expected": "---\ntitle: \"一篇文章\"\nsource: \"例子网\"\nurl: \"https://example.com/a\"\npublished: 2026-11-30\nauthor: 张三\nlang: zh\ndate: 2026-11-30\n---\n\n# 一篇文章\n"

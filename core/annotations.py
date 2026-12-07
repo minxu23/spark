@@ -599,16 +599,17 @@ def annotated_docs(root: str = "") -> list[tuple[str, float, dict]]:
 # ---- 推荐到云端广场前去掉笔记（Spark Cloud v0.3，temp/cloud-分类订阅和广场-spec.md 4.2 节）
 # 剪藏推荐上云前，客户端先调 strip_notes：划线还原成原文，批注号、批注脚注、读后感、「以前的划线」一节、
 # 正文开头的「- 备注：」一行都去掉；文件头只留 SHARE_FRONT_KEYS。服务端用 notes_left 再查一遍。
-# 两边都跳过代码块和行内代码（同一行里成对的单个反引号）。代码块照 CommonMark 的围栏：
-#   开头行：行首最多 3 个空格，3 个以上反引号，后面的信息串里不能有反引号；
-#   关闭行：行首最多 3 个空格，反引号个数不少于开头行，后面只能有空格；
-#   没关上的开头行不算代码，当正文（免得一个落单的 ``` 把后面的笔记全藏起来）。
+# 两边都跳过代码块和行内代码（同一行里成对的单个反引号）。代码块照 CommonMark 的围栏（反引号 ``` 和波浪号 ~~~）：
+#   开头行：行首最多 3 个空格，3 个以上反引号或波浪号；反引号围栏的信息串里不能有反引号，~~~ 的信息串什么都行；
+#   关闭行：行首最多 3 个空格，跟开头行同一种字符，个数不少于开头行，后面只能有空格；
+#   没关上的开头行不算代码，当正文（免得一个落单的 ``` 或 ~~~ 把后面的笔记全藏起来）。
+#   缩进 4 格的代码块不支持（不算代码，按正文去笔记）：跟列表续行分不清，客户端也不认。
 # 服务端 notes_left 另在不跳过代码的正文上查行首的「## 读后感」「[^note-」，代码里有这两样也拒（只多一次 400）。
 # 手机、Mac 的 Swift 版读同一组用例 tests/fixtures/strip_notes_cases.json 对表。个人版别的函数不受影响。
 SHARE_FRONT_KEYS = ("title", "source", "url", "author", "date", "published", "lang")
 CODE_MASK = ""
-_FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,})[^`]*$")
-_FENCE_CLOSE_RE = re.compile(r"^ {0,3}(`{3,})[ \t]*$")
+_FENCE_OPEN_RE = re.compile(r"^ {0,3}(?:(`{3,})[^`]*|(~{3,}).*)$")
+_FENCE_CLOSE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
 _INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
 _SHARE_DROP_HEAD_RE = re.compile(r"^## (?:读后感|以前的划线)[ \t]*$", re.M)
 _SHARE_REFLECTION_RE = re.compile(r"^## 读后感[ \t]*$", re.M)
@@ -631,17 +632,24 @@ def mask_code(text: str) -> str:
 def _fenced_lines(lines: list[str]) -> set[int]:
     """代码块占的行号（含开头行、关闭行）。规则见上面的说明。"""
     n = len(lines)
-    closes = [len(m.group(1)) if (m := _FENCE_CLOSE_RE.match(ln)) else 0 for ln in lines]
-    later = [0] * (n + 1)                    # later[i]：第 i 行及以后最长的关闭行
-    for i in range(n - 1, -1, -1):
-        later[i] = max(closes[i], later[i + 1])
+    closes = {"`": [0] * n, "~": [0] * n}     # closes[字符][i]：第 i 行是这种字符的关闭行时的个数，不是为 0
+    for i, ln in enumerate(lines):
+        if m := _FENCE_CLOSE_RE.match(ln):
+            closes[m.group(1)[0]][i] = len(m.group(1))
+    later = {}                                # later[字符][i]：第 i 行及以后这种字符最长的关闭行
+    for ch, cl in closes.items():
+        lt = [0] * (n + 1)
+        for i in range(n - 1, -1, -1):
+            lt[i] = max(cl[i], lt[i + 1])
+        later[ch] = lt
     code: set[int] = set()
     i = 0
     while i < n:
         m = _FENCE_OPEN_RE.match(lines[i])
-        if m and later[i + 1] >= len(m.group(1)):
-            k = len(m.group(1))
-            j = next(j for j in range(i + 1, n) if closes[j] >= k)
+        fence = m and (m.group(1) or m.group(2))
+        if fence and later[fence[0]][i + 1] >= len(fence):
+            k, cl = len(fence), closes[fence[0]]
+            j = next(j for j in range(i + 1, n) if cl[j] >= k)
             code.update(range(i, j + 1))
             i = j + 1
             continue

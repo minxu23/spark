@@ -107,9 +107,10 @@ def post_recommend():
     except RateLimited as e:
         raise _rate_limited(e.retry_after) from None
     try:
-        if conn.execute("SELECT 1 FROM square_items WHERE path = ? AND status != 'draft'", (path,)).fetchone():
-            # 第 c 批：广场里的剪藏副本在广场锁里查它还是 active 再记（不是就 409 recommend_hidden）
-            from cloud.api import square_clips
+        from cloud.api import square_clips
+        if square_clips.store.is_clip_path(conn, path):
+            # 第 c 批：广场里的剪藏副本在广场锁里查它还是 active 再记（不是就 409 recommend_hidden）。
+            # 只认 active/hidden 的行：落到已有文章的草稿行（draft/removed）不算，见 is_clip_path
             created = square_clips.post_on_clip(conn, path, note)
         else:
             created = recommend.post(conn, me, path, note)

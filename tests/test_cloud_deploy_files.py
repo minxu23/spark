@@ -622,14 +622,14 @@ def _handle_block(code: str, matcher: str) -> str:
 def test_caddy_only_proxies_api_v1():
     code = _caddy_code()
     proxies = re.findall(r"reverse_proxy\s+(\S+)", code)
-    assert proxies == [f"127.0.0.1:{config.DEFAULT_PORT}"] * 2
+    assert proxies == [f"127.0.0.1:{config.DEFAULT_PORT}"] * 4
     handles = re.findall(r"^\s*handle(?:\s+([^\s{]+))?\s*\{", code, re.M)
-    assert handles == ["@private_put", "@api_other", "@reset_page", ""], handles
-    # 两段 reverse_proxy 各在一个 handle 里；@api_other 只管 /api/v1/*；兜底那一块回 404
-    for name in ("@private_put", "@api_other"):
+    assert handles == ["@private_put", "@clip_create", "@clip_image", "@api_other", "@reset_page", ""], handles
+    # 四段 reverse_proxy 各在一个 handle 里；@api_other 只管 /api/v1/*；兜底那一块回 404
+    for name in ("@private_put", "@clip_create", "@clip_image", "@api_other"):
         assert "reverse_proxy" in _handle_block(code, name)
     other = [line.strip() for line in _matcher_body(code, "@api_other").splitlines() if line.strip()]
-    assert other == ["path /api/v1/*", "not {", *PRIVATE_PUT_LINES, "}"], other
+    assert other == ["path /api/v1/*", *NOT_BIG_LINES], other
     tail = code.split("\n\thandle {", 1)[1]
     assert re.match(r"\s*respond 404\s*\}", tail)
     for word in ("php_fastcgi", "redir", "route"):
@@ -665,14 +665,25 @@ def _matcher_body(code: str, name: str) -> str:
 
 
 PRIVATE_PUT_LINES = ["method PUT", "path /api/v1/private/file"]
+CLIP_CREATE_LINES = ["method POST", "path /api/v1/square/clips"]
+CLIP_IMAGE_LINES = ["method PUT", "path_regexp ^/api/v1/square/clips/[^/]+/images/[^/]+$"]
+# 「不是放大上限的那三条」：三个 not 块同时成立
+NOT_BIG_LINES = ["not {", *PRIVATE_PUT_LINES, "}", "not {", *CLIP_CREATE_LINES, "}", "not {", *CLIP_IMAGE_LINES, "}"]
 
 
 def test_caddy_body_limit_matches_api():
     from cloud.api import app as api_app
+    from cloud.api import square_clips as api_clips
     from cloud.private import files as private_files
     code = _caddy_code()
     limits = _body_limits(code)
-    assert set(limits) == {"@private_put", "@not_private_put"}, limits
+    assert set(limits) == {"@private_put", "@clip_create", "@clip_image", "@not_private_put"}, limits
+    # 剪藏推荐的两条（v0.3 审查后补）：跟接口进程放大后的上限一样
+    assert limits["@clip_create"] == api_clips.CREATE_BODY_MAX
+    assert limits["@clip_image"] == api_clips.IMAGE_BODY_MAX
+    for name, want in (("@clip_create", CLIP_CREATE_LINES), ("@clip_image", CLIP_IMAGE_LINES)):
+        got = [line.strip() for line in _matcher_body(code, name).splitlines() if line.strip()]
+        assert got == want, (name, got)
     # 其余路径：跟接口进程的 MAX_BODY_BYTES 一样
     assert limits["@not_private_put"] == api_app.MAX_BODY_BYTES
     # 私有区写文件：跟 cloud.json 的 private_file_mb 默认值一样（接口进程按 file_mb × 1024 × 1024 限）
@@ -683,9 +694,9 @@ def test_caddy_body_limit_matches_api():
     put = [line.strip() for line in _matcher_body(code, "@private_put").splitlines() if line.strip()]
     assert put == PRIVATE_PUT_LINES, put
     neg = [line.strip() for line in _matcher_body(code, "@not_private_put").splitlines() if line.strip()]
-    assert neg == ["not {", *PRIVATE_PUT_LINES, "}"], neg
+    assert neg == NOT_BIG_LINES, neg
     # 不在 handle 里另设上限，也没有不带匹配器的 request_body
-    assert len(re.findall(r"^\s*request_body\b", code, re.M)) == 2
+    assert len(re.findall(r"^\s*request_body\b", code, re.M)) == 4
 
 
 def test_caddy_buffers_bodies_except_private_put():
@@ -697,7 +708,10 @@ def test_caddy_buffers_bodies_except_private_put():
     m = re.findall(r"^\s*request_buffers\s+(\d+)(KiB|MiB)\s*$", other, re.M)
     assert len(m) == 1, other
     assert int(m[0][0]) * _SIZE_UNITS[m[0][1]] == api_app.MAX_BODY_BYTES
-    assert "request_buffers" not in _handle_block(code, "@private_put")
+    for name in ("@private_put", "@clip_create", "@clip_image"):
+        assert "request_buffers" not in _handle_block(code, name)
+        assert "header_up X-Forwarded-For {remote_host}" in _handle_block(code, name)
+        assert "header_up Host {host}" in _handle_block(code, name)
     assert len(re.findall(r"^\s*request_buffers\b", code, re.M)) == 1
     for word in ("response_buffers", "flush_interval"):
         assert word not in code, word
@@ -720,6 +734,24 @@ def test_caddy_private_put_path_is_the_api_route():
     assert len(rules) == 1
     assert rules[0].rule == PRIVATE_PUT_LINES[1].split(" ", 1)[1]
     assert set(rules[0].methods) - {"HEAD", "OPTIONS"} == {"PUT"}
+
+
+def test_caddy_clip_paths_are_the_api_routes():
+    """Caddy 放大上限的剪藏两条，就是接口进程里放大上限的两个端点（cloud/api/square_clips.py）。"""
+    from cloud.api import app as api_app
+    from cloud.api import square_clips as api_clips
+    app = api_app.create_app("/nonexistent", "spark.example.com")
+    by_ep = {r.endpoint: r for r in app.url_map.iter_rules()}
+    create = by_ep[api_clips.CREATE_ENDPOINT]
+    assert create.rule == CLIP_CREATE_LINES[1].split(" ", 1)[1]
+    assert set(create.methods) - {"HEAD", "OPTIONS"} == {"POST"}
+    image = by_ep[api_clips.IMAGE_ENDPOINT]
+    assert set(image.methods) - {"HEAD", "OPTIONS"} == {"PUT"}
+    pattern = re.compile(CLIP_IMAGE_LINES[1].split(" ", 1)[1])
+    sample = image.rule.replace("<draft_id>", "0123abcd").replace("<name>", "0123456789abcdef.png")
+    assert pattern.fullmatch(sample), (image.rule, sample)
+    assert not pattern.fullmatch("/api/v1/square/clips/x/images/a/b")
+    assert not pattern.fullmatch("/api/v1/square/clips/x/publish")
 
 
 def test_caddy_read_body_long_enough_for_private_file():
@@ -1105,12 +1137,12 @@ def test_caddy_everything_else_is_still_404_and_nothing_reaches_console():
     assert re.match(r"\s*respond 404\s*\}", tail)
     # reverse_proxy 仍然只有两个，都是 8780；找回密码那一段里没有
     assert "reverse_proxy" not in _reset_handle()
-    assert re.findall(r"reverse_proxy\s+(\S+)", code) == [f"127.0.0.1:{config.DEFAULT_PORT}"] * 2
+    assert re.findall(r"reverse_proxy\s+(\S+)", code) == [f"127.0.0.1:{config.DEFAULT_PORT}"] * 4
     assert str(config.DEFAULT_CONSOLE_PORT) not in _caddy_text_without_console_snippet()
     assert not re.search(r"(?<!\d)87(8[1-9]|9\d)(?!\d)", code)
-    # @api_other 的条件没动
+    # @api_other 的条件：只排除放大上限的三条
     other = [line.strip() for line in _matcher_body(code, "@api_other").splitlines() if line.strip()]
-    assert other == ["path /api/v1/*", "not {", *PRIVATE_PUT_LINES, "}"], other
+    assert other == ["path /api/v1/*", *NOT_BIG_LINES], other
 
 
 def test_host_release_checks_caddy_can_read_the_reset_page():

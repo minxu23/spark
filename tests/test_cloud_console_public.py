@@ -861,3 +861,122 @@ def test_set_role改成editor_不清动态码(root, secret):
                        str(root), io.StringIO(), io.StringIO())
     assert rc == 0
     assert _q(root, "SELECT totp_secret_enc FROM accounts WHERE email = ?", (ADMIN,))[0]["totp_secret_enc"]
+
+
+# ---------------------------------------------------------------- v0.3 整段审查后修（12-07）
+
+def _seed_failures(root, n, step="totp"):
+    from cloud.db.connection import transaction
+    from cloud.accounts.common import audit
+    conn = _conn(root)
+    aid = _id(root, ADMIN)
+    try:
+        with transaction(conn):
+            for _ in range(n):
+                audit(conn, "console-public", "console.login_failed", aid,
+                      f"via=public ip=x email=e step={step}", at=int(time.time()) - 10)
+    finally:
+        conn.close()
+
+
+def test_动态码失败上限_并发登录也不超过上限(root, secret, monkeypatch):
+    """审查第 2 条：数失败次数和记这次失败在同一个写事务里。已错 9 次时 8 个并发的错码登录，
+    只有 1 个真去核对动态码（记 step=totp），别的都是 totp_locked；总数正好到上限。"""
+    _seed_failures(root, auth.TOTP_FAIL_CAP - 1)
+    real = totp.match_step
+
+    def slow(*a, **k):
+        time.sleep(0.3)                    # 把核对拉长：数完次数到记下失败之间的空档变大，并发的都挤进来
+        return real(*a, **k)
+
+    monkeypatch.setattr(totp, "match_step", slow)
+    n = 8
+    barrier = threading.Barrier(n)
+    results = []
+    bad = _wrong(secret)
+
+    def go(i):
+        conn = _conn(root)
+        try:
+            barrier.wait()
+            auth.login_public(conn, ADMIN, PW, bad, KEY, source=f"198.51.100.{i}", source_ip=f"198.51.100.{i}")
+            results.append("ok")
+        except auth.LoginFailed as e:
+            results.append(e.step)
+        finally:
+            conn.close()
+
+    threads = [threading.Thread(target=go, args=(i + 1,)) for i in range(n)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(60)
+    assert sorted(results) == ["totp"] + ["totp_locked"] * (n - 1), results
+    conn = _conn(root)
+    try:
+        assert auth.totp_failures(conn, _id(root, ADMIN)) == auth.TOTP_FAIL_CAP
+    finally:
+        conn.close()
+    # 每次失败只写一条审计（不因为在事务里写过、出了事务又写一遍）
+    rows = _q(root, "SELECT detail FROM audit_log WHERE action = 'console.login_failed' AND detail LIKE '%198.51.100.%'")
+    assert len(rows) == n
+
+
+def test_动态码错_审计只写一条_带IP和step(app, root, secret):
+    _fresh_step(secret)
+    since = _last_audit(root)
+    login(Browser(app), ADMIN, PW, _wrong(secret), expect=401)
+    rows = _audit(root, since)
+    assert [x["action"] for x in rows] == ["console.login_failed"]
+    assert rows[0]["detail"].endswith("step=totp") and f"ip={IP}" in rows[0]["detail"]
+
+
+def _new_secret(out: str) -> bytes:
+    code = re.search(r"设置码（Base32）：([A-Z2-7]+)", out).group(1)
+    return base64.b32decode(code + "=" * (-len(code) % 8))
+
+
+def _last_step(root):
+    return _q(root, "SELECT totp_last_step FROM accounts WHERE email = ?", (ADMIN,))[0]["totp_last_step"]
+
+
+def test_reset以后_同一个时间片里新密钥的码能登(app, root, secret):
+    """审查第 3 条：totp-setup --reset 在同一条 UPDATE 里清 totp_last_step。不清的话，重设后 30 秒内
+    第一次登录会被当成重放。"""
+    _fresh_step(secret)
+    login(Browser(app), code=_code(secret))
+    assert _last_step(root) == totp.step_of(time.time())
+    rc, out, err = _cli(root, "totp-setup", reset=True)
+    assert rc == 0, err
+    assert _last_step(root) is None
+    login(Browser(app, ip="198.51.100.9"), code=_code(_new_secret(out)))
+
+
+def test_clear以后_totp_last_step也清掉(app, root, secret):
+    _fresh_step(secret)
+    login(Browser(app), code=_code(secret))
+    assert _last_step(root) is not None
+    rc, _, err = _cli(root, "totp-clear", yes=True)
+    assert rc == 0, err
+    assert _last_step(root) is None
+    rc, out, err = _cli(root, "totp-setup")
+    assert rc == 0, err
+    login(Browser(app, ip="198.51.100.9"), code=_code(_new_secret(out)))
+
+
+def test_公网重复登录_作废旧会话的审计带via和IP(app, root, secret):
+    """审查第 7 条：已登录时再登录，旧会话作废；这条 console.logout 也带 via=public 和来源 IP。"""
+    _fresh_step(secret)
+    b = Browser(app)
+    login(b, code=_code(secret))
+    old = b.jar[guard.SESSION_COOKIE]
+    since = _last_audit(root)
+    nonce = guard.new_login_nonce()          # 登录页对已登录的会跳走：直接带上登录 Cookie 提交
+    b.jar[guard.LOGIN_COOKIE] = nonce
+    r = b.post("/login", data={"csrf": nonce, "email": ADMIN, "password": PW, "code": _code(secret, 1)})
+    assert r.status_code == 303, _text(r)[:300]
+    assert b.jar[guard.SESSION_COOKIE] != old
+    rows = _audit(root, since)
+    logout = [x for x in rows if x["action"] == "console.logout"]
+    assert len(logout) == 1, rows
+    assert logout[0]["detail"].endswith(f" via=public ip={IP}"), logout[0]["detail"]

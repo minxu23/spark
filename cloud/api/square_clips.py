@@ -127,7 +127,6 @@ def create():
     except RateLimited as e:
         raise _rate_limited(e.retry_after) from None
     try:
-        store._precheck(conn, me, None)
         out = store.create_draft(conn, _lib(), me, body["markdown"], note, images, _lookup(conn))
     except BaseException:
         recommend.release_slot(conn, slot)

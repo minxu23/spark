@@ -352,7 +352,7 @@ def create_app(data_root: str, *, limiter: SourceLimiter | None = None, gate: Au
 
     def _logged_in(issued):
         if g.admin is not None:                 # 已登录时再登录：旧会话作废，只留新的
-            auth.logout(db(), g.admin)
+            auth.logout(db(), g.admin, note=web.audit_note())   # 公网模式带 via=public 和来源 IP
         resp = redirect(web.to("/"), code=303)
         resp.set_cookie(guard.SESSION_COOKIE, issued.token, **guard.cookie_options(_secure(), path=web.root() or "/"))
         opts = guard.cookie_options(_secure(), path=_login_cookie_path())

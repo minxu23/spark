@@ -135,7 +135,7 @@ def run(args, data_root: str, out, err, stdin=None) -> int:
             return EXIT_OK
         if action == "totp-clear":
             with transaction(conn):
-                had = conn.execute("UPDATE accounts SET totp_secret_enc = NULL WHERE id = ?"
+                had = conn.execute("UPDATE accounts SET totp_secret_enc = NULL, totp_last_step = NULL WHERE id = ?"
                                    " AND totp_secret_enc IS NOT NULL", (row["id"],)).rowcount
                 n = _revoke_console(conn, row["id"], t)
                 audit(conn, ADMIN_ACTOR, "console.totp_clear", row["id"], f"had={had} revoked_sessions={n}", at=t)
@@ -147,7 +147,8 @@ def run(args, data_root: str, out, err, stdin=None) -> int:
         secret = totp.new_secret()
         stored = totp.encrypt_secret(key, row["id"], secret)
         with transaction(conn):
-            cur = conn.execute("UPDATE accounts SET totp_secret_enc = ? WHERE id = ? AND role IN ('admin', 'editor')"
+            cur = conn.execute("UPDATE accounts SET totp_secret_enc = ?, totp_last_step = NULL WHERE id = ?"
+                               " AND role IN ('admin', 'editor')"
                                " AND status = 'active'", (stored, row["id"]))
             if cur.rowcount != 1:
                 raise LookupError("这个账号不是在用的管理员")
