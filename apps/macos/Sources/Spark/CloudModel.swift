@@ -41,10 +41,12 @@ enum CloudRender {
 @MainActor
 final class CloudImageSchemeHandler: NSObject, WKURLSchemeHandler {
     private var active: [ObjectIdentifier: Task<Void, Never>] = [:]
+    /// 「我的」里的文章不取图：关掉后一律回 404
+    var enabled = true
 
     func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
         let id = ObjectIdentifier(urlSchemeTask)
-        guard let url = urlSchemeTask.request.url, let req = CloudLogic.imageRequest(url) else {
+        guard enabled, let url = urlSchemeTask.request.url, let req = CloudLogic.imageRequest(url) else {
             finish(urlSchemeTask, url: urlSchemeTask.request.url, status: 404, mime: "text/plain", data: Data())
             return
         }
@@ -92,7 +94,9 @@ final class CloudReaderPane: NSObject, WKNavigationDelegate, WKUIDelegate {
         webView.uiDelegate = self
     }
 
-    func show(html: String) {
+    /// 公共文章取图，「我的」里的不取
+    func show(html: String, images imagesOn: Bool) {
+        images.enabled = imagesOn
         gate.arm()
         webView.loadHTMLString(html, baseURL: SparkServer.baseURL)
     }
@@ -129,85 +133,159 @@ struct CloudWebHost: NSViewRepresentable {
 
 @MainActor
 final class CloudModel: ObservableObject {
-    enum Part: Hashable { case latest, follow }
-    enum ReadState: Equatable { case idle, loading, ready(fromCache: Bool), failed(String) }
+    enum ReadState: Equatable { case idle, loading, ready(fromCache: Bool), failed(String), unsupported(name: String) }
     struct Meta: Equatable {
         let path: String
         let title: String
         let subName: String
         let date: String
     }
+    /// 读哪一篇：公共库里的一条，或「我的」里的一个文件
+    private enum Target {
+        case pub(CloudLatestItem)
+        case mine(path: String, title: String)
+    }
 
-    @Published var part: Part = .latest
     @Published var picked: String?
     @Published private(set) var state: ReadState = .idle
     @Published private(set) var meta: Meta?
     @Published private(set) var sourceURL: URL?
+    /// 「···」菜单打开的表单和确认框（挂在侧栏上）
+    @Published var showFollows = false
+    @Published var confirmChange = false
+    /// ⌘R 在「我的」里加一，清单重取
+    @Published private(set) var mineReload = 0
     let reader = CloudReaderPane()
     private var loadTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
+    private var shownTab: String?
 
-    /// 选中一篇：取正文、交给本机服务渲染、显示
-    func open(_ item: CloudLatestItem) {
+    // MARK: 侧栏
+
+    /// 侧栏「云端」一节的行（没填地址只有一行「连接 Spark Cloud…」）。读会话和目录，界面会跟着变
+    func rows() -> [CloudLogic.Row] {
+        CloudLogic.sidebarRows(hasEndpoint: CloudSession.shared.endpoint != nil, catalog: CloudStore.shared.catalog)
+    }
+
+    var account: CloudLogic.Account {
+        let s = CloudSession.shared
+        return CloudLogic.Account(hasEndpoint: s.endpoint != nil, loggedIn: s.loggedIn, email: s.email,
+                                  expires: s.expiresAt, host: s.endpoint?.id ?? "")
+    }
+
+    /// 存着的栏现在没有了：按目录回落（只用来显示和高亮，不写回，存着的「其他」在目录还没取到时不丢）
+    func shownTab(_ tab: String) -> String { CloudKinds.shown(tab, catalog: CloudStore.shared.catalog) }
+
+    func logout() { CloudSession.shared.logout() }
+
+    // MARK: 读一篇
+
+    /// 选中公共库里的一条：取正文、交给本机服务渲染、显示
+    func open(_ item: CloudLatestItem) { load(.pub(item)) }
+
+    /// 选中「我的」里的一个文件：GET /private/file，不缓存、不取图
+    func openMine(path: String) {
+        // 不是 .md：不取、不渲染、不下载、不写盘，右边只写一句话和文件名
+        if case .unsupported(let name) = CloudLogic.mineOpen(path) {
+            loadTask?.cancel(); loadTask = nil
+            lastTarget = nil
+            meta = nil; sourceURL = nil
+            reader.clear()
+            state = .unsupported(name: name)
+            return
+        }
+        load(.mine(path: path, title: ((path as NSString).lastPathComponent as NSString).deletingPathExtension))
+    }
+
+    private func load(_ target: Target) {
         loadTask?.cancel()
-        lastItem = item
-        meta = Meta(path: item.path, title: item.title, subName: item.subName, date: item.date)
+        lastTarget = target
+        let path: String
+        switch target {
+        case .pub(let item):
+            path = item.path
+            meta = Meta(path: item.path, title: item.title, subName: item.subName, date: item.date)
+        case .mine(let p, let title):
+            path = p
+            meta = Meta(path: p, title: title, subName: "我的", date: "")
+        }
         sourceURL = nil
         state = .loading
         let gen = CloudSession.shared.generation
         loadTask = Task { [weak self] in
             do {
-                let r = try await CloudStore.shared.article(item.path)
-                let html = try await CloudRender.render(markdown: r.text, path: item.path)
-                guard let self, !Task.isCancelled, self.meta?.path == item.path, CloudSession.shared.generation == gen else { return }
-                self.reader.show(html: html)
-                self.sourceURL = CloudLogic.sourceURL(markdown: r.text)
-                self.state = .ready(fromCache: r.fromCache)
+                let text: String, fromCache: Bool, renderPath: String, images: Bool
+                switch target {
+                case .pub:
+                    let r = try await CloudStore.shared.article(path)
+                    (text, fromCache, renderPath, images) = (r.text, r.fromCache, path, true)
+                case .mine:
+                    (text, fromCache, renderPath, images) = (try await CloudPrivate.file(path), false, "", false)
+                }
+                let html = try await CloudRender.render(markdown: text, path: renderPath)
+                guard let self, !Task.isCancelled, self.meta?.path == path, CloudSession.shared.generation == gen else { return }
+                self.reader.show(html: html, images: images)
+                self.sourceURL = CloudLogic.sourceURL(markdown: text)
+                self.state = .ready(fromCache: fromCache)
             } catch is CancellationError {
             } catch {
-                guard let self, !Task.isCancelled, self.meta?.path == item.path else { return }
+                guard let self, !Task.isCancelled, self.meta?.path == path else { return }
                 self.state = .failed((error as? CloudRenderError)?.text ?? cloudMessage(error))
             }
         }
     }
 
-    /// 最近一次 open 的那篇（加载失败后「重试」、⌘R 用）
-    private var lastItem: CloudLatestItem?
+    /// 最近一次打开的那篇（加载失败后「重试」、⌘R 用）
+    private var lastTarget: Target?
     /// reset 时的会话代号：CloudView 出现时比一下，不同说明不在云端页时换过服务器或重新登录
     private var seenGeneration = CloudSession.shared.generation
 
     /// 加载失败后重试同一篇（picked 没变，onChange 不会再触发）
     func retry() {
-        if let lastItem { open(lastItem) }
+        if let lastTarget { load(lastTarget) }
     }
 
     func resetIfStale() {
         if seenGeneration != CloudSession.shared.generation { reset() }
     }
 
-    /// 退出登录、换服务器、登录过期：丢掉当前文章
+    /// 换了一栏：丢掉上一栏打开的那篇
+    func tabChanged(_ tab: String) {
+        guard shownTab != tab else { return }
+        let first = shownTab == nil
+        shownTab = tab
+        if !first { reset() }
+    }
+
+    /// 退出登录、换服务器、登录过期、换栏：丢掉当前文章
     func reset() {
         loadTask?.cancel(); loadTask = nil
         seenGeneration = CloudSession.shared.generation
-        lastItem = nil
+        lastTarget = nil
         picked = nil; meta = nil; sourceURL = nil; state = .idle
         reader.clear()
     }
 
-    /// ⌘R：刷新当前这一页的列表
-    func refresh() {
+    /// ⌘R：刷新当前这一栏。「我的」重取清单；种类栏重取最新和目录；「…还在做」的栏没有东西可刷
+    func refresh(tab: String) {
         guard CloudSession.shared.loggedIn else { return }
         if case .failed = state { retry() }   // 正文没打开：⌘R 也重试这一篇
         refreshTask?.cancel()
-        refreshTask = Task {
-            if part == .latest { await CloudStore.shared.reloadLatest() } else { await CloudStore.shared.reloadCatalog() }
+        switch CloudLogic.tabBody(tab, catalog: CloudStore.shared.catalog) {
+        case .soon: break
+        case .mine: mineReload += 1
+        case .kind:
+            refreshTask = Task {
+                await CloudStore.shared.reloadLatest()
+                await CloudStore.shared.reloadCatalog()
+            }
         }
     }
 
-    /// 上一篇、下一篇（菜单「前往」）
-    func step(_ delta: Int) {
-        guard part == .latest else { return }
-        let list = CloudStore.shared.latest
+    /// 上一篇、下一篇（菜单「前往」）：只在种类栏里
+    func step(_ delta: Int, tab: String) {
+        guard case .kind(let kind) = CloudLogic.tabBody(tab, catalog: CloudStore.shared.catalog) else { return }
+        let list = CloudKinds.items(CloudStore.shared.latest, kind: kind, catalog: CloudStore.shared.catalog)
         guard let at = list.firstIndex(where: { $0.path == picked }), list.indices.contains(at + delta) else { return }
         picked = list[at + delta].path
     }

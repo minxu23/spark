@@ -1,23 +1,101 @@
 import SwiftUI
 
-/// 侧栏「云端」：没登录是登录卡片（CloudGate），登录后左边列表、右边阅读页。
+/// 侧栏「云端」一节里某一栏的内容：没填地址、没登录、登录过期都是登录卡片（CloudGate，登录后还在这一栏）；
+/// 登录后星标、稍后再读、广场是「还在做」，种类栏左边列表右边阅读页，「我的」是私有区清单。
 /// 只读：没有划线、批注、星标、放进保险箱。内容不进「最新」、搜索、笔记库
 struct CloudView: View {
     @ObservedObject var model: CloudModel
+    let tab: String
     @State private var session = CloudSession.shared
+    @State private var store = CloudStore.shared
 
     var body: some View {
         Group {
-            if session.loggedIn {
-                CloudBrowser(model: model)
-            } else {
+            switch CloudLogic.stage(hasEndpoint: session.endpoint != nil, loggedIn: session.loggedIn) {
+            case .gate:
                 CloudGate()
+            case .content:
+                CloudBrowser(model: model, body: CloudLogic.tabBody(tab, catalog: store.catalog))
+                    // 目录在哪一栏都要有：侧栏「其他」和存着的栏回落都靠它
+                    .task(id: session.generation) { if !store.catalogLoaded { await store.reloadCatalog() } }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(SparkTheme.bgWindow)
         .onChange(of: session.generation) { model.reset() }
-        .onAppear { model.resetIfStale() }   // 停在别的页面时换了服务器、重新登录：回来先丢掉旧文章
+        .onChange(of: CloudKinds.shown(tab, catalog: store.catalog)) { _, now in model.tabChanged(now) }
+        .onAppear {
+            model.resetIfStale()   // 停在别的页面时换了服务器、重新登录：回来先丢掉旧文章
+            model.tabChanged(CloudKinds.shown(tab, catalog: store.catalog))
+        }
+    }
+}
+
+/// 侧栏「云端」节标题的「···」菜单挂的表单和确认框
+struct CloudDialogs: ViewModifier {
+    @ObservedObject var cloud: CloudModel
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(isPresented: $cloud.showFollows) { CloudFollowSheet() }
+            .confirmationDialog("换服务器会退出登录，并清掉云端内容的缓存，要重新登录。", isPresented: $cloud.confirmChange, titleVisibility: .visible) {
+                Button("退出并换服务器", role: .destructive) { cloud.logout() }
+            }
+    }
+}
+
+/// 「管理关注」：开关拨失败会拨回并提示；下架的订阅只能关
+struct CloudFollowSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var store = CloudStore.shared
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("管理关注").font(.headline)
+                Spacer()
+                Button("完成") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+            .padding(14)
+            Divider()
+            if let e = store.catalogError { note(e) }
+            if let n = store.followNote { note(n) }
+            if store.catalog.isEmpty && store.catalogLoaded {
+                Text("服务器上还没有订阅").foregroundStyle(SparkTheme.inkSecondary).padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if store.catalog.isEmpty {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List {
+                    ForEach(store.catalog) { s in
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(s.name).foregroundStyle(SparkTheme.inkPrimary)
+                                if s.removed { Text("已下架").font(.caption).foregroundStyle(SparkTheme.inkMuted) }
+                                else if !s.description.isEmpty {
+                                    Text(s.description).font(.caption).foregroundStyle(SparkTheme.inkMuted).lineLimit(2)
+                                }
+                            }
+                            Spacer(minLength: 0)
+                            if s.removed {
+                                if s.following { Button("取消关注") { Task { await store.setFollow(s.id, on: false) } }.buttonStyle(.borderless) }
+                            } else {
+                                Toggle("关注 \(s.name)", isOn: Binding(get: { s.following }, set: { on in Task { await store.setFollow(s.id, on: on) } }))
+                                    .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                            }
+                        }
+                        .padding(.vertical, 3)
+                    }
+                }
+                .listStyle(.inset)
+            }
+        }
+        .frame(width: 460, height: 460)
+        .task { if !store.catalogLoaded { await store.reloadCatalog() } }
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text).font(.caption).foregroundStyle(Color.red)
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 4)
     }
 }
 
@@ -113,79 +191,130 @@ struct CloudGate: View {
 
 private struct CloudBrowser: View {
     @ObservedObject var model: CloudModel
+    let tabBody: CloudLogic.TabBody
     @State private var session = CloudSession.shared
     @State private var store = CloudStore.shared
-    @State private var confirmChange = false
-    @State private var followNoteID: String?
+    /// 这一栏挑不到内容时自动往下取了几页（每次进栏、点「再往前找」从 0 算）。最多 CloudLogic.autoPageLimit 页，免得把整个最新一页页取完
+    @State private var autoPages = 0
+
+    init(model: CloudModel, body tabBody: CloudLogic.TabBody) {
+        self.model = model
+        self.tabBody = tabBody
+    }
 
     var body: some View {
-        HSplitView {
-            VStack(spacing: 0) {
-                header
-                Divider()
-                if model.part == .latest { latestList } else { followList }
+        Group {
+            switch tabBody {
+            case .soon(let text):
+                Text(text).foregroundStyle(SparkTheme.inkSecondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+            case .kind(let kind):
+                HSplitView {
+                    VStack(spacing: 0) {
+                        header(title: CloudLogic.tabTitle(CloudKinds.tab(kind)), showOffline: true)
+                        Divider()
+                        kindList(kind)
+                    }
+                    .frame(minWidth: 280, idealWidth: 340, maxWidth: 420)
+                    .background(SparkTheme.bgList)
+                    reader.frame(minWidth: 400)
+                }
+            case .mine:
+                HSplitView {
+                    VStack(spacing: 0) {
+                        header(title: "我的", showOffline: false)
+                        Divider()
+                        CloudMineList(model: model)
+                    }
+                    .frame(minWidth: 280, idealWidth: 340, maxWidth: 420)
+                    .background(SparkTheme.bgList)
+                    reader.frame(minWidth: 400)
+                }
             }
-            .frame(minWidth: 280, idealWidth: 340, maxWidth: 420)
-            .background(SparkTheme.bgList)
-            reader.frame(minWidth: 400)
         }
-        .task(id: "\(session.generation)|\(store.latestLoaded)") {      // 关注变了（latestLoaded 置 false）也重取
+        // 关注变了（latestLoaded 置 false）也重取；id 带上「是不是种类栏」：从「我的」切到论文时重跑
+        .task(id: "\(session.generation)|\(store.latestLoaded)|\(isKindTab)") {
+            guard isKindTab else { return }
             if !store.latestLoaded { await store.reloadLatest() }
             if !store.catalogLoaded { await store.reloadCatalog() }
         }
-        .confirmationDialog("换服务器会退出登录，并清掉云端内容的缓存，要重新登录。", isPresented: $confirmChange, titleVisibility: .visible) {
-            Button("退出并换服务器", role: .destructive) { session.logout() }
-        }
         .onChange(of: model.picked) {
-            if let p = model.picked, let item = store.latest.first(where: { $0.path == p }) { model.open(item) }
+            guard case .kind = tabBody, let p = model.picked, let item = store.latest.first(where: { $0.path == p }) else { return }
+            model.open(item)
         }
     }
 
-    private var header: some View {
+    private var isKindTab: Bool {
+        if case .kind = tabBody { return true }
+        return false
+    }
+
+    private func header(title: String, showOffline: Bool) -> some View {
         HStack(spacing: 8) {
-            Picker("内容", selection: $model.part) {
-                Text("最新").tag(CloudModel.Part.latest)
-                Text("关注").tag(CloudModel.Part.follow)
-            }
-            .pickerStyle(.segmented).labelsHidden().fixedSize()
+            Text(title).font(.callout.weight(.semibold))
             Spacer()
-            if store.offline && model.part == .latest {
+            if showOffline && store.offline {
                 Text("离线").font(.caption).padding(.horizontal, 6).padding(.vertical, 1)
                     .background(SparkTheme.statusWarn.opacity(0.2), in: Capsule()).foregroundStyle(SparkTheme.statusWarn)
             }
-            Button { model.refresh() } label: { Image(systemName: "arrow.clockwise") }
+            Button { if let t = tabValue { model.refresh(tab: t) } } label: { Image(systemName: "arrow.clockwise") }
                 .buttonStyle(.borderless).help("刷新（⌘R）")
                 .disabled(store.latestLoading)
-            Menu {
-                Text("已登录：\(session.email)")
-                if let exp = session.expiresAt { Text("有效期到 \(exp.formatted(date: .abbreviated, time: .omitted))") }
-                Text("服务器：\(session.endpoint?.id ?? "")")
-                Divider()
-                Button("更换服务器…") { confirmChange = true }
-                Button("退出登录") { session.logout() }
-            } label: {
-                Image(systemName: "person.crop.circle")
-            }
-            .menuStyle(.borderlessButton).fixedSize().help("账号")
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
     }
 
-    // MARK: 最新
+    private var tabValue: String? {
+        switch tabBody {
+        case .soon: return nil
+        case .mine: return CloudKinds.mine
+        case .kind(let k): return CloudKinds.tab(k)
+        }
+    }
 
-    private var latestList: some View {
+    // MARK: 种类栏（论文、会议、播客……）：从最新里按订阅的种类挑
+
+    private func kindList(_ kind: String) -> some View {
+        let shown = CloudKinds.items(store.latest, kind: kind, catalog: store.catalog)
+        return kindListBody(kind, shown).onChange(of: kind) { autoPages = 0 }
+    }
+
+    private func kindListBody(_ kind: String, _ shown: [CloudLatestItem]) -> some View {
         VStack(spacing: 0) {
             if store.offline { note("没连上网，显示上次看过的内容") }
+            if let e = store.catalogError { note(e, danger: true) }
             if let e = store.latestError { note(e, danger: true) }
-            if store.latest.isEmpty && store.latestLoaded {
+            if shown.isEmpty && store.latestLoaded && store.nextBefore == nil {
                 let noFollows = store.catalogLoaded && !store.catalog.contains { $0.following }
                 Text(CloudLogic.emptyLatest(noFollows: noFollows)).foregroundStyle(SparkTheme.inkSecondary)
                     .multilineTextAlignment(.center).padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if store.latest.isEmpty {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if shown.isEmpty {
+                switch CloudLogic.kindFill(catalogLoaded: store.catalogLoaded, catalogFailed: store.catalogError != nil,
+                                           failed: store.latestError != nil, autoPages: autoPages) {
+                case .catalogRetry:
+                    Button("重试") { Task { await store.reloadCatalog() } }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                case .wait:
+                    // 目录还没到：不知道哪些订阅属于这一类，先不往下取
+                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                case .retry:
+                    Button("重试") { Task { await store.loadMore() } }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                case .stop:
+                    VStack(spacing: 10) {
+                        Text("这一类暂时没有内容").foregroundStyle(SparkTheme.inkSecondary)
+                        Button("再往前找") { autoPages = 0 }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                case .fetch:
+                    // 这一类还不够：接着往下取一页。id 带上翻页位置和错误，取回来没变化也不会卡住
+                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .task(id: "\(store.latest.count)|\(store.nextBefore ?? "")|\(autoPages)") {
+                            guard store.latestLoaded, !store.latestLoading else { return }
+                            autoPages += 1
+                            await store.loadMore()
+                        }
+                }
             } else {
                 List(selection: $model.picked) {
-                    ForEach(store.latest) { item in
+                    ForEach(shown) { item in
                         VStack(alignment: .leading, spacing: 3) {
                             Text(item.title).lineLimit(2).foregroundStyle(SparkTheme.inkPrimary)
                             Text([item.subName, CloudParse.dayLabel(item.date)].filter { !$0.isEmpty }.joined(separator: "  "))
@@ -193,49 +322,9 @@ private struct CloudBrowser: View {
                         }
                         .padding(.vertical, 3)
                         .tag(item.path)
-                        .onAppear { if item.id == store.latest.last?.id { Task { await store.loadMore() } } }
+                        .onAppear { if item.id == shown.last?.id { Task { await store.loadMore() } } }
                     }
                     if store.latestLoading { ProgressView().controlSize(.small).frame(maxWidth: .infinity) }
-                }
-                .listStyle(.inset)
-            }
-        }
-    }
-
-    // MARK: 关注
-
-    private var followList: some View {
-        VStack(spacing: 0) {
-            if let e = store.catalogError { note(e, danger: true) }
-            if store.catalog.isEmpty && store.catalogLoaded {
-                Text("服务器上还没有订阅").foregroundStyle(SparkTheme.inkSecondary).padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                List {
-                    ForEach(store.catalog) { s in
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 10) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(s.name).foregroundStyle(SparkTheme.inkPrimary)
-                                    if s.removed { Text("已下架").font(.caption).foregroundStyle(SparkTheme.inkMuted) }
-                                    else if !s.description.isEmpty {
-                                        Text(s.description).font(.caption).foregroundStyle(SparkTheme.inkMuted).lineLimit(2)
-                                    }
-                                }
-                                Spacer(minLength: 0)
-                                Toggle("关注 \(s.name)", isOn: Binding(get: { s.following }, set: { on in
-                                    guard !(s.removed && on) else { return }       // 下架的只能关
-                                    followNoteID = s.id
-                                    Task { await store.setFollow(s.id, on: on) }
-                                }))
-                                .labelsHidden().toggleStyle(.switch).controlSize(.small)
-                                .disabled(s.removed && !s.following)
-                            }
-                            if followNoteID == s.id, let n = store.followNote {
-                                Text(n).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                        .padding(.vertical, 3)
-                    }
                 }
                 .listStyle(.inset)
             }
@@ -281,6 +370,12 @@ private struct CloudBrowser: View {
                         Button("重试") { model.retry() }
                     }
                     .padding(24)
+                case .unsupported(let name):
+                    VStack(spacing: 6) {
+                        Text(CloudLogic.unsupportedFileText).foregroundStyle(SparkTheme.inkSecondary)
+                        Text(name).font(.caption).foregroundStyle(SparkTheme.inkMuted).textSelection(.enabled)
+                    }
+                    .padding(24)
                 case .ready:
                     EmptyView()
                 }
@@ -290,4 +385,49 @@ private struct CloudBrowser: View {
     }
 
     private var isReady: Bool { if case .ready = model.state { return true } else { return false } }
+}
+
+
+// MARK: 我的（私有区）
+
+/// 私有区的文件夹和文件，只读：只有 GET，不写不删不传，不缓存。点 .md 读来渲染；别的类型只列出来
+private struct CloudMineList: View {
+    @ObservedObject var model: CloudModel
+    @State private var session = CloudSession.shared
+    @State private var nodes: [CloudLogic.TreeNode] = []
+    @State private var loaded = false
+    @State private var error: String?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let error { Text(error).font(.caption).foregroundStyle(Color.red).padding(12).frame(maxWidth: .infinity, alignment: .leading) }
+            if !loaded && error == nil {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if loaded && nodes.isEmpty && error == nil {
+                Text("这里还没有内容").foregroundStyle(SparkTheme.inkSecondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List(nodes, children: \.children, selection: $model.picked) { n in
+                    Label(n.name, systemImage: n.children != nil ? "folder" : CloudLogic.FileKind.of(n.path).symbol)
+                        .lineLimit(1).tag(n.path)
+                }
+                .listStyle(.inset)
+            }
+        }
+        .task(id: "\(session.generation)|\(model.mineReload)") { await load() }
+        .onChange(of: model.picked) {
+            guard let p = model.picked, CloudLogic.TreeNode.isFile(p, in: nodes) else { return }
+            model.openMine(path: p)
+        }
+    }
+
+    private func load() async {
+        do {
+            nodes = try await CloudPrivate.tree()
+            error = nil
+            loaded = true
+        } catch is CancellationError {
+        } catch {
+            self.error = cloudMessage(error)
+        }
+    }
 }

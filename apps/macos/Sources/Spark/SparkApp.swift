@@ -37,7 +37,9 @@ struct SparkApp: App {
                 Button("稍后再读") { model.place = .later }.keyboardShortcut("2")
                 Button("星标") { model.place = .starred }.keyboardShortcut("3")
                 if CloudLogic.entryVisible(fixtureOn: Fixture.isOn) {
-                    Button("云端") { model.place = .cloud }
+                    ForEach(model.cloud.rows(), id: \.tab) { row in
+                        Button(CloudLogic.paletteTitle(row)) { model.place = .cloud(tab: row.tab) }
+                    }
                 }
                 Button("洞察分析") { model.place = .reports }
                 Button("剪藏") { model.place = .clips }

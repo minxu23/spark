@@ -4,12 +4,166 @@ import Foundation
 /// 联网、令牌、缓存在共用的 CloudClient.swift；这里只有：入口显不显示、阅读页的导航策略、
 /// 图片协议的路径和类型检查、登录表单的状态、渲染请求体的大小检查、原文网址。
 enum CloudLogic {
-    /// 样例库模式下不显示「云端」入口（也就不会联网）
+    /// 样例库模式下不显示「云端」一节（也就不会联网）
     static func entryVisible(fixtureOn: Bool) -> Bool { !fixtureOn }
 
-    /// 上次停在「云端」、这次是样例库模式：回到「最新」
+    /// 上次停在「云端」的某一栏、这次是样例库模式：回到「最新」
     static func restore(_ place: Place, fixtureOn: Bool) -> Place {
-        place == .cloud && !entryVisible(fixtureOn: fixtureOn) ? .latest : place
+        place.isCloud && !entryVisible(fixtureOn: fixtureOn) ? .latest : place
+    }
+
+    // MARK: 侧栏「云端」一节
+
+    struct Row: Equatable {
+        let title: String
+        let tab: String
+        let symbol: String
+    }
+
+    static let connectTitle = "连接 Spark Cloud…"
+
+    /// 节里的行。没填服务器地址：只有「连接 Spark Cloud…」（点开是登录卡片）；填了地址：CloudKinds.tabs，
+    /// 登录没登录都一样（没登录时点哪一栏都是登录卡片）
+    static func sidebarRows(hasEndpoint: Bool, catalog: [CloudCatalogItem]) -> [Row] {
+        guard hasEndpoint else { return [Row(title: connectTitle, tab: CloudKinds.defaultTab, symbol: "cloud")] }
+        return CloudKinds.tabs(catalog).map { Row(title: $0.label, tab: $0.value, symbol: symbol(forTab: $0.value)) }
+    }
+
+    static func symbol(forTab tab: String) -> String {
+        switch tab {
+        case CloudKinds.starred: return "star"
+        case CloudKinds.later: return "clock"
+        case CloudKinds.square: return "square.grid.2x2"
+        case CloudKinds.mine: return "person.crop.square"
+        default:
+            switch CloudKinds.kind(of: tab) {
+            case "papers": return "doc.text"
+            case "meetings": return "calendar"
+            case "podcast": return "mic"
+            case "track": return "dot.radiowaves.up.forward"
+            case "reports": return "chart.bar.doc.horizontal"
+            default: return "tray"
+            }
+        }
+    }
+
+    /// 栏名（不带「云端 · 」）。认不得的栏当默认栏
+    static func tabTitle(_ tab: String) -> String {
+        if let kind = CloudKinds.kind(of: tab) { return CloudKinds.label(kind) }
+        let all = CloudKinds.tabs([])
+        return (all.first { $0.value == tab } ?? all.first { $0.value == CloudKinds.defaultTab })?.label ?? ""
+    }
+
+    /// 菜单「前往」和 ⌘K 里的名字：「云端 · 论文」
+    static func paletteTitle(_ row: Row) -> String { "云端 · " + row.title }
+
+    enum Stage: Equatable {
+        case gate       // 没填地址、没登录、登录过期：登录卡片
+        case content    // 登录了：栏的内容
+    }
+
+    static func stage(hasEndpoint: Bool, loggedIn: Bool) -> Stage { hasEndpoint && loggedIn ? .content : .gate }
+
+    enum TabBody: Equatable {
+        case soon(String)           // 服务器还没有接口
+        case kind(String)           // 种类栏：从最新里按订阅的种类挑（kind 是 CloudKinds.items 要的种类）
+        case mine                   // 私有区
+    }
+
+    /// 栏里放什么。存着的栏失效先按 CloudKinds.shown 回落
+    static func tabBody(_ tab: String, catalog: [CloudCatalogItem]) -> TabBody {
+        let shown = CloudKinds.shown(tab, catalog: catalog)
+        switch shown {
+        case CloudKinds.starred: return .soon("星标还在做")
+        case CloudKinds.later: return .soon("稍后再读还在做")
+        case CloudKinds.square: return .soon("广场还在做")
+        case CloudKinds.mine: return .mine
+        default: return .kind(CloudKinds.kind(of: shown) ?? "papers")
+        }
+    }
+
+    /// 「···」菜单要的账号信息（读 CloudSession，在 CloudModel 里取）
+    struct Account: Equatable {
+        var hasEndpoint = false
+        var loggedIn = false
+        var email = ""
+        var expires: Date?
+        var host = ""
+    }
+
+    // MARK: 我的（私有区）清单
+
+    /// 文件按扩展名分类（不分大小写）。只有 markdown 走读取和渲染；图片、pdf、其他先只列出来
+    enum FileKind: Equatable {
+        case markdown, image, pdf, other
+
+        static func of(_ path: String) -> FileKind {
+            switch (path as NSString).pathExtension.lowercased() {
+            case "md": return .markdown
+            case "png", "jpg", "jpeg", "gif", "webp": return .image
+            case "pdf": return .pdf
+            default: return .other
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .markdown: return "doc.text"
+            case .image: return "photo"
+            case .pdf: return "doc.richtext"
+            case .other: return "doc"
+            }
+        }
+    }
+
+    enum MineOpen: Equatable {
+        case render                      // .md：读来交本机渲染
+        case unsupported(name: String)   // 别的：不取、不渲染，右边写一句话和文件名
+    }
+
+    /// 点「我的」里的一个文件：只有 .md（不分大小写）走读取和渲染
+    static func mineOpen(_ path: String) -> MineOpen {
+        FileKind.of(path) == .markdown ? .render : .unsupported(name: (path as NSString).lastPathComponent)
+    }
+
+    static let unsupportedFileText = "这类文件还不能在这里打开"
+
+    /// /private/tree 的文件清单排成文件夹和文件。文件夹在前、文件在后，各按名字排。只读，不写不删不传
+    struct TreeNode: Identifiable, Equatable {
+        let name: String
+        let path: String
+        var children: [TreeNode]?      // nil 是文件
+        var id: String { path }
+
+        static func build(_ paths: [String]) -> [TreeNode] {
+            func level(_ entries: [[Substring]], prefix: String) -> [TreeNode] {
+                var folders: [String: [[Substring]]] = [:]
+                var files: [TreeNode] = []
+                for parts in entries {
+                    guard let first = parts.first else { continue }
+                    if parts.count == 1 { files.append(TreeNode(name: String(first), path: prefix + first, children: nil)) }
+                    else { folders[String(first), default: []].append(Array(parts.dropFirst())) }
+                }
+                let dirs = folders.keys.sorted().map { TreeNode(name: $0, path: prefix + $0, children: level(folders[$0]!, prefix: prefix + $0 + "/")) }
+                return dirs + files.sorted { $0.name < $1.name }
+            }
+            return level(paths.map { $0.split(separator: "/").map { $0 } }, prefix: "")
+        }
+
+        /// GET /private/tree 的返回体 → 路径列表；格式不对返回空
+        static func paths(_ body: Data) -> [String] {
+            guard let o = try? JSONSerialization.jsonObject(with: body) as? [String: Any], let files = o["files"] as? [[String: Any]] else { return [] }
+            return files.compactMap { $0["path"] as? String }.filter { CloudPath.valid($0) }
+        }
+
+        /// 清单里有没有这个文件（不含文件夹）
+        static func isFile(_ path: String, in nodes: [TreeNode]) -> Bool {
+            for n in nodes {
+                if let kids = n.children { if isFile(path, in: kids) { return true } }
+                else if n.path == path { return true }
+            }
+            return false
+        }
     }
 
     // MARK: 本机地址（照 apps/read/server.py 的 _cloud_local_host，再加一条：最后一段不是字母开头的一律算本机）
@@ -141,10 +295,25 @@ enum CloudLogic {
     // MARK: 文案
 
     static func emptyLatest(noFollows: Bool) -> String {
-        noFollows ? "还没有关注的订阅。到「关注」里打开几个。" : "关注的订阅还没有新内容"
+        noFollows ? "还没有关注的订阅。到「管理关注」里打开几个。" : "这里还没有内容"
     }
 
     static let keychainLockedHelp = "钥匙串这次读不了（可能没有授权，或者刚解锁）。点「再试一次」；还是不行，请打开「钥匙串访问」，删除名为 spark.cloud.token 的条目，再重新登录。也可以直接换服务器、重新登录。"
+
+    // MARK: 种类栏挑不到内容时
+
+    /// 种类栏自动往下取的页数上限（每页 50 条）。超过就停下，让人点「再往前找」
+    static let autoPageLimit = 5
+
+    enum KindFill: Equatable { case wait, catalogRetry, fetch, retry, stop }
+
+    /// 种类栏一条都没挑到、最新还没取完时怎么办：目录取失败给重试目录；目录没到先等；上一页出错给重试；
+    /// 自动取够了页数停下；否则再取一页
+    static func kindFill(catalogLoaded: Bool, catalogFailed: Bool = false, failed: Bool, autoPages: Int) -> KindFill {
+        if !catalogLoaded { return catalogFailed ? .catalogRetry : .wait }
+        if failed { return .retry }
+        return autoPages >= autoPageLimit ? .stop : .fetch
+    }
 
     // MARK: 登录表单状态
 

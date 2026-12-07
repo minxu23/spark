@@ -222,8 +222,9 @@ enum Place: Hashable {
     case latest, starred, later, clips, papers, reports
     /// 保险箱：整页自己的界面（VaultView），不走列表接口
     case vault
-    /// Spark Cloud（公共这一侧）：整页自己的界面（CloudView），不走列表接口，不进「最新」和搜索
-    case cloud
+    /// Spark Cloud：侧栏「云端」一节里的一栏（tab 是 CloudKinds 的取值，比如 "kind:papers"）。
+    /// 整页自己的界面（CloudView），不走列表接口，不进「最新」和搜索
+    case cloud(tab: String)
     case directory(SourceKind)
     case show(String)
     case tool(Tool)
@@ -237,7 +238,7 @@ enum Place: Hashable {
         case .papers: return "papers"
         case .reports: return "reports"
         case .vault: return "vault"
-        case .cloud: return "cloud"
+        case .cloud(let tab): return "cloud:" + tab
         case .directory(let kind): return "dir:" + kind.rawValue
         case .show(let rel): return "show:" + rel
         case .tool(let tool): return "tool:" + tool.rawValue
@@ -249,6 +250,10 @@ enum Place: Hashable {
             self = .show(String(key.dropFirst(5)))
         } else if key.hasPrefix("dir:"), let kind = SourceKind(rawValue: String(key.dropFirst(4))) {
             self = .directory(kind)
+        } else if key == "cloud" || key.hasPrefix("cloud:") {
+            // 旧的 "cloud"（单入口时存的）回到默认栏（论文）
+            let tab = String(key.dropFirst(6))
+            self = .cloud(tab: tab.isEmpty ? CloudKinds.defaultTab : tab)
         } else if key.hasPrefix("tool:") {
             let raw = String(key.dropFirst(5))
             if raw == "jottings" {
@@ -260,7 +265,7 @@ enum Place: Hashable {
             }
         } else {
             self = key == "clips" ? .clips : key == "papers" ? .papers : key == "reports" ? .reports : key == "starred" ? .starred
-                : key == "later" ? .later : key == "vault" ? .vault : key == "cloud" ? .cloud : .latest
+                : key == "later" ? .later : key == "vault" ? .vault : .latest
         }
     }
 
@@ -286,7 +291,13 @@ enum Place: Hashable {
     }
 
     /// 整页自己的界面（播客、信息、会议的目录页，保险箱）：不显示三栏列表和阅读页，也不取列表
-    var isWideStage: Bool { isDirectory || self == .vault || self == .cloud }
+    var isWideStage: Bool { isDirectory || self == .vault || isCloud }
+
+    /// 「云端」一节里的某一栏
+    var isCloud: Bool {
+        if case .cloud = self { return true }
+        return false
+    }
 
     /// 剪藏式的列表（剪藏、论文）：按标签筛、按选的方式排，条目一个样子
     var isClipList: Bool { self == .clips || self == .papers }
@@ -574,7 +585,7 @@ final class AppModel: ObservableObject {
         case .papers: return "论文"
         case .reports: return "洞察分析"
         case .vault: return "保险箱"
-        case .cloud: return "云端"
+        case .cloud(let tab): return "云端 · " + CloudLogic.tabTitle(cloud.shownTab(tab))
         case .directory(let kind): return kind.title
         case .show(let rel): return (rel as NSString).lastPathComponent
         case .tool(let tool): return tool.title
@@ -1229,13 +1240,13 @@ final class AppModel: ObservableObject {
         reader.load(URL(string: String(homeURL.dropFirst()), relativeTo: SparkServer.baseURL)!)
     }
 
-    /// ⌘R：「云端」刷新列表，别处重新载入当前网页
+    /// ⌘R：「云端」刷新当前这一栏，别处重新载入当前网页
     func reloadCurrent() {
-        if mode == .read, readPlace == .cloud { cloud.refresh() } else { currentPane.webView.reload() }
+        if mode == .read, case .cloud(let tab) = readPlace { cloud.refresh(tab: tab) } else { currentPane.webView.reload() }
     }
 
     func go(_ step: Int) {
-        if mode == .read, readPlace == .cloud { cloud.step(step); return }
+        if mode == .read, case .cloud(let tab) = readPlace { cloud.step(step, tab: tab); return }
         let visible = items
         guard let at = visible.firstIndex(where: { $0.id == picked }) else { return }
         let next = at + step

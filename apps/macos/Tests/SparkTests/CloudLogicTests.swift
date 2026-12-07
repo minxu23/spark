@@ -5,24 +5,122 @@ final class CloudLogicTests: XCTestCase {
     // MARK: Place.cloud
 
     func testPlaceCloudRoundTrip() {
-        XCTAssertEqual(Place.cloud.key, "cloud")
-        XCTAssertEqual(Place(key: "cloud"), .cloud)
-        XCTAssertEqual(Place(key: Place.cloud.key), Place.cloud)
-        XCTAssertTrue(Place.cloud.isWideStage)
-        XCTAssertFalse(Place.cloud.isDirectory)
-        XCTAssertFalse(Place.cloud.isClipList)
-        XCTAssertEqual(Place.cloud.query, "cloud")
+        let p = Place.cloud(tab: "kind:papers")
+        XCTAssertEqual(p.key, "cloud:kind:papers")
+        XCTAssertEqual(Place(key: p.key), p)
+        for tab in [CloudKinds.starred, CloudKinds.later, CloudKinds.square, CloudKinds.mine, CloudKinds.tab("other"), CloudKinds.tab("podcast")] {
+            XCTAssertEqual(Place(key: Place.cloud(tab: tab).key), .cloud(tab: tab), tab)
+        }
+        XCTAssertTrue(p.isWideStage)
+        XCTAssertTrue(p.isCloud)
+        XCTAssertFalse(p.isDirectory)
+        XCTAssertFalse(p.isClipList)
+        XCTAssertEqual(p.query, "cloud:kind:papers")
+        XCTAssertFalse(Place.vault.isCloud)
         // 别的键不受影响
         XCTAssertEqual(Place(key: "vault"), .vault)
         XCTAssertEqual(Place(key: "latest"), .latest)
         XCTAssertEqual(Place(key: "nonsense"), .latest)
     }
 
+    func testLegacyCloudKeyRestoresToPapers() {
+        XCTAssertEqual(Place(key: "cloud"), .cloud(tab: CloudKinds.defaultTab))
+        XCTAssertEqual(Place(key: "cloud"), .cloud(tab: "kind:papers"))
+        XCTAssertEqual(Place(key: "cloud:"), .cloud(tab: "kind:papers"))
+    }
+
+    func testStoredTabFallsBack() {
+        func item(_ kind: String) -> CloudCatalogItem { CloudCatalogItem(id: kind, name: kind, kind: kind, description: "", following: false, removed: false) }
+        // 种类栏没了：没有「其他」回论文，有「其他」去「其他」
+        XCTAssertEqual(CloudKinds.shown("kind:gone", catalog: []), "kind:papers")
+        XCTAssertEqual(CloudKinds.shown("kind:gone", catalog: [item("weird")]), "kind:other")
+        XCTAssertEqual(CloudKinds.shown("latest", catalog: []), "kind:papers")
+        XCTAssertEqual(CloudKinds.shown("mine", catalog: []), "mine")
+        XCTAssertEqual(CloudLogic.tabBody("kind:gone", catalog: []), .kind("papers"))
+        XCTAssertEqual(CloudLogic.tabBody("kind:other", catalog: [item("weird")]), .kind("other"))
+    }
+
+    func testTabTitles() {
+        XCTAssertEqual(Place.cloud(tab: "kind:papers").key, "cloud:kind:papers")
+        XCTAssertEqual(CloudLogic.tabTitle("kind:papers"), "论文")
+        XCTAssertEqual(CloudLogic.tabTitle("kind:other"), "其他")
+        XCTAssertEqual(CloudLogic.tabTitle(CloudKinds.square), "广场")
+        XCTAssertEqual(CloudLogic.tabTitle(CloudKinds.mine), "我的")
+        XCTAssertEqual(CloudLogic.tabTitle("whatever"), "论文")
+        XCTAssertEqual(CloudLogic.paletteTitle(CloudLogic.Row(title: "论文", tab: "kind:papers", symbol: "")), "云端 · 论文")
+    }
+
+    func testSidebarRows() {
+        // 没填地址：只有一行「连接 Spark Cloud…」
+        let none = CloudLogic.sidebarRows(hasEndpoint: false, catalog: [])
+        XCTAssertEqual(none.map(\.title), ["连接 Spark Cloud…"])
+        // 填了地址：各栏，顺序同 CloudKinds.tabs；没有「其他」
+        let rows = CloudLogic.sidebarRows(hasEndpoint: true, catalog: [])
+        XCTAssertEqual(rows.map(\.title), ["星标", "稍后再读", "广场", "论文", "会议", "播客", "信息", "报告", "我的"])
+        XCTAssertEqual(rows.map(\.tab), CloudKinds.tabs([]).map(\.value))
+        // 目录里有认不得的种类：「其他」在「我的」前面
+        let weird = CloudCatalogItem(id: "x", name: "x", kind: "weird", description: "", following: false, removed: false)
+        XCTAssertEqual(CloudLogic.sidebarRows(hasEndpoint: true, catalog: [weird]).map(\.title).suffix(2), ["其他", "我的"])
+    }
+
+    func testStageAndBodies() {
+        XCTAssertEqual(CloudLogic.stage(hasEndpoint: false, loggedIn: false), .gate)
+        XCTAssertEqual(CloudLogic.stage(hasEndpoint: true, loggedIn: false), .gate)    // 登录过期：点哪一栏都是登录卡片
+        XCTAssertEqual(CloudLogic.stage(hasEndpoint: true, loggedIn: true), .content)
+        XCTAssertEqual(CloudLogic.tabBody(CloudKinds.starred, catalog: []), .soon("星标还在做"))
+        XCTAssertEqual(CloudLogic.tabBody(CloudKinds.later, catalog: []), .soon("稍后再读还在做"))
+        XCTAssertEqual(CloudLogic.tabBody(CloudKinds.square, catalog: []), .soon("广场还在做"))
+        XCTAssertEqual(CloudLogic.tabBody(CloudKinds.mine, catalog: []), .mine)
+        XCTAssertEqual(CloudLogic.tabBody("kind:podcast", catalog: []), .kind("podcast"))
+    }
+
+    func testPrivateTreeOrder() {
+        let tree = CloudLogic.TreeNode.build(["b.md", "z/y.md", "a.md", "z/a/c.md", "m/n.md", "A.md"])
+        XCTAssertEqual(tree.map(\.name), ["m", "z", "A.md", "a.md", "b.md"])       // 文件夹在前，各按名字排
+        XCTAssertEqual(tree[1].children?.map(\.name), ["a", "y.md"])
+        XCTAssertEqual(tree[1].children?[0].children?.first?.path, "z/a/c.md")
+        XCTAssertNil(tree[2].children)
+        XCTAssertTrue(CloudLogic.TreeNode.isFile("z/a/c.md", in: tree))
+        XCTAssertFalse(CloudLogic.TreeNode.isFile("z", in: tree))
+        XCTAssertFalse(CloudLogic.TreeNode.isFile("nope.md", in: tree))
+    }
+
+    func testPrivateTreeParsing() {
+        let body = Data(#"{"files":[{"path":"a/b.md"},{"path":"../x.md"},{"path":"/abs.md"},{"nope":1},{"path":"c.PNG"}]}"#.utf8)
+        XCTAssertEqual(CloudLogic.TreeNode.paths(body), ["a/b.md", "c.PNG"])
+        XCTAssertEqual(CloudLogic.TreeNode.paths(Data("[]".utf8)), [])
+        XCTAssertEqual(CloudLogic.TreeNode.paths(Data("junk".utf8)), [])
+        XCTAssertEqual(CloudLogic.TreeNode.build([]), [])
+    }
+
+    func testFileKindByExtension() {
+        typealias K = CloudLogic.FileKind
+        for f in ["a.md", "a/b.MD", "x.Md", "笔记.md"] { XCTAssertEqual(K.of(f), .markdown, f) }
+        for f in ["a.png", "a.PNG", "b.jpg", "b.JPEG", "c.gif", "d.WebP"] { XCTAssertEqual(K.of(f), .image, f) }
+        for f in ["a.pdf", "a/b.PDF"] { XCTAssertEqual(K.of(f), .pdf, f) }
+        for f in ["a", "a.txt", "a.md.bak", "md", ".md", "a.markdown", "a/b.docx"] where f != ".md" { XCTAssertEqual(K.of(f), .other, f) }
+        XCTAssertEqual(K.markdown.symbol, "doc.text")
+        XCTAssertEqual(K.image.symbol, "photo")
+        XCTAssertEqual(K.pdf.symbol, "doc.richtext")
+        XCTAssertEqual(K.other.symbol, "doc")
+        // 只有 markdown 走读取和渲染
+        XCTAssertEqual([K.markdown, .image, .pdf, .other].filter { $0 == .markdown }.count, 1)
+    }
+
+    func testOnlyMarkdownIsRendered() {
+        for f in ["a.md", "a/b.MD", "x.Md"] { XCTAssertEqual(CloudLogic.mineOpen(f), .render, f) }
+        XCTAssertEqual(CloudLogic.mineOpen("图/a.PNG"), .unsupported(name: "a.PNG"))
+        XCTAssertEqual(CloudLogic.mineOpen("x.pdf"), .unsupported(name: "x.pdf"))
+        XCTAssertEqual(CloudLogic.mineOpen("noext"), .unsupported(name: "noext"))
+        XCTAssertEqual(CloudLogic.unsupportedFileText, "这类文件还不能在这里打开")
+    }
+
     func testFixtureHidesEntryAndRestoreFallsBack() {
+        let c = Place.cloud(tab: "kind:papers")
         XCTAssertFalse(CloudLogic.entryVisible(fixtureOn: true))
         XCTAssertTrue(CloudLogic.entryVisible(fixtureOn: false))
-        XCTAssertEqual(CloudLogic.restore(.cloud, fixtureOn: true), .latest)
-        XCTAssertEqual(CloudLogic.restore(.cloud, fixtureOn: false), .cloud)
+        XCTAssertEqual(CloudLogic.restore(c, fixtureOn: true), .latest)
+        XCTAssertEqual(CloudLogic.restore(c, fixtureOn: false), c)
         XCTAssertEqual(CloudLogic.restore(.vault, fixtureOn: true), .vault)
     }
 
@@ -182,11 +280,20 @@ final class CloudLogicTests: XCTestCase {
     }
 
     @MainActor func testEmptyLatestText() {
-        XCTAssertEqual(CloudLogic.emptyLatest(noFollows: true), "还没有关注的订阅。到「关注」里打开几个。")
-        XCTAssertEqual(CloudLogic.emptyLatest(noFollows: false), "关注的订阅还没有新内容")
+        XCTAssertEqual(CloudLogic.emptyLatest(noFollows: true), "还没有关注的订阅。到「管理关注」里打开几个。")
+        XCTAssertEqual(CloudLogic.emptyLatest(noFollows: false), "这里还没有内容")
         XCTAssertTrue(CloudSession.keychainDeleteNotice.contains("钥匙串访问"))
         XCTAssertTrue(CloudSession.keychainWriteError.contains("钥匙串访问"))
         XCTAssertTrue(CloudLogic.keychainLockedHelp.contains("钥匙串访问"))
+    }
+
+    func testKindFillStopsAndWaits() {
+        XCTAssertEqual(CloudLogic.kindFill(catalogLoaded: false, failed: false, autoPages: 0), .wait)
+        XCTAssertEqual(CloudLogic.kindFill(catalogLoaded: false, catalogFailed: true, failed: false, autoPages: 0), .catalogRetry)
+        XCTAssertEqual(CloudLogic.kindFill(catalogLoaded: true, failed: true, autoPages: 0), .retry)
+        XCTAssertEqual(CloudLogic.kindFill(catalogLoaded: true, failed: false, autoPages: 0), .fetch)
+        XCTAssertEqual(CloudLogic.kindFill(catalogLoaded: true, failed: false, autoPages: CloudLogic.autoPageLimit - 1), .fetch)
+        XCTAssertEqual(CloudLogic.kindFill(catalogLoaded: true, failed: false, autoPages: CloudLogic.autoPageLimit), .stop)
     }
 }
 

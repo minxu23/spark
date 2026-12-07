@@ -16,7 +16,10 @@ struct CommandPaletteView: View {
             PaletteEntry(title: "星标", subtitle: "阅读", symbol: "star", target: .place(Place.starred.key)),
         ]
         if CloudLogic.entryVisible(fixtureOn: Fixture.isOn) {
-            out.append(PaletteEntry(title: "云端", subtitle: "阅读", symbol: "cloud", target: .place(Place.cloud.key)))
+            for row in model.cloud.rows() {
+                out.append(PaletteEntry(title: CloudLogic.paletteTitle(row), subtitle: "阅读", symbol: row.symbol,
+                                        target: .place(Place.cloud(tab: row.tab).key)))
+            }
         }
         out += model.shelfOrder.map {
             PaletteEntry(title: $0.title, subtitle: "书架", symbol: $0.symbol, target: .place(Place.forShelf($0).key))

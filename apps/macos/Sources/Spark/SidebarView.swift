@@ -2,6 +2,8 @@ import SwiftUI
 
 struct SidebarView: View {
     @ObservedObject var model: AppModel
+    /// 「云端」一节折叠了没有（记住）
+    @AppStorage("ui.cloudSectionOpen") private var cloudOpen = true
 
     var body: some View {
         VStack(spacing: 0) {
@@ -31,16 +33,17 @@ struct SidebarView: View {
 
     private var readingSidebar: some View {
         List(selection: Binding<Place?>(
-            get: { model.readPlace },
+            get: {
+                // 存着的云端栏没有了（种类栏消失等）：高亮落在回落后的那一栏
+                if case .cloud(let tab) = model.readPlace { return .cloud(tab: model.cloud.shownTab(tab)) }
+                return model.readPlace
+            },
             set: { if let value = $0 { model.readPlace = value } }
         )) {
             Section {
                 Label("最新", systemImage: "tray").tag(Place.latest)
                 Label("稍后再读", systemImage: "clock").badge(model.laterCount).tag(Place.later)
                 Label("星标", systemImage: "star").tag(Place.starred)
-                if CloudLogic.entryVisible(fixtureOn: Fixture.isOn) {
-                    Label("云端", systemImage: "cloud").tag(Place.cloud)
-                }
                 Label("保险箱", systemImage: "lock").tag(Place.vault)
             }
 
@@ -52,6 +55,16 @@ struct SidebarView: View {
                 .onMove(perform: model.moveShelf)
             } header: {
                 SidebarSectionHeader(title: "书架", hint: "可拖拽")
+            }
+
+            if CloudLogic.entryVisible(fixtureOn: Fixture.isOn) {
+                Section(isExpanded: $cloudOpen) {
+                    ForEach(model.cloud.rows(), id: \.tab) { row in
+                        Label(row.title, systemImage: row.symbol).tag(Place.cloud(tab: row.tab))
+                    }
+                } header: {
+                    CloudSectionHeader(cloud: model.cloud)
+                }
             }
 
             Section {
@@ -96,6 +109,7 @@ struct SidebarView: View {
         }
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
+        .modifier(CloudDialogs(cloud: model.cloud))
     }
 
     // MARK: - 工作台模式侧栏（采集与处理 / 思考与整理 / 系统）
@@ -127,6 +141,45 @@ struct SidebarView: View {
         }
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
+    }
+}
+
+/// 「云端」节标题：名字，右边「···」菜单（管理关注、账号、更换服务器、退出登录）。没填服务器地址时没有菜单
+private struct CloudSectionHeader: View {
+    @ObservedObject var cloud: CloudModel
+
+    var body: some View {
+        let a = cloud.account
+        HStack {
+            Text("云端")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(SparkTheme.inkMuted)
+            Spacer(minLength: 0)
+            if a.hasEndpoint {
+                Menu {
+                    Button("管理关注…") { cloud.showFollows = true }.disabled(!a.loggedIn)
+                    Divider()
+                    if a.loggedIn {
+                        Text("账号：\(a.email)")
+                        if let exp = a.expires { Text("有效期到 \(exp.formatted(date: .abbreviated, time: .omitted))") }
+                    } else {
+                        Text("账号：未登录")
+                    }
+                    Text("服务器：\(a.host)")
+                    Divider()
+                    Button("更换服务器…") { cloud.confirmChange = true }
+                    Button("退出登录") { cloud.logout() }.disabled(!a.loggedIn)
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(SparkTheme.inkMuted)
+                }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .help("云端菜单")
+                .accessibilityLabel("云端菜单")
+            }
+        }
+        .padding(.top, 6)
     }
 }
 

@@ -15,7 +15,8 @@ os.environ.setdefault("SPARK_NO_BROWSER", "1")
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 MAC = ROOT / "apps" / "macos" / "Sources" / "Spark"
-CLOUD_FILES = ["CloudLogic.swift", "CloudModel.swift", "CloudView.swift"]
+SF_SYMBOLS = {"square.grid.2x2", "person.crop.square", "doc.text", "doc.richtext", "chart.bar.doc.horizontal", "dot.radiowaves.up.forward"}
+CLOUD_FILES = ["CloudLogic.swift", "CloudModel.swift", "CloudView.swift", "CloudPrivate.swift"]
 
 
 def _code_lines(name):
@@ -72,6 +73,8 @@ def test_静态_没有域名字面量():
                 for host in re.findall(r"(?:https?://)?((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})", lit):
                     if re.fullmatch(r"[\w-]+\.(swift|md|json|png|jpg|jpeg|gif|webp|img|txt)", host) or host == "spark.cloud.token":
                         continue
+                    if lit in SF_SYMBOLS:
+                        continue   # 侧栏行和文件类型图标用的 SF Symbols 名字（明确列出）
                     if "systemName:" in line or "systemImage:" in line or "Image(" in line:
                         continue   # SF Symbols 名字（arrow.clockwise 等）不是域名
                     assert allowed.search(host), f"{name}:{n} 域名字面量：{host}"
@@ -84,7 +87,12 @@ def test_静态_令牌只经CloudTokenStore_Mac界面代码不碰钥匙串_不�
         assert not re.search(r"\.write\(to:|\.write\(contentsOf|createFile|\.moveItem|\.copyItem|OutputStream|FileHandle\(forWriting", t), name
         assert not re.search(r"\b(print|debugPrint|NSLog|os_log|dump)\(|Logger\(|CrashLog", t), name
         assert "CloudTokenStore" not in t, f"{name} 令牌的读写只在 CloudSession / CloudStore 里"
-        assert not re.search(r"\btoken\b", t, re.I) or name == "CloudLogic.swift", name
+        if name == "CloudPrivate.swift":
+            # 只有 CloudRequest.make 的 token: 参数标签，值是 CloudSession.authed 递进来的闭包参数；不读、不存、不拼头
+            assert re.sub(r"token: t\b", "", t).lower().count("token") == 0, name
+            assert len(re.findall(r"token: t\b", t)) == 2 and "authed" in t
+        else:
+            assert not re.search(r"\btoken\b", t, re.I) or name == "CloudLogic.swift", name
     # Mac 别的文件不碰云端令牌、不直接读写云端缓存
     for p in MAC.glob("*.swift"):
         if p.name in CLOUD_FILES or p.is_symlink():
@@ -97,12 +105,15 @@ def test_静态_令牌只经CloudTokenStore_Mac界面代码不碰钥匙串_不�
 
 def test_静态_CloudSession只在云端界面里用_AppModel启动时不建会话():
     for p in MAC.glob("*.swift"):
-        if p.is_symlink() or p.name in ("CloudView.swift", "CloudModel.swift"):
+        if p.is_symlink() or p.name in ("CloudView.swift", "CloudModel.swift", "CloudPrivate.swift"):
             continue
         assert "CloudSession.shared" not in p.read_text(encoding="utf-8"), p.name
     model = (MAC / "Model.swift").read_text(encoding="utf-8")
     assert "let cloud = CloudModel()" in model
+    assert "case cloud(tab: String)" in model and 'case .cloud(let tab): return "cloud:" + tab' in model
+    assert 'key == "cloud" || key.hasPrefix("cloud:")' in model and "CloudKinds.defaultTab" in model
     init = _block(_text("CloudModel.swift"), "final class CloudModel")
+    init = init.split("func rows()")[0]
     # CloudModel 的属性初始化里不碰 CloudSession.shared（只在方法里用）
     assert "CloudSession.shared" not in init.split("func open(")[0]
 
@@ -142,13 +153,20 @@ def test_静态_导航策略_默认取消():
     assert pane.count("NSWorkspace.shared.open(") == 1
 
 
-def test_静态_样例库模式不显示云端入口_不建会话():
-    for name in ["SidebarView.swift", "SparkApp.swift", "CommandPaletteView.swift"]:
-        lines = (MAC / name).read_text(encoding="utf-8").split("\n")
-        hits = [i for i, l in enumerate(lines) if re.search(r"Place\.cloud|place = \.cloud", l)]
-        assert hits, name
-        for i in hits:
-            assert "CloudLogic.entryVisible(fixtureOn: Fixture.isOn)" in "\n".join(lines[max(0, i - 3):i + 1]), f"{name}:{i + 1}"
+def test_静态_样例库模式不显示云端一节_不建会话():
+    side = (MAC / "SidebarView.swift").read_text(encoding="utf-8")
+    assert 'Label("云端", systemImage: "cloud")' not in side            # 第一组里旧的一行删掉了
+    i = side.index("Section(isExpanded: $cloudOpen)")
+    assert "CloudLogic.entryVisible(fixtureOn: Fixture.isOn)" in side[max(0, i - 120):i]
+    assert side.index('SidebarSectionHeader(title: "书架"') < i < side.index('SidebarSectionHeader(title: "固定"')   # 紧跟书架
+    assert '@AppStorage("ui.cloudSectionOpen") private var cloudOpen = true' in side
+    app = (MAC / "SparkApp.swift").read_text(encoding="utf-8")
+    j = app.index("model.cloud.rows()")
+    assert "CloudLogic.entryVisible(fixtureOn: Fixture.isOn)" in app[max(0, j - 200):j]
+    pal = (MAC / "CommandPaletteView.swift").read_text(encoding="utf-8")
+    j = pal.index("model.cloud.rows()")
+    assert "CloudLogic.entryVisible(fixtureOn: Fixture.isOn)" in pal[max(0, j - 200):j]
+    assert "CloudLogic.paletteTitle(row)" in pal and "CloudLogic.paletteTitle(row)" in app
     model = (MAC / "Model.swift").read_text(encoding="utf-8")
     assert "CloudLogic.restore(Place(key: savedRead), fixtureOn: Fixture.isOn)" in model
     logic = _text("CloudLogic.swift")
@@ -162,8 +180,9 @@ def test_静态_样例库模式不显示云端入口_不建会话():
 def test_静态_云端内容不进笔记库_搜索_最新():
     for name in CLOUD_FILES:
         t = _text(name)
-        for bad in ["VaultModel", "model.vault", "searchArticles", "loadList", "AppModel", "items", "InspectorView", "marks", "LibraryView"]:
+        for bad in ["VaultModel", "model.vault", "searchArticles", "loadList", "AppModel", "InspectorView", "marks", "LibraryView"]:
             assert bad not in t, (name, bad)
+        assert not re.search(r"(?<!CloudKinds\.)\bitems\b", t), name    # AppModel.items 不碰；CloudKinds.items 是共用的筛选
         assert not re.search(r"(?<![A-Za-z])ReaderPane", t), name
     # 阅读页的路径不进 Model 的 picked / items
     model = _text("CloudModel.swift")
@@ -202,20 +221,64 @@ def test_静态_登录卡片_钥匙串提示_通知_忘记密码():
     assert "ProgressView()" in gate and ".disabled(" in gate
 
 
-def test_静态_账号菜单_更换服务器先确认_退出登录():
-    b = _block(_text("CloudView.swift"), "private struct CloudBrowser")
-    assert "person.crop.circle" in b and "更换服务器…" in b and "退出登录" in b
-    assert "confirmationDialog" in b and "session.logout()" in b
-    assert "已登录：" in b and "有效期到" in b and "服务器：" in b
+def test_静态_节标题菜单_管理关注_账号_更换服务器先确认_退出登录():
+    side = (MAC / "SidebarView.swift").read_text(encoding="utf-8")
+    h = _block(side, "private struct CloudSectionHeader")
+    for need in ["管理关注…", "账号：", "更换服务器…", "退出登录", "ellipsis", "cloud.confirmChange = true", "cloud.logout()", "有效期到", "服务器："]:
+        assert need in h, need
+    assert "CloudSession" not in side
+    d = _block(_text("CloudView.swift"), "struct CloudDialogs")
+    assert "confirmationDialog" in d and "cloud.logout()" in d and "CloudFollowSheet()" in d
+    assert "CloudSession.shared.logout()" in _text("CloudModel.swift")
+    # 旧的顶部账号菜单和「最新/关注」分段不在了
+    view = _text("CloudView.swift")
+    assert "person.crop.circle" not in view and "Part." not in view and "followList" not in view
+
+
+def test_静态_管理关注_下架只能关_失败拨回在CloudStore():
+    sheet = _block(_text("CloudView.swift"), "struct CloudFollowSheet")
+    assert "if s.removed {" in sheet and "取消关注" in sheet and "on: false" in sheet
+    assert "store.setFollow(s.id, on: on)" in sheet and "store.followNote" in sheet
+
+
+def test_静态_我的_只读_不取图_不缓存_非md不渲染():
+    priv = _text("CloudPrivate.swift")
+    assert priv.count('method: "GET"') == 2 and "/private/tree" in priv and "/private/file" in priv
+    assert not re.search(r'method: "(POST|PUT|DELETE|PATCH)"', priv)
+    assert "CloudCache" not in priv and "CloudStore" not in priv
+    model = _text("CloudModel.swift")
+    assert "reader.show(html: html, images: images)" in model and "(try await CloudPrivate.file(path), false, \"\", false)" in model
+    assert "guard enabled, let url" in model
+    om = _block(model, "func openMine(path: String)")
+    assert om.index("CloudLogic.mineOpen(path)") < om.index("load(")
+    assert "CloudRender" not in om and "CloudPrivate" not in om
+    view = _text("CloudView.swift")
+    assert "CloudLogic.TreeNode.isFile(p, in: nodes)" in view and "model.openMine(path: p)" in view
+    assert "CloudLogic.unsupportedFileText" in view
+
+
+def test_静态_目录在各栏都取_种类栏的最新按栏重跑_存着的栏只在读时回落():
+    view = _text("CloudView.swift")
+    assert ".task(id: session.generation) { if !store.catalogLoaded { await store.reloadCatalog() } }" in view
+    assert '.task(id: "\\(session.generation)|\\(store.latestLoaded)|\\(isKindTab)")' in view
+    side = (MAC / "SidebarView.swift").read_text(encoding="utf-8")
+    assert "model.cloud.shownTab(tab)" in side
+    assert "cloud.shownTab(tab)" in (MAC / "Model.swift").read_text(encoding="utf-8")
+
+
+def test_静态_没登录_没填地址_都显示登录卡片():
+    view = _text("CloudView.swift")
+    assert "CloudLogic.stage(hasEndpoint: session.endpoint != nil, loggedIn: session.loggedIn)" in view
+    assert "case .gate:\n                CloudGate()" in view
 
 
 def test_静态_菜单_云端不占新快捷键_刷新走reloadCurrent():
     app = (MAC / "SparkApp.swift").read_text(encoding="utf-8")
-    m = re.search(r'Button\("云端"\)[^\n]*', app)
+    m = re.search(r'Button\(CloudLogic\.paletteTitle\(row\)\)[^\n]*', app)
     assert m and "keyboardShortcut" not in m.group(0)
     assert 'Button("重新载入") { model.reloadCurrent() }.keyboardShortcut("r")' in app
     model = (MAC / "Model.swift").read_text(encoding="utf-8")
-    assert "if mode == .read, readPlace == .cloud { cloud.refresh() }" in model
+    assert "if mode == .read, case .cloud(let tab) = readPlace { cloud.refresh(tab: tab) }" in model
 
 
 # ---------------------------------------------------------------- 渲染接口 → Swift 协议处理器
