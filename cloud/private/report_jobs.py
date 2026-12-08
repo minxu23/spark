@@ -12,10 +12,11 @@ from cloud.db import transaction
 
 KEY_ENV = "SPARK_CLOUD_REPORT_KEY_FILE"
 MAX_SOURCES = 12
+MEETING_MAX_CHARS = 18_000
 MAX_QUEUED = 32
 QUEUE_TTL = 30 * 60
 HISTORY_TTL = 30 * 24 * 60 * 60
-KINDS = {"insight": "洞察分析", "review": "复盘"}
+KINDS = {"insight": "洞察分析", "review": "复盘", "meeting": "会议纪要", "transcribe": "文字记录"}
 ID_PATTERN = re.compile(r"[0-9a-f]{32}")
 SHA_PATTERN = re.compile(r"[0-9a-f]{40}")
 API_KEY_PATTERN = re.compile(r"[A-Za-z0-9_-]{12,256}")
@@ -47,21 +48,29 @@ def _associated_data(account_id: str, job_id: str) -> bytes:
     return f"spark-report-v1:{account_id}:{job_id}".encode("ascii")
 
 
-def enqueue(conn, cipher, account_id: str, kind: str, title: str, sources: list, api_key: str) -> dict:
+def seal(cipher, account_id: str, item_id: str, value: str) -> bytes:
+    nonce = os.urandom(12)
+    return nonce + cipher.encrypt(nonce, value.encode("utf-8"), _associated_data(account_id, item_id))
+
+
+def unseal(cipher, account_id: str, item_id: str, value: bytes) -> str:
+    return cipher.decrypt(value[:12], value[12:], _associated_data(account_id, item_id)).decode("utf-8")
+
+
+def enqueue(conn, cipher, account_id: str, kind: str, title: str, sources: list | dict, api_key: str) -> dict:
     if cipher is None:
         raise Unavailable()
     job_id = new_id()
-    nonce = os.urandom(12)
-    encrypted = nonce + cipher.encrypt(nonce, api_key.encode("ascii"), _associated_data(account_id, job_id))
+    encrypted = seal(cipher, account_id, job_id, api_key)
     timestamp = now()
     with transaction(conn):
         if conn.execute(
             "SELECT 1 FROM private_report_jobs WHERE account_id = ? AND status IN ('queued', 'running')",
             (account_id,),
         ).fetchone():
-            raise Busy("你已有一项报告任务正在排队或运行")
+            raise Busy("你已有一项工作台任务正在排队或运行")
         if conn.execute("SELECT count(*) FROM private_report_jobs WHERE status = 'queued'").fetchone()[0] >= MAX_QUEUED:
-            raise Busy("报告队列已满，请稍后再试")
+            raise Busy("工作台队列已满，请稍后再试")
         conn.execute(
             "INSERT INTO private_report_jobs (id, account_id, kind, title, sources, credential, status, created_at, updated_at)"
             " VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
@@ -96,7 +105,7 @@ def recover(conn) -> None:
     with transaction(conn):
         conn.execute(
             "UPDATE private_report_jobs SET status = 'failed', credential = NULL, sources = '[]', updated_at = ?,"
-            " error = '服务重启中断了任务，请先在报告目录检查结果，再决定是否重试' WHERE status = 'running'",
+            " error = '服务重启中断了任务，请先在私有库检查结果，再决定是否重试' WHERE status = 'running'",
             (now(),),
         )
 
@@ -115,8 +124,7 @@ def claim(conn) -> dict | None:
 
 
 def credential(cipher, job: dict) -> str:
-    sealed = job["credential"]
-    return cipher.decrypt(sealed[:12], sealed[12:], _associated_data(job["account_id"], job["id"])).decode("ascii")
+    return unseal(cipher, job["account_id"], job["id"], job["credential"])
 
 
 def account_active(conn, account_id: str) -> bool:

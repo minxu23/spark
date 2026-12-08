@@ -166,3 +166,264 @@ def test_jotting_roundtrip_and_optimistic_lock(setup):
     assert call(client, "PUT", jottings, alice, json={**payload, "body": "过期版本"}).status_code == 412
     saved = call(client, "GET", jottings, alice, query_string={"path": path}).json
     assert saved["title"] == "改后的标题" and saved["body"] == "新的正文。"
+
+
+TRANSCRIPTIONS = "/api/v1/workbench/transcriptions"
+FEEDS = "/api/v1/workbench/subscriptions"
+TREE = "/api/v1/private/tree"
+
+
+def read_owned(client, alice, bob, path):
+    own = call(client, "GET", PRIVATE_FILE, alice, query_string={"path": path})
+    assert own.status_code == 200
+    assert call(client, "GET", PRIVATE_FILE, bob, query_string={"path": path}).status_code == 404
+    return own.get_data(as_text=True)
+
+
+@pytest.mark.parametrize("pasted", [True, False])
+def test_meeting_minutes_owned_by_submitter(setup, monkeypatch, pasted):
+    from core import llm
+
+    root, app, (alice, bob) = setup
+    client = app.test_client()
+    source = "18 日前由 Alice 完成测试交付。"
+    private_sha = add_source(client, alice, source)
+    add_source(client, bob, "另一个账号的会议内容")
+    payload = body("meeting", private_sha)
+    if pasted:
+        payload = {**payload, "transcript": source, "sources": []}
+    queued = call(client, "POST", REPORTS, alice, json=payload)
+    assert queued.status_code == 202, queued.json
+    assert source not in queued.get_data(as_text=True)
+
+    def mock_llm(prompt, backend, **options):
+        assert source in prompt and "另一个账号" not in prompt
+        assert backend == "openrouter" and options["api_key"] == KEY
+        return "## 行动项\nAlice 完成测试交付。"
+
+    monkeypatch.setattr(llm, "complete", mock_llm)
+    with closing(db.connect(db.db_path(str(root)))) as conn:
+        row = conn.execute("SELECT sources, credential FROM private_report_jobs").fetchone()
+        assert source not in row["sources"] and source.encode() not in row["credential"]
+        assert run_one(conn, str(root), report_jobs.load_cipher(), "test/model", files.Limits(), threading.Event(), pytest.fail)
+    job = call(client, "GET", REPORTS, alice).json["jobs"][0]
+    assert job["status"] == "done" and job["path"].startswith("Spark/会议/会议纪要/")
+    assert "## 行动项" in read_owned(client, alice, bob, job["path"])
+
+
+@pytest.mark.parametrize("provider_fails", [False, True])
+def test_transcription_staging_and_cleanup(setup, monkeypatch, provider_fails):
+    from io import BytesIO
+
+    from cloud.processing import seam
+
+    root, app, (alice, bob) = setup
+    client = app.test_client()
+    data = b"RIFF\x04\x00\x00\x00WAVE"
+    secret = "fixture-openai-secret"
+
+    def upload(token, consent="true", filename="private-name.wav"):
+        return call(client, "POST", TRANSCRIPTIONS, token, data={
+            "title": "私有录音", "consent": consent, "api_key": secret, "audio": (BytesIO(data), filename),
+        })
+
+    assert upload(None).status_code == 401
+    assert upload(alice, "false").status_code == 400
+    assert upload(alice, filename="private-name.txt").status_code == 400
+    assert upload(alice).status_code == 202
+    assert upload(alice).status_code == 409
+    staged, = (root / "users").glob("*/tmp/*.tmp")
+    assert staged.stat().st_mode & 0o777 == 0o600
+    assert staged.read_bytes() == data
+
+    def mock_asr(raw, ext, mime, key):
+        assert (raw, ext, mime, key) == (data, ".wav", "audio/wav", secret)
+        if provider_fails:
+            raise RuntimeError(secret)
+        return "这是本机模拟生成的文字记录。"
+
+    monkeypatch.setattr(seam, "private_transcription", mock_asr)
+    logs = []
+    with closing(db.connect(db.db_path(str(root)))) as conn:
+        assert run_one(conn, str(root), report_jobs.load_cipher(), "test/model", files.Limits(), threading.Event(), logs.append)
+        assert conn.execute("SELECT credential FROM private_report_jobs").fetchone()[0] is None
+    assert not staged.exists()
+    assert all(secret not in log for log in logs)
+    assert call(client, "GET", REPORTS, bob).json["jobs"] == []
+    job = call(client, "GET", REPORTS, alice).json["jobs"][0]
+    if provider_fails:
+        assert job["status"] == "failed" and job["path"] is None
+    else:
+        assert job["status"] == "done" and job["path"].startswith("Spark/会议/文字记录/")
+        assert "本机模拟" in read_owned(client, alice, bob, job["path"])
+
+
+@pytest.mark.parametrize("kind", ["podcast", "track"])
+def test_private_feed_roundtrip(setup, monkeypatch, kind):
+    from cloud.processing import seam
+    from cloud.worker import urlguard
+    from cloud.worker.workbench import run_feed_once
+    from core import llm
+
+    root, app, (alice, bob) = setup
+    client = app.test_client()
+    audio_url = "https://media.example.org/episode.mp3"
+    url = "https://feed.example.org/rss?token=private-feed-token"
+    rss = f"""<rss version="2.0"><channel><title>测试</title>
+        <item><guid>ep-1</guid><title>第一期</title><description>订阅资料。</description>
+        <link>https://feed.example.org/ep-1</link>
+        <enclosure type="audio/mpeg" url="{audio_url}"/></item>
+        </channel></rss>""".encode()
+    fetched = []
+
+    def mock_fetch(location, limit):
+        fetched.append(location)
+        assert location in (audio_url, url)
+        return (b"recording" if location == audio_url else rss), location
+
+    def mock_asr(raw, ext, mime, key):
+        assert raw == b"recording" and ext == ".mp3" and mime == "audio/mpeg" and key == "fixture-openai-secret"
+        return "测试播客文字记录。"
+
+    monkeypatch.setattr(urlguard, "fetch_private", mock_fetch)
+    monkeypatch.setattr(seam, "private_transcription", mock_asr)
+    monkeypatch.setattr(llm, "complete", lambda *_args, **_kwargs: "测试订阅小结。")
+    payload = {
+        "kind": kind, "title": "只给我的订阅", "url": url, "consent": True, "model_key": KEY,
+        "asr_key": "fixture-openai-secret" if kind == "podcast" else "",
+    }
+    assert call(client, "POST", FEEDS, json=payload).status_code == 401
+    assert call(client, "POST", FEEDS, alice, json={**payload, "consent": False}).status_code == 400
+    assert call(client, "POST", FEEDS, alice, json={**payload, "url": "http://example.org/rss"}).status_code == 400
+    created = call(client, "POST", FEEDS, alice, json=payload)
+    assert created.status_code == 201, created.json
+    assert "private-feed-token" not in created.get_data(as_text=True)
+    feed_id = created.json["id"]
+    route = f"{FEEDS}/{feed_id}"
+    assert call(client, "POST", FEEDS, alice, json=payload).status_code == 409
+    assert call(client, "GET", FEEDS, bob).json["items"] == []
+    assert call(client, "PUT", route, bob, json={"action": "pause"}).status_code == 404
+    assert call(client, "DELETE", route, bob).status_code == 404
+    assert call(client, "PUT", route, alice, json={"action": "pause"}).json["enabled"] == 0
+    assert call(client, "PUT", route, alice, json={"action": "check"}).status_code == 409
+    assert call(client, "PUT", route, alice, json={"action": "resume"}).json["enabled"] == 1
+    with closing(db.connect(db.db_path(str(root)))) as conn:
+        protected = conn.execute("SELECT config FROM private_feeds").fetchone()[0]
+        assert b"private-feed-token" not in protected and KEY.encode() not in protected
+
+        def check():
+            assert run_feed_once(conn, str(root), report_jobs.load_cipher(), "test/model", files.Limits(),
+                                 threading.Event(), pytest.fail)
+
+        check()
+        item = call(client, "GET", FEEDS, alice).json["items"][0]
+        assert item["status"] == "done" and item["detail"] == "新增 1 条"
+        page = call(client, "GET", TREE, alice).json
+        entry, = page["files"]
+        path = entry["path"]
+        expected_folder = "播客" if kind == "podcast" else "信息"
+        assert path.startswith(f"Spark/{expected_folder}/")
+        notes = read_owned(client, alice, bob, path)
+        assert "测试订阅小结" in notes and "订阅资料" in notes
+        if kind == "podcast":
+            assert "测试播客文字记录" in notes
+            assert fetched.count(audio_url) == 1
+        else:
+            assert audio_url not in fetched and "文字记录" not in notes
+
+        assert call(client, "PUT", route, alice, json={"action": "check"}).status_code == 200
+        check()
+        assert call(client, "GET", FEEDS, alice).json["items"][0]["detail"] == "新增 0 条"
+        assert conn.execute("SELECT count(*) FROM private_feed_items WHERE saved = 1").fetchone()[0] == 1
+        assert call(client, "POST", FEEDS, bob, json=payload).status_code == 201
+        check()
+        bob_entry, = call(client, "GET", TREE, bob).json["files"]
+        assert bob_entry["path"] != path
+    assert call(client, "DELETE", route, alice).status_code == 200
+    assert call(client, "GET", FEEDS, alice).json["items"] == []
+    assert "订阅资料" in read_owned(client, alice, bob, path)
+
+
+def test_private_feed_only_connects_to_checked_public_https(monkeypatch):
+    import socket
+
+    from cloud.worker import urlguard
+    from core import sources
+
+    connections = []
+
+    def resolve(host, port, *, type):
+        ip = "93.184.216.34" if host == "feed.example.org" else "127.0.0.1"
+        return [(socket.AF_INET, type, socket.IPPROTO_TCP, "", (ip, port))]
+
+    class Redirect:
+        status = 302
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def getheader(self, name):
+            assert name == "Location"
+            return "https://unapproved.example.org/feed"
+
+    class Https:
+        def __init__(self, host, port, *, pinned, timeout):
+            connections.append((host, port, pinned))
+
+        def request(self, method, path, *, headers):
+            assert method == "GET" and path == "/feed"
+            assert "Cookie" not in headers and "Authorization" not in headers
+
+        def getresponse(self):
+            return Redirect()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(urlguard.socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(sources, "_PinnedHTTPSConnection", Https)
+    with pytest.raises(urlguard.BlockedURL):
+        urlguard.fetch_private("https://feed.example.org/feed", 100)
+    assert connections == [("feed.example.org", 443, [(socket.AF_INET, ("93.184.216.34", 443))])]
+
+
+def test_recording_provider_request_uses_fixed_endpoint(monkeypatch):
+    import http.client
+
+    from cloud.processing import seam
+
+    class Response:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def read(self, size):
+            return b'{"text": "fixture provider transcription"}'
+
+    class Connection:
+        def __init__(self, host, *, timeout):
+            assert host == "api.openai.com" and timeout > 0
+
+        def request(self, method, path, body, headers):
+            assert (method, path) == ("POST", "/v1/audio/transcriptions")
+            assert headers["Authorization"] == "Bearer fixture-recording-key"
+            assert headers["Content-Type"].startswith("multipart/form-data;")
+            assert b'name="model"\r\n\r\ngpt-transcribe' in body
+            assert b'name="file"; filename="recording.wav"' in body
+            assert b"\r\n\r\nRIFF" in body
+
+        def getresponse(self):
+            return Response()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(http.client, "HTTPSConnection", Connection)
+    assert seam.private_transcription(b"RIFF", ".wav", "audio/wav", "fixture-recording-key") == "fixture provider transcription"

@@ -58,6 +58,8 @@ const CLOUD_API_METHODS = new Map([
   ['/private/file', ['GET', 'PUT', 'DELETE']],
   ['/private/trash', ['GET']],
   ['/workbench/reports', ['GET', 'POST']],
+  ['/workbench/transcriptions', ['POST']],
+  ['/workbench/subscriptions', ['GET', 'POST']],
   ['/reading/flags', ['GET', 'PUT']],
   ['/reading/jottings', ['GET', 'POST', 'PUT']],
 ]);
@@ -65,6 +67,7 @@ const TRASH_ITEM_ROUTE = /^\/private\/trash\/[0-9]{8}-[0-9]{6}-[a-f0-9]{16}(\/re
 
 function cloudMethods(route) {
   if (/^\/follows\/[A-Za-z0-9_-]+$/.test(route)) return ['PUT', 'DELETE'];
+  if (/^\/workbench\/subscriptions\/[0-9a-f]{32}$/.test(route)) return ['PUT', 'DELETE'];
   const trashItem = TRASH_ITEM_ROUTE.exec(route);
   if (trashItem) return [trashItem[1] ? 'POST' : 'DELETE'];
   return CLOUD_API_METHODS.get(route);
@@ -191,7 +194,8 @@ function forwardToUpstream(req, res, upstreamUrl, pathname, apiToken, cloudPath)
     proxyReq.destroy();
   });
   if (cloudPath) {
-    const uploading = req.method === 'PUT' && cloudPath.startsWith('/api/v1/private/file?');
+    const uploading = (req.method === 'PUT' && cloudPath.startsWith('/api/v1/private/file?'))
+      || (req.method === 'POST' && cloudPath === '/api/v1/workbench/transcriptions');
     proxyReq.setTimeout(uploading ? 330000 : 25000, () => proxyReq.destroy(new Error('Spark Cloud request timed out')));
     res.on('close', () => {
       if (!res.writableEnded) proxyReq.destroy();

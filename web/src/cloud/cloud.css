@@ -337,3 +337,11 @@
 .cloud-panel-heading:not(:empty) {
   margin-block: 12px;
 }
+
+.cloud-workbench-modes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-block: 0.75rem;
+}

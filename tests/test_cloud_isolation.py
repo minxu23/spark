@@ -72,6 +72,11 @@ LOGGED_IN_PRIVATE = {
     ("private.delete_file", "DELETE"), ("private.usage", "GET"),
     # v0.4 第 3 批：回收区（id 只在本人的回收区里找；B 动不了 A 的格子见 tests/test_cloud_private_trash.py）
     ("private.trash_list", "GET"), ("private.trash_restore", "POST"), ("private.trash_purge", "DELETE"),
+    ("reading.flags", "GET"), ("reading.update_flag", "PUT"), ("reading.read_jotting", "GET"),
+    ("reading.save_jotting", "POST"), ("reading.save_jotting", "PUT"),
+    ("workbench.reports", "GET"), ("workbench.submit_report", "POST"), ("workbench.submit_transcription", "POST"),
+    ("workbench.private_subscriptions", "GET"), ("workbench.add_subscription", "POST"),
+    ("workbench.change_subscription", "PUT"), ("workbench.change_subscription", "DELETE"),
 }
 # 扫一遍时放在最后的（会换掉或作废 A 的令牌）
 LAST = {("auth.change_password", "POST"), ("auth.logout", "POST")}
@@ -237,7 +242,7 @@ def sweep_all_routes(w, token, me="A"):
         if (endpoint, method) in LAST:
             continue
         for sid in ("p1", *ids):
-            url = rule.replace("<sub_id>", sid)
+            url = rule.replace("<sub_id>", sid).replace("<feed_id>", "a" * 32)
             for q in smuggle_q:
                 for h in smuggle_h:
                     body = {"account_id": ids[0], "account": ids[0], "user_id": ids[0], "path": SAME,
@@ -284,7 +289,8 @@ def test_1_路由全覆盖_每条都归了类(world):
     for endpoint, method, rule in _routes(world["app"]):
         if (endpoint, method) in OPEN:
             continue
-        r = c.call(method, rule.replace("<sub_id>", "p1"), query={"path": SAME})
+        url = rule.replace("<sub_id>", "p1").replace("<feed_id>", "a" * 32)
+        r = c.call(method, url, query={"path": SAME})
         assert r.status_code == 401, (endpoint, method)
 
 
@@ -667,17 +673,20 @@ def test_9_private_py不读请求里的账号字段():
 
 
 def test_9_worker和processing不导入private():
-    # v0.4 第 3 批：worker 每天清私有区的回收区和临时文件，只开一个口子：cloud/worker/private_trash.py
-    allowed = "cloud/worker/private_trash.py"
+    # 私有区后台任务只通过这两个专用入口访问私有库。
+    allowed = {
+        "cloud/worker/private_trash.py": {"cloud.private", "cloud.private.files",
+                                          "cloud.private.trash", "cloud.private.vaults"},
+        "cloud/worker/workbench.py": {"cloud.private", "cloud.private.audio", "cloud.private.feeds",
+                                      "cloud.private.files", "cloud.private.report_jobs", "cloud.private.vaults"},
+    }
     for sub in ("worker", "processing"):
         files_ = _py(CLOUD / sub)
         assert files_
-        bad = {str(p.relative_to(ROOT)): h for p in files_ if (h := hits(p, ("cloud.private",), dynamic=False))
-               and str(p.relative_to(ROOT)) != allowed}
-        assert bad == {}, bad
-    got = hits(ROOT / allowed, ("cloud.private",), dynamic=False)
-    assert got and all(h.split(": ", 1)[1] in ("cloud.private", "cloud.private.files", "cloud.private.trash",
-                                                "cloud.private.vaults") for h in got), got
+        for path in files_:
+            rel = str(path.relative_to(ROOT))
+            found = {h.split(": ", 1)[1] for h in hits(path, ("cloud.private",), dynamic=False)}
+            assert found <= allowed.get(rel, set()), (rel, found)
 
 
 # ---------------------------------------------------------------- 10 磁盘权限

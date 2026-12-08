@@ -101,3 +101,60 @@ def check(url: str, *, resolver=None) -> str:
         if not address_allowed(a):
             raise BlockedURL(f"链接指向本机、内网或元数据地址，不连：{host}")
     return text
+
+
+def _private_connection(url: str):
+    """Verify and pin DNS results for private-feed traffic and every redirect."""
+    from core import sources
+
+    addrs = []
+
+    def checked_resolver(host, port):
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        addrs.extend((info[0], info[4]) for info in infos)
+        return [info[4][0] for info in infos]
+
+    if not url.isascii() or not url.isprintable():
+        raise BlockedURL("订阅链接必须使用有效的网址格式")
+    parts = urllib.parse.urlsplit(check(url, resolver=checked_resolver))
+    if parts.scheme != "https" or parts.port not in (None, 443) or parts.fragment:
+        raise BlockedURL("私人订阅只连接 HTTPS")
+    connection = sources._PinnedHTTPSConnection(parts.hostname, parts.port or 443, pinned=addrs, timeout=12)
+    target = urllib.parse.urlunsplit(("", "", parts.path or "/", parts.query, ""))
+    return connection, target
+
+
+def fetch_private(url: str, limit: int) -> tuple[bytes, str]:
+    """Direct HTTPS without environment proxies, cookies, or user-supplied request headers."""
+    import time
+    from core import sources
+
+    deadline = time.monotonic() + 40
+    for _ in range(5):
+        if time.monotonic() >= deadline:
+            raise TimeoutError()
+        connection, target = _private_connection(url)
+        try:
+            connection.request("GET", target, headers={"User-Agent": "Spark/1.0"})
+            with connection.getresponse() as response:
+                if response.status in (301, 302, 303, 307, 308):
+                    location = response.getheader("Location")
+                    if not location:
+                        raise RuntimeError("跳转地址缺失")
+                    url = urllib.parse.urljoin(url, location)
+                    continue
+                if response.status != 200:
+                    raise RuntimeError(f"订阅来源返回 HTTP {response.status}")
+                result = bytearray()
+                while len(result) <= limit:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError()
+                    chunk = response.read1(min(64 * 1024, limit + 1 - len(result)))
+                    if not chunk:
+                        return (sources._gunzip_capped(bytes(result), limit)
+                                if result[:2] == b"\x1f\x8b" else bytes(result)), url
+                    result.extend(chunk)
+                raise RuntimeError("订阅或音频超过大小上限")
+        finally:
+            connection.close()
+    raise RuntimeError("订阅跳转次数过多")

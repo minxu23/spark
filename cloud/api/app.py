@@ -128,8 +128,10 @@ def create_app(data_root: str, domain: str, *, aliases=(), source_limiter: guard
         if session is None:
             return error_response(401, "unauthorized", "需要有效的令牌", {"WWW-Authenticate": "Bearer"})
         g.session = session
-        if request.endpoint == PRIVATE_PUT_ENDPOINT:      # 只有这三条放大请求体上限，而且要先过登录
+        if request.endpoint == PRIVATE_PUT_ENDPOINT:      # 只有明确列出的接口在登录后放大请求体上限
             request.max_content_length = app.extensions["spark_private_limits"].max_upload_bytes
+        elif request.endpoint == workbench.TRANSCRIBE_ENDPOINT:
+            request.max_content_length = audio.MAX_REQUEST_BYTES
         elif request.endpoint in SQUARE_CLIP_BODY_MAX:    # v0.3 第 c 批：剪藏正文、剪藏图片
             request.max_content_length = SQUARE_CLIP_BODY_MAX[request.endpoint]
         return None
@@ -190,7 +192,7 @@ def create_app(data_root: str, domain: str, *, aliases=(), source_limiter: guard
             square_clips.IMAGE_ENDPOINT: square_clips.IMAGE_BODY_MAX} != SQUARE_CLIP_BODY_MAX:
         raise RuntimeError("广场剪藏的 endpoint 名或请求体上限对不上")
     from cloud.api import private, reading, workbench
-    from cloud.private import report_jobs
+    from cloud.private import audio, report_jobs
     app.extensions["spark_report_cipher"] = report_jobs.load_cipher()
     app.register_blueprint(workbench.bp, url_prefix=f"{PREFIX}/workbench")
     app.register_blueprint(reading.bp, url_prefix=f"{PREFIX}/reading")

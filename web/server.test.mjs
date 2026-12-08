@@ -240,6 +240,7 @@ test('云端代理保留会话与文档路径，隔离个人版令牌并拒绝�
   receivedRequests = [];
   const auth = { Authorization: 'Bearer cloud-token' };
   const trashId = '20261208-104500-0123456789abcdef';
+  const feedId = '0123456789abcdef0123456789abcdef';
   const uploadBody = '# 私有笔记\n正文';
   const privatePath = `/private/file?${query}`;
   const routes = [
@@ -252,6 +253,13 @@ test('云端代理保留会话与文档路径，隔离个人版令牌并拒绝�
     { method: 'GET', route: '/private/usage' },
     { method: 'GET', route: '/workbench/reports' },
     { method: 'POST', route: '/workbench/reports' },
+    { method: 'POST', route: '/workbench/transcriptions', headers: {
+      'Content-Type': 'multipart/form-data; boundary=test-recording',
+    }, body: '--test-recording--' },
+    { method: 'GET', route: '/workbench/subscriptions' },
+    { method: 'POST', route: '/workbench/subscriptions' },
+    { method: 'PUT', route: `/workbench/subscriptions/${feedId}` },
+    { method: 'DELETE', route: `/workbench/subscriptions/${feedId}` },
     { method: 'GET', route: '/reading/flags?flag=starred' },
     { method: 'PUT', route: '/reading/flags' },
     { method: 'GET', route: `/reading/jottings?${query}` },
@@ -282,6 +290,15 @@ test('云端代理保留会话与文档路径，隔离个人版令牌并拒绝�
   const wrongMethod = await requestRaw({
     port, method: 'DELETE', reqPath: `/cloud-api/private/trash/${trashId}/restore`, headers: auth,
   });
+  const deniedRecording = await requestRaw({
+    port, method: 'POST', reqPath: '/cloud-api/workbench/transcriptions',
+    headers: { ...auth, Origin: 'https://other.example' },
+  });
+  const invalidFeed = await requestRaw({
+    port, method: 'PUT', reqPath: '/cloud-api/workbench/subscriptions/bad-id', headers: auth,
+  });
+  assert.equal(deniedRecording.status, 403);
+  assert.equal(invalidFeed.status, 404);
   assert.equal(deniedUpload.status, 403);
   assert.equal(invalidId.status, 404);
   assert.equal(wrongMethod.status, 405);

@@ -223,7 +223,7 @@ export async function changeTrashItem(token: string, id: string, restore: boolea
 
 export interface ReportJob {
   id: string;
-  kind: 'insight' | 'review';
+  kind: 'insight' | 'review' | 'meeting' | 'transcribe';
   title: string;
   status: 'queued' | 'running' | 'done' | 'failed';
   path: string | null;
@@ -234,6 +234,8 @@ export interface ReportListing {
   enabled: boolean;
   jobs: ReportJob[];
   max_sources: number;
+  audio_formats?: string[];
+  audio_max_bytes?: number;
 }
 
 export async function getReports(token: string, signal: AbortSignal): Promise<ReportListing> {
@@ -248,13 +250,50 @@ export async function getReports(token: string, signal: AbortSignal): Promise<Re
 }
 
 export async function submitReport(token: string, report: {
-  kind: ReportJob['kind'];
+  kind: Exclude<ReportJob['kind'], 'transcribe'>;
   title: string;
   api_key: string;
   sources: Pick<PrivateFile, 'path' | 'sha'>[];
+  transcript?: string;
   consent: boolean;
 }): Promise<ReportJob> {
+  if (new TextEncoder().encode(JSON.stringify(report)).length > 64 * 1024) {
+    throw new ApiError('提交的材料太长，请缩短会议记录后再试。', 413);
+  }
   return (await request('/workbench/reports', jsonBody('POST', report), token)).json();
+}
+
+export async function submitTranscription(token: string, data: FormData): Promise<ReportJob> {
+  return (await request('/workbench/transcriptions', {
+    method: 'POST', body: data, signal: AbortSignal.timeout(330000),
+  }, token)).json();
+}
+
+export interface PrivateFeed {
+  id: string;
+  title: string;
+  host: string;
+  kind: 'podcast' | 'track';
+  enabled: 0 | 1;
+  status: ReportJob['status'];
+  detail: string | null;
+}
+
+export async function listPrivateFeeds(token: string, signal: AbortSignal): Promise<PrivateFeed[]> {
+  const response = await request('/workbench/subscriptions', { signal }, token);
+  return (await response.json()).items;
+}
+
+export async function addPrivateFeed(token: string, feed: {
+  title: string; url: string; kind: PrivateFeed['kind']; model_key: string; asr_key: string; consent: boolean;
+}): Promise<PrivateFeed> {
+  return (await request('/workbench/subscriptions', jsonBody('POST', feed), token)).json();
+}
+
+export async function changePrivateFeed(token: string, id: string, action: 'check' | 'pause' | 'resume' | 'remove'):
+Promise<void> {
+  await request('/workbench/subscriptions/' + encodeURIComponent(id),
+    action === 'remove' ? { method: 'DELETE' } : jsonBody('PUT', { action }), token);
 }
 
 export type ReadingFlag = 'starred' | 'later';
