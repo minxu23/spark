@@ -52,7 +52,8 @@ def settings(cfg: config.CloudConfig, args=None, env: Optional[Mapping[str, str]
                         asr_model=wcfg.asr_model, env=keys.env())
     return scheduler.Settings(data_root=cfg.data_root, policy=pol, max_items=wcfg.max_items,
                               check_interval=cfg.check_interval, budget=config.load_budget(cfg.data_root),
-                              usage=spend.UsageSource(pol.model.api_key))
+                              usage=spend.UsageSource(pol.model.api_key),
+                              trash_days=config.load_private(cfg, env).trash_days)
 
 
 def _log(msg: str) -> None:

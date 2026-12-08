@@ -742,7 +742,9 @@ def test_配置_默认值_环境变量_文件(tmp_path):
     assert (p.quota_mb, p.file_mb) == (2048, 8)
     assert (p.image_mb, p.pdf_mb) == (20, 50)
     assert p.sources == {"private_quota_mb": "default", "private_file_mb": "default", "private_max_entries": "default",
-                         "private_image_mb": "default", "private_pdf_mb": "default"}
+                         "private_image_mb": "default", "private_pdf_mb": "default",
+                         "private_trash_days": "default"}
+    assert p.trash_days == 30
     (root / "cloud.json").write_text(json.dumps({"private_quota_mb": 100, "private_file_mb": 2}), encoding="utf-8")
     cfg = config.load(SimpleNamespace(data_root=str(root)), {})
     p = config.load_private(cfg, {})
@@ -778,12 +780,13 @@ def test_配置_写错了报错(tmp_path, key, value):
 # ---------------------------------------------------------------- 边界
 
 def test_worker和processing不导入private():
+    # v0.4 第 3 批：只开一个口子，cloud/worker/private_trash.py（每天清回收区和临时文件；细的检查在 test_cloud_isolation.py）
     from tests.test_cloud_boundary import _py, hits
     bad = {}
     for sub in ("worker", "processing"):
         for p in _py(ROOT / "cloud" / sub):
             h = hits(p, "cloud.private")
-            if h:
+            if h and p != ROOT / "cloud" / "worker" / "private_trash.py":
                 bad[str(p)] = h
     assert bad == {}
 

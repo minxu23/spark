@@ -66,7 +66,7 @@ def build_server(cfg) -> BaseWSGIServer:
     mail = load_mail_file(cfg.data_root)
     app = create_app(cfg.data_root, cfg.domain, aliases=cfg.aliases,
                      private_limits=Limits.from_mb(private.quota_mb, private.file_mb, private.max_entries,
-                                                   private.image_mb, private.pdf_mb),
+                                                   private.image_mb, private.pdf_mb, private.trash_days),
                      mail_enabled=mail.enabled)
     srv = make_server(HOST, cfg.port, app, threaded=True, request_handler=QuietHandler)
     srv.log = _server_log

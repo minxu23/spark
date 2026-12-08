@@ -43,7 +43,10 @@ STEP2_CATALOG = [("GET", "/api/v1/catalog"), ("GET", "/api/v1/follows"), ("PUT",
                  ("DELETE", "/api/v1/follows/<sub_id>"), ("GET", "/api/v1/latest")]
 # 云端第 2 步第 4 批加的私有区接口（方案 3.5 节），都要登录；测试在 tests/test_cloud_api_private.py、test_cloud_isolation.py
 STEP2_PRIVATE = [("GET", "/api/v1/private/tree"), ("GET", "/api/v1/private/file"), ("PUT", "/api/v1/private/file"),
-                 ("DELETE", "/api/v1/private/file"), ("GET", "/api/v1/private/usage")]
+                 ("DELETE", "/api/v1/private/file"), ("GET", "/api/v1/private/usage"),
+                 # v0.4 第 3 批：回收区（tests/test_cloud_private_trash.py）
+                 ("GET", "/api/v1/private/trash"), ("POST", "/api/v1/private/trash/<trash_id>/restore"),
+                 ("DELETE", "/api/v1/private/trash/<trash_id>")]
 # Spark Cloud v0.3 第 b 批：昵称、推荐、广场，都要登录；测试在 tests/test_cloud_nickname.py、test_cloud_recommend.py
 V03B = [("PUT", "/api/v1/account/nickname"), ("POST", "/api/v1/recommend"), ("DELETE", "/api/v1/recommend"),
         ("GET", "/api/v1/recommendations"), ("GET", "/api/v1/square")]

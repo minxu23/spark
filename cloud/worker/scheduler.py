@@ -27,6 +27,9 @@
   - 同一个订阅的任务连着失败到 JOB_FAIL_STREAK（3）次，打 SPARK_ALERT kind=job_failures。
     只在正好到 3 次的那一次打（从任务表里数，不另存计数）；中间成功一次就重新数。
 - 广场剪藏草稿（v0.3 第 c 批）：每轮开头（不带 only 时）清掉 24 小时没发布的草稿（square_clips.purge_drafts）。
+- 私有区清理（v0.4 第 3 批，cloud/worker/private_trash.py）：每轮开头（不带 only 时）看一眼，一天（UTC）一次：
+  清过期的回收区格子（满 Settings.trash_days 天）、每个账号 tmp/ 里过时的临时文件。
+  做过的日子记在 worker_state 的 private_clean_day，重启也不重复做；写不进库时用进程内的标记。
 """
 
 from __future__ import annotations
@@ -48,7 +51,7 @@ from cloud.public import admin_requests, library
 from cloud.public import subscriptions as public_subs
 from cloud.public import spend_store
 from cloud.public import square_clips
-from cloud.worker import jobs, spend
+from cloud.worker import jobs, private_trash, spend
 from cloud.worker import requests as admin_work
 
 LOCK_NAME = "worker.lock"
@@ -56,6 +59,7 @@ POLL_SECONDS = 30
 DISK_ALERT_PERCENT = 90
 DISK_ALERT_KEY = "disk_alert_day"
 JOB_FAIL_STREAK = 3
+PRIVATE_CLEAN_KEY = "private_clean_day"
 
 
 class Busy(RuntimeError):
@@ -88,6 +92,7 @@ class Settings:
     check_interval: int
     budget: config.BudgetConfig = field(default_factory=config.BudgetConfig)
     usage: Optional[Callable[[], "spend.Usage"]] = field(default=None, repr=False)   # None：不查用量
+    trash_days: int = config.DEFAULT_PRIVATE_TRASH_DAYS     # 私有区回收区保留几天（cloud.json 的 private_trash_days）
 
 
 def _seam():
@@ -107,6 +112,7 @@ class Worker:
         self.meter = spend.Meter(settings.usage, log=self.log, secrets=self._secrets())
         self._budget_bad = False
         self._disk_alert_day: Optional[str] = None      # 进程内的当天标记（库写不进去时去重用）
+        self._private_clean_day: Optional[str] = None   # 同上，私有区清理用
         self._last_heartbeat: Optional[float] = None
 
     def _secrets(self) -> list[str]:
@@ -270,6 +276,7 @@ class Worker:
                 admin_work.reconcile(self, conn)
                 if only is None:
                     self.purge_square_drafts(conn)
+                    self.clean_private(conn)
                 if only is None:
                     try:
                         admin_work.run_pending(self, conn)
@@ -304,6 +311,28 @@ class Worker:
         if n:
             self.log(f"清掉 {n} 个过期的广场草稿")
         return n
+
+    def clean_private(self, conn, *, today: Optional[str] = None, now: Optional[float] = None) -> Optional[dict]:
+        """一天（UTC）一次：清私有区过期的回收区格子和过时的临时文件。今天做过返回 None。出错只记日志，不挡这一轮。"""
+        day = today or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+        if self._private_clean_day == day:
+            return None
+        try:
+            if admin_requests.worker_state(conn).get(PRIVATE_CLEAN_KEY, {}).get("value") == day:
+                self._private_clean_day = day
+                return None
+        except sqlite3.Error as e:
+            self.log(f"私有区清理的日子读不出来：{type(e).__name__}")
+        try:
+            out = private_trash.clean(self.settings.data_root, conn, days=self.settings.trash_days, now=now,
+                                      log=self.log)
+        except Exception as e:  # noqa: BLE001  清理失败不该让这一轮停下；明天再试
+            self.log(f"私有区清理出错：{type(e).__name__}")
+            return None
+        self._private_clean_day = day
+        self.beat(conn, PRIVATE_CLEAN_KEY, day)
+        self.log(f"私有区清理：回收区过期 {out['expired']} 个，过时临时文件 {out['tmp']} 个，出错的账号 {out['failed']} 个")
+        return out
 
     def poll_requests(self) -> int:
         """两轮之间醒来时调：写心跳；有等着的（或上次没收尾的）管理请求就拿处理锁执行。返回执行了几条。

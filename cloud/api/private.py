@@ -15,6 +15,8 @@
 
 文件操作全部交给 cloud/private/files（路径沙箱、dir_fd 加 O_NOFOLLOW、带条件写、删进回收区、名字规则、用量）。
 路径放在网址参数里，访问日志不记网址参数，所以私有文件名不进日志。错误消息里不带路径。
+回收区（v0.4 第 3 批）：GET /private/trash、POST /private/trash/<id>/restore、DELETE /private/trash/<id>。
+id 在网址路径里（访问日志记得到 id，记不到文件名）；彻底删除的审计由 cloud/private/trash.purge 写。
 
 请求体上限：只有 PUT /private/file 放大到三类上限里最大的（app.py 按接口设），别的接口仍是 64 KB。
 PUT /private/file 收请求体之前先查（v0.4 第 2 批，docs/云端规格/v0.4-私有区上传和回收区.md 第 1 节）：
@@ -40,7 +42,8 @@ from flask import Blueprint, current_app, g, jsonify, make_response, request
 
 from core.api_v1.errors import ApiError
 from cloud.api import filetypes
-from cloud.private import files, vaults
+from cloud.api.app import db
+from cloud.private import files, trash, vaults
 
 bp = Blueprint("private", __name__)
 
@@ -222,4 +225,25 @@ def usage():
     return jsonify({"used_bytes": u.total, "vault_bytes": u.vault_bytes, "trash_bytes": u.trash_bytes,
                     "quota_bytes": lim.quota_bytes, "file_max_bytes": lim.file_max_bytes,
                     "entries": u.entries, "max_entries": lim.max_entries,
-                    "upload_types": lim.upload_types()})
+                    "upload_types": lim.upload_types(), "trash": {"retention_days": lim.trash_days}})
+
+
+# ---------------------------------------------------------------- 回收区（v0.4 第 3 批，cloud/private/trash.py）
+# id 在网址路径里，由 trash.parse_id 按正则核对；访问日志记的是 id，不是文件名。
+
+@bp.route("/trash", methods=["GET"], provide_automatic_options=False)
+def trash_list():
+    pv, _cache = private_root()
+    return jsonify(trash.list_items(pv, limits().trash_days))
+
+
+@bp.route("/trash/<trash_id>/restore", methods=["POST"], provide_automatic_options=False)
+def trash_restore(trash_id):
+    pv, cache = private_root()
+    return jsonify(trash.restore(pv, cache, trash_id, limits=limits()))
+
+
+@bp.route("/trash/<trash_id>", methods=["DELETE"], provide_automatic_options=False)
+def trash_purge(trash_id):
+    pv, cache = private_root()
+    return jsonify(trash.purge(pv, cache, trash_id, db()))

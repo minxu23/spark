@@ -65,7 +65,10 @@
 | `GET /private/file?path=…` | 是 | `path`：相对本人私有库的路径，只能给一个 | 文件内容，`ETag: "<sha>"` |
 | `PUT /private/file?path=…` | 是 | 请求体是文件原始字节（`.md` 要 UTF-8），要带 `Content-Length`；`If-None-Match: *`（新建）或 `If-Match: <sha>`（覆盖） | 201（新建）或 200，`{"path", "sha", "size", "mtime_ms", "created"}` |
 | `DELETE /private/file?path=…` | 是 | `If-Match: <sha>` | `{"path", "sha", "trashed": true}` |
-| `GET /private/usage` | 是 | | `{"used_bytes", "vault_bytes", "trash_bytes", "quota_bytes", "file_max_bytes", "entries", "max_entries", "upload_types"}`，按占盘算，见下 |
+| `GET /private/usage` | 是 | | `{"used_bytes", "vault_bytes", "trash_bytes", "quota_bytes", "file_max_bytes", "entries", "max_entries", "upload_types", "trash"}`，按占盘算，见下 |
+| `GET /private/trash` | 是 | | `{"items": [...], "count", "retention_days"}`，见「回收区」 |
+| `POST /private/trash/<id>/restore` | 是 | 无请求体 | `{"path", "sha", "size", "mtime_ms"}` |
+| `DELETE /private/trash/<id>` | 是 | 无请求体 | `{"id", "purged": true}` |
 
 - `expires_at` 是 Unix 秒。令牌有效 90 天，用一次往后顺延；但从发放起最长 180 天（`cloud/accounts/sessions.API_MAX_SECONDS`），到了要重新登录。
 - **改密码**：这个账号的全部会话作废，包括发请求的这个。返回里的新令牌给当前设备接着用，设备名沿用当前会话的。
@@ -249,15 +252,16 @@
 - 重发：第一次其实成功了、客户端没收到，重发得到 412；`current_sha` 等于自己这份内容的 sha，就当成功。所以不接幂等记录。
 - 写在这个账号的库锁里，先写到 `users/<id>/tmp/` 再原子地放到位置上。中途出错不留半个文件。
 
-**删** `DELETE /private/file`：必须带 `If-Match`，路径规矩同写。文件移进 `users/<id>/trash/<UTC 日期>/…`，不直接删；回收区不在库里，清单里看不到。清空回收区第 2 步不做。
+**删** `DELETE /private/file`：必须带 `If-Match`，路径规矩同写。文件移进 `users/<id>/trash/<UTC 日期>/…`，不直接删；回收区不在库里，清单里看不到。回收区的列出、恢复、彻底删除见下面「回收区」（v0.4 第 3 批）。
 
 **上限**：
 
 - 用量按占盘算：每个文件按大小向上取整到 4096 字节、至少 4096（空文件也算 4096）；每个文件夹算 4096。库、回收区、`tmp/` 一起算（删掉的也算，不然「写了删、删了写」能把盘写满）。只加文件大小的话，空文件、深文件夹不占用量，能绕过上限。
 - 总量上限默认 2048 MB（`private_quota_mb`）。写之前比一下（新文件和要新建的文件夹都算进去），超了回 413 `quota_exceeded`「云端空间满了（已用 X MB，上限 Y MB）…」，什么都不写。大文件按 `Content-Length` 先比一次（只在新建时），收完在锁里按实际大小再比一次。
 - `GET /private/usage` 的 `upload_types`：扩展名 → 单个文件的字节上限，取当前配置，例 `{".md": 8388608, ".png": 20971520, …, ".pdf": 52428800}`。旧服务器没有这个键：客户端当作只收 `.md`、上限 8 MB。
+- `GET /private/usage` 的 `trash`：有回收区接口时是 `{"retention_days": N}`（N 取 `private_trash_days`，默认 30）。旧服务器没有这个键：客户端当作没有回收区。客户端回收区界面要写明「N 天后自动清除」。
 - 条目数上限（文件加文件夹，含回收区）默认 50000 个（`private_max_entries`），超了回 413 `too_many_entries`，什么都不写。
-- 删除不受这两个上限挡，满了也能删（删除会让回收区多出东西）。回收区第 2 步还没法清空，第 5 步前补。
+- 删除、恢复、彻底删除不受这两个上限挡，满了也能做（删除会让回收区多出东西，彻底删除才腾出空间）。恢复时要新建文件夹的，照样查条目数上限。
 - 用量按账号缓存 60 秒，是软上限：并发写可能超出一点。
 
 **缓存**：指纹缓存和用量缓存一个账号一份，键是令牌里的账号 id。第 1 步 `/public/tree` 的缓存只按相对路径做键，私有区不照抄。
@@ -277,6 +281,15 @@
 - 解开符号链接以后落到公共库外面的（包括前缀相同的兄弟目录）。
 
 文件夹、不存在的文件、FIFO 等非普通文件、`.log`、`.tmp`、`.partial` 回 404。库内的符号链接解开以后，真实位置也要过同一套规则（`x.md -> .git/config` 回 404）。打开文件时不跟随最后一级的符号链接，用非阻塞方式打开。
+
+**回收区**（v0.4 第 3 批，`cloud/private/trash.py`；规格 `docs/云端规格/v0.4-私有区上传和回收区.md` 第 2 节）：
+
+- id：`<YYYYMMDD>-<HHMMSS>-<16 位小写十六进制>`，例 `20261206-101530-0123456789abcdef`，就是格子在 `trash/<YYYY-MM-DD>/<HHMMSS>-<十六进制>` 的位置。只收完全符合这个格式的（只认 ASCII 数字）；别的写法、别人的 id 一律 404 `not_found`。
+- `GET /private/trash` 每条：`{"id", "path", "name", "size", "deleted_at", "expires_at", "restorable"}`。`path` 是原路径（取自格子里的 `.origin`）；`.origin` 坏了、缺了或原路径不合写入规则时 `path` 是 `null`、`restorable` 是 `false`。格子里的文件跟原路径最后一段对不上（或者是符号链接）也是 `false`。`deleted_at` 取自 id（Unix 秒），`expires_at` = `deleted_at` + `retention_days` 天。按 `deleted_at` 从新到旧，同一秒按 id。最多返回 5000 条，超了加 `"truncated": true`；`count` 是回收区里的总条数。不列不合格式的目录，不跟随符号链接。
+- `POST /private/trash/<id>/restore`：在本人的库锁里放回原路径，文件的字节不动（`sha` 跟删除前一样），格子和空了的日期目录一并去掉。原路径的父文件夹不在就按写入的规则新建（含 12 层上限）。原位置已有文件或文件夹 409 `exists`；只差大小写或 NFC/NFD 409 `name_conflict`；路径上有一段不是文件夹 409 `path_conflict`；`restorable` 为 `false` 的 409 `not_restorable`；新建文件夹会超条目数上限 413 `too_many_entries`。这些情况回收区和库都不动。从不覆盖已有文件。
+- `DELETE /private/trash/<id>`：彻底删掉这个格子（文件和 `.origin`），不能恢复。客户端要先让用户确认，服务器不做二次确认。写审计 `private.trash_purged`（`actor`、`target` 都是账号 id），`detail` 只有原路径和大小。
+- 自动清理：worker 每天（UTC）一次，清掉进回收区满 `retention_days` 天的格子，每个写审计 `private.trash_expired`（`actor` 是 `worker`，`target` 是账号 id，`detail` 只有原路径和大小）。同时清掉每个账号 `tmp/` 里一小时以前的临时文件。
+- 管理员没有删用户某个文件的命令，也不读用户的私有文件。访问日志记得到 id，记不到文件名。
 
 ## 错误
 
@@ -306,9 +319,11 @@
 | 401 | `login_failed` | 邮箱不存在、密码不对、账号停用：都是「邮箱或密码不对」，状态码和返回体逐字节相同 |
 | 403 | `wrong_password` | 改密码时旧密码不对 |
 | 403 | `nickname_required` | 没设昵称就推荐 |
-| 404 | `not_found` | 没有这个接口，或没有这个文件，或要关注的订阅不在目录里 |
+| 404 | `not_found` | 没有这个接口，或没有这个文件，或要关注的订阅不在目录里，或回收区里没有这个 id（含写法不对、别人的 id） |
 | 405 | `method_not_allowed` | 方法不对 |
-| 409 | `name_conflict`、`path_conflict`、`not_regular` | 私有区写入：只差大小写或 NFC/NFD 的同名；路径上有不是文件夹的东西；位置上不是普通文件 |
+| 409 | `name_conflict`、`path_conflict`、`not_regular` | 私有区写入、恢复：只差大小写或 NFC/NFD 的同名；路径上有不是文件夹的东西；位置上不是普通文件 |
+| 409 | `exists` | 回收区恢复：原位置已经有同名文件，没有覆盖 |
+| 409 | `not_restorable` | 回收区恢复：这一项找不到原位置，只能彻底删除 |
 | 409 | `nickname_taken` | 昵称已被占用（按规整写法比） |
 | 409 | `recommend_hidden` | 这条推荐或这个条目被管理员下架了 |
 | 409 | `too_many_recommendations` | 同时显示的推荐到了 500 条 |

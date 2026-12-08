@@ -20,7 +20,7 @@
 | 转写模型名 | --asr-model | SPARK_CLOUD_ASR_MODEL | asr_model | 空 |
 | 每个订阅一次最多处理几条 | --max-items | SPARK_CLOUD_MAX_ITEMS | max_items | 5 |
 
-私有区（第 2 步第 2 批，cloud/private/files.py；v0.4 第 2 批加图片、PDF 两项）另有五项，由 load_private 读，
+私有区（第 2 步第 2 批，cloud/private/files.py；v0.4 第 2 批加图片、PDF 两项，第 3 批加回收区天数）另有六项，由 load_private 读，
 优先级：环境变量 > cloud.json > 默认值：
 
 | 项 | 环境变量 | cloud.json | 默认值 |
@@ -30,6 +30,7 @@
 | 私有区单张图片（png、jpg、jpeg、gif、webp）的上限（MB） | SPARK_CLOUD_PRIVATE_IMAGE_MB | private_image_mb | 20 |
 | 私有区单个 PDF 的上限（MB） | SPARK_CLOUD_PRIVATE_PDF_MB | private_pdf_mb | 50 |
 | 每个账号私有区的条目数上限（文件加文件夹，含回收区） | SPARK_CLOUD_PRIVATE_MAX_ENTRIES | private_max_entries | 50000 |
+| 回收区保留几天（worker 每天清一次过期的，最少 1） | SPARK_CLOUD_PRIVATE_TRASH_DAYS | private_trash_days | 30 |
 
 管理后台（第 2 步第 6 批，cloud/console/）另有一项，由 load_console 读，优先级同上：
 
@@ -108,9 +109,11 @@ DEFAULT_PRIVATE_IMAGE_MB = 20
 DEFAULT_PRIVATE_PDF_MB = 50
 MAX_PRIVATE_UPLOAD_MB = 1024             # 图片、PDF 的上限只挡写错的数；调大要跟着改 Caddyfile 的 max_size
 DEFAULT_PRIVATE_MAX_ENTRIES = 50_000
+DEFAULT_PRIVATE_TRASH_DAYS = 30
+MAX_PRIVATE_TRASH_DAYS = 3650             # 只挡写错的数
 MAX_PRIVATE_MAX_ENTRIES = 10_000_000     # 只挡写错的数
 PRIVATE_FILE_KEYS = ("private_quota_mb", "private_file_mb", "private_max_entries", "private_image_mb",
-                     "private_pdf_mb")
+                     "private_pdf_mb", "private_trash_days")
 DEFAULT_CONSOLE_PORT = 8781
 CONSOLE_FILE_KEYS = ("console_port",)
 MICROS_PER_USD = 1_000_000
@@ -144,6 +147,7 @@ ENV_PRIVATE_FILE_MB = "SPARK_CLOUD_PRIVATE_FILE_MB"
 ENV_PRIVATE_MAX_ENTRIES = "SPARK_CLOUD_PRIVATE_MAX_ENTRIES"
 ENV_PRIVATE_IMAGE_MB = "SPARK_CLOUD_PRIVATE_IMAGE_MB"
 ENV_PRIVATE_PDF_MB = "SPARK_CLOUD_PRIVATE_PDF_MB"
+ENV_PRIVATE_TRASH_DAYS = "SPARK_CLOUD_PRIVATE_TRASH_DAYS"
 ENV_CONSOLE_PORT = "SPARK_CLOUD_CONSOLE_PORT"
 # 发信进程（mailer）的 SMTP 密码。只从 mailer 自己的环境变量读（cloud/mailer/main.py），不读 cloud.json
 ENV_SMTP_PASSWORD = "SPARK_CLOUD_SMTP_PASSWORD"
@@ -354,6 +358,7 @@ class PrivateConfig:
     max_entries: int = DEFAULT_PRIVATE_MAX_ENTRIES
     image_mb: int = DEFAULT_PRIVATE_IMAGE_MB
     pdf_mb: int = DEFAULT_PRIVATE_PDF_MB
+    trash_days: int = DEFAULT_PRIVATE_TRASH_DAYS
     sources: dict = field(default_factory=dict, compare=False)
 
 
@@ -367,7 +372,7 @@ def _mb(lo: int, hi: int, what: str):
 
 
 def load_private(cfg: CloudConfig, env: Optional[Mapping[str, str]] = None) -> PrivateConfig:
-    """私有区的总量上限、三类单个文件上限（.md、图片、PDF，MB）和条目数上限。cfg 是 load() 的结果（用它的数据根目录找 cloud.json）。"""
+    """私有区的总量上限、三类单个文件上限（.md、图片、PDF，MB）、条目数上限和回收区保留天数。cfg 是 load() 的结果（用它的数据根目录找 cloud.json）。"""
     env = os.environ if env is None else env
     file = read_file(cfg.data_root)
     sources = {}
@@ -392,6 +397,8 @@ def load_private(cfg: CloudConfig, env: Optional[Mapping[str, str]] = None) -> P
                       _mb(1, MAX_PRIVATE_UPLOAD_MB, "私有区单张图片的上限（MB）")),
         pdf_mb=pick("private_pdf_mb", ENV_PRIVATE_PDF_MB, DEFAULT_PRIVATE_PDF_MB,
                     _mb(1, MAX_PRIVATE_UPLOAD_MB, "私有区单个 PDF 的上限（MB）")),
+        trash_days=pick("private_trash_days", ENV_PRIVATE_TRASH_DAYS, DEFAULT_PRIVATE_TRASH_DAYS,
+                        _mb(1, MAX_PRIVATE_TRASH_DAYS, "回收区保留的天数")),
         sources=sources,
     )
 

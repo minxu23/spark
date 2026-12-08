@@ -613,6 +613,7 @@ cloud/deploy/scripts/gcp/release.sh --apply <v0.2 的提交>
    | `private_image_mb` | 20 | v0.4 第 2 批 | 私有区单张图片（png、jpg、jpeg、gif、webp）的上限（MB）。环境变量 `SPARK_CLOUD_PRIVATE_IMAGE_MB` |
    | `private_pdf_mb` | 50 | v0.4 第 2 批 | 私有区单个 PDF 的上限（MB）。环境变量 `SPARK_CLOUD_PRIVATE_PDF_MB`。三项里最大的要跟 Caddyfile 的 `max_size` 一致，见下面「v0.4 上传」和第 5 节 |
    | `private_max_entries` | 50000 | 第 2 步第 4 批 | 每个账号私有区的条目数（文件加文件夹，含回收区） |
+   | `private_trash_days` | 30 | v0.4 第 3 批 | 私有区回收区保留几天，最少 1。worker 每天清一次过期的。环境变量 `SPARK_CLOUD_PRIVATE_TRASH_DAYS` |
    | `console_port` | 8781 | 第 2 步第 6 批 | 管理后台的端口。改了以后隧道脚本的远端端口（`scripts/common.sh` 的 `CONSOLE_PORT`）也要改；不建议改 |
    | `budget_usd` | 500 | 第 2 步第 8 批 | 每月模型花费的上限（美元）。后台改的值优先 |
    | `budget_warn_percent` | 80 | 第 2 步第 8 批 | 到上限的百分之多少在后台提醒一次 |
@@ -625,7 +626,14 @@ cloud/deploy/scripts/gcp/release.sh --apply <v0.2 的提交>
    - 改过三项上限的：`max_size` 跟着改成三项里最大的那个，改仓库里的 Caddyfile 再发版本。
    - 回滚到 v0.4 以前：Caddyfile 跟着发布退回 8MiB、120 秒。已经传上去的图片、PDF 留在用户的库里，不删；旧版本照样列、照样能下载（PDF 退回 `application/octet-stream` 加 attachment），但删不掉、覆盖不了（回 400 `not_markdown`），重新升级后恢复。`cloud.json` 里写了 `private_image_mb`、`private_pdf_mb` 的，回滚前删掉（旧代码不认）。
 
-   `admin init` 不写这些项。改 `cloud.json` 以后重启用到它的进程：`budget_*` 不用重启（worker 每次处理前重读）；`private_*` 要重启 `spark-api`；`console_port` 要重启 `spark-console`。
+   **v0.4 回收区（私有区的列出、恢复、彻底删除、自动清理）**：
+   - 不加数据库迁移。回收区信息来自删除时已经写好的 `.origin`，以前删的也能列、能恢复。
+   - worker 每天（UTC）一次：清掉进回收区满 `private_trash_days` 天的，每个写一行审计 `private.trash_expired`（`actor` 是 `worker`）；同时清掉每个账号 `tmp/` 里一小时以前的临时文件。做过的日子记在 `worker_state` 的 `private_clean_day`。日志只写条数，例「私有区清理：回收区过期 3 个，过时临时文件 0 个，出错的账号 0 个」。
+   - 用户自己彻底删除写审计 `private.trash_purged`。两种审计的 `detail` 只有原路径和大小，不记文件内容。
+   - 管理员没有删用户某个文件的命令，也不读用户的私有文件。账号用量出问题时，停用账号或调这个账号的上限，不替用户删。
+   - 回滚到 v0.4 第 3 批以前：直接切发布链接退回，不用恢复快照。回收区格式没变，旧版本照样往里放；旧版本不会自动清理。`cloud.json` 里写了 `private_trash_days` 的，回滚前删掉。
+
+   `admin init` 不写这些项。改 `cloud.json` 以后重启用到它的进程：`budget_*` 不用重启（worker 每次处理前重读）；`private_*` 要重启 `spark-api`（`private_trash_days` 还要重启 `spark-worker`）；`console_port` 要重启 `spark-console`。
 3. **单元文件或 Caddyfile 变没变**：`spark-release switch` 自动装，变了才装，装完 `systemd-analyze verify` 和 `caddy validate`（见第 6 节）。
 
 自己在主机上切换带迁移的版本时，同样先导出、再停服务、再打快照：`sudo spark-release stop --apply` 会先跑一次 backup-db（或者确认当天的导出已经在 `/mnt/spark/db/backup/` 里），然后在开发机上打快照，最后 `sudo spark-release switch <发布> --after-snapshot --apply`。
@@ -651,7 +659,8 @@ cloud/deploy/scripts/gcp/rollback.sh --apply <提交号前12位>     # 切到更
 - 所以只有两条路：**恢复升级前的数据库导出**（或数据盘快照），再切回旧发布；或者**留在新代码上**，修好问题再上线。
 - 警告：不要用手删 `schema_migrations` 行的办法降级。旧代码不认会话种类，会把管理后台的会话当成接口令牌放行。
 - 还有一处：`cloud.json` 遇到不认识的项会报错。新版本加过配置项、又写进了 `cloud.json`，回滚到旧代码时也会起不来：服务以退出码 2 停下，不再自动重启，日志里是「不认识的项」。回滚前先核对 `cloud.json`（`sudo -u spark cat /mnt/spark/cloud.json`，里面没有钥匙），把目标版本不认识的项删掉：
-  - 回滚到 v0.4 第 2 批以前：删 `private_image_mb`、`private_pdf_mb`。
+  - 回滚到 v0.4 第 3 批以前：删 `private_trash_days`。
+  - 回滚到 v0.4 第 2 批以前：再删 `private_image_mb`、`private_pdf_mb`。
   - 回滚到第 2 步第 8 批以前：删 `budget_usd`、`budget_warn_percent`、`asr_usd_per_minute`。
   - 回滚到第 2 步第 6 批以前：再删 `console_port`。
   - 回滚到第 2 步第 4 批以前：再删 `private_max_entries`。

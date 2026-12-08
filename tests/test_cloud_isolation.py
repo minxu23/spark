@@ -70,6 +70,8 @@ LOGGED_IN_PUBLIC = {
 LOGGED_IN_PRIVATE = {
     ("private.tree", "GET"), ("private.get_file", "GET"), ("private.put_file", "PUT"),
     ("private.delete_file", "DELETE"), ("private.usage", "GET"),
+    # v0.4 第 3 批：回收区（id 只在本人的回收区里找；B 动不了 A 的格子见 tests/test_cloud_private_trash.py）
+    ("private.trash_list", "GET"), ("private.trash_restore", "POST"), ("private.trash_purge", "DELETE"),
 }
 # 扫一遍时放在最后的（会换掉或作废 A 的令牌）
 LAST = {("auth.change_password", "POST"), ("auth.logout", "POST")}
@@ -665,11 +667,17 @@ def test_9_private_py不读请求里的账号字段():
 
 
 def test_9_worker和processing不导入private():
+    # v0.4 第 3 批：worker 每天清私有区的回收区和临时文件，只开一个口子：cloud/worker/private_trash.py
+    allowed = "cloud/worker/private_trash.py"
     for sub in ("worker", "processing"):
         files_ = _py(CLOUD / sub)
         assert files_
-        bad = {str(p.relative_to(ROOT)): h for p in files_ if (h := hits(p, ("cloud.private",), dynamic=False))}
+        bad = {str(p.relative_to(ROOT)): h for p in files_ if (h := hits(p, ("cloud.private",), dynamic=False))
+               and str(p.relative_to(ROOT)) != allowed}
         assert bad == {}, bad
+    got = hits(ROOT / allowed, ("cloud.private",), dynamic=False)
+    assert got and all(h.split(": ", 1)[1] in ("cloud.private", "cloud.private.files", "cloud.private.trash",
+                                                "cloud.private.vaults") for h in got), got
 
 
 # ---------------------------------------------------------------- 10 磁盘权限

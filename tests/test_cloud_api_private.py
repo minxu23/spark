@@ -329,7 +329,7 @@ def test_用量_按占盘算(world):
     u = r.get_json()
     assert u["quota_bytes"] == 2048 * MB and u["file_max_bytes"] == 8 * MB and u["max_entries"] == 50_000
     assert set(u) == {"used_bytes", "vault_bytes", "trash_bytes", "quota_bytes", "file_max_bytes", "entries",
-                      "max_entries", "upload_types"}        # v0.4 第 2 批加 upload_types；trash 是第 3 批的
+                      "max_entries", "upload_types", "trash"}   # v0.4 第 2 批加 upload_types，第 3 批加 trash
     base, entries = u["used_bytes"], u["entries"]
     c.put(ta, NOTE, "12345")                                # 5 字节也占一个 BLOCK
     u = c.call("GET", "/api/v1/private/usage", token=ta).get_json()
@@ -1039,16 +1039,17 @@ def test_上传_条目数上限对图片照样生效(tmp_path):
     assert c.get(ta, PDF_PATH).status_code == 404
 
 
-def test_用量_upload_types跟配置一致_没有trash(tmp_path):
+def test_用量_upload_types跟配置一致_trash带保留天数(tmp_path):
     data = make_data_root(tmp_path, [(EMAIL_A, "user")])
     c, ta = _app_with(data)
     u = c.call("GET", "/api/v1/private/usage", token=ta).get_json()
     assert u["upload_types"] == {".md": 8 * MB, ".png": 20 * MB, ".jpg": 20 * MB, ".jpeg": 20 * MB,
                                  ".gif": 20 * MB, ".webp": 20 * MB, ".pdf": 50 * MB}
-    assert "trash" not in u                             # 回收区接口是第 3 批的事
-    c, ta = _app_with(data, pdf_max_bytes=30 * MB, image_max_bytes=3 * MB)
+    assert u["trash"] == {"retention_days": 30}         # v0.4 第 3 批：有回收区接口
+    c, ta = _app_with(data, pdf_max_bytes=30 * MB, image_max_bytes=3 * MB, trash_days=7)
     u = c.call("GET", "/api/v1/private/usage", token=ta).get_json()
     assert u["upload_types"][".pdf"] == 30 * MB and u["upload_types"][".webp"] == 3 * MB
+    assert u["trash"] == {"retention_days": 7}
     # 上传按改过的上限挡
     r = c.put(ta, IMG_PATH, _big(PNG, 3 * MB + 1))
     assert r.status_code == 413 and _err(r) == "too_large"
@@ -1148,3 +1149,29 @@ def test_上传_同一账号同时只传一个大文件_别的账号照样能传
     assert c.put(ta, "Spark/笔记/再传.pdf", _big(PDF, 9 * MB)).status_code == 201
     assert cache_a.big_upload.acquire(blocking=False)
     cache_a.big_upload.release()
+
+
+# ---------------------------------------------------------------- v0.4 第 3 批：流式 .md 结尾半个 UTF-8 字符
+
+def test_上传_大md结尾半个UTF8字符_跟内存路径一样400_什么都没写(tmp_path):
+    """private_file_mb 调到 8 以上时，大 .md 走流式。结尾半个字符要跟内存路径一样回 400 not_utf8。
+    （集成会话变异：流式解码不带 final=True 时这条要失败。）"""
+    data = make_data_root(tmp_path, [(EMAIL_A, "user")])
+    c, ta = _app_with(data, file_max_bytes=16 * MB)
+    half = "中".encode("utf-8")[:2]
+    r = c.put(ta, "Spark/笔记/小.md", b"a" * 100 + half)                 # 内存路径
+    assert r.status_code == 400
+    small_code = _err(r)
+    c.tree(ta)
+    user = data / vaults.USERS_DIR / account_id(data, EMAIL_A)
+    before = snapshot(user / vaults.VAULT_DIR)
+    body = b"a" * (9 * MB - 2) + half
+    s = _Stream(body)
+    r = c.call("PUT", FILE, token=ta, query={"path": "Spark/笔记/大.md"}, headers={"If-None-Match": "*"},
+               stream=s, length=len(body))
+    assert r.status_code == 400 and _err(r) == small_code == "not_utf8"
+    assert max(s.sizes) <= files._CHUNK                                     # 确实走了流式
+    assert snapshot(user / vaults.VAULT_DIR) == before
+    assert list((user / vaults.TMP_DIR).iterdir()) == []
+    ok = b"a" * (9 * MB - 3) + "中".encode("utf-8")                         # 完整的字符照常收
+    assert c.put(ta, "Spark/笔记/大.md", ok).status_code == 201

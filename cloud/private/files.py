@@ -79,6 +79,7 @@ DEFAULT_QUOTA_BYTES = 2048 * MB
 DEFAULT_FILE_MAX_BYTES = 8 * MB      # .md 的上限。同个人版 core/api_v1/sync.MAX_NOTE_BYTES
 DEFAULT_IMAGE_MAX_BYTES = 20 * MB    # png、jpg、jpeg、gif、webp
 DEFAULT_PDF_MAX_BYTES = 50 * MB
+DEFAULT_TRASH_DAYS = 30              # 回收区保留几天（v0.4 第 3 批，cloud/private/trash.py）
 STREAM_THRESHOLD = 8 * MB            # 请求体大于它的不进内存，边收边写进 tmp/（v0.4 第 2 批）
 USAGE_TTL = 60.0                     # 秒
 BLOCK = 4096                         # 用量按占盘算的单位（字节）
@@ -131,12 +132,14 @@ class Limits:
     max_entries: int = DEFAULT_MAX_ENTRIES
     image_max_bytes: int = DEFAULT_IMAGE_MAX_BYTES
     pdf_max_bytes: int = DEFAULT_PDF_MAX_BYTES
+    trash_days: int = DEFAULT_TRASH_DAYS
 
     @classmethod
     def from_mb(cls, quota_mb: int, file_mb: int, max_entries: int = DEFAULT_MAX_ENTRIES,
-                image_mb: int = DEFAULT_IMAGE_MAX_BYTES // MB, pdf_mb: int = DEFAULT_PDF_MAX_BYTES // MB) -> "Limits":
+                image_mb: int = DEFAULT_IMAGE_MAX_BYTES // MB, pdf_mb: int = DEFAULT_PDF_MAX_BYTES // MB,
+                trash_days: int = DEFAULT_TRASH_DAYS) -> "Limits":
         return cls(quota_bytes=int(quota_mb) * MB, file_max_bytes=int(file_mb) * MB, max_entries=int(max_entries),
-                   image_max_bytes=int(image_mb) * MB, pdf_max_bytes=int(pdf_mb) * MB)
+                   image_max_bytes=int(image_mb) * MB, pdf_max_bytes=int(pdf_mb) * MB, trash_days=int(trash_days))
 
     def max_for(self, ext: str) -> int:
         """这个扩展名（小写，UPLOAD_TYPES 里的）单个文件的上限（字节）。"""
