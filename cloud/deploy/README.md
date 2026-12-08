@@ -410,7 +410,7 @@ sudo systemd-run --unit=spark-alert-test --wait /bin/echo 'SPARK_ALERT kind=disk
 
 管理员账号只能在主机上用命令建，管理后台里没有建管理员、改角色、重设密码的功能（第 2 步方案 4.3 节）。
 
-1. 在主机上建账号（`spark-admin` 见第 3.7 步）。命令会问两次密码，不回显，不进命令历史：
+1. 在主机上建账号（`spark-admin` 见第 3.7 步）。命令会问两次密码，不回显，不进命令历史。密码至少 10 个字符，只收英文键盘的字母、数字、符号（v0.4 起；`reset-password` 同样）：
 
    ```bash
    /opt/spark/bin/spark-admin account add '<你的邮箱>' --role admin

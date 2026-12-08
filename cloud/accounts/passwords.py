@@ -7,6 +7,8 @@
 - 从库里读出的参数有上下限：参数写坏了或被改大，直接当核对失败，不去算（防止耗尽内存）。
 - 同时算的数量有上限（_SLOTS，一个进程 2 个）。scrypt 一次几十 MB 内存。
 - 密码先做 Unicode NFC 规整，再按 UTF-8 编码：同一个密码在不同设备上输入，字节一样。
+- 新密码只收可打印 ASCII（0x20–0x7E，v0.4 第 1 批）：check_policy、check_charset 拦。
+  登录不拦：v0.4 以前设的密码可能带别的字符，照样能登录（verify_password 不看字符范围）。
 
 只用标准库。
 """
@@ -54,11 +56,32 @@ class PasswordPolicyError(ValueError):
     """密码不合要求。消息里不带密码本身。"""
 
 
+# 中文输入法会往密码框里混进看不见的全角或中文字符（12-06 保险箱事故）。新密码只收英文键盘能打的字符。
+CHARSET_MESSAGE = "新密码只收英文键盘的字符（字母、数字、符号）。请切到英文输入（ABC）再输。"
+_PRINTABLE_ASCII = re.compile(r"[\x20-\x7e]*")
+
+
+def check_charset(password: str) -> None:
+    """新密码只收可打印 ASCII（0x20–0x7E）。不合要求抛 PasswordPolicyError。不改写、不转半角。"""
+    if not isinstance(password, str):
+        raise PasswordPolicyError("密码要是文字")
+    if _PRINTABLE_ASCII.fullmatch(password) is None:
+        raise PasswordPolicyError(CHARSET_MESSAGE)
+
+
 def normalize(password: str) -> bytes:
     return unicodedata.normalize("NFC", password).encode("utf-8")
 
 
 def check_policy(password: str) -> None:
+    """新密码的规则：可打印 ASCII，10–1024 个字符。注册、改密码、重设密码、主机命令建账号和重设都先调它。"""
+    check_charset(password)
+    _check_length(password)
+
+
+def _check_length(password: str) -> None:
+    """只查类型和长度。hash_password 用它：登录成功后重算旧哈希（needs_rehash）时，
+    v0.4 以前设的非 ASCII 密码不能因为字符范围被拒（否则这些人登录不上）。"""
     if not isinstance(password, str):
         raise PasswordPolicyError("密码要是文字")
     n = len(unicodedata.normalize("NFC", password))
@@ -79,8 +102,9 @@ def _b64(raw: bytes) -> str:
 
 
 def hash_password(password: str, params: Params | None = None) -> str:
-    """算出带盐和参数的哈希串。密码不合要求时抛 PasswordPolicyError。"""
-    check_policy(password)
+    """算出带盐和参数的哈希串。长度不合要求时抛 PasswordPolicyError。不查字符范围（见 _check_length）；
+    新密码的入口要先调 check_policy。"""
+    _check_length(password)
     params = params or CURRENT
     salt = secrets.token_bytes(SALT_BYTES)
     key = _scrypt(normalize(password), salt, params, KEY_BYTES)

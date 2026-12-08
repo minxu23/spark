@@ -21,8 +21,13 @@
     needFields: "请填邮箱、验证码和新密码",
     mismatch: "两次输入的新密码不一样",
     tooShort: "新密码至少 " + MIN_LENGTH + " 个字符",
-    weak: "新密码不合要求：至少 " + MIN_LENGTH + " 个字符，不要太长"
+    weak: "新密码不合要求：至少 " + MIN_LENGTH + " 个字符，不要太长",
+    charset: "密码只收英文键盘的字符（字母、数字、符号）。刚才那个字符没收进去，请切到英文输入（ABC）再输。"
   };
+
+  // 新密码只收可打印 ASCII（0x20–0x7E），跟 cloud/accounts/passwords.check_charset 一样；服务端仍是最终判断。
+  // 混进别的字符：整段清空，不偷偷删字或转半角（会改掉密码本身）。
+  var PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
 
   function byId(id) { return document.getElementById(id); }
 
@@ -95,6 +100,20 @@
   var forgotStatus = byId("forgot-status");
   var resetStatus = byId("reset-status");
 
+  // 输入时拦：中文输入法在拼字（isComposing）时先不管，拼完（compositionend）再查。
+  ["reset-password", "reset-password2"].forEach(function (id) {
+    var box = byId(id);
+    function check(ev) {
+      if (ev && ev.isComposing) { return; }
+      if (!PRINTABLE_ASCII.test(box.value)) {
+        box.value = "";
+        show(resetStatus, TEXT.charset, "error");
+      }
+    }
+    box.addEventListener("input", check);
+    box.addEventListener("compositionend", function () { check(null); });
+  });
+
   forgotForm.addEventListener("submit", function (ev) {
     ev.preventDefault();
     var email = byId("forgot-email").value.trim();
@@ -113,6 +132,12 @@
     var pw = byId("reset-password").value;
     var pw2 = byId("reset-password2").value;
     if (!email || !code || !pw) { show(resetStatus, TEXT.needFields, "error"); return; }
+    if (!PRINTABLE_ASCII.test(pw) || !PRINTABLE_ASCII.test(pw2)) {
+      byId("reset-password").value = "";
+      byId("reset-password2").value = "";
+      show(resetStatus, TEXT.charset, "error");
+      return;
+    }
     if (pw !== pw2) { show(resetStatus, TEXT.mismatch, "error"); return; }
     if (Array.from(pw.normalize("NFC")).length < MIN_LENGTH) { show(resetStatus, TEXT.tooShort, "error"); return; }
     submit(byId("reset-button"), resetStatus, RESET_URL,

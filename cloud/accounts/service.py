@@ -128,8 +128,9 @@ def change_password(conn: sqlite3.Connection, account_id: str, old_password: str
 
 def create_account(conn: sqlite3.Connection, email: str, password: str, role: str = "user",
                    actor: str = ADMIN_ACTOR, now: Optional[int] = None) -> dict:
-    """管理员直接建账号（不用邀请码）。"""
+    """管理员直接建账号（不用邀请码）。密码规则跟注册一样（check_policy：可打印 ASCII、10–1024 个字符，v0.4 第 1 批）。"""
     addr = normalize_email(email)
+    passwords.check_policy(password)
     new_hash = passwords.hash_password(password)
     with transaction(conn):
         store.insert(conn, addr, new_hash, role, actor=actor, now=now)
@@ -138,7 +139,8 @@ def create_account(conn: sqlite3.Connection, email: str, password: str, role: st
 
 def reset_password(conn: sqlite3.Connection, email: str, new_password: str, actor: str = ADMIN_ACTOR,
                    now: Optional[int] = None) -> int:
-    """管理员重设密码（不要旧密码）。全部会话作废。返回作废的会话数。"""
+    """管理员重设密码（不要旧密码）。全部会话作废。返回作废的会话数。新密码规则跟注册一样（check_policy，v0.4 第 1 批）。"""
+    passwords.check_policy(new_password)
     new_hash = passwords.hash_password(new_password)
     with transaction(conn):
         row = store.get_row(conn, email)
