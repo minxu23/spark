@@ -141,10 +141,13 @@ final class CloudModel: ObservableObject {
         let date: String
         /// 公共库的条目（能推荐）；「我的」里的文件是 false
         var pub = true
+        var episodeFiles: [CloudEpisodeFile] = []
+        var episodeFilePath: String?
+        var readingPath: String { episodeFilePath ?? path }
     }
     /// 读哪一篇：公共库里的一条，或「我的」里的一个文件
     private enum Target {
-        case pub(CloudLatestItem)
+        case pub(CloudLatestItem, readingPath: String)
         case mine(path: String, title: String)
     }
 
@@ -184,7 +187,13 @@ final class CloudModel: ObservableObject {
     // MARK: 读一篇
 
     /// 选中公共库里的一条：取正文、交给本机服务渲染、显示
-    func open(_ item: CloudLatestItem) { load(.pub(item)) }
+    func open(_ item: CloudLatestItem) { load(.pub(item, readingPath: item.path)) }
+
+    func openEpisodeFile(_ path: String) {
+        guard case let .pub(item, current)? = lastTarget, current != path,
+              item.episodeFiles.contains(where: { $0.path == path }) else { return }
+        load(.pub(item, readingPath: path))
+    }
 
     /// 选中「我的」里的一个文件：GET /private/file，不缓存、不取图
     func openMine(path: String) {
@@ -205,9 +214,10 @@ final class CloudModel: ObservableObject {
         lastTarget = target
         let path: String
         switch target {
-        case .pub(let item):
-            path = item.path
-            meta = Meta(path: item.path, title: item.title, subName: item.subName, date: item.date)
+        case .pub(let item, let readingPath):
+            path = readingPath
+            meta = Meta(path: item.path, title: item.title, subName: item.subName, date: item.date,
+                        episodeFiles: item.episodeFiles, episodeFilePath: readingPath)
         case .mine(let p, let title):
             path = p
             meta = Meta(path: p, title: title, subName: "我的", date: "", pub: false)
@@ -226,13 +236,13 @@ final class CloudModel: ObservableObject {
                     (text, fromCache, renderPath, images) = (try await CloudPrivate.file(path), false, "", false)
                 }
                 let html = try await CloudRender.render(markdown: text, path: renderPath)
-                guard let self, !Task.isCancelled, self.meta?.path == path, CloudSession.shared.generation == gen else { return }
+                guard let self, !Task.isCancelled, self.meta?.readingPath == path, CloudSession.shared.generation == gen else { return }
                 self.reader.show(html: html, images: images)
                 self.sourceURL = CloudLogic.sourceURL(markdown: text)
                 self.state = .ready(fromCache: fromCache)
             } catch is CancellationError {
             } catch {
-                guard let self, !Task.isCancelled, self.meta?.path == path else { return }
+                guard let self, !Task.isCancelled, self.meta?.readingPath == path, CloudSession.shared.generation == gen else { return }
                 self.state = .failed((error as? CloudRenderError)?.text ?? cloudMessage(error))
             }
         }

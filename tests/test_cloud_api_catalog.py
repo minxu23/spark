@@ -110,7 +110,7 @@ def world(tmp_path):
     spark = pathlib.Path(lib.spark_dir)
     p1 = _show(spark, "播客/节目一", [
         _row("e1", 1, "第一期", "20261101", note_relative_path="notes/001_第一期.md",
-             speech_relative_path="speech/001_第一期.md"),
+             speech_relative_path="speech/001_第一期.md", relative_path="transcripts/001_第一期.md"),
         _row("e2", 2, "第二期", "20261103", speech_relative_path="speech/002_第二期.md"),
         _row("e3", 3, "没日期", "", speech_relative_path="speech/003_没日期.md"),
     ])
@@ -418,7 +418,12 @@ def test_我的最新_只含关注的_顺序和字段(world):
     assert [x["title"] for x in items] == ["第二期", "第一期", "没日期"]
     assert items[1] == {"sub_id": "p1", "sub_name": "节目一", "kind": "episode", "title": "第一期",
                         "date": "2026-11-01", "path": "Spark/播客/节目一/notes/001_第一期.md", "scope": "public",
-                        "rec_count": 0}
+                        "rec_count": 0, "episode_files": {
+                            "note": "Spark/播客/节目一/notes/001_第一期.md",
+                            "speech": "Spark/播客/节目一/speech/001_第一期.md",
+                            "transcript": "Spark/播客/节目一/transcripts/001_第一期.md",
+                        }}
+    assert "episode_files" not in items[0]
     assert items[2]["date"] == ""
     _follow_all(world, ta)
     data = c.json("GET", "/api/v1/latest", ta)
@@ -437,9 +442,25 @@ def test_我的最新_每条path都能用public_file取到(world):
     items = c.json("GET", "/api/v1/latest", ta)["items"]
     assert len(items) == 6
     for x in items:
-        r = c.call("GET", "/api/v1/public/file", token=ta, query={"path": x["path"]})
-        assert r.status_code == 200, x["path"]
-        assert x["title"] in r.get_data(as_text=True)
+        for path in {x["path"], *x.get("episode_files", {}).values()}:
+            r = c.call("GET", "/api/v1/public/file", token=ta, query={"path": path})
+            assert r.status_code == 200, path
+            assert x["title"] in r.get_data(as_text=True)
+
+
+def test_我的最新_播客只返回仍在的稿件(world):
+    c, ta = world["c"], world["ta"]
+    c.json("PUT", "/api/v1/follows/p1", ta)
+
+    def episode():
+        return next(x for x in c.json("GET", "/api/v1/latest", ta)["items"] if x["title"] == "第一期")
+
+    assert set(episode()["episode_files"]) == {"note", "speech", "transcript"}
+    folder = world["spark"] / "播客" / "节目一"
+    (folder / "speech" / "001_第一期.md").unlink()
+    assert set(episode()["episode_files"]) == {"note", "transcript"}
+    (folder / "transcripts" / "001_第一期.md").unlink()
+    assert "episode_files" not in episode()
 
 
 def test_我的最新_翻页不重不漏(world):

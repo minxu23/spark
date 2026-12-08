@@ -133,6 +133,7 @@
   - 论文的 PDF 原件在论文文件夹的 `attachments/` 下，`GET /public/file` 回 `application/pdf` 加 `Content-Disposition: attachment`（仍带 `nosniff` 和 CSP）。
   - `date`：`YYYY-MM-DD`，取处理记录里的日期（没有就看文件名开头的日期），原样返回；都没有是空串。
   - `path`：这一条的主文件（小结、整理稿、文字记录、文章、英文整理稿里第一个在的），相对公共库根目录，能直接交给 `GET /public/file`。按 `/public/file` 的规则下载不了的条目不列。
+  - `episode_files`：播客单集有多份可读稿件时附带的对象。键为 `note`（小结）、`speech`（整理稿）、`transcript`（文字记录），值为可用 `GET /public/file` 读取的路径。旧客户端可继续用 `path`。
 - 条目从订阅文件夹的处理记录推导（`core/catalog.scan`，书架用的同一份），只取处理成功、文件在的行，不含散文档。处理记录读不出来的订阅跳过，别的照常返回。
 - 已拿掉的订阅按表里的名字和种类推文件夹（`core/subscriptions_store.default_folder`）。管理员改过 `folder` 的推不准，这时它的旧内容不出现。
 - 订阅文件夹解开符号链接以后要在公共库的 `Spark/` 下面，否则跳过。

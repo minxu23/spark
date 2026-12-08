@@ -73,6 +73,8 @@ CACHE_MAX_FOLDERS = 1024
 SCOPE_PUBLIC = "public"
 _DAY = re.compile(r"^([0-9]{4}-[0-9]{2}-[0-9]{2})?$")
 _SUB_DIRS = (core_manifest.NOTES_DIR, core_manifest.SPEECH_DIR, core_manifest.TRANSCRIPTS_DIR)
+_EPISODE_ROLES = ("note", "speech", "transcript")
+_FolderItem = tuple[str, str, str, str, dict[str, str]]
 _cache_lock = threading.Lock()
 
 
@@ -231,8 +233,8 @@ def _item_kind(base: str, scanned: str) -> str:
     return _FOLDER_ITEM_KINDS.get(parts[1], scanned) if len(parts) >= 3 and parts[0] == "Spark" else scanned
 
 
-def _derive(lib, folder: str) -> list[tuple[str, str, str, str]]:
-    """一个订阅文件夹的条目：[(date, path, title, kind)]。path 相对公共库根目录。"""
+def _derive(lib, folder: str) -> list[_FolderItem]:
+    """订阅条目的主文件和可读的播客稿件。路径相对公共库根目录。"""
     vault_real = os.path.realpath(lib.vault_root)
     base = os.path.relpath(folder, vault_real).replace(os.sep, "/")
     spark_real = os.path.realpath(lib.spark_dir)
@@ -246,11 +248,20 @@ def _derive(lib, folder: str) -> list[tuple[str, str, str, str]]:
         if not _encodable(rel) or not _fetchable(lib.vault_root, rel):
             continue
         title = it.title if _encodable(it.title) else it.title.encode("utf-8", "replace").decode("utf-8")
-        out.append((it.date if _DAY.match(it.date or "") else "", rel, title, _item_kind(base, it.kind)))
+        kind = _item_kind(base, it.kind)
+        episode_files = {}
+        if kind == "episode":
+            for role in _EPISODE_ROLES:
+                if role not in it.files:
+                    continue
+                companion = f"{base}/{it.files[role]}"
+                if companion == rel or (_encodable(companion) and _fetchable(lib.vault_root, companion)):
+                    episode_files[role] = companion
+        out.append((it.date if _DAY.match(it.date or "") else "", rel, title, kind, episode_files))
     return out
 
 
-def _items_of(lib, folder: str, cache: dict) -> list[tuple[str, str, str, str]]:
+def _items_of(lib, folder: str, cache: dict) -> list[_FolderItem]:
     key = _stamp(folder)
     with _cache_lock:
         hit = cache.get(folder)
@@ -321,13 +332,15 @@ def _merge_items(conn, sids, subs: dict[str, dict], listed_paths: Optional[set] 
         if folder is None:
             continue
         name = item.get("name") if item and isinstance(item.get("name"), str) else row["name"]
-        for date, path, title, kind in _items_of(lib, folder, cache):
+        for date, path, title, kind, episode_files in _items_of(lib, folder, cache):
             if listed_paths is not None and item is not None:
                 listed_paths.add(path)
             if path in merged:
                 continue
             merged[path] = {"sub_id": sid, "sub_name": name, "kind": kind, "title": title, "date": date,
                             "path": path, "scope": SCOPE_PUBLIC}
+            if len(set(episode_files.values())) > 1 and path in episode_files.values():
+                merged[path]["episode_files"] = episode_files
     return merged
 
 

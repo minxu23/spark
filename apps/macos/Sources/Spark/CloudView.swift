@@ -429,6 +429,18 @@ private struct CloudBrowser: View {
                     }
                 }
                 .padding(.horizontal, 14).padding(.vertical, 8)
+                if meta.episodeFiles.count > 1 {
+                    Picker("播客稿件", selection: Binding(get: { meta.readingPath }, set: { model.openEpisodeFile($0) })) {
+                        ForEach(meta.episodeFiles) { file in
+                            Text(file.role.label).tag(file.path)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 360)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14).padding(.bottom, 8)
+                }
                 Divider()
             }
             ZStack {

@@ -80,7 +80,15 @@ parsed("catalog") { d in
 }
 parsed("latest") { d in
     let p = try CloudParse.latest(d)
-    return ["items": p.items.map { ["sub_id": $0.subID, "sub_name": $0.subName, "kind": $0.kind, "title": $0.title, "date": $0.date, "path": $0.path] }, "next": p.nextBefore as Any] as [String: Any]
+    let items = p.items.map { item -> [String: Any] in
+        var result: [String: Any] = ["sub_id": item.subID, "sub_name": item.subName, "kind": item.kind,
+                                     "title": item.title, "date": item.date, "path": item.path]
+        if !item.episodeFiles.isEmpty {
+            result["episode_files"] = Dictionary(uniqueKeysWithValues: item.episodeFiles.map { ($0.role.rawValue, $0.path) })
+        }
+        return result
+    }
+    return ["items": items, "next": p.nextBefore as Any] as [String: Any]
 }
 parsed("following") { d in try CloudParse.following(d) }
 if let xs = input["errors"] as? [[Any]] {
@@ -286,11 +294,12 @@ def test_解析真实返回体_字段逐个对上(probe, rec):
         assert got["next"] == want["next_before"]
         assert len(got["items"]) == len(want["items"])
         for g, w in zip(got["items"], want["items"]):
-            assert g == {k: w[k] for k in ("sub_id", "sub_name", "kind", "title", "date", "path")}
+            assert g == {k: w[k] for k in ("sub_id", "sub_name", "kind", "title", "date", "path", "episode_files") if k in w}
         items += got["items"]
         nexts.append(got["next"])
     assert nexts[-1] is None and all(n for n in nexts[:-1])
     assert len({x["path"] for x in items}) == len(items) == 4      # 翻页不重不漏
+    assert any(set(x.get("episode_files", {})) == {"note", "speech", "transcript"} for x in items)
     assert any(x["date"] == "" for x in items)                       # date 为空的照样解析
     assert out["days"] == ["11月5日", "", "", ""]
 

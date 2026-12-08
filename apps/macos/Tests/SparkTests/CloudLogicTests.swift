@@ -87,6 +87,22 @@ final class CloudLogicTests: XCTestCase {
         XCTAssertFalse(CloudLogic.TreeNode.isFile("nope.md", in: tree))
     }
 
+    func testPodcastFilePathsKeepPrimaryAndIgnoreInvalidEntries() throws {
+        let data = Data(#"""
+        {"items":[
+          {"kind":"episode","title":"完整","path":"notes/a.md","episode_files":{"transcript":"transcripts/a.md","note":"notes/a.md","speech":"speech/a.md"}},
+          {"kind":"episode","title":"旧版","path":"notes/b.md"},
+          {"kind":"episode","title":"缺稿","path":"notes/c.md","episode_files":{"note":"notes/c.md","speech":"../x.md","transcript":"notes/c.md"}}
+        ]}
+        """#.utf8)
+        let items = try CloudParse.latest(data).items
+        XCTAssertEqual(items.first?.path, "notes/a.md")
+        XCTAssertEqual(items.first?.episodeFiles.map(\.role), [.note, .speech, .transcript])
+        XCTAssertEqual(items.first?.episodeFiles.map(\.path), ["notes/a.md", "speech/a.md", "transcripts/a.md"])
+        XCTAssertEqual(items[1].episodeFiles, [])
+        XCTAssertEqual(items[2].episodeFiles, [])
+    }
+
     func testPrivateTreeParsing() {
         let body = Data(#"{"files":[{"path":"a/b.md"},{"path":"../x.md"},{"path":"/abs.md"},{"nope":1},{"path":"c.PNG"}]}"#.utf8)
         XCTAssertEqual(CloudLogic.TreeNode.paths(body), ["a/b.md", "c.PNG"])

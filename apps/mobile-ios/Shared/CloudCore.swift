@@ -542,6 +542,24 @@ struct CloudCatalogItem: Equatable, Identifiable {
     let removed: Bool
 }
 
+struct CloudEpisodeFile: Equatable, Identifiable {
+    enum Role: String, CaseIterable {
+        case note, speech, transcript
+
+        var label: String {
+            switch self {
+            case .note: "小结"
+            case .speech: "整理稿"
+            case .transcript: "文字记录"
+            }
+        }
+    }
+
+    let role: Role
+    let path: String
+    var id: Role { role }
+}
+
 struct CloudLatestItem: Equatable, Identifiable {
     let subID: String
     let subName: String
@@ -550,6 +568,7 @@ struct CloudLatestItem: Equatable, Identifiable {
     let date: String
     let path: String
     var recCount = 0
+    var episodeFiles: [CloudEpisodeFile] = []
     var id: String { path }
 }
 
@@ -665,11 +684,23 @@ enum CloudParse {
         guard let list = o["items"] as? [[String: Any]] else { throw CloudError.badResponse }
         let items = try list.map { x -> CloudLatestItem in
             guard let path = x["path"] as? String, let title = x["title"] as? String else { throw CloudError.badResponse }
-            return CloudLatestItem(subID: x["sub_id"] as? String ?? "", subName: x["sub_name"] as? String ?? "", kind: x["kind"] as? String ?? "",
+            let kind = x["kind"] as? String ?? ""
+            let episodeFiles = kind == "episode" ? podcastFiles(x["episode_files"], primary: path) : []
+            return CloudLatestItem(subID: x["sub_id"] as? String ?? "", subName: x["sub_name"] as? String ?? "", kind: kind,
                                    title: title, date: x["date"] as? String ?? "", path: path,
-                                   recCount: (x["rec_count"] as? NSNumber)?.intValue ?? 0)
+                                   recCount: (x["rec_count"] as? NSNumber)?.intValue ?? 0, episodeFiles: episodeFiles)
         }
         return CloudLatestPage(items: items, nextBefore: o["next_before"] as? String)
+    }
+
+    private static func podcastFiles(_ raw: Any?, primary: String) -> [CloudEpisodeFile] {
+        guard let paths = raw as? [String: Any] else { return [] }
+        var seen = Set<String>()
+        let files = CloudEpisodeFile.Role.allCases.compactMap { role -> CloudEpisodeFile? in
+            guard let path = paths[role.rawValue] as? String, CloudPath.valid(path), seen.insert(path).inserted else { return nil }
+            return CloudEpisodeFile(role: role, path: path)
+        }
+        return files.count > 1 && seen.contains(primary) ? files : []
     }
 
     /// PUT/DELETE /follows/<id> 的返回里的 following
