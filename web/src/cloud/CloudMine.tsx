@@ -8,6 +8,9 @@ import {
   messageFor, trashPrivateFile, uploadPrivateFile,
 } from './api';
 import type { PrivateFile, PrivateUsage, TrashListing } from './api';
+import CloudReadingFlags from './CloudReadingFlags';
+import CloudJottingEditor from './CloudJottingEditor';
+import { markdownBody } from './reading';
 
 const PRIVATE_ROOT = 'Spark';
 const TOP_FOLDERS = ['会议', '播客', '信息', '剪藏', '论文', '笔记', '报告'];
@@ -72,11 +75,10 @@ function relativeImage(notePath: string, src: string): string | null {
   }
 }
 
-function PrivateReader({ file, token, onExpired }: { file: PrivateFile; token: string; onExpired: () => void }) {
+export function PrivateReader({ path, token, onExpired }: { path: string; token: string; onExpired: () => void }) {
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [downloading, setDownloading] = useState(false);
-  const path = file.path;
   const markdown = /\.md$/iu.test(path);
   useEffect(() => {
     if (!markdown) return;
@@ -113,8 +115,12 @@ function PrivateReader({ file, token, onExpired }: { file: PrivateFile; token: s
   }
 
   return <>
-    <button type="button" className="btn sm" disabled={downloading}
-      onClick={() => void download()}>{downloading ? '正在下载…' : '下载文件'}</button>
+    <div className="cloud-options">
+      <button type="button" className="btn sm" disabled={downloading}
+        onClick={() => void download()}>{downloading ? '正在下载…' : '下载文件'}</button>
+      {markdown && <CloudReadingFlags token={token} entry={{ title: fileName(path), scope: 'private', path }}
+        onExpired={onExpired} />}
+    </div>
     {error && <p className="error-banner" role="alert">{error}</p>}
     {markdown && (text !== null ? <article className="cloud-note">
       <Markdown remarkPlugins={[remarkGfm]} skipHtml components={{
@@ -126,7 +132,7 @@ function PrivateReader({ file, token, onExpired }: { file: PrivateFile; token: s
           return image ? <PrivateImage key={image} token={token} path={image} alt={alt ?? ''} onExpired={onExpired} /> :
             <span className="cloud-muted">{alt || '外部图片'}</span>;
         },
-      }}>{text}</Markdown>
+      }}>{markdownBody(text)}</Markdown>
     </article> : !error && <p role="status">正在读取文件…</p>)}
     {IMAGE_EXTENSION.test(path) && <div className="cloud-note">
       <PrivateImage token={token} path={path} alt={fileName(path)} onExpired={onExpired} />
@@ -138,6 +144,7 @@ export default function CloudMine({ token, onExpired }: { token: string; onExpir
   const [files, setFiles] = useState<PrivateFile[]>([]);
   const [usage, setUsage] = useState<PrivateUsage | null>(null);
   const [trash, setTrash] = useState<TrashListing | null>(null);
+  const [editor, setEditor] = useState<{ path?: string } | null>(null);
   const [showTrash, setShowTrash] = useState(false);
   const [folder, setFolder] = useState(PRIVATE_ROOT);
   const [selected, setSelected] = useState<PrivateFile | null>(null);
@@ -177,6 +184,7 @@ export default function CloudMine({ token, onExpired }: { token: string; onExpir
     setNotice('');
     setConfirmPurge(null);
     setSelected(null);
+    setEditor(null);
     if (nextTrash !== showTrash) {
       setLoading(true);
       setShowTrash(nextTrash);
@@ -256,11 +264,15 @@ export default function CloudMine({ token, onExpired }: { token: string; onExpir
   return <main className="container cloud-page" aria-busy={loading || busy}>
     <div className="cloud-page-heading">
       <h1>我的</h1>
-      <button type="button" className="btn" disabled={loading || busy} onClick={() => {
-        setError('');
-        setNotice('');
-        reload();
-      }}>刷新</button>
+      {!editor && <div className="cloud-options">
+        {!showTrash && !selected && <button type="button" className="btn primary" disabled={loading || busy}
+          onClick={() => setEditor({})}>写随手记</button>}
+        <button type="button" className="btn" disabled={loading || busy} onClick={() => {
+          setError('');
+          setNotice('');
+          reload();
+        }}>刷新</button>
+      </div>}
     </div>
     <div className="cloud-options cloud-kind-filter" role="group" aria-label="私有区">
       <button type="button" className="btn sm" aria-pressed={!showTrash} disabled={busy}
@@ -272,7 +284,15 @@ export default function CloudMine({ token, onExpired }: { token: string; onExpir
     {error && <p className="error-banner" role="alert">{error}</p>}
     {notice && <p role="status">{notice}</p>}
     {loading && <p role="status">正在读取…</p>}
-    {showTrash ? <>
+    {editor ? <CloudJottingEditor token={token} path={editor.path} onExpired={onExpired}
+      onCancel={() => setEditor(null)} onSaved={(file) => {
+        setEditor(null);
+        setShowTrash(false);
+        setFolder('Spark/笔记');
+        setSelected(file);
+        setNotice('已保存随手记。');
+        reload();
+      }} /> : showTrash ? <>
       {retentionDays !== undefined && <p>文件在移入回收区 {retentionDays} 天后自动清除。</p>}
       {trash?.truncated && <p className="cloud-muted">显示 {trash.items.length} / {trash.count} 项。</p>}
       {trash && (trash.items.length > 0 ? <ul className="cloud-list">
@@ -303,6 +323,8 @@ export default function CloudMine({ token, onExpired }: { token: string; onExpir
     </> : selected ? <section className="cloud-private-document" aria-label="私有文件阅读">
       <div className="cloud-options">
         <button type="button" className="btn sm" disabled={busy} onClick={() => setSelected(null)}>返回文件夹</button>
+        {/^Spark\/笔记\/[^/]+\.md$/u.test(selected.path) && <button type="button" className="btn sm" disabled={busy}
+          onClick={() => setEditor({ path: selected.path })}>编辑随手记</button>}
         {usage?.trash && <button type="button" className="btn sm" disabled={busy || loading}
           onClick={() => void mutate(() => trashPrivateFile(token, selected), '已移入回收区。', () => setSelected(null))}>
           移入回收区
@@ -310,7 +332,7 @@ export default function CloudMine({ token, onExpired }: { token: string; onExpir
       </div>
       <h2>{fileName(selected.path)}</h2>
       <p className="cloud-muted">{selected.path} · {sizeLabel(selected.size)}</p>
-      <PrivateReader key={selected.path + ':' + selected.sha} file={selected} token={token} onExpired={onExpired} />
+      <PrivateReader key={selected.path + ':' + selected.sha} path={selected.path} token={token} onExpired={onExpired} />
     </section> : <>
       {usage && <form className="cloud-panel cloud-upload" onSubmit={upload}>
         <div className="cloud-form">

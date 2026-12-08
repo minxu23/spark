@@ -79,6 +79,20 @@ def run(args, cfg: config.CloudConfig, env: Optional[Mapping[str, str]] = None, 
         signal.signal(signal.SIGTERM, on_signal)
         signal.signal(signal.SIGINT, on_signal)
     worker = scheduler.Worker(st, stop=stop, log=_log)
+    report_thread = None
+    if not getattr(args, "once", False):
+        from cloud.private import files, report_jobs
+        cipher = report_jobs.load_cipher()
+        if cipher is not None:
+            from cloud.worker import workbench
+            private = config.load_private(cfg, env)
+            limits = files.Limits.from_mb(private.quota_mb, private.file_mb, private.max_entries,
+                                          private.image_mb, private.pdf_mb, private.trash_days)
+            report_thread = threading.Thread(
+                name="private-reports", target=workbench.run,
+                args=(cfg.data_root, cipher, cfg.model, limits, stop, _log), daemon=True,
+            )
+            report_thread.start()
     try:
         if getattr(args, "once", False):
             worker.run_once()
@@ -92,5 +106,9 @@ def run(args, cfg: config.CloudConfig, env: Optional[Mapping[str, str]] = None, 
     except FileNotFoundError as e:
         print(f"spark-cloud worker：{e}", file=sys.stderr)
         return EXIT_FAIL
+    finally:
+        if report_thread is not None:
+            stop.set()
+            report_thread.join(timeout=55)
     _log("worker 已退出")
     return EXIT_OK

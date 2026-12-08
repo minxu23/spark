@@ -269,3 +269,45 @@ def _process_podcast(lib: PublicLibrary, sub: dict, entries: list[dict], chosen:
             stop_flag=stop_flag, progress_cb=report,
             allow_asr=ALLOW_ASR, asr_config=cfg, cookies=COOKIES, max_name_bytes=NAME_MAX_BYTES,
         )
+
+
+def private_report(kind: str, title: str, materials: dict[str, str], api_key: str, model: str,
+                   should_stop: Callable[[], bool]) -> str:
+    """复用洞察和复盘的处理逻辑。材料已从本人的私有库读取，结果交调用方保存。"""
+    import re
+
+    from apps.insight import pipeline as insight_pipeline
+    from core import llm, review
+
+    index = {}
+    for path, body in materials.items():
+        name = os.path.basename(path)[:-3]
+        heading = re.search(r"^#\s+([^\n]+)", body, re.MULTILINE)
+        title_of_note = heading.group(1).strip() if heading else name
+        date = re.search(r"(20\d{2})[-_]?(\d{2})[-_]?(\d{2})", name)
+        index[path] = {"title": title_of_note, "date": "-".join(date.groups()) if date else "", "chars": len(body)}
+
+    if kind == "insight":
+        cfg = insight_pipeline.RunConfig(
+            vault_root="", notes=list(materials), focus=title, topic=title,
+            backend="openrouter", model=model, api_key=api_key, api_base=_policy.OPENROUTER_API_BASE,
+            concurrency=2, timeout=45, depth="brief", use_cache=False, stop_flag=should_stop,
+            note_reader=materials.__getitem__,
+        )
+        return insight_pipeline.generate(cfg, note_index=index)["content"]
+    if kind != "review":
+        raise ValueError("未知的报告类型")
+
+    items = [
+        {**meta, "clipped": meta["date"], "source": path.split("/")[1], "tags": [], "note": "", "summary": "",
+         "mine": review.reading_notes(materials[path]), "body": materials[path][:6000]}
+        for path, meta in index.items()
+    ]
+    items.sort(key=lambda item: (item["date"], item["title"]))
+    answer = llm.complete(
+        review.picked_prompt(items) + f"\n用户指定主题：{title}",
+        "openrouter", api_base=_policy.OPENROUTER_API_BASE, api_key=api_key, model=model,
+        timeout=45, max_tokens=6000, stop_flag=should_stop,
+    )
+    generated_title, content = review.split_title(answer)
+    return f"# {generated_title or title}\n\n{content.strip()}\n"

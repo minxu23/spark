@@ -220,3 +220,97 @@ export async function changeTrashItem(token: string, id: string, restore: boolea
   const path = '/private/trash/' + encodeURIComponent(id);
   await request(restore ? path + '/restore' : path, { method: restore ? 'POST' : 'DELETE' }, token);
 }
+
+export interface ReportJob {
+  id: string;
+  kind: 'insight' | 'review';
+  title: string;
+  status: 'queued' | 'running' | 'done' | 'failed';
+  path: string | null;
+  error: string | null;
+}
+
+export interface ReportListing {
+  enabled: boolean;
+  jobs: ReportJob[];
+  max_sources: number;
+}
+
+export async function getReports(token: string, signal: AbortSignal): Promise<ReportListing> {
+  try {
+    return (await request('/workbench/reports', { signal }, token)).json();
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) {
+      return { enabled: false, jobs: [], max_sources: 0 };
+    }
+    throw error;
+  }
+}
+
+export async function submitReport(token: string, report: {
+  kind: ReportJob['kind'];
+  title: string;
+  api_key: string;
+  sources: Pick<PrivateFile, 'path' | 'sha'>[];
+  consent: boolean;
+}): Promise<ReportJob> {
+  return (await request('/workbench/reports', jsonBody('POST', report), token)).json();
+}
+
+export type ReadingFlag = 'starred' | 'later';
+export type ReadingScope = 'public' | 'private';
+export type ReadingFlags = Record<ReadingFlag, boolean>;
+
+export interface ReadingEntry {
+  scope: ReadingScope;
+  path: string;
+  title: string;
+}
+
+export async function getReadingFlags(token: string, scope: ReadingScope, path: string, signal: AbortSignal):
+Promise<ReadingFlags | null> {
+  const query = new URLSearchParams({ scope, path });
+  try {
+    return (await request(`/reading/flags?${query}`, { signal }, token)).json();
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return null;
+    throw error;
+  }
+}
+
+export async function listReadingEntries(token: string, flag: ReadingFlag, signal: AbortSignal):
+Promise<ReadingEntry[] | null> {
+  try {
+    const response = await request(`/reading/flags?${new URLSearchParams({ flag })}`, { signal }, token);
+    const result: { entries: ReadingEntry[] } = await response.json();
+    return result.entries;
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return null;
+    throw error;
+  }
+}
+
+export async function setReadingFlag(token: string, entry: ReadingEntry, flag: ReadingFlag, enabled: boolean):
+Promise<ReadingFlags> {
+  const title = [...entry.title.replace(/[\p{C}\s]+/gu, ' ').trim()].slice(0, 200).join('');
+  return (await request('/reading/flags', jsonBody('PUT', { ...entry, title, flag, enabled }), token)).json();
+}
+
+export interface JottingDraft {
+  title: string;
+  body: string;
+  sha: string;
+}
+
+export async function getJotting(token: string, path: string, signal: AbortSignal): Promise<JottingDraft> {
+  return (await request('/reading/jottings' + pathQuery(path), { signal }, token)).json();
+}
+
+export async function saveJotting(token: string, title: string, body: string, original?: { path: string; sha: string }):
+Promise<PrivateFile> {
+  const payload = { title, body, ...original };
+  if (new TextEncoder().encode(JSON.stringify(payload)).length > 64 * 1024) {
+    throw new ApiError('随手记太长，请缩短后再保存。', 413);
+  }
+  return (await request('/reading/jottings', jsonBody(original ? 'PUT' : 'POST', payload), token)).json();
+}

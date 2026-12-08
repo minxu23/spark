@@ -250,6 +250,13 @@ test('云端代理保留会话与文档路径，隔离个人版令牌并拒绝�
     { method: 'DELETE', route: `/recommend?${query}` },
     { method: 'GET', route: '/private/tree' },
     { method: 'GET', route: '/private/usage' },
+    { method: 'GET', route: '/workbench/reports' },
+    { method: 'POST', route: '/workbench/reports' },
+    { method: 'GET', route: '/reading/flags?flag=starred' },
+    { method: 'PUT', route: '/reading/flags' },
+    { method: 'GET', route: `/reading/jottings?${query}` },
+    { method: 'POST', route: '/reading/jottings' },
+    { method: 'PUT', route: '/reading/jottings' },
     { method: 'GET', route: privatePath },
     { method: 'PUT', route: privatePath, headers: {
       'If-None-Match': '*', 'Content-Type': 'application/octet-stream', 'Content-Length': Buffer.byteLength(uploadBody),

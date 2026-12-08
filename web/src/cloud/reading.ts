@@ -51,3 +51,10 @@ export function episodeVersions(primary: string, raw: unknown) {
   });
   return versions.length > 1 && seen.has(primary) ? versions : [];
 }
+
+
+export function markdownBody(content: string): string {
+  // Spark reports and notes use a leading YAML block with named fields.
+  const metadata = /^\uFEFF?---[ \t]*\r?\n[A-Za-z_][\w-]*:[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/.exec(content);
+  return metadata ? content.slice(metadata[0].length) : content;
+}

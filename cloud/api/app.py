@@ -189,7 +189,11 @@ def create_app(data_root: str, domain: str, *, aliases=(), source_limiter: guard
     if {square_clips.CREATE_ENDPOINT: square_clips.CREATE_BODY_MAX,
             square_clips.IMAGE_ENDPOINT: square_clips.IMAGE_BODY_MAX} != SQUARE_CLIP_BODY_MAX:
         raise RuntimeError("广场剪藏的 endpoint 名或请求体上限对不上")
-    from cloud.api import private
+    from cloud.api import private, reading, workbench
+    from cloud.private import report_jobs
+    app.extensions["spark_report_cipher"] = report_jobs.load_cipher()
+    app.register_blueprint(workbench.bp, url_prefix=f"{PREFIX}/workbench")
+    app.register_blueprint(reading.bp, url_prefix=f"{PREFIX}/reading")
     app.register_blueprint(private.bp, url_prefix=f"{PREFIX}/private")   # 第 2 步第 4 批：私有区
     if private.PUT_ENDPOINT != PRIVATE_PUT_ENDPOINT:
         raise RuntimeError("PUT /private/file 的 endpoint 名对不上，请求体上限会放大错接口")

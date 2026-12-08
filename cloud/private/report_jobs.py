@@ -1,0 +1,133 @@
+"""Queue for reports generated from a single account's explicitly selected private notes."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from pathlib import Path
+
+from cloud.accounts.common import new_id, now
+from cloud.db import transaction
+
+KEY_ENV = "SPARK_CLOUD_REPORT_KEY_FILE"
+MAX_SOURCES = 12
+MAX_QUEUED = 32
+QUEUE_TTL = 30 * 60
+HISTORY_TTL = 30 * 24 * 60 * 60
+KINDS = {"insight": "洞察分析", "review": "复盘"}
+ID_PATTERN = re.compile(r"[0-9a-f]{32}")
+SHA_PATTERN = re.compile(r"[0-9a-f]{40}")
+API_KEY_PATTERN = re.compile(r"[A-Za-z0-9_-]{12,256}")
+_PUBLIC_COLUMNS = "id, kind, title, status, created_at, updated_at, path, error"
+
+
+class Unavailable(RuntimeError):
+    pass
+
+
+class Busy(RuntimeError):
+    pass
+
+
+def load_cipher():
+    key_file = os.environ.get(KEY_ENV)
+    if not key_file:
+        return None
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    try:
+        with Path(key_file).open("rb") as stream:
+            key = stream.read(33)
+        return AESGCM(key) if len(key) == 32 else None
+    except (OSError, ValueError):
+        return None
+
+
+def _associated_data(account_id: str, job_id: str) -> bytes:
+    return f"spark-report-v1:{account_id}:{job_id}".encode("ascii")
+
+
+def enqueue(conn, cipher, account_id: str, kind: str, title: str, sources: list, api_key: str) -> dict:
+    if cipher is None:
+        raise Unavailable()
+    job_id = new_id()
+    nonce = os.urandom(12)
+    encrypted = nonce + cipher.encrypt(nonce, api_key.encode("ascii"), _associated_data(account_id, job_id))
+    timestamp = now()
+    with transaction(conn):
+        if conn.execute(
+            "SELECT 1 FROM private_report_jobs WHERE account_id = ? AND status IN ('queued', 'running')",
+            (account_id,),
+        ).fetchone():
+            raise Busy("你已有一项报告任务正在排队或运行")
+        if conn.execute("SELECT count(*) FROM private_report_jobs WHERE status = 'queued'").fetchone()[0] >= MAX_QUEUED:
+            raise Busy("报告队列已满，请稍后再试")
+        conn.execute(
+            "INSERT INTO private_report_jobs (id, account_id, kind, title, sources, credential, status, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
+            (job_id, account_id, kind, title, json.dumps(sources, ensure_ascii=False), encrypted, timestamp, timestamp),
+        )
+    return dict(conn.execute(
+        f"SELECT {_PUBLIC_COLUMNS} FROM private_report_jobs WHERE id = ? AND account_id = ?", (job_id, account_id),
+    ).fetchone())
+
+
+def list_for_account(conn, account_id: str) -> list[dict]:
+    return [dict(row) for row in conn.execute(
+        f"SELECT {_PUBLIC_COLUMNS} FROM private_report_jobs WHERE account_id = ? ORDER BY created_at DESC, id DESC LIMIT 50",
+        (account_id,),
+    )]
+
+
+def _expire(conn, timestamp: int) -> None:
+    conn.execute(
+        "UPDATE private_report_jobs SET status = 'failed', credential = NULL, sources = '[]',"
+        " updated_at = ?, error = '任务已过期，请重新提交' WHERE status = 'queued' AND created_at < ?",
+        (timestamp, timestamp - QUEUE_TTL),
+    )
+    conn.execute(
+        "DELETE FROM private_report_jobs WHERE status IN ('done', 'failed') AND updated_at < ?",
+        (timestamp - HISTORY_TTL,),
+    )
+
+
+def recover(conn) -> None:
+    """Call only while holding the report-worker process lock."""
+    with transaction(conn):
+        conn.execute(
+            "UPDATE private_report_jobs SET status = 'failed', credential = NULL, sources = '[]', updated_at = ?,"
+            " error = '服务重启中断了任务，请先在报告目录检查结果，再决定是否重试' WHERE status = 'running'",
+            (now(),),
+        )
+
+
+def claim(conn) -> dict | None:
+    timestamp = now()
+    with transaction(conn):
+        _expire(conn, timestamp)
+        row = conn.execute(
+            "SELECT * FROM private_report_jobs WHERE status = 'queued' ORDER BY created_at, id LIMIT 1"
+        ).fetchone()
+        if row is None:
+            return None
+        conn.execute("UPDATE private_report_jobs SET status = 'running', updated_at = ? WHERE id = ?", (timestamp, row["id"]))
+        return dict(row)
+
+
+def credential(cipher, job: dict) -> str:
+    sealed = job["credential"]
+    return cipher.decrypt(sealed[:12], sealed[12:], _associated_data(job["account_id"], job["id"])).decode("ascii")
+
+
+def account_active(conn, account_id: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM accounts WHERE id = ? AND status = 'active' AND role IN ('user', 'editor')", (account_id,),
+    ).fetchone() is not None
+
+
+def finish(conn, job_id: str, *, path: str | None = None, error: str | None = None) -> None:
+    conn.execute(
+        "UPDATE private_report_jobs SET status = ?, credential = NULL, sources = '[]', updated_at = ?,"
+        " path = ?, error = ? WHERE id = ? AND status = 'running'",
+        ("done" if path else "failed", now(), path, error, job_id),
+    )

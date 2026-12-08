@@ -71,3 +71,17 @@ npm run typecheck
 npm test
 npm run build
 ```
+
+### 云端工作台
+
+在「工作台」里选本人私有库中的 Markdown 笔记，可以创建洞察分析报告或所选笔记的综合复盘。每次提交要确认将所选笔记交给 OpenRouter，并输入本人使用的模型密钥。后台任务按账号保存到「我的 → 报告」。原有工作台的定期阅读复盘等入口有各自的数据来源。
+
+该功能需要部署包含私有报告队列的后端。给 API 与 worker 配置同一份 32 字节的任务加密密钥文件，路径通过 `SPARK_CLOUD_REPORT_KEY_FILE` 提供给两个进程。默认不开启。任务加密密钥应与数据盘分开保存。可以用 systemd drop-in 配置以下两行，源文件由管理员以 root 读取。
+
+```ini
+[Service]
+LoadCredential=spark-report-key:/etc/spark/report-jobs.key
+Environment=SPARK_CLOUD_REPORT_KEY_FILE=%d/spark-report-key
+```
+
+工作台使用服务器配置的 OpenRouter 模型，以及用户为本次任务提供的密钥。任务入队时加密密钥，完成、失败或排队过期时清除队列中的加密密钥。不保存供下次使用的默认密钥。

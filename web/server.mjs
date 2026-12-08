@@ -57,6 +57,9 @@ const CLOUD_API_METHODS = new Map([
   ['/private/usage', ['GET']],
   ['/private/file', ['GET', 'PUT', 'DELETE']],
   ['/private/trash', ['GET']],
+  ['/workbench/reports', ['GET', 'POST']],
+  ['/reading/flags', ['GET', 'PUT']],
+  ['/reading/jottings', ['GET', 'POST', 'PUT']],
 ]);
 const TRASH_ITEM_ROUTE = /^\/private\/trash\/[0-9]{8}-[0-9]{6}-[a-f0-9]{16}(\/restore)?$/;
 

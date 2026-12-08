@@ -231,7 +231,7 @@
   font-weight: 600;
 }
 
-.cloud-form :is(input, select) {
+.cloud-form :is(input, select, textarea) {
   width: 100%;
   min-height: 38px;
   padding: 6px 10px;
@@ -287,7 +287,7 @@
   .cloud-topbar .nav {
     order: 1;
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(56px, 1fr));
     width: 100%;
   }
 
@@ -305,7 +305,35 @@
   }
 
   .cloud-login-card input,
-  .cloud-form :is(input, select) {
+  .cloud-form :is(input, select, textarea) {
     font-size: 16px;
   }
+}
+
+.cloud-report-sources {
+  display: grid;
+  gap: 8px;
+  max-height: 17rem;
+  padding: 10px;
+  overflow: auto;
+}
+
+.cloud-report-sources label,
+.cloud-report-consent {
+  display: flex;
+  align-items: start;
+  gap: 8px;
+}
+
+.cloud-form input[type='checkbox'] {
+  width: auto;
+  min-height: 0;
+}
+
+.cloud-list-item h3 {
+  margin: 0 0 4px;
+}
+
+.cloud-panel-heading:not(:empty) {
+  margin-block: 12px;
 }

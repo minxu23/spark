@@ -4,10 +4,13 @@ import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { getCatalog, getLatest, getNote, isUnauthorized, messageFor, register, setFollowing, signIn, signOut } from './api';
 import type { CloudEntry, CloudSession, CloudSubscription } from './api';
-import { episodeVersions, subscriptionKind, subscriptionKinds, subscriptionLabel } from './reading';
+import { episodeVersions, markdownBody, subscriptionKind, subscriptionKinds, subscriptionLabel } from './reading';
 import type { SubscriptionKind } from './reading';
 import { NicknameForm, Recommendations, Square } from './CloudCommunity';
 import CloudMine from './CloudMine';
+import CloudWorkbench from './CloudWorkbench';
+import CloudBookmarks from './CloudBookmarks';
+import CloudReadingFlags from './CloudReadingFlags';
 import './cloud.css';
 
 const TABS = [
@@ -15,6 +18,8 @@ const TABS = [
   ['latest', '我的最新'],
   ['square', '广场'],
   ['mine', '我的'],
+  ['bookmarks', '收藏'],
+  ['workbench', '工作台'],
 ] as const;
 
 type Tab = typeof TABS[number][0];
@@ -110,6 +115,9 @@ function Note({ item, token, nickname, backLabel, onExpired, onBack, onEditNickn
           推荐{item.rec_count === undefined ? '' : `（${item.rec_count}）`}
         </button>}
       </div>
+      <div className="cloud-panel-heading">
+        <CloudReadingFlags token={token} entry={{ title: item.title, scope: 'public', path: item.path }} onExpired={onExpired} />
+      </div>
       {showRecommendations && nickname !== undefined && <Recommendations token={token} path={item.path}
         nickname={nickname} onEditNickname={onEditNickname} onExpired={onExpired} onChanged={onRecommendation} />}
       <NoteBody key={path} path={path} token={token} onExpired={onExpired} />
@@ -135,7 +143,7 @@ function NoteBody({ path, token, onExpired }: { path: string; token: string; onE
 
   if (error) return <p className="error-banner" role="alert">{error}</p>;
   if (content === null) return <p role="status">正在读取笔记…</p>;
-  return <article className="cloud-note"><Markdown remarkPlugins={[remarkGfm]} skipHtml>{content}</Markdown></article>;
+  return <article className="cloud-note"><Markdown remarkPlugins={[remarkGfm]} skipHtml>{markdownBody(content)}</Markdown></article>;
 }
 
 function Workspace({ session, onEnd }: { session: CloudSession; onEnd: (notice?: string) => void }) {
@@ -301,13 +309,19 @@ function Workspace({ session, onEnd }: { session: CloudSession; onEnd: (notice?:
       </div>}
 
       {selected ? <Note key={selected.path} item={selected} token={token} nickname={nickname} onExpired={onExpired}
-        backLabel={tab === 'square' ? '返回广场' : '返回我的最新'} onBack={() => setSelected(null)}
+        backLabel={tab === 'square' ? '返回广场' : tab === 'bookmarks' ? '返回收藏' : '返回我的最新'} onBack={() => setSelected(null)}
         onEditNickname={() => setNicknameOpen(true)} onRecommendation={updateRecommendation} /> :
         tab === 'square' ? <Square token={token} onExpired={onExpired} onOpen={(entry) => {
           const podcast = latest.find((item) => item.path === entry.path);
           setSelected({ ...entry, sub_id: podcast?.sub_id ?? '', episode_files: podcast?.episode_files });
         }} /> :
-        tab === 'mine' ? <CloudMine token={token} onExpired={onExpired} /> : (
+        tab === 'mine' ? <CloudMine token={token} onExpired={onExpired} /> :
+        tab === 'workbench' ? <CloudWorkbench token={token} onExpired={onExpired} /> :
+        tab === 'bookmarks' ? <CloudBookmarks token={token} onExpired={onExpired} onOpenPublic={(entry) => {
+          const known = latest.find((item) => item.path === entry.path);
+          setSelected(known ?? { path: entry.path, title: entry.title || entry.path, kind: 'article',
+            sub_id: '', sub_name: '', date: '' });
+        }} /> : (
         <main className="container cloud-page" aria-busy={loading}>
           <div className="cloud-page-heading">
             <h1>{tab === 'catalog' ? '订阅目录' : '我的最新'}</h1>
