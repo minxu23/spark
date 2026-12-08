@@ -15,7 +15,7 @@ create_app(data_root) 做出应用。每个请求按这个顺序检查（before_
 GET 不改任何管理状态（只顺延会话的到期时间、发登录页用的随机值）。
 
 响应头：CSP 不许脚本（script-src 'none'），样式只许同源，form-action 只许同源，frame-ancestors 'none'；
-Cache-Control: no-store；nosniff；no-referrer；X-Frame-Options: DENY；COOP、CORP 都是 same-origin。
+Cache-Control: no-store；nosniff；Referrer-Policy: same-origin；X-Frame-Options: DENY；COOP、CORP 都是 same-origin。
 模板开自动转义（.html），外来文字一律当文字输出。
 公网模式（v0.3 第 d 批，方案 6a）：Caddy 把 https://<域名>/admin/* 转到这里，并覆盖请求头 X-Spark-Via: public
 （开关 SPARK_CONSOLE_PUBLIC=1 在 /etc/spark/site.env；没开时 Caddy 没有这条规则，/admin/ 回 404）。
@@ -247,7 +247,8 @@ def create_app(data_root: str, *, limiter: SourceLimiter | None = None, gate: Au
     def _headers(resp):
         resp.headers["Content-Security-Policy"] = CSP
         resp.headers["X-Content-Type-Options"] = "nosniff"
-        resp.headers["Referrer-Policy"] = "no-referrer"
+        # 普通表单提交需要保留同源 Origin，才能通过来源校验。
+        resp.headers["Referrer-Policy"] = "same-origin"
         resp.headers["Cache-Control"] = "no-store"
         resp.headers["X-Frame-Options"] = "DENY"
         resp.headers["Cross-Origin-Opener-Policy"] = "same-origin"

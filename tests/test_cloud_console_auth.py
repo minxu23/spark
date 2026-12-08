@@ -617,15 +617,17 @@ def test_请求体太大_413(app):
 
 def test_响应头(app):
     b = Browser(app)
+    login_page = b.get("/login")
+    assert b'<meta name="referrer" content="same-origin">' in login_page.data
     login(b)
-    for r in (b.get("/"), b.get("/login"), b.get("/nope"), b.get("/static/console.css"),
+    for r in (b.get("/"), login_page, b.get("/login"), b.get("/nope"), b.get("/static/console.css"),
               b.get("/", host="evil.example.com")):
         csp = r.headers["Content-Security-Policy"]
         assert "script-src 'none'" in csp and "style-src 'self'" in csp and "frame-ancestors 'none'" in csp
         assert "default-src 'none'" in csp and "form-action 'self'" in csp
         assert r.headers["Cache-Control"] == "no-store"
         assert r.headers["X-Content-Type-Options"] == "nosniff"
-        assert r.headers["Referrer-Policy"] == "no-referrer"
+        assert r.headers["Referrer-Policy"] == "same-origin"
         assert r.headers["X-Frame-Options"] == "DENY"
 
 
