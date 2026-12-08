@@ -1,0 +1,222 @@
+import { ApiError } from '../api/client';
+
+export interface CloudSession {
+  token: string;
+  account: { email: string; nickname?: string | null };
+}
+
+export interface CloudSubscription {
+  id: string;
+  name: string;
+  kind: string;
+  description: string;
+  following: boolean;
+  removed: boolean;
+}
+
+export interface CloudEntry {
+  sub_id: string;
+  title: string;
+  sub_name: string;
+  kind: string;
+  date: string;
+  path: string;
+  episode_files?: unknown;
+  rec_count?: number;
+  source?: string;
+}
+
+export interface CloudLatestPage {
+  items: CloudEntry[];
+  next_before: string | null;
+}
+
+export interface Recommendation {
+  nickname: string;
+  note: string;
+  at: number;
+  mine: boolean;
+}
+
+export interface SquareEntry extends Omit<CloudEntry, 'sub_id'> {
+  rec_count: number;
+  recommenders: Omit<Recommendation, 'mine'>[];
+}
+
+export interface PrivateFile {
+  path: string;
+  sha: string;
+  size: number;
+  mtime_ms: number;
+}
+
+export interface PrivateUsage {
+  used_bytes: number;
+  quota_bytes: number;
+  file_max_bytes: number;
+  upload_types?: Record<string, number>;
+  trash?: { retention_days: number };
+}
+
+export interface TrashItem {
+  id: string;
+  path: string | null;
+  name: string;
+  size: number;
+  expires_at: number;
+  restorable: boolean;
+}
+
+export interface TrashListing {
+  items: TrashItem[];
+  count: number;
+  retention_days: number;
+  truncated?: boolean;
+}
+
+export function messageFor(error: unknown): string {
+  return error instanceof ApiError ? error.message : '无法读取 Spark Cloud 的响应';
+}
+
+export function isUnauthorized(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 401;
+}
+
+function pathQuery(path: string): string {
+  return '?' + new URLSearchParams({ path });
+}
+
+function jsonBody(method: string, body: object): RequestInit {
+  return { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+}
+
+async function request(path: string, init: RequestInit = {}, token?: string): Promise<Response> {
+  const headers = new Headers(init.headers);
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+
+  let response: Response;
+  try {
+    response = await fetch(`/cloud-api${path}`, {
+      ...init,
+      headers,
+      credentials: 'omit',
+      redirect: 'error',
+      signal: init.signal ?? AbortSignal.timeout(30000),
+    });
+  } catch {
+    throw new ApiError('无法连接 Spark Cloud，请检查本机代理和网络', 0, true);
+  }
+
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    const message = typeof body?.error === 'string' ? body.error : body?.error?.message;
+    throw new ApiError(message || `请求失败（HTTP ${response.status}）`, response.status);
+  }
+
+  return response;
+}
+
+export async function signIn(email: string, password: string): Promise<CloudSession> {
+  const response = await request('/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password, device_name: 'Spark Web' }),
+  });
+  return response.json();
+}
+
+export async function register(email: string, password: string, inviteCode: string): Promise<CloudSession> {
+  const response = await request('/auth/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password, invite_code: inviteCode, device_name: 'Spark Web' }),
+  });
+  return response.json();
+}
+
+export async function signOut(token: string): Promise<void> {
+  await request('/auth/logout', { method: 'POST' }, token);
+}
+
+export async function getCatalog(token: string, signal: AbortSignal): Promise<CloudSubscription[]> {
+  const response = await request('/catalog', { signal }, token);
+  const data: { subscriptions: CloudSubscription[] } = await response.json();
+  return data.subscriptions;
+}
+
+export async function getLatest(token: string, signal: AbortSignal, before?: string): Promise<CloudLatestPage> {
+  const suffix = before ? `?${new URLSearchParams({ before })}` : '';
+  const response = await request(`/latest${suffix}`, { signal }, token);
+  return response.json();
+}
+
+export async function setFollowing(token: string, id: string, following: boolean): Promise<void> {
+  await request(`/follows/${encodeURIComponent(id)}`, {
+    method: following ? 'PUT' : 'DELETE',
+  }, token);
+}
+
+export async function getNote(token: string, path: string, signal: AbortSignal): Promise<string> {
+  const response = await request('/public/file' + pathQuery(path), { signal }, token);
+  return response.text();
+}
+
+export async function getSquare(token: string, signal: AbortSignal, cursor?: string):
+Promise<{ items: SquareEntry[]; next_cursor: string | null }> {
+  const query = cursor ? '?' + new URLSearchParams({ cursor }) : '';
+  return (await request('/square' + query, { signal }, token)).json();
+}
+
+export async function getRecommendations(token: string, path: string, signal: AbortSignal):
+Promise<{ count: number; items: Recommendation[] }> {
+  return (await request('/recommendations' + pathQuery(path), { signal }, token)).json();
+}
+
+export async function saveNickname(token: string, nickname: string): Promise<{ nickname: string }> {
+  return (await request('/account/nickname', jsonBody('PUT', { nickname }), token)).json();
+}
+
+export async function saveRecommendation(token: string, path: string, note: string | null): Promise<{ count: number }> {
+  const response = note === null
+    ? await request('/recommend' + pathQuery(path), { method: 'DELETE' }, token)
+    : await request('/recommend', jsonBody('POST', { path, note }), token);
+  return response.json();
+}
+
+export async function getPrivateFiles(token: string, signal: AbortSignal): Promise<PrivateFile[]> {
+  const listing: { files: PrivateFile[] } = await (await request('/private/tree', { signal }, token)).json();
+  return listing.files;
+}
+
+export async function getPrivateUsage(token: string, signal: AbortSignal): Promise<PrivateUsage> {
+  return (await request('/private/usage', { signal }, token)).json();
+}
+
+export function getPrivateFile(token: string, path: string, signal: AbortSignal): Promise<Response> {
+  return request('/private/file' + pathQuery(path), { signal }, token);
+}
+
+export async function uploadPrivateFile(token: string, path: string, file: File): Promise<void> {
+  await request('/private/file' + pathQuery(path), {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/octet-stream', 'If-None-Match': '*' },
+    body: file,
+    signal: AbortSignal.timeout(330000),
+  }, token);
+}
+
+export async function trashPrivateFile(token: string, file: PrivateFile): Promise<void> {
+  await request('/private/file' + pathQuery(file.path), {
+    method: 'DELETE',
+    headers: { 'If-Match': `"${file.sha}"` },
+  }, token);
+}
+
+export async function getTrash(token: string, signal: AbortSignal): Promise<TrashListing> {
+  return (await request('/private/trash', { signal }, token)).json();
+}
+
+export async function changeTrashItem(token: string, id: string, restore: boolean): Promise<void> {
+  const path = '/private/trash/' + encodeURIComponent(id);
+  await request(restore ? path + '/restore' : path, { method: restore ? 'POST' : 'DELETE' }, token);
+}
