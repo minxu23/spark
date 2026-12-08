@@ -686,9 +686,11 @@ def test_caddy_body_limit_matches_api():
         assert got == want, (name, got)
     # 其余路径：跟接口进程的 MAX_BODY_BYTES 一样
     assert limits["@not_private_put"] == api_app.MAX_BODY_BYTES
-    # 私有区写文件：跟 cloud.json 的 private_file_mb 默认值一样（接口进程按 file_mb × 1024 × 1024 限）
-    assert limits["@private_put"] == config.DEFAULT_PRIVATE_FILE_MB * private_files.MB
-    assert private_files.Limits().file_max_bytes == limits["@private_put"]
+    # 私有区写文件（v0.4 第 2 批）：跟三项上限里最大的一样（默认是 private_pdf_mb 的 50；接口进程按扩展名分别限）
+    biggest = max(config.DEFAULT_PRIVATE_FILE_MB, config.DEFAULT_PRIVATE_IMAGE_MB, config.DEFAULT_PRIVATE_PDF_MB)
+    assert limits["@private_put"] == biggest * private_files.MB == 50 * private_files.MB
+    assert private_files.Limits().max_upload_bytes == limits["@private_put"]
+    assert max(private_files.Limits().upload_types().values()) == limits["@private_put"]
     # 两个匹配器互斥：一个是「PUT 且路径是 /api/v1/private/file」，另一个是它的 not。
     # 两段都套上时 Caddy 生效的是小的那个，8 MiB 就白放了
     put = [line.strip() for line in _matcher_body(code, "@private_put").splitlines() if line.strip()]
@@ -755,12 +757,14 @@ def test_caddy_clip_paths_are_the_api_routes():
 
 
 def test_caddy_read_body_long_enough_for_private_file():
-    """read_body 是整个站点的时限：8 MiB 在 0.6 Mbit/s 上行也要传得完（理由写在 Caddyfile 的注释里）。"""
+    """read_body 是整个站点的时限（理由写在 Caddyfile 的注释里）。v0.4 第 2 批：300 秒，
+    50 MiB 的 PDF 在 1.4 Mbit/s 上行传得完，8 MiB 的 .md 在 0.6 Mbit/s 也传得完。"""
     m = re.search(r"^\s*read_body\s+(\d+)(s|m)\s*$", _caddy_code(), re.M)
     assert m
     seconds = int(m.group(1)) * (60 if m.group(2) == "m" else 1)
-    need = config.DEFAULT_PRIVATE_FILE_MB * 8 / 0.6      # 兆比特 ÷ 每秒兆比特
-    assert need <= seconds <= 300, seconds
+    assert seconds == 300, seconds
+    assert config.DEFAULT_PRIVATE_FILE_MB * 8 / 0.6 <= seconds        # 兆比特 ÷ 每秒兆比特
+    assert config.DEFAULT_PRIVATE_PDF_MB * 8 / 1.4 <= seconds
     # write 的时限从读完请求头算起，含读请求体的时间：要比 read_body 长，不然大文件写进去了、回应发不出去
     w = re.search(r"^\s*write\s+(\d+)(s|m)\s*$", _caddy_code(), re.M)
     assert w

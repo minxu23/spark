@@ -5,8 +5,8 @@
 账号从哪来（方案 5.2 节第 1 条）：
 - 处理函数拿库的唯一办法是 private_root()。它只读 g.session.account_id（令牌验出来的会话），
   交出 (本人的库, 本人的缓存)。路径、网址参数、请求体、请求头里都没有「账号」，这里也一概不读。
-- 网址参数只读 path（_path_arg）；请求头只读 If-Match、If-None-Match；请求体只在 PUT /private/file 里
-  当文件正文原样读，不解析 JSON、表单。tests/test_cloud_isolation.py 有静态检查管着。
+- 网址参数只读 path（_path_arg）；请求头只读 If-Match、If-None-Match（另外 PUT /private/file 读 Content-Length）；
+  请求体只在 PUT /private/file 里当文件正文原样读，不解析 JSON、表单。tests/test_cloud_isolation.py 有静态检查管着。
 
 库和缓存：
 - 库的位置只从 cloud/private/vaults.locate(数据根目录, 账号 id) 来。第一次访问时 vaults.ensure() 建骨架
@@ -16,11 +16,19 @@
 文件操作全部交给 cloud/private/files（路径沙箱、dir_fd 加 O_NOFOLLOW、带条件写、删进回收区、名字规则、用量）。
 路径放在网址参数里，访问日志不记网址参数，所以私有文件名不进日志。错误消息里不带路径。
 
-请求体上限：只有 PUT /private/file 放大到单个文件的上限（app.py 按接口设），别的接口仍是 64 KB。
-并发闸门（第 2 步第 9 批改）：PUT /private/file 先读请求体、后写盘，两道闸门都是拿不到马上回 503，不排队。
-- 读请求体：同时最多 guard.MAX_PRIVATE_BODY_READS_IN_FLIGHT（8）个，控内存（每个最多 8 MB）。读完就放回。
-- 写盘：读完请求体才进，同时最多 guard.MAX_PRIVATE_WRITES_IN_FLIGHT（4）个。
+请求体上限：只有 PUT /private/file 放大到三类上限里最大的（app.py 按接口设），别的接口仍是 64 KB。
+PUT /private/file 收请求体之前先查（v0.4 第 2 批，docs/云端规格/v0.4-私有区上传和回收区.md 第 1 节）：
+路径、扩展名（400 bad_type）、条件；没有 Content-Length 回 411 length_required；
+Content-Length 超过这一类的上限回 413 too_large；新建时按 Content-Length 超总量回 413 quota_exceeded。都不收请求体。
+并发闸门（第 2 步第 9 批改）：拿不到马上回 503，不排队。
+- 不超过 files.STREAM_THRESHOLD（8 MB）的：先读进内存、后写盘。
+  读请求体同时最多 guard.MAX_PRIVATE_BODY_READS_IN_FLIGHT（8）个，控内存；读完就放回。
+  写盘读完请求体才进，同时最多 guard.MAX_PRIVATE_WRITES_IN_FLIGHT（4）个。
   慢慢传的客户端只占读的位置，占不住写的位置（Caddy 对这条路径不缓冲请求体，见 cloud/deploy/Caddyfile）。
+- 超过 8 MB 的：边收边写进 tmp/ 的临时文件（files.stage_stream），不进内存。同时最多
+  guard.MAX_PRIVATE_BIG_UPLOADS_IN_FLIGHT（2）个，每个账号同时最多 1 个（AccountCache.big_upload），
+  满了都回 503 busy，Retry-After: 5。传之前在库锁里清掉 tmp/ 里一小时以前的临时文件（进程被杀留下的）。收完直接在库锁里放到位
+  （只剩改名，不再占写盘的闸门）。断开、没收全、条件不符都去掉临时文件。
 """
 
 from __future__ import annotations
@@ -141,6 +149,16 @@ def put_file():
     rel = _path_arg()
     if_match = _if_match()
     if_none_match = _if_none_match()
+    size = request.content_length
+    if size is None:
+        raise ApiError(411, "length_required", "要带 Content-Length")
+    lim = limits()
+    files.check_upload(rel, size, if_match=if_match, if_none_match=if_none_match, limits=lim)
+    if if_none_match:
+        pv, cache = private_root()
+        files.precheck_quota(pv, cache, rel, size, limits=lim)
+    if size > files.STREAM_THRESHOLD:
+        return _put_big(rel, size, if_match, if_none_match, lim)
     read_gate = current_app.extensions["spark_private_read_gate"]
     if not read_gate.try_enter():
         raise ApiError(503, "busy", "同时在传的文件太多，请稍后再试", {"Retry-After": "2"})
@@ -153,9 +171,34 @@ def put_file():
         raise ApiError(503, "busy", "同时在写的文件太多，请稍后再试", {"Retry-After": "2"})
     try:
         pv, cache = private_root()
-        out = files.write(pv, cache, rel, data, if_match=if_match, if_none_match=if_none_match, limits=limits())
+        out = files.write(pv, cache, rel, data, if_match=if_match, if_none_match=if_none_match, limits=lim)
     finally:
         gate.leave()
+    return _written(out)
+
+
+def _put_big(rel, size: int, if_match, if_none_match: bool, lim: files.Limits):
+    """大于 8 MB 的：边收边写进 tmp/，收完放到位。请求体只从 request.stream 按块读。"""
+    gate = current_app.extensions["spark_private_big_gate"]
+    if not gate.try_enter():
+        raise ApiError(503, "busy", "同时在传的大文件太多，请稍后再试", {"Retry-After": "5"})
+    try:
+        pv, cache = private_root()
+        if not cache.big_upload.acquire(blocking=False):      # 一个账号同时只传一个大文件
+            raise ApiError(503, "busy", "你已经有一个大文件在传，请等它传完", {"Retry-After": "5"})
+        try:
+            staged = files.stage_stream(pv, rel, request.stream, size, if_match=if_match,
+                                        if_none_match=if_none_match, limits=lim, cache=cache)
+            out = files.write_staged(pv, cache, rel, staged, if_match=if_match, if_none_match=if_none_match,
+                                     limits=lim)
+        finally:
+            cache.big_upload.release()
+    finally:
+        gate.leave()
+    return _written(out)
+
+
+def _written(out: dict):
     resp = jsonify(out)
     resp.status_code = 201 if out["created"] else 200
     resp.headers["ETag"] = _etag(out["sha"])
@@ -178,4 +221,5 @@ def usage():
     lim = limits()
     return jsonify({"used_bytes": u.total, "vault_bytes": u.vault_bytes, "trash_bytes": u.trash_bytes,
                     "quota_bytes": lim.quota_bytes, "file_max_bytes": lim.file_max_bytes,
-                    "entries": u.entries, "max_entries": lim.max_entries})
+                    "entries": u.entries, "max_entries": lim.max_entries,
+                    "upload_types": lim.upload_types()})

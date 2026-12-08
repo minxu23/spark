@@ -609,12 +609,21 @@ cloud/deploy/scripts/gcp/release.sh --apply <v0.2 的提交>
    | 项 | 默认 | 哪一批加的 | 说明 |
    |---|---|---|---|
    | `private_quota_mb` | 2048 | 第 2 步第 2 批 | 每个账号私有区的总量（MB） |
-   | `private_file_mb` | 8 | 第 2 步第 2 批 | 私有区单个文件的上限（MB）。调大时 Caddyfile 也要改，见第 5 节 |
+   | `private_file_mb` | 8 | 第 2 步第 2 批 | 私有区单个 `.md` 文件的上限（MB）。v0.4 起只管 `.md` |
+   | `private_image_mb` | 20 | v0.4 第 2 批 | 私有区单张图片（png、jpg、jpeg、gif、webp）的上限（MB）。环境变量 `SPARK_CLOUD_PRIVATE_IMAGE_MB` |
+   | `private_pdf_mb` | 50 | v0.4 第 2 批 | 私有区单个 PDF 的上限（MB）。环境变量 `SPARK_CLOUD_PRIVATE_PDF_MB`。三项里最大的要跟 Caddyfile 的 `max_size` 一致，见下面「v0.4 上传」和第 5 节 |
    | `private_max_entries` | 50000 | 第 2 步第 4 批 | 每个账号私有区的条目数（文件加文件夹，含回收区） |
    | `console_port` | 8781 | 第 2 步第 6 批 | 管理后台的端口。改了以后隧道脚本的远端端口（`scripts/common.sh` 的 `CONSOLE_PORT`）也要改；不建议改 |
    | `budget_usd` | 500 | 第 2 步第 8 批 | 每月模型花费的上限（美元）。后台改的值优先 |
    | `budget_warn_percent` | 80 | 第 2 步第 8 批 | 到上限的百分之多少在后台提醒一次 |
    | `asr_usd_per_minute` | 0 | 第 2 步第 8 批 | 转写单价。眼下不用（Spark Cloud 暂不转写） |
+
+   **v0.4 上传（私有区收图片和 PDF）**：
+   - 每个账号的总量 `private_quota_mb` 默认值仍是 2048，不改。要加大：先核对数据盘，**账号数 × 上限 ≤ 数据盘可用空间**，再改。回收区和 `tmp/` 都算进总量。
+   - Caddyfile 有两处改动，**重启服务之前**核对：`PUT /api/v1/private/file` 的 `max_size` 是 `50MiB`（原来 8MiB）；读请求的时限 `read_body` 是 `300s`（原来 120s），写回应的时限 `write` 是 `330s`（原来 150s）。核对：`grep -nE 'max_size 50MiB|read_body 300s|write 330s' /etc/caddy/Caddyfile`，三行都要有。
+   - 时限是整个站点一个值：Caddy 不能只对上传这一条路径放长。这个取舍已接受（v0.4 第 2 批审查）：别的接口的请求体由 Caddy 收完再转，最多 64 KiB，只占 Caddy 的连接；没登录的 PUT 在读请求体之前就回 401；大文件上传全进程最多 2 个、每个账号最多 1 个。
+   - 改过三项上限的：`max_size` 跟着改成三项里最大的那个，改仓库里的 Caddyfile 再发版本。
+   - 回滚到 v0.4 以前：Caddyfile 跟着发布退回 8MiB、120 秒。已经传上去的图片、PDF 留在用户的库里，不删；旧版本照样列、照样能下载（PDF 退回 `application/octet-stream` 加 attachment），但删不掉、覆盖不了（回 400 `not_markdown`），重新升级后恢复。`cloud.json` 里写了 `private_image_mb`、`private_pdf_mb` 的，回滚前删掉（旧代码不认）。
 
    `admin init` 不写这些项。改 `cloud.json` 以后重启用到它的进程：`budget_*` 不用重启（worker 每次处理前重读）；`private_*` 要重启 `spark-api`；`console_port` 要重启 `spark-console`。
 3. **单元文件或 Caddyfile 变没变**：`spark-release switch` 自动装，变了才装，装完 `systemd-analyze verify` 和 `caddy validate`（见第 6 节）。
@@ -642,6 +651,7 @@ cloud/deploy/scripts/gcp/rollback.sh --apply <提交号前12位>     # 切到更
 - 所以只有两条路：**恢复升级前的数据库导出**（或数据盘快照），再切回旧发布；或者**留在新代码上**，修好问题再上线。
 - 警告：不要用手删 `schema_migrations` 行的办法降级。旧代码不认会话种类，会把管理后台的会话当成接口令牌放行。
 - 还有一处：`cloud.json` 遇到不认识的项会报错。新版本加过配置项、又写进了 `cloud.json`，回滚到旧代码时也会起不来：服务以退出码 2 停下，不再自动重启，日志里是「不认识的项」。回滚前先核对 `cloud.json`（`sudo -u spark cat /mnt/spark/cloud.json`，里面没有钥匙），把目标版本不认识的项删掉：
+  - 回滚到 v0.4 第 2 批以前：删 `private_image_mb`、`private_pdf_mb`。
   - 回滚到第 2 步第 8 批以前：删 `budget_usd`、`budget_warn_percent`、`asr_usd_per_minute`。
   - 回滚到第 2 步第 6 批以前：再删 `console_port`。
   - 回滚到第 2 步第 4 批以前：再删 `private_max_entries`。
@@ -854,7 +864,7 @@ cloud/deploy/scripts/gcp/change-domain.sh <新域名> --drop-old --apply
 - **对公网只开 443。** 22 只对 IAP 开，其余入站一律拒。80 不开：证书走 TLS-ALPN 验证。
 - **接口进程**只听 `127.0.0.1:8780`，`IPAddressDeny=any`，只能跟本机说话。它有自己的 PID 命名空间，读不到 worker 的环境变量。
 - **管理后台**只听 `127.0.0.1:8781`，加固项跟接口进程一样：`IPAddressDeny=any`、自己的 PID 命名空间、没有钥匙文件。Caddyfile 里没有通向它的规则（测试核对），只能经 SSH 隧道访问。worker 的地址限制也挡着 127.0.0.1，worker 连不到它。
-- **请求体上限**：Caddy 对 `PUT /api/v1/private/file` 放到 8 MiB，对剪藏推荐的 `POST /api/v1/square/clips` 放到 13 MiB、`PUT /api/v1/square/clips/<id>/images/<名>` 放到 20 MiB（跟 `cloud/api/square_clips.py` 的 `CREATE_BODY_MAX`、`IMAGE_BODY_MAX` 一样，测试核对），其余一律 64 KiB；接口进程自己再按同样的数限一遍。8 MiB 跟 `cloud.json` 的 `private_file_mb` 默认值 8 对齐（测试核对）。调小 `private_file_mb` 不用改 Caddyfile；调大要改仓库里的 Caddyfile 再发版本，不要直接改主机上的 `/etc/caddy/Caddyfile`（下次切换会被盖掉）。除私有区写文件和剪藏的两条以外，`/api/v1/*` 的请求体由 Caddy 先收完再转给接口进程（`request_buffers 64KiB`），慢慢发请求体占不住接口进程的线程；私有区写文件和剪藏的两条不缓冲，接口进程同时最多 8 个在读请求体、读完才进写盘的闸门（同时最多 4 个）。接口进程和管理后台的单元都设了 `TasksMax=256`，线程越堆越多时到这里为止。Caddy 读请求体的时限是 120 秒（8 MiB 在 0.6 Mbit/s 上行也传得完；剪藏一张 20 MiB 的图要约 1.4 Mbit/s 上行），写回应的时限是 150 秒（含读请求体的时间，所以要更长）。这两个时限对所有路径都生效。
+- **请求体上限**：Caddy 对 `PUT /api/v1/private/file` 放到 50 MiB（v0.4 第 2 批，原来 8 MiB），对剪藏推荐的 `POST /api/v1/square/clips` 放到 13 MiB、`PUT /api/v1/square/clips/<id>/images/<名>` 放到 20 MiB（跟 `cloud/api/square_clips.py` 的 `CREATE_BODY_MAX`、`IMAGE_BODY_MAX` 一样，测试核对），其余一律 64 KiB；接口进程自己再按扩展名限一遍（`.md` 8 MiB、图片 20 MiB、PDF 50 MiB）。50 MiB 跟三项里最大的 `private_pdf_mb` 默认值 50 对齐（测试核对）。调小任何一项不用改 Caddyfile；把哪一项调到 50 以上要改仓库里的 Caddyfile 再发版本，不要直接改主机上的 `/etc/caddy/Caddyfile`（下次切换会被盖掉）。除私有区写文件和剪藏的两条以外，`/api/v1/*` 的请求体由 Caddy 先收完再转给接口进程（`request_buffers 64KiB`），慢慢发请求体占不住接口进程的线程；私有区写文件和剪藏的两条不缓冲，接口进程同时最多 8 个在读请求体、读完才进写盘的闸门（同时最多 4 个）；私有区大于 8 MB 的边收边写进临时文件，不进内存，同时最多 2 个。接口进程和管理后台的单元都设了 `TasksMax=256`，线程越堆越多时到这里为止。Caddy 读请求体的时限是 300 秒（v0.4 第 2 批，原来 120 秒；50 MiB 的 PDF 要约 1.4 Mbit/s 上行），写回应的时限是 330 秒（含读请求体的时间，所以要更长）。这两个时限对所有路径都生效。
 - **处理进程（worker）连不了元数据服务器和内网。** 它要抓订阅链接，链接可能被人指到云主机的内网地址，比如元数据服务器 169.254.169.254（能拿到服务账号的令牌）。worker 单元用 `IPAddressDeny` 挡住这些网段：链路本地 169.254.0.0/16、内网 10.0.0.0/8、172.16.0.0/12、192.168.0.0/16、100.64.0.0/10、本机 127.0.0.0/8 和 0.0.0.0/8、IPv6 的 ::1、fc00::/7、fe80::/10。公网照常放行。按 IP 判断：域名解析成什么都一样挡，ffmpeg、yt-dlp 这些子进程也挡。
 - **worker 只放行两个本机地址**：127.0.0.53（systemd-resolved）和 127.0.0.2（预留给以后的本机转写服务，暂未启用；启用后听 `127.0.0.2:<转写端口>`）。`IPAddressAllow` 只认地址不认端口，放行 127.0.0.1 就等于放行接口进程和管理后台，所以转写服务单独用 127.0.0.2。
 - **DNS**：GCE 默认的 DNS 就是 169.254.169.254，已经被挡。所以 worker 看到的 `/etc/resolv.conf` 换成 systemd-resolved 的那份（`nameserver 127.0.0.53`）；systemd-resolved 不受限制，替它去问上游。

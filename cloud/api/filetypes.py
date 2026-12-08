@@ -50,3 +50,14 @@ def magic_ok(name: str, data: bytes) -> bool:
     if ext == ".webp":
         return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
     return False
+
+
+MAGIC_HEAD_BYTES = 12   # 判断文件头最多看前几个字节（webp 要 12 个）
+
+
+def upload_magic_ok(name: str, data: bytes) -> bool:
+    """私有区上传（v0.4 第 2 批）：图片同 magic_ok，另收 .pdf（以 %PDF- 开头）。data 只要前 MAGIC_HEAD_BYTES 个字节。
+    广场剪藏不用它：剪藏只收图片。"""
+    if name.lower().endswith(".pdf"):
+        return data.startswith(b"%PDF-")
+    return magic_ok(name, data)

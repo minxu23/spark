@@ -10,8 +10,13 @@ vaults.locate(数据根目录, 账号 id) 来；这里不收别的位置。
    是符号链接，都当作「不在」（读、删回 404）或「不能用」（写回 409）。所以核对和打开之间有人换成符号链接，
    也走不到库外。私有库里不认任何符号链接，库内的也不认；接口从不建符号链接。
 
-写（write）：
-- 只收 Spark/<七个顶层目录之一>/ 下的 .md，正文是 UTF-8，单个文件不超过 file_max_bytes。
+写（write、stage_stream 加 write_staged）：
+- 只收 Spark/<七个顶层目录之一>/ 下的 .md、png、jpg、jpeg、gif、webp、pdf（扩展名不分大小写，UPLOAD_TYPES），
+  别的 400 bad_type。上限按类分（Limits.max_for）：.md 是 file_max_bytes，图片 image_max_bytes，PDF pdf_max_bytes。
+  .md 正文要是 UTF-8；图片、PDF 的文件头要跟扩展名对得上（cloud/api/filetypes.upload_magic_ok），
+  对不上 400 type_mismatch。都在写任何东西之前查。SVG 不收。
+- 请求体大于 STREAM_THRESHOLD（8 MB）的由接口层走 stage_stream：边收边写进 tmp/ 的临时文件、边算 sha，
+  不整个进内存；收完再交给 write_staged 放到位。失败（断开、没收全、条件不符、超上限）一律去掉这个临时文件。
 - 每一段按 UTF-8 不超过 NAME_MAX_BYTES（200）字节。跟已有兄弟名字只差大小写或只差 NFC/NFD 的，拒（409）。
 - 必须带条件：新建 if_none_match=True；覆盖 if_match=<现有文件的 git blob sha>。都不带 428；对不上 412，
   异常带上当前的 sha（PreconditionFailed.current_sha）。
@@ -45,6 +50,7 @@ vaults.locate(数据根目录, 账号 id) 来；这里不收别的位置。
 
 from __future__ import annotations
 
+import codecs
 import contextlib
 import errno
 import hashlib
@@ -64,22 +70,31 @@ from core import layout
 from core.api_v1 import sandbox
 from core.api_v1.errors import ApiError
 
+from cloud.api import filetypes
 from cloud.private import vaults
 from cloud.public.library import NAME_MAX_BYTES
 
 MB = 1024 * 1024
 DEFAULT_QUOTA_BYTES = 2048 * MB
-DEFAULT_FILE_MAX_BYTES = 8 * MB      # 同个人版 core/api_v1/sync.MAX_NOTE_BYTES
+DEFAULT_FILE_MAX_BYTES = 8 * MB      # .md 的上限。同个人版 core/api_v1/sync.MAX_NOTE_BYTES
+DEFAULT_IMAGE_MAX_BYTES = 20 * MB    # png、jpg、jpeg、gif、webp
+DEFAULT_PDF_MAX_BYTES = 50 * MB
+STREAM_THRESHOLD = 8 * MB            # 请求体大于它的不进内存，边收边写进 tmp/（v0.4 第 2 批）
 USAGE_TTL = 60.0                     # 秒
 BLOCK = 4096                         # 用量按占盘算的单位（字节）
 DEFAULT_MAX_ENTRIES = 50_000         # 每个账号的条目数上限（文件加目录，含回收区）
 MAX_DIR_DEPTH = 12                   # Spark/ 往下最多几层目录。真实笔记库 12-04 实测最深 6 层
 NOTE_SUFFIX = ".md"
+# 收哪些扩展名（小写）→ 哪一类。上限按类取（Limits.max_for）
+UPLOAD_TYPES = {".md": "md", ".png": "image", ".jpg": "image", ".jpeg": "image", ".gif": "image",
+                ".webp": "image", ".pdf": "pdf"}
 SKIP_SUFFIXES = (".log", ".tmp", ".partial")
 ORIGIN_FILE = ".origin"
 LIST_VERSION = 1
 _SHA = re.compile(r"[0-9a-f]{40}")
 _CHUNK = 1 << 20
+STALE_TMP_SECONDS = 3600             # tmp/ 里比这更旧的临时文件是进程被杀留下的，传大文件前清掉
+_TMP_NAME = re.compile(r"[0-9a-f]{32}\.tmp")    # _stage、stage_stream 起的名字：uuid4().hex + .tmp
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _READ_FLAGS = os.O_RDONLY | os.O_NONBLOCK | _NOFOLLOW    # O_NONBLOCK：FIFO 不卡住
 
@@ -112,12 +127,30 @@ class PreconditionFailed(ApiError):
 @dataclass(frozen=True)
 class Limits:
     quota_bytes: int = DEFAULT_QUOTA_BYTES
-    file_max_bytes: int = DEFAULT_FILE_MAX_BYTES
+    file_max_bytes: int = DEFAULT_FILE_MAX_BYTES        # 只管 .md
     max_entries: int = DEFAULT_MAX_ENTRIES
+    image_max_bytes: int = DEFAULT_IMAGE_MAX_BYTES
+    pdf_max_bytes: int = DEFAULT_PDF_MAX_BYTES
 
     @classmethod
-    def from_mb(cls, quota_mb: int, file_mb: int, max_entries: int = DEFAULT_MAX_ENTRIES) -> "Limits":
-        return cls(quota_bytes=int(quota_mb) * MB, file_max_bytes=int(file_mb) * MB, max_entries=int(max_entries))
+    def from_mb(cls, quota_mb: int, file_mb: int, max_entries: int = DEFAULT_MAX_ENTRIES,
+                image_mb: int = DEFAULT_IMAGE_MAX_BYTES // MB, pdf_mb: int = DEFAULT_PDF_MAX_BYTES // MB) -> "Limits":
+        return cls(quota_bytes=int(quota_mb) * MB, file_max_bytes=int(file_mb) * MB, max_entries=int(max_entries),
+                   image_max_bytes=int(image_mb) * MB, pdf_max_bytes=int(pdf_mb) * MB)
+
+    def max_for(self, ext: str) -> int:
+        """这个扩展名（小写，UPLOAD_TYPES 里的）单个文件的上限（字节）。"""
+        kind = UPLOAD_TYPES[ext]
+        return {"md": self.file_max_bytes, "image": self.image_max_bytes, "pdf": self.pdf_max_bytes}[kind]
+
+    def upload_types(self) -> dict:
+        """GET /private/usage 的 upload_types：扩展名 → 单个文件的上限（字节）。"""
+        return {ext: self.max_for(ext) for ext in UPLOAD_TYPES}
+
+    @property
+    def max_upload_bytes(self) -> int:
+        """三类上限里最大的：PUT /private/file 的请求体上限（app.py）。"""
+        return max(self.file_max_bytes, self.image_max_bytes, self.pdf_max_bytes)
 
 
 def disk_bytes(size: int) -> int:
@@ -148,6 +181,8 @@ class AccountCache:
         self.usage: Optional[Usage] = None
         self.usage_at = 0.0
         self.clock = clock
+        # 这个账号同时只能有一个大文件在传（v0.4 第 2 批审查）：拿不到就回 503，不排队
+        self.big_upload = threading.Lock()
 
 
 class CacheRegistry:
@@ -201,15 +236,24 @@ def check_read_path(rel) -> list[str]:
     return parts
 
 
+def upload_ext(name: str) -> Optional[str]:
+    """文件名的扩展名（小写），在 UPLOAD_TYPES 里才返回；别的（含只有扩展名、没有扩展名）返回 None。"""
+    dot = name.rfind(".")
+    if dot <= 0:
+        return None
+    ext = name[dot:].lower()
+    return ext if ext in UPLOAD_TYPES else None
+
+
 def check_write_path(rel) -> list[str]:
-    """写、删用的路径：在 Spark/<七个顶层目录之一>/ 下，是 .md，每一段不超过 NAME_MAX_BYTES 字节。"""
+    """写、删用的路径：在 Spark/<七个顶层目录之一>/ 下，扩展名在 UPLOAD_TYPES 里，每一段不超过 NAME_MAX_BYTES 字节。"""
     parts = sandbox.check_relative(rel)
     if not _utf8_ok(rel):
         raise _err(400, "bad_path", "路径不是合法的 UTF-8")
     if len(parts) < 3 or parts[0] != layout.SPARK_DIRNAME or parts[1] not in vaults.PRIVATE_TOP_DIRS:
         raise _err(400, "bad_path", "只能写在 Spark/ 下的七个顶层目录里")
-    if not parts[-1].endswith(NOTE_SUFFIX) or parts[-1] == NOTE_SUFFIX:
-        raise _err(400, "not_markdown", "只收 .md 文件")
+    if upload_ext(parts[-1]) is None:
+        raise _err(400, "bad_type", "只收 .md、png、jpg、jpeg、gif、webp、pdf")
     if len(parts) - 2 > MAX_DIR_DEPTH:              # parts = Spark / 目录… / 文件名
         raise _err(400, "too_deep", f"Spark/ 往下最多 {MAX_DIR_DEPTH} 层文件夹")
     for p in parts:
@@ -518,30 +562,212 @@ def _drop_tmp(tmp_fd: int, name: str) -> None:
         pass
 
 
-def write(pv: vaults.PrivateVault, cache: AccountCache, rel, data: bytes, *,
-          if_match: Optional[str] = None, if_none_match: bool = False, limits: Limits = Limits(),
-          lock_timeout: float = vaults.LOCK_TIMEOUT) -> dict:
-    """带条件地写本人库里的一个 .md 文件。返回 {"path", "sha", "size", "mtime_ms", "created"}。"""
-    _check_cache(pv, cache)
-    parts = check_write_path(rel)
+def _too_large(ext: str, limits: Limits) -> ApiError:
+    what = {"md": ".md 文件", "image": "图片", "pdf": "PDF"}[UPLOAD_TYPES[ext]]
+    return _err(413, "too_large", f"{what}最多 {limits.max_for(ext) // MB} MB")
+
+
+def _quota_exceeded(used: int, limits: Limits) -> ApiError:
+    return _err(413, "quota_exceeded", f"云端空间满了（已用 {used // MB} MB，上限 {limits.quota_bytes // MB} MB）。"
+                                       "先清一下回收区或删掉不用的文件")
+
+
+def _check_head(ext: str, name: str, head: bytes) -> None:
+    """图片、PDF 的文件头要跟扩展名对得上（head 是正文开头，至少 MAGIC_HEAD_BYTES 个字节或者整个正文）。"""
+    if UPLOAD_TYPES[ext] != "md" and not filetypes.upload_magic_ok(name, head):
+        raise _err(400, "type_mismatch", "文件内容跟扩展名对不上")
+
+
+def _check_conditions(if_match, if_none_match) -> None:
     if if_match is None and not if_none_match:
         raise _err(428, "precondition_required", "要带条件：新建带 If-None-Match: *，覆盖带 If-Match: <sha>")
     if if_match is not None and if_none_match:
         raise _err(400, "bad_precondition", "If-Match 和 If-None-Match 只能带一个")
     if if_match is not None:
         _check_sha(if_match, "If-Match ")
+
+
+def check_upload(rel, size: int, *, if_match: Optional[str] = None, if_none_match: bool = False,
+                 limits: Limits = Limits()) -> tuple[list[str], str]:
+    """收请求体之前能查的都查：路径、扩展名、条件、按 Content-Length 的单个上限。返回 (分好的段, 扩展名（小写）)。"""
+    parts = check_write_path(rel)
+    _check_conditions(if_match, if_none_match)
+    ext = upload_ext(parts[-1])
+    if size > limits.max_for(ext):
+        raise _too_large(ext, limits)
+    return parts, ext
+
+
+def precheck_quota(pv: vaults.PrivateVault, cache: AccountCache, rel, size: int, *, limits: Limits = Limits()) -> None:
+    """新建时按 Content-Length 先比一次总量（不收请求体）。只给新建用：覆盖的差额要在锁里看现有文件才算得准，
+    这里比严了会挡掉本来放得下的覆盖。软上限，锁里收完还会再比一次。"""
+    _check_cache(pv, cache)
+    used = usage(pv, cache)
+    if used.total + disk_bytes(size) > limits.quota_bytes:
+        raise _quota_exceeded(used.total, limits)
+
+
+def write(pv: vaults.PrivateVault, cache: AccountCache, rel, data: bytes, *,
+          if_match: Optional[str] = None, if_none_match: bool = False, limits: Limits = Limits(),
+          lock_timeout: float = vaults.LOCK_TIMEOUT) -> dict:
+    """带条件地写本人库里的一个文件（请求体已在内存里）。返回 {"path", "sha", "size", "mtime_ms", "created"}。"""
+    _check_cache(pv, cache)
     if not isinstance(data, (bytes, bytearray)):
         raise TypeError("data 要是 bytes")
     if isinstance(data, bytearray):       # bytes 原样用，不再拷一份
         data = bytes(data)
-    if len(data) > limits.file_max_bytes:
-        raise _err(413, "too_large", f"单个文件最多 {limits.file_max_bytes // MB} MB")
-    try:
-        data.decode("utf-8")
-    except UnicodeDecodeError:
-        raise _err(400, "not_utf8", "正文要是 UTF-8") from None
-    new_sha = blob_sha_bytes(data)
+    parts, ext = check_upload(rel, len(data), if_match=if_match, if_none_match=if_none_match, limits=limits)
+    if UPLOAD_TYPES[ext] == "md":
+        try:
+            data.decode("utf-8")
+        except UnicodeDecodeError:
+            raise _err(400, "not_utf8", "正文要是 UTF-8") from None
+    _check_head(ext, parts[-1], data[:filetypes.MAGIC_HEAD_BYTES])
+    return _place(pv, cache, rel, parts, size=len(data), new_sha=blob_sha_bytes(data),
+                  stage=lambda tmp_fd: _stage(tmp_fd, data), own_tmp=False,
+                  if_match=if_match, if_none_match=if_none_match, limits=limits, lock_timeout=lock_timeout)
 
+
+@dataclass(frozen=True)
+class Staged:
+    """stage_stream 收好的临时文件：tmp/ 里的名字、大小、git blob sha。"""
+    name: str
+    size: int
+    sha: str
+
+
+def _read_exact(stream, n: int) -> bytes:
+    """从请求流里读 n 个字节（每次最多 _CHUNK）。读到空（断开、没发全）抛 400 incomplete_body。"""
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = stream.read(min(_CHUNK, n - len(buf)))
+        if not chunk:
+            raise _err(400, "incomplete_body", "请求体没收全（连接断了？）")
+        buf += chunk
+    return bytes(buf)
+
+
+def sweep_stale_tmp(pv: vaults.PrivateVault, cache: AccountCache, *, now: Optional[float] = None,
+                    lock_timeout: float = vaults.LOCK_TIMEOUT) -> int:
+    """在本人库锁里清掉 tmp/ 下修改时间早于 STALE_TMP_SECONDS 的临时文件，返回清了几个。
+    进程被杀（SIGKILL、OOM、发布切换）时 stage_stream 的临时文件删不掉，会一直占用量。
+    只认 _TMP_NAME 这种名字的普通文件，不跟随符号链接，不进子目录。正在传的文件一直在写，修改时间是新的，不动。
+    清过就让用量缓存失效，下次现算。"""
+    _check_cache(pv, cache)
+    when = time.time() if now is None else now
+    removed = 0
+    with _locked(pv, lock_timeout):
+        try:
+            tmp_fd = vaults.open_parts(pv.data_root, pv.tmp_parts)
+        except vaults.Unavailable:
+            raise _unavailable() from None
+        try:
+            for name in os.listdir(tmp_fd):
+                if not _TMP_NAME.fullmatch(name):
+                    continue
+                try:
+                    st = os.stat(name, dir_fd=tmp_fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISREG(st.st_mode) and st.st_mtime < when - STALE_TMP_SECONDS:
+                    _drop_tmp(tmp_fd, name)
+                    removed += 1
+            if removed:
+                _fsync_dir(tmp_fd)
+        finally:
+            os.close(tmp_fd)
+    if removed:
+        with cache.lock:
+            cache.usage = None
+    return removed
+
+
+def stage_stream(pv: vaults.PrivateVault, rel, stream, size: int, *, if_match: Optional[str] = None,
+                 if_none_match: bool = False, limits: Limits = Limits(),
+                 cache: Optional[AccountCache] = None) -> Staged:
+    """大文件：从 stream 读正好 size 个字节，边收边写进 tmp/ 的临时文件（独占建、0600、fsync），边算 sha。
+    内存里一次最多 _CHUNK。先读文件头查过类型才建临时文件；对不上什么都不写。
+    中途出任何错（断开、没收全、磁盘错）都去掉这个临时文件再抛。成功后调用方要交给 write_staged；
+    write_staged 失败时它自己去掉临时文件。给了 cache 时，先清掉 tmp/ 里过时的临时文件（sweep_stale_tmp）。"""
+    parts, ext = check_upload(rel, size, if_match=if_match, if_none_match=if_none_match, limits=limits)
+    if cache is not None:
+        sweep_stale_tmp(pv, cache)
+    head = _read_exact(stream, min(size, filetypes.MAGIC_HEAD_BYTES))
+    _check_head(ext, parts[-1], head)
+    decoder = codecs.getincrementaldecoder("utf-8")() if UPLOAD_TYPES[ext] == "md" else None
+    h = hashlib.sha1()
+    h.update(b"blob %d\0" % size)
+    try:
+        tmp_fd = vaults.open_parts(pv.data_root, pv.tmp_parts)
+    except vaults.Unavailable:
+        raise _unavailable() from None
+    try:
+        name = f"{uuid.uuid4().hex}.tmp"
+        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW, vaults.FILE_MODE, dir_fd=tmp_fd)
+        try:
+            try:
+                os.fchmod(fd, vaults.FILE_MODE)
+                got = 0
+                chunk = head
+                while True:
+                    if decoder is not None:
+                        try:
+                            decoder.decode(chunk, final=got + len(chunk) >= size)
+                        except UnicodeDecodeError:
+                            raise _err(400, "not_utf8", "正文要是 UTF-8") from None
+                    h.update(chunk)
+                    _write_all(fd, chunk)
+                    got += len(chunk)
+                    if got >= size:
+                        break
+                    chunk = stream.read(min(_CHUNK, size - got))
+                    if not chunk:
+                        raise _err(400, "incomplete_body", "请求体没收全（连接断了？）")
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        except BaseException:
+            _drop_tmp(tmp_fd, name)
+            raise
+        _fsync_dir(tmp_fd)
+    finally:
+        os.close(tmp_fd)
+    return Staged(name=name, size=size, sha=h.hexdigest())
+
+
+def drop_staged(pv: vaults.PrivateVault, staged: Staged) -> None:
+    """去掉 stage_stream 建的临时文件（只在 tmp/ 里）。"""
+    try:
+        tmp_fd = vaults.open_parts(pv.data_root, pv.tmp_parts)
+    except vaults.Unavailable:
+        return
+    try:
+        _drop_tmp(tmp_fd, staged.name)
+    finally:
+        os.close(tmp_fd)
+
+
+def write_staged(pv: vaults.PrivateVault, cache: AccountCache, rel, staged: Staged, *,
+                 if_match: Optional[str] = None, if_none_match: bool = False, limits: Limits = Limits(),
+                 lock_timeout: float = vaults.LOCK_TIMEOUT) -> dict:
+    """把 stage_stream 收好的临时文件按条件放到库里。规则同 write。失败时去掉临时文件。"""
+    try:
+        _check_cache(pv, cache)
+        parts, _ext = check_upload(rel, staged.size, if_match=if_match, if_none_match=if_none_match, limits=limits)
+        return _place(pv, cache, rel, parts, size=staged.size, new_sha=staged.sha,
+                      stage=lambda tmp_fd: staged.name, own_tmp=True,
+                      if_match=if_match, if_none_match=if_none_match, limits=limits, lock_timeout=lock_timeout)
+    except BaseException:
+        drop_staged(pv, staged)
+        raise
+
+
+def _place(pv: vaults.PrivateVault, cache: AccountCache, rel, parts, *, size: int, new_sha: str,
+           stage: Callable[[int], str], own_tmp: bool, if_match: Optional[str], if_none_match: bool,
+           limits: Limits, lock_timeout: float) -> dict:
+    """在库锁里查条件、用量、条目数，再把临时文件放到位（覆盖 rename，新建 link）。
+    stage(tmp_fd) 交出 tmp/ 里的临时文件名：内存里的正文这时才写（前面的检查没过就什么都不写）；
+    own_tmp：临时文件是锁外已经收好的（stage_stream），它本身已算进 tmp/ 的用量，这里从现算的用量里扣掉。"""
     with _locked(pv, lock_timeout):
         vfd = _vault_fd(pv)
         try:
@@ -561,19 +787,27 @@ def write(pv: vaults.PrivateVault, cache: AccountCache, rel, data: bytes, *,
                     raise PreconditionFailed(cur.sha)
                 if if_match is not None and (cur is None or cur.sha != if_match):
                     raise PreconditionFailed(cur.sha if cur else None)
-                used = usage(pv, cache)
+                if own_tmp:
+                    # 传得久的大文件可能比用量缓存活得长：现算，扣掉自己的临时文件，免得算两遍
+                    u = usage(pv, cache, fresh=True)
+                    used = Usage(u.vault_bytes, u.trash_bytes, max(0, u.tmp_bytes - disk_bytes(size)),
+                                 max(0, u.entries - 1))
+                    with cache.lock:      # 缓存里也放扣过的：成功、失败，临时文件都会去掉
+                        cache.usage = used
+                else:
+                    used = usage(pv, cache)
                 new_entries = len(missing) + (0 if cur else 1)
                 if used.entries + new_entries > limits.max_entries:
                     raise _err(413, "too_many_entries", f"私有区最多 {limits.max_entries} 个文件和文件夹（含回收区）")
-                grow = disk_bytes(len(data)) - (disk_bytes(cur.size) if cur else 0) + len(missing) * BLOCK
+                grow = disk_bytes(size) - (disk_bytes(cur.size) if cur else 0) + len(missing) * BLOCK
                 if used.total + grow > limits.quota_bytes:
-                    raise _err(413, "quota_exceeded", "私有区的总量已到上限")
+                    raise _quota_exceeded(used.total, limits)
                 try:
                     tmp_fd = vaults.open_parts(pv.data_root, pv.tmp_parts)
                 except vaults.Unavailable:
                     raise _unavailable() from None
                 try:
-                    tmp_name = _stage(tmp_fd, data)
+                    tmp_name = stage(tmp_fd)
                     try:
                         for d in missing:          # 缺的文件夹现在才建：前面的检查没过就什么都不建
                             try:
@@ -661,7 +895,7 @@ def _trash_slot(pv: vaults.PrivateVault, when: float) -> tuple[int, str, bool]:
 
 def delete(pv: vaults.PrivateVault, cache: AccountCache, rel, *, if_match: Optional[str],
            lock_timeout: float = vaults.LOCK_TIMEOUT, now: Optional[float] = None) -> dict:
-    """把本人库里的一个 .md 文件移进回收区。返回 {"path", "sha", "size", "trash"}（trash 相对账号目录）。
+    """把本人库里的一个文件（.md、图片、PDF）移进回收区。返回 {"path", "sha", "size", "trash"}（trash 相对账号目录）。
     不永久删除任何东西。"""
     _check_cache(pv, cache)
     parts = check_write_path(rel)

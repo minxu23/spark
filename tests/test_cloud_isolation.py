@@ -366,6 +366,37 @@ def test_4_同名文件不串_先B后A再C(world):
         assert used[k] == used["A"] and used[k] >= files_part        # 骨架加两个小文件，三个人一样多
 
 
+def test_4_图片和PDF同名不串_大文件也一样(world):
+    """v0.4 第 2 批：A、B 在同一个路径各传一个 PDF（小的、走临时文件的大的），各读各的；
+    拿对方的 sha 当条件，412 里只回自己那份的 sha；临时文件只进本人的 tmp/。"""
+    c, P = world["c"], world["p"]
+    path = "Spark/论文/同名.pdf"
+    big = "Spark/论文/同名大.pdf"
+    bodies = {}
+    for key in ("A", "B"):
+        me = P[key]
+        small = b"%PDF-1.7\n" + me.secret.encode("utf-8")
+        large = b"%PDF-1.7\n" + me.secret.encode("utf-8") + b"\x00" * (9 * 1024 * 1024)
+        bodies[key] = (small, large)
+        assert c.put(me.token, path, small).status_code == 201
+        assert c.put(me.token, big, large).status_code == 201
+    for key, other in (("A", "B"), ("B", "A")):
+        me = P[key]
+        small, large = bodies[key]
+        r = c.call("GET", FILE, token=me.token, query={"path": path})
+        assert r.get_data() == small and r.headers["Content-Disposition"] == "attachment"
+        assert c.call("GET", FILE, token=me.token, query={"path": big}).get_data() == large
+        their = files.blob_sha_bytes(bodies[other][0])
+        r = c.put(me.token, path, small, sha=their)
+        assert r.status_code == 412 and r.get_json()["error"]["current_sha"] == files.blob_sha_bytes(small)
+        assert their not in r.get_data(as_text=True) + str(dict(r.headers))
+        assert c.delete(me.token, path, their).status_code == 412
+        assert P[other].secret not in r.get_data(as_text=True)
+    for key in ("A", "B"):
+        tmp = world["data"] / vaults.USERS_DIR / P[key].id / vaults.TMP_DIR
+        assert list(tmp.iterdir()) == []
+
+
 # ---------------------------------------------------------------- 5 并发
 
 def test_5_并发_交替读写同一个相对路径(world):
@@ -600,7 +631,8 @@ def test_9_private_py不读请求里的账号字段():
             assert "user" not in node.value.lower(), (node.lineno, node.value)
         if isinstance(node, ast.Attribute) and is_request(node.value):
             attr = node.attr
-            assert attr in ("args", "headers", "get_data"), f"第 {node.lineno} 行读了 request.{attr}"
+            assert attr in ("args", "headers", "get_data", "content_length", "stream"), \
+                f"第 {node.lineno} 行读了 request.{attr}"
             parent = parents[node]
             if attr == "args":
                 # 只许 request.args.getlist("path")
@@ -611,8 +643,11 @@ def test_9_private_py不读请求里的账号字段():
                 # 只许在 _one_header 里 request.headers.getlist(name)
                 assert funcs.get(node) == "_one_header", node.lineno
                 assert isinstance(parent, ast.Attribute) and parent.attr == "getlist", node.lineno
-            if attr == "get_data":
+            if attr in ("get_data", "content_length"):
                 assert funcs.get(node) == "put_file", node.lineno
+            if attr == "stream":
+                # v0.4 第 2 批：大文件只在 _put_big 里按块读请求流（不当 JSON、表单解析）
+                assert funcs.get(node) == "_put_big", node.lineno
         # _one_header 只拿 If-Match、If-None-Match
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "_one_header":
             assert [a.value for a in node.args if isinstance(a, ast.Constant)] in (["If-Match"], ["If-None-Match"])

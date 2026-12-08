@@ -292,9 +292,10 @@ def test_用量缓存_写和删时跟着调(env):
     ("Spark/别的/a.md", "bad_path"),
     ("a.md", "bad_path"),
     ("notes/笔记/a.md", "bad_path"),
-    ("Spark/笔记/a.txt", "not_markdown"),
-    ("Spark/笔记/a.MD", "not_markdown"),
-    ("Spark/笔记/a.md.tmp", "not_markdown"),
+    ("Spark/笔记/a.txt", "bad_type"),              # v0.4 第 2 批：不在白名单里一律 bad_type
+    ("Spark/笔记/a.svg", "bad_type"),
+    ("Spark/笔记/a", "bad_type"),
+    ("Spark/笔记/a.md.tmp", "bad_type"),
     ("Spark/笔记", "bad_path"),
     ("Spark/笔记/a\udcff.md", "bad_path"),
     ("users/" + B + "/vault/Spark/笔记/同名.md", "bad_path"),
@@ -739,7 +740,9 @@ def test_配置_默认值_环境变量_文件(tmp_path):
     cfg = config.load(SimpleNamespace(data_root=str(root)), {})
     p = config.load_private(cfg, {})
     assert (p.quota_mb, p.file_mb) == (2048, 8)
-    assert p.sources == {"private_quota_mb": "default", "private_file_mb": "default", "private_max_entries": "default"}
+    assert (p.image_mb, p.pdf_mb) == (20, 50)
+    assert p.sources == {"private_quota_mb": "default", "private_file_mb": "default", "private_max_entries": "default",
+                         "private_image_mb": "default", "private_pdf_mb": "default"}
     (root / "cloud.json").write_text(json.dumps({"private_quota_mb": 100, "private_file_mb": 2}), encoding="utf-8")
     cfg = config.load(SimpleNamespace(data_root=str(root)), {})
     p = config.load_private(cfg, {})
@@ -748,10 +751,21 @@ def test_配置_默认值_环境变量_文件(tmp_path):
     assert (p.quota_mb, p.sources["private_quota_mb"]) == (300, "env")
     lim = files.Limits.from_mb(p.quota_mb, p.file_mb)
     assert (lim.quota_bytes, lim.file_max_bytes) == (300 * files.MB, 2 * files.MB)
+    # v0.4 第 2 批：图片、PDF 两项，环境变量 SPARK_CLOUD_PRIVATE_IMAGE_MB、SPARK_CLOUD_PRIVATE_PDF_MB
+    (root / "cloud.json").write_text(json.dumps({"private_image_mb": 5, "private_pdf_mb": 6}), encoding="utf-8")
+    p = config.load_private(config.load(SimpleNamespace(data_root=str(root)), {}), {})
+    assert (p.image_mb, p.pdf_mb, p.sources["private_pdf_mb"]) == (5, 6, "file")
+    p = config.load_private(cfg, {"SPARK_CLOUD_PRIVATE_IMAGE_MB": "7", "SPARK_CLOUD_PRIVATE_PDF_MB": "9"})
+    assert (p.image_mb, p.pdf_mb, p.sources["private_image_mb"]) == (7, 9, "env")
+    lim = files.Limits.from_mb(p.quota_mb, p.file_mb, image_mb=p.image_mb, pdf_mb=p.pdf_mb)
+    assert lim.upload_types() == {".md": 8 * files.MB, ".png": 7 * files.MB, ".jpg": 7 * files.MB,
+                                  ".jpeg": 7 * files.MB, ".gif": 7 * files.MB, ".webp": 7 * files.MB,
+                                  ".pdf": 9 * files.MB}
 
 
 @pytest.mark.parametrize("key, value", [("private_quota_mb", 0), ("private_quota_mb", "x"),
-                                        ("private_file_mb", 65), ("private_file_mb", True)])
+                                        ("private_file_mb", 65), ("private_file_mb", True),
+                                        ("private_image_mb", 0), ("private_pdf_mb", "x"), ("private_pdf_mb", 1025)])
 def test_配置_写错了报错(tmp_path, key, value):
     root = tmp_path / "d"
     root.mkdir()

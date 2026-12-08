@@ -18,8 +18,8 @@
 #   在站点块里多 import 一个片段 spark_console_public（只有订阅这一块，要两步验证，方案 6a）。没写这一行：
 #   不 import，/admin/ 照旧落到兜底的 404。这个文件自己不 import 它（测试核对）。
 # - 请求体上限 64 KiB（跟 cloud/api/app.py 的 MAX_BODY_BYTES 一样，测试核对）。放大的只有三条（测试核对）：
-#   PUT /api/v1/private/file（私有区写文件）8 MiB，跟 cloud.json 的 private_file_mb 默认值 8 一样
-#   （接口进程按 private_file_mb × 1024 × 1024 字节限）；
+#   PUT /api/v1/private/file（私有区写文件）50 MiB，跟三项上限里最大的一致：cloud.json 的 private_pdf_mb 默认值 50
+#   （v0.4 第 2 批：.md 8、图片 20、PDF 50，单位 MiB；接口进程按扩展名分别限）；
 #   POST /api/v1/square/clips（剪藏推荐建草稿）13 MiB，跟 cloud/api/square_clips.py 的 CREATE_BODY_MAX 一样；
 #   PUT /api/v1/square/clips/<id>/images/<名>（剪藏传图）20 MiB，跟 IMAGE_BODY_MAX 一样（v0.3 审查后补）。
 #   见下面 request_body 那几段的注释。这三条都不在 Caddy 里缓冲请求体。
@@ -38,16 +38,16 @@
 		protocols h1 h2
 		timeouts {
 			read_header 10s
-			# 读完整个请求（含请求体）的时限。原来是 15 秒；私有区一个文件最大 8 MiB，15 秒要 4.5 Mbit/s 以上的上行。
-			# 120 秒：8 MiB 在 0.6 Mbit/s 上行（手机网络差的时候）也传得完；1 Mbit/s 大约 67 秒。
-			# 剪藏传图一张最大 20 MiB：120 秒内传完要约 1.4 Mbit/s 上行，更慢的会超时（客户端重传这一张）。不为它调长。
-			# 这是整个站点的设置，Caddy 不能按路径分。代价：别的路径慢慢发请求体也能占住连接 120 秒，
-			# 但它们的请求体最多 64 KiB，接口进程那边还有 30 秒的读超时（每次读之间）。
-			read_body 120s
+			# 读完整个请求（含请求体）的时限。v0.4 第 2 批从 120 秒改成 300 秒：私有区一个 PDF 最大 50 MiB，
+			# 300 秒内传完要约 1.4 Mbit/s 上行；8 MiB 的 .md 在 0.22 Mbit/s 也传得完。更慢的会超时（客户端重传）。
+			# 规格要的是「只对 PUT /api/v1/private/file 改」，但这是整个站点的设置，Caddy 不能按路径分。
+			# 代价：别的路径慢慢发请求体也能占住 Caddy 的一个连接 300 秒。它们的请求体最多 64 KiB，
+			# 由 Caddy 收完再转（request_buffers），占不住接口进程的线程。
+			read_body 300s
 			# 写回应的时限。HTTP/1.1 从读完请求头算起，HTTP/2 从这个请求开始算起，读请求体的时间也算在里面。
-			# 所以要比 read_body 长：原来的 60 秒会让传了 60 秒以上的大文件写进去了、回应却发不出去
-			# （客户端以为失败，带 If-None-Match 重传又得到 412）。150 秒 = read_body 120 秒 + 30 秒处理和回应。
-			write 150s
+			# 所以要比 read_body 长：短了会让传得久的大文件写进去了、回应却发不出去
+			# （客户端以为失败，带 If-None-Match 重传又得到 412）。330 秒 = read_body 300 秒 + 30 秒处理和回应。
+			write 330s
 			idle 2m
 		}
 	}
@@ -93,16 +93,17 @@
 	request_body @not_private_put {
 		max_size 64KiB
 	}
-	# 私有区写文件。8MiB 要跟 cloud.json 的 private_file_mb 一起改（默认 8，单位是 MiB）：
-	# - 调小 private_file_mb：这里不用改，接口进程自己会回 413。
-	# - 调大 private_file_mb：这里也要改大，改仓库里的这个文件，再发一个版本。
+	# 私有区写文件。50MiB 是三项上限里最大的那个（private_file_mb 8、private_image_mb 20、private_pdf_mb 50，单位 MiB）：
+	# - 调小任何一项：这里不用改，接口进程按扩展名自己回 413。
+	# - 把哪一项调到 50 以上：这里改成最大的那个，改仓库里的这个文件，再发一个版本。
 	#   不要直接改主机上的 /etc/caddy/Caddyfile：下一次 spark-release switch 会用发布里的文件盖掉。
 	# 登没登录 Caddy 不知道，接口进程先查令牌、再放大上限；没登录的仍按 64 KiB 收。
 	# 这条路径的请求体不在 Caddy 里缓冲（下面 @private_put 那个 handle 不写 request_buffers）：
-	# 缓冲 8 MiB 要占 Caddy 的内存，没登录的人也能让它占。慢慢传的只能占接口进程的读位置
-	# （cloud/api/private.py：同时最多 8 个在读请求体，读完才进写盘的闸门，写盘同时最多 4 个）。
+	# 缓冲 50 MiB 要占 Caddy 的内存，没登录的人也能让它占。慢慢传的只能占接口进程的读位置
+	# （cloud/api/private.py：8 MB 以内的同时最多 8 个在读请求体，读完才进写盘的闸门，写盘同时最多 4 个；
+	# 大于 8 MB 的边收边写进临时文件，同时最多 2 个）。
 	request_body @private_put {
-		max_size 8MiB
+		max_size 50MiB
 	}
 	# 剪藏推荐（v0.3 第 c 批）：建草稿的 JSON 13 MiB（正文 2 MB，转义后会变大）、每张图 20 MiB。
 	# 数值跟 cloud/api/square_clips.py 的 CREATE_BODY_MAX、IMAGE_BODY_MAX 一起改（测试核对）。

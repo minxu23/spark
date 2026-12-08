@@ -28,11 +28,11 @@
 3. **路径**不在下表里回 404 `not_found`（双斜杠、末尾多斜杠也是 404，不跳转）；路径对、方法不对回 405。不自动回 OPTIONS。
 4. **登录**：除了 `/health`、`/auth/register`、`/auth/login`、`/auth/password/forgot`、`/auth/password/reset`，都要 `Authorization: Bearer <令牌>`。
    没有、写法不对、过期、被作废、账号停用、改过密码：一律 401 `unauthorized`，带 `WWW-Authenticate: Bearer`。
-5. **请求体上限**：登录通过的 `PUT /private/file` 是私有区单个文件的上限（默认 8 MB，`private_file_mb`）；登录通过的 `POST /square/clips` 是 13 MB，`PUT /square/clips/<id>/images/<name>` 是 20 MB；别的接口一律 64 KB。超了回 413。
+5. **请求体上限**：登录通过的 `PUT /private/file` 是私有区三类单个文件上限里最大的（默认 PDF 的 50 MB；按扩展名的上限见「私有区」的写）；登录通过的 `POST /square/clips` 是 13 MB，`PUT /square/clips/<id>/images/<name>` 是 20 MB；别的接口一律 64 KB。超了回 413。
 
 ## 接口
 
-路径前缀 `/api/v1`。请求体都是 JSON 对象，上限 64 KB（超了回 413）。例外：`PUT /private/file` 的请求体是文件正文，上限 8 MB；`POST /square/clips` 上限 13 MB；`PUT /square/clips/<id>/images/<name>` 的请求体是图片，上限 20 MB。
+路径前缀 `/api/v1`。请求体都是 JSON 对象，上限 64 KB（超了回 413）。例外：`PUT /private/file` 的请求体是文件原始字节，上限按扩展名（`.md` 8 MB、图片 20 MB、PDF 50 MB）；`POST /square/clips` 上限 13 MB；`PUT /square/clips/<id>/images/<name>` 的请求体是图片，上限 20 MB。
 
 | 接口 | 要登录 | 请求 | 返回 |
 |---|---|---|---|
@@ -63,9 +63,9 @@
 | `POST /square/clips/<id>/publish` | 是 | | `{"path", "rec_count"}` |
 | `GET /private/tree` | 是 | | `{"version": 1, "files": [{"path", "sha", "size", "mtime_ms"}]}`，见下 |
 | `GET /private/file?path=…` | 是 | `path`：相对本人私有库的路径，只能给一个 | 文件内容，`ETag: "<sha>"` |
-| `PUT /private/file?path=…` | 是 | 请求体是 UTF-8 正文；`If-None-Match: *`（新建）或 `If-Match: <sha>`（覆盖） | 201（新建）或 200，`{"path", "sha", "size", "mtime_ms", "created"}` |
+| `PUT /private/file?path=…` | 是 | 请求体是文件原始字节（`.md` 要 UTF-8），要带 `Content-Length`；`If-None-Match: *`（新建）或 `If-Match: <sha>`（覆盖） | 201（新建）或 200，`{"path", "sha", "size", "mtime_ms", "created"}` |
 | `DELETE /private/file?path=…` | 是 | `If-Match: <sha>` | `{"path", "sha", "trashed": true}` |
-| `GET /private/usage` | 是 | | `{"used_bytes", "vault_bytes", "trash_bytes", "quota_bytes", "file_max_bytes", "entries", "max_entries"}`，按占盘算，见下 |
+| `GET /private/usage` | 是 | | `{"used_bytes", "vault_bytes", "trash_bytes", "quota_bytes", "file_max_bytes", "entries", "max_entries", "upload_types"}`，按占盘算，见下 |
 
 - `expires_at` 是 Unix 秒。令牌有效 90 天，用一次往后顺延；但从发放起最长 180 天（`cloud/accounts/sessions.API_MAX_SECONDS`），到了要重新登录。
 - **改密码**：这个账号的全部会话作废，包括发请求的这个。返回里的新令牌给当前设备接着用，设备名沿用当前会话的。
@@ -223,12 +223,28 @@
 
 **写** `PUT /private/file`：
 
-- 路径必须在 `Spark/<七个顶层目录之一>/` 下，只收 `.md`，每一段按 UTF-8 不超过 200 字节。缺的子文件夹自动建。
+- 路径必须在 `Spark/<七个顶层目录之一>/` 下，每一段按 UTF-8 不超过 200 字节。缺的子文件夹自动建。
+- 收哪些（v0.4 第 2 批，扩展名不分大小写）：
+
+  | 扩展名 | 单个上限 | 文件头必须是 | 下载时的类型 |
+  |---|---|---|---|
+  | `.md` | 8 MB（`private_file_mb`） | 正文是 UTF-8 | `text/markdown`，内嵌 |
+  | `.png` | 20 MB（`private_image_mb`） | `89 50 4E 47 0D 0A 1A 0A` | `image/png`，内嵌 |
+  | `.jpg` `.jpeg` | 20 MB | `FF D8 FF` | `image/jpeg`，内嵌 |
+  | `.gif` | 20 MB | `GIF87a` 或 `GIF89a` | `image/gif`，内嵌 |
+  | `.webp` | 20 MB | 0–3 字节 `RIFF`，8–11 字节 `WEBP` | `image/webp`，内嵌 |
+  | `.pdf` | 50 MB（`private_pdf_mb`） | `%PDF-` | `application/pdf`，加 `Content-Disposition: attachment` |
+
+  别的扩展名（含 `.svg`、没有扩展名）回 400 `bad_type`。文件头跟扩展名对不上回 400 `type_mismatch`，什么都不写。
+  超过这一类的上限回 413 `too_large`，消息写明这一类的上限。
+- 没带 `Content-Length` 回 411 `length_required`。`Content-Length` 超过这一类的上限回 413 `too_large`；
+  新建时 `Content-Length` 加上现在的用量超过总量回 413 `quota_exceeded`。这两种都不收请求体。
 - `Spark/` 往下最多 12 层文件夹（含七个顶层目录那一层），超了回 400 `too_deep`，什么都不建。删除也按这条查。
-- `PUT /private/file` 先读请求体、后写盘。同时在读请求体的最多 8 个（每个最多 8 MB 进内存），读完才进写盘的闸门，同时在写盘的最多 4 个。哪一道满了都马上回 503 `busy`，带 `Retry-After: 2`，不排队。
-- 正文要是 UTF-8，单个文件不超过 8 MB（`private_file_mb`）。
+- 请求体不超过 8 MB 的：先读请求体、后写盘。同时在读请求体的最多 8 个（每个最多 8 MB 进内存），读完才进写盘的闸门，同时在写盘的最多 4 个。哪一道满了都马上回 503 `busy`，带 `Retry-After: 2`，不排队。
+- 请求体超过 8 MB 的：边收边写进 `users/<id>/tmp/` 的临时文件，同时算 sha，不整个进内存。同时最多 2 个，满了回 503 `busy`，带 `Retry-After: 5`。传一半断开、没收全：删掉临时文件，库里不留东西（回 400）。
 - 跟已有的兄弟名字只差大小写或只差 NFC/NFD 的，回 409 `name_conflict`（拉到 Mac 会撞名）。
 - 必须带条件，二者只能带一个：新建带 `If-None-Match: *`；覆盖带 `If-Match: <现有文件的 sha>`（可以带双引号，不收 `W/`、`*`、多个值）。都不带回 428 `precondition_required`；写法不对回 400 `bad_precondition`。
+- 条件写对图片、PDF 跟 `.md` 完全一样，`sha` 都是按文件原始字节算的 git blob sha。
 - 条件对不上回 412 `precondition_failed`，返回体是 `{"error": {"code", "message", "current_sha"}}`，`current_sha` 是当前文件的 sha（文件不在时是 `null`），响应头 `ETag` 也有。
 - 重发：第一次其实成功了、客户端没收到，重发得到 412；`current_sha` 等于自己这份内容的 sha，就当成功。所以不接幂等记录。
 - 写在这个账号的库锁里，先写到 `users/<id>/tmp/` 再原子地放到位置上。中途出错不留半个文件。
@@ -238,7 +254,8 @@
 **上限**：
 
 - 用量按占盘算：每个文件按大小向上取整到 4096 字节、至少 4096（空文件也算 4096）；每个文件夹算 4096。库、回收区、`tmp/` 一起算（删掉的也算，不然「写了删、删了写」能把盘写满）。只加文件大小的话，空文件、深文件夹不占用量，能绕过上限。
-- 总量上限默认 2048 MB（`private_quota_mb`）。写之前比一下（新文件和要新建的文件夹都算进去），超了回 413 `quota_exceeded`，什么都不写。
+- 总量上限默认 2048 MB（`private_quota_mb`）。写之前比一下（新文件和要新建的文件夹都算进去），超了回 413 `quota_exceeded`「云端空间满了（已用 X MB，上限 Y MB）…」，什么都不写。大文件按 `Content-Length` 先比一次（只在新建时），收完在锁里按实际大小再比一次。
+- `GET /private/usage` 的 `upload_types`：扩展名 → 单个文件的字节上限，取当前配置，例 `{".md": 8388608, ".png": 20971520, …, ".pdf": 52428800}`。旧服务器没有这个键：客户端当作只收 `.md`、上限 8 MB。
 - 条目数上限（文件加文件夹，含回收区）默认 50000 个（`private_max_entries`），超了回 413 `too_many_entries`，什么都不写。
 - 删除不受这两个上限挡，满了也能删（删除会让回收区多出东西）。回收区第 2 步还没法清空，第 5 步前补。
 - 用量按账号缓存 60 秒，是软上限：并发写可能超出一点。
@@ -247,7 +264,7 @@
 
 **日志**：路径放在网址参数里，访问日志不记网址参数，所以私有文件名不进日志。错误消息里不带路径。
 
-**经 Caddy 的上限**（第 2 步第 9 批，`cloud/deploy/Caddyfile`）：`PUT /api/v1/private/file` 的请求体上限 8 MiB（跟 `private_file_mb` 的默认值一致），不缓冲；别的 `/api/v1/*` 上限 64 KiB，`reverse_proxy` 先收完请求体（`request_buffers 64KiB`）再转给接口进程。改了 `private_file_mb` 的，`Caddyfile` 里的 8MiB 要跟着改，否则大文件在 Caddy 那一层就被 413 挡回。
+**经 Caddy 的上限**（第 2 步第 9 批，v0.4 第 2 批改，`cloud/deploy/Caddyfile`）：`PUT /api/v1/private/file` 的请求体上限 50 MiB（跟三项上限里最大的 `private_pdf_mb` 默认值一致），不缓冲；别的 `/api/v1/*` 上限 64 KiB，`reverse_proxy` 先收完请求体（`request_buffers 64KiB`）再转给接口进程。把三项上限里任何一项调到 50 以上的，`Caddyfile` 里的 50MiB 要跟着改成最大的那个，否则大文件在 Caddy 那一层就被 413 挡回。Caddy 读请求的时限是 300 秒（整个站点一个值，Caddy 不能按路径分）。
 
 ## `/public/file` 的路径检查
 
@@ -276,12 +293,14 @@
 | 400 | `bad_path` | 见「`/public/file` 的路径检查」 |
 | 400 | `bad_cursor` | `/latest` 的 `before` 不是上一页给的 `next_before`；`/square` 的 `cursor` 不是上一页给的 `next_cursor` |
 | 400 | `bad_precondition` | 私有区的 `If-Match`、`If-None-Match` 写法不对，或两个都带了 |
-| 400 | `not_markdown`、`name_too_long`、`not_utf8`、`too_deep` | 私有区写入：不是 `.md`、某一段超过 200 字节、正文不是 UTF-8、`Spark/` 往下超过 12 层 |
+| 400 | `bad_type` | 私有区写入：扩展名不在 `.md`、png、jpg、jpeg、gif、webp、pdf 里（v0.4 起；以前回 `not_markdown`） |
+| 400 | `type_mismatch` | 私有区写入、剪藏图片：文件头跟扩展名对不上 |
+| 400 | `name_too_long`、`not_utf8`、`too_deep` | 私有区写入：某一段超过 200 字节、`.md` 正文不是 UTF-8、`Spark/` 往下超过 12 层 |
+| 400 | `incomplete_body` | 私有区写入：请求体比 `Content-Length` 少（连接断了），什么都没写 |
 | 400 | `bad_nickname` | 昵称不合规：长度、字符、保留名、全数字，或缺了、空了 |
 | 400 | `bad_note` | 推荐的附言超过 140 个字符，或有换行、控制字符 |
 | 400 | `has_notes` | 推荐的剪藏里还有划线、批注或读后感（代码里的不算） |
 | 400 | `no_source` | 推荐的剪藏没有原链接 |
-| 400 | `type_mismatch` | 剪藏图片的文件头跟扩展名对不上 |
 | 400 | `sha_mismatch` | 剪藏图片跟第一步报的 sha256 或大小不一样 |
 | 401 | `unauthorized` | 没有有效的令牌 |
 | 401 | `login_failed` | 邮箱不存在、密码不对、账号停用：都是「邮箱或密码不对」，状态码和返回体逐字节相同 |
@@ -297,7 +316,8 @@
 | 409 | `conflict` | 发布剪藏时同一篇刚被别人放进广场，或同名文件、图片刚出现。再发布一次 |
 | 409 | `changed` | 私有区写、删：核对条件时文件正好被换掉了。重试即可 |
 | 412 | `precondition_failed` | 私有区的条件对不上，返回体带 `current_sha` |
-| 413 | `payload_too_large` | 请求体超过 64 KB（`PUT /private/file` 是 `private_file_mb`，默认 8 MB；`POST /square/clips` 13 MB；剪藏图片 20 MB） |
+| 411 | `length_required` | `PUT /private/file` 没带 `Content-Length` |
+| 413 | `payload_too_large` | 请求体超过 64 KB（`PUT /private/file` 是三类上限里最大的，默认 50 MB；`POST /square/clips` 13 MB；剪藏图片 20 MB） |
 | 413 | `quota_exceeded`、`too_large`、`too_many_entries` | 私有区总量到了上限；单个文件超过上限；条目数到了上限。`too_large` 也用于剪藏：正文超过 2 MB、图片超过张数或大小 |
 | 428 | `precondition_required` | 私有区写、删没带条件 |
 | 429 | `rate_limited` | 限速，带 `Retry-After`（秒） |

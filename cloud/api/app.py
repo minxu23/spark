@@ -6,7 +6,8 @@ create_app(data_root, domain) 做出应用。每个请求按这个顺序检查�
 3. 路径不在 5.2 节的清单里回 404，方法不对回 405；
 4. 除了 /health、/auth/register、/auth/login、/auth/password/forgot、/auth/password/reset，一律要有效的 Bearer 令牌，没有回 401。
    默认拒绝：以后新加的接口不在 PUBLIC_ENDPOINTS 里就自动要登录。
-5. 请求体上限按接口分：登录后的 PUT /private/file 放大到私有区单个文件的上限（默认 8 MB），
+5. 请求体上限按接口分：登录后的 PUT /private/file 放大到私有区三类上限里最大的（默认 PDF 的 50 MB；
+   按扩展名的上限由 cloud/api/private.py 在收请求体之前查），
    登录后的广场剪藏两条按 SQUARE_CLIP_BODY_MAX（正文 13 MB、图片 20 MB），
    别的接口一律 MAX_BODY_BYTES（64 KB）。超了回 413。
 
@@ -73,10 +74,12 @@ def create_app(data_root: str, domain: str, *, aliases=(), source_limiter: guard
                private_limits: private_files.Limits | None = None,
                private_write_gate: guard.AuthGate | None = None,
                private_read_gate: guard.AuthGate | None = None,
+               private_big_gate: guard.AuthGate | None = None,
                mail_enabled: bool = False) -> Flask:
     """data_root：数据根目录（库已经建好、迁移已经跑过）。domain：对外域名。
-    private_limits：私有区的总量上限、单个文件上限、条目数上限（cloud/config.load_private 换算来的）；
-    不给用默认的 2048 MB、8 MB、50000 个。private_write_gate：PUT /private/file 写盘的并发闸门（测试用；默认同时 4 个）。
+    private_limits：私有区的总量上限、三类单个文件上限、条目数上限（cloud/config.load_private 换算来的）；
+    不给用默认的 2048 MB、.md 8 MB、图片 20 MB、PDF 50 MB、50000 个。
+    private_big_gate：PUT /private/file 大文件（大于 8 MB，边收边写）的并发闸门（测试用；默认同时 2 个）。private_write_gate：PUT /private/file 写盘的并发闸门（测试用；默认同时 4 个）。
     private_read_gate：PUT /private/file 读请求体的并发闸门（测试用；默认同时 8 个）。
     aliases：旧域名，Host 检查也认。mail_enabled：cloud.json 的 mail.enabled（cloud/config.load_mail_file）。假时忘记密码的两个接口回 503。"""
     if not data_root or not domain:
@@ -103,6 +106,8 @@ def create_app(data_root: str, domain: str, *, aliases=(), source_limiter: guard
     app.extensions["spark_private_write_gate"] = private_write_gate or guard.AuthGate(guard.MAX_PRIVATE_WRITES_IN_FLIGHT)
     app.extensions["spark_private_read_gate"] = (private_read_gate
                                                  or guard.AuthGate(guard.MAX_PRIVATE_BODY_READS_IN_FLIGHT))
+    app.extensions["spark_private_big_gate"] = (private_big_gate
+                                                or guard.AuthGate(guard.MAX_PRIVATE_BIG_UPLOADS_IN_FLIGHT))
 
     @app.before_request
     def _check():
@@ -124,7 +129,7 @@ def create_app(data_root: str, domain: str, *, aliases=(), source_limiter: guard
             return error_response(401, "unauthorized", "需要有效的令牌", {"WWW-Authenticate": "Bearer"})
         g.session = session
         if request.endpoint == PRIVATE_PUT_ENDPOINT:      # 只有这三条放大请求体上限，而且要先过登录
-            request.max_content_length = app.extensions["spark_private_limits"].file_max_bytes
+            request.max_content_length = app.extensions["spark_private_limits"].max_upload_bytes
         elif request.endpoint in SQUARE_CLIP_BODY_MAX:    # v0.3 第 c 批：剪藏正文、剪藏图片
             request.max_content_length = SQUARE_CLIP_BODY_MAX[request.endpoint]
         return None

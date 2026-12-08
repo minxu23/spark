@@ -31,6 +31,7 @@ SOURCE_MAX_TRACKED = 10_000
 MAX_AUTH_IN_FLIGHT = 4
 MAX_PRIVATE_WRITES_IN_FLIGHT = 4      # 同时在写盘的 PUT /private/file（读完请求体才进这道闸门）
 MAX_PRIVATE_BODY_READS_IN_FLIGHT = 8  # 同时在读请求体的 PUT /private/file（每个最多 8 MB 进内存；控内存）
+MAX_PRIVATE_BIG_UPLOADS_IN_FLIGHT = 2  # 同时在传的大文件（请求体大于 8 MB，边收边写进 tmp/，不进内存）
 TOKEN_QUERY_NAMES = ("token", "access_token")
 
 _BEARER = re.compile(r"^Bearer ([A-Za-z0-9_\-]{1,256})$", re.IGNORECASE)
