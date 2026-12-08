@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// 侧栏「云端」一节里某一栏的内容：没填地址、没登录、登录过期都是登录卡片（CloudGate，登录后还在这一栏）；
 /// 登录后星标、稍后再读是「还在做」；种类栏和广场左边列表右边阅读页（服务器没有广场时也是「还在做」）；「我的」是私有区清单。
@@ -467,12 +468,28 @@ private struct CloudBrowser: View {
 private struct CloudMineList: View {
     @ObservedObject var model: CloudModel
     @State private var session = CloudSession.shared
+    @State private var mine = CloudMine.shared
+    @State private var paths: [String] = []
     @State private var nodes: [CloudLogic.TreeNode] = []
     @State private var loaded = false
     @State private var error: String?
+    @State private var uploadFolder: CloudUploadTarget?
+    @State private var showTrash = false
 
     var body: some View {
         VStack(spacing: 0) {
+            // 入口按 GET /private/usage 显示：upload_types 决定能传哪些类型，有 trash 才有回收区
+            if let caps = mine.caps {
+                HStack(spacing: 14) {
+                    Button { uploadFolder = CloudUploadTarget(folder: nil) } label: { Label("上传…", systemImage: "square.and.arrow.up") }
+                    if caps.trashDays != nil {
+                        Button { showTrash = true } label: { Label("回收区", systemImage: "trash") }
+                    }
+                    Spacer()
+                }
+                .buttonStyle(.borderless).padding(.horizontal, 12).padding(.vertical, 6)
+                Divider()
+            }
             if let error { Text(error).font(.caption).foregroundStyle(Color.red).padding(12).frame(maxWidth: .infinity, alignment: .leading) }
             if !loaded && error == nil {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -482,26 +499,166 @@ private struct CloudMineList: View {
                 List(nodes, children: \.children, selection: $model.picked) { n in
                     Label(n.name, systemImage: n.children != nil ? "folder" : CloudLogic.FileKind.of(n.path).symbol)
                         .lineLimit(1).tag(n.path)
+                        .contextMenu {
+                            if n.children != nil, mine.caps != nil, CloudMineRules.destination(folder: n.path, name: "x.md") != nil {
+                                Button("上传到这里…") { uploadFolder = CloudUploadTarget(folder: n.path) }
+                            }
+                        }
                 }
                 .listStyle(.inset)
             }
         }
-        .task(id: "\(session.generation)|\(model.mineReload)") { await load() }
+        .task(id: "\(session.generation)|\(model.mineReload)|\(mine.treeVersion)") { await load() }
+        .task(id: "\(session.generation)|\(model.mineReload)") { await mine.loadCaps() }
         .onChange(of: model.picked) {
             guard let p = model.picked, CloudLogic.TreeNode.isFile(p, in: nodes) else { return }
             model.openMine(path: p)
         }
+        .sheet(item: $uploadFolder) { CloudUploadSheet(folders: CloudMineRules.folders(fromFiles: paths), start: $0.folder) }
+        .sheet(isPresented: $showTrash) { CloudTrashSheet() }
     }
 
     private func load() async {
         do {
-            nodes = try await CloudPrivate.tree()
+            paths = try await CloudPrivate.paths()
+            nodes = CloudLogic.TreeNode.build(paths)
             error = nil
             loaded = true
         } catch is CancellationError {
         } catch {
             self.error = cloudMessage(error)
         }
+    }
+}
+
+/// 上传表单打开时选好的文件夹（从文件夹右键进来）；nil 用默认的
+private struct CloudUploadTarget: Identifiable {
+    let folder: String?
+    var id: String { folder ?? "" }
+}
+
+/// 上传到「我的」：选文件夹，再选文件。只新建，同名的不覆盖
+private struct CloudUploadSheet: View {
+    let folders: [String]
+    let start: String?
+    @Environment(\.dismiss) private var dismiss
+    @State private var mine = CloudMine.shared
+    @State private var folder = ""
+    @State private var picking = false
+    @State private var openedGen = CloudSession.shared.generation   // 表单打开时的账号
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("上传到我的").font(.headline)
+            Picker("传到", selection: $folder) {
+                ForEach(folders, id: \.self) { Text(String($0.dropFirst(CloudMineRules.root.count + 1))).tag($0) }
+            }
+            if let caps = mine.caps {
+                Text(CloudMineRules.typesSummary(caps))
+                    .font(.callout).foregroundStyle(SparkTheme.inkSecondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if let step = mine.uploadStep { HStack { ProgressView().controlSize(.small); Text(step).font(.callout) } }
+            if !mine.uploadLog.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(mine.uploadLog.enumerated()), id: \.offset) { Text($0.element).font(.callout).textSelection(.enabled) }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 160)
+            }
+            HStack {
+                Spacer()
+                Button("完成") { dismiss() }.keyboardShortcut(.cancelAction).disabled(mine.uploading)
+                Button("选文件…") { picking = true }.keyboardShortcut(.defaultAction).disabled(mine.uploading || folder.isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 440)
+        .fileImporter(isPresented: $picking, allowedContentTypes: CloudMineUI.types(mine.caps), allowsMultipleSelection: true) { r in
+            guard case .success(let urls) = r, !urls.isEmpty else { return }
+            let target = folder
+            Task { await mine.upload(urls, to: target, generation: openedGen) }
+        }
+        .interactiveDismissDisabled(mine.uploading)
+        .onAppear { if folder.isEmpty { folder = start.flatMap { folders.contains($0) ? $0 : nil } ?? CloudMineUI.defaultFolder(folders) } }
+    }
+}
+
+/// 回收区：恢复、彻底删除。彻底删除前要确认
+private struct CloudTrashSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var mine = CloudMine.shared
+    @State private var confirm: CloudTrashItem?
+    @State private var note: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("回收区").font(.headline)
+                Spacer()
+                Button { Task { await mine.loadTrash() } } label: { Image(systemName: "arrow.clockwise") }.buttonStyle(.borderless).help("刷新")
+            }
+            if let d = mine.caps?.trashDays {
+                Text("删掉的文件在这里放 \(d) 天，\(d) 天后自动清除。").font(.callout).foregroundStyle(SparkTheme.inkSecondary)
+            }
+            if let e = mine.trashError { Text(e).font(.callout).foregroundStyle(.red) }
+            if let note { Text(note).font(.callout).foregroundStyle(.red) }
+            if !mine.trashLoaded && mine.trashError == nil {
+                ProgressView().frame(maxWidth: .infinity, minHeight: 120)
+            } else if mine.trashLoaded && mine.trash.isEmpty {
+                Text("回收区是空的").foregroundStyle(SparkTheme.inkSecondary).frame(maxWidth: .infinity, minHeight: 120)
+            } else {
+                List(mine.trash) { item in
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.name).lineLimit(1)
+                            Text(CloudMineUI.trashLine(item)).font(.caption).foregroundStyle(SparkTheme.inkSecondary).lineLimit(2)
+                        }
+                        Spacer()
+                        if mine.trashBusy == item.id { ProgressView().controlSize(.small) }
+                        if item.restorable { Button("恢复") { run { await mine.restore(item) } } }
+                        Button("彻底删除…") { confirm = item }
+                    }
+                    .disabled(mine.trashBusy != nil)
+                }
+                .listStyle(.inset)
+                .frame(minHeight: 200)
+                if mine.trashTruncated { Text("只列出了最近的 5000 个").font(.caption).foregroundStyle(SparkTheme.inkSecondary) }
+            }
+            HStack { Spacer(); Button("完成") { dismiss() }.keyboardShortcut(.defaultAction) }
+        }
+        .padding(20)
+        .frame(width: 520, height: 420)
+        .task { await mine.loadTrash() }
+        .confirmationDialog("彻底删除「\(confirm?.name ?? "")」？", isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }),
+                            presenting: confirm) { item in
+            Button("彻底删除", role: .destructive) { run { await mine.purge(item) } }
+            Button("取消", role: .cancel) {}
+        } message: { _ in Text("彻底删除后不能恢复。") }
+    }
+
+    private func run(_ op: @escaping () async -> String?) {
+        note = nil
+        Task { note = await op() }
+    }
+}
+
+/// 「我的」界面上的小工具（选文件的类型、默认文件夹、回收区一行字）
+enum CloudMineUI {
+    static func types(_ caps: CloudMineCaps?) -> [UTType] {
+        (caps ?? .legacy()).extensions.compactMap { UTType(filenameExtension: $0) }
+    }
+
+    static func defaultFolder(_ folders: [String]) -> String {
+        let notes = CloudMineRules.root + "/笔记"
+        return folders.contains(notes) ? notes : folders.first ?? ""
+    }
+
+    static func trashLine(_ item: CloudTrashItem) -> String {
+        let place = item.path.map { "原来在 " + ($0 as NSString).deletingLastPathComponent } ?? "找不到原位置，只能彻底删除"
+        let left = max(0, Int(ceil(item.expiresAt.timeIntervalSinceNow / 86400)))
+        return place + " · " + ByteCountFormatter.string(fromByteCount: Int64(item.size), countStyle: .file) + " · \(left) 天后自动清除"
     }
 }
 

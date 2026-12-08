@@ -69,7 +69,7 @@ enum CloudFixtureStub {
             follows.remove(id)
             return json(200, "{\"sub_id\": \"\(id)\", \"following\": false}")
         case ("GET", "/private/tree"):
-            let names = ["Spark/笔记/随手记.md", "Spark/笔记/读书/第一章.md", "Spark/论文/示例论文笔记.md"]
+            let names = ["Spark/笔记/随手记.md", "Spark/笔记/读书/第一章.md", "Spark/论文/示例论文笔记.md", "Spark/论文/示例论文.pdf", "Spark/剪藏/截图.png"]
             let files = names.map { "{\"path\": \"\($0)\", \"sha\": \"0000000000000000000000000000000000000000\", \"size\": 120, \"mtime_ms\": 1796000000000}" }
             return json(200, "{\"version\": 1, \"files\": [" + files.joined(separator: ", ") + "]}")
         case ("GET", "/private/file"):
@@ -77,6 +77,25 @@ enum CloudFixtureStub {
             guard p.hasSuffix(".md") else { return error(404, "not_found", "没有这个文件") }
             let text = "# 我的样例笔记\n\n这是私有区的样例文件，只读。\n\n- 路径：\(p)\n- 在这里不能改、不能删\n"
             return CloudResponse(status: 200, body: Data(text.utf8), headers: ["content-type": "text/markdown"])
+        case ("GET", "/private/usage"):
+            return json(200, """
+            {"used_bytes": 5242880, "vault_bytes": 4194304, "trash_bytes": 1048576, "quota_bytes": 2147483648, "file_max_bytes": 8388608,
+             "entries": 12, "max_entries": 50000,
+             "upload_types": {".md": 8388608, ".png": 20971520, ".jpg": 20971520, ".jpeg": 20971520, ".gif": 20971520, ".webp": 20971520, ".pdf": 52428800},
+             "trash": {"retention_days": 30}}
+            """)
+        case ("GET", "/private/trash"):
+            let now = Int(Date().timeIntervalSince1970)
+            return json(200, """
+            {"items": [
+              {"id": "20261206-101530-0123456789abcdef", "path": "Spark/笔记/旧的随手记.md", "name": "旧的随手记.md", "size": 1234, "deleted_at": \(now - 86400), "expires_at": \(now + 29 * 86400), "restorable": true},
+              {"id": "20261201-080000-fedcba9876543210", "path": null, "name": "找不到原位置.pdf", "size": 204800, "deleted_at": \(now - 6 * 86400), "expires_at": \(now + 24 * 86400), "restorable": false}
+            ], "count": 2, "retention_days": 30}
+            """)
+        // 写、恢复、彻底删除：样例库模式不改东西，也不假装成功
+        case ("PUT", "/private/file"), ("DELETE", "/private/file"): throw CloudError.offlineFixture
+        case ("POST", _) where path.hasPrefix("/private/trash/"): throw CloudError.offlineFixture
+        case ("DELETE", _) where path.hasPrefix("/private/trash/"): throw CloudError.offlineFixture
         case ("GET", "/public/file"):
             let p = q["path"] ?? ""
             if p.hasSuffix(".png") { return CloudResponse(status: 200, body: png, headers: ["content-type": "image/png"]) }

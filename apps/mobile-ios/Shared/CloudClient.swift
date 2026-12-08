@@ -828,3 +828,159 @@ final class CloudRecommendModel {
         }
     }
 }
+
+// MARK: 我的（私有区）：用量、上传、回收区
+
+/// 「我的」栏的写操作和回收区（v0.4）。读清单、读文件仍在各端的界面里（只有 GET）。
+/// - 上传只新建（If-None-Match: *），不覆盖、不删；一次只传一个（服务端每个账号同时只收一个大文件）。
+/// - 彻底删除只由界面在用户确认后调用；回收区 id 先按服务端的格式核对再拼进网址。
+/// - 换服务器、退出登录（generation 变了）：丢掉上一个账号的用量和回收区。
+@MainActor
+@Observable
+final class CloudMine {
+    static let shared = CloudMine()
+
+    /// nil：还没取到用量（这时不显示上传和回收区入口）
+    private(set) var caps: CloudMineCaps?
+    /// 清单要重取时加一（上传、恢复以后）
+    private(set) var treeVersion = 0
+
+    private(set) var trash: [CloudTrashItem] = []
+    private(set) var trashLoaded = false
+    private(set) var trashTruncated = false
+    private(set) var trashError: String?
+    /// 正在恢复或彻底删除的那一格
+    private(set) var trashBusy: String?
+
+    private(set) var uploading = false
+    private(set) var uploadStep: String?
+    /// 这一次上传每个文件的结果（一行一个）
+    private(set) var uploadLog: [String] = []
+
+    private var gen = -1
+
+    private init() {}
+
+    private func sync() {
+        let now = CloudSession.shared.generation
+        guard now != gen else { return }
+        gen = now
+        caps = nil; trash = []; trashLoaded = false; trashTruncated = false; trashError = nil; trashBusy = nil
+        uploadStep = nil; uploadLog = []
+    }
+
+    /// 进「我的」时取用量：有没有回收区、能传哪些类型
+    func loadCaps() async {
+        sync()
+        let g = gen
+        do {
+            let r = try await CloudSession.shared.authed { try CloudRequest.privateUsage($0, token: $1) }
+            guard g == CloudSession.shared.generation else { return }
+            caps = try CloudParse.mineCaps(r.body)
+        } catch {
+            // 取不到用量：不猜，入口先不显示；下次进来或刷新再取
+        }
+    }
+
+    func loadTrash() async {
+        sync()
+        let g = gen
+        do {
+            let r = try await CloudSession.shared.authed { try CloudRequest.privateTrash($0, token: $1) }
+            guard g == CloudSession.shared.generation else { return }
+            let list = try CloudParse.trash(r.body)
+            trash = list.items; trashTruncated = list.truncated; trashError = nil; trashLoaded = true
+            if let d = list.retentionDays { caps?.trashDays = d }
+        } catch CloudError.api(404, "not_found", _, _) {
+            caps?.trashDays = nil          // 服务器没有回收区：收起入口
+            trash = []; trashLoaded = true; trashError = nil
+        } catch is CancellationError {
+        } catch {
+            trashError = cloudMessage(error)
+        }
+    }
+
+    /// 放回原位置。成功返回 nil，失败返回给人看的一句话
+    func restore(_ item: CloudTrashItem) async -> String? {
+        await trashOp(item) { try CloudRequest.privateTrashRestore($0, id: item.id, token: $1) }
+    }
+
+    /// 彻底删除。界面必须先让用户确认（「彻底删除后不能恢复」）
+    func purge(_ item: CloudTrashItem) async -> String? {
+        await trashOp(item) { try CloudRequest.privateTrashPurge($0, id: item.id, token: $1) }
+    }
+
+    private func trashOp(_ item: CloudTrashItem, _ make: (CloudEndpoint, String) throws -> CloudRequestSpec) async -> String? {
+        guard trashBusy == nil else { return "上一个还没做完" }
+        sync()
+        // 换了账号或服务器：sync() 已清空回收区，旧账号的条目不发请求
+        guard trash.contains(where: { $0.id == item.id }) else { return "回收区已经刷新，请重新打开" }
+        let g = gen
+        trashBusy = item.id
+        defer { trashBusy = nil }
+        do {
+            _ = try await CloudSession.shared.authed(make)
+            guard g == CloudSession.shared.generation else { return nil }
+            trash.removeAll { $0.id == item.id }
+            treeVersion += 1
+            await loadCaps()
+            return nil
+        } catch is CancellationError {
+            return nil
+        } catch {
+            if case CloudError.api(404, "not_found", _, _) = error { trash.removeAll { $0.id == item.id } }  // 已经不在了（过期清掉、别处删了）
+            return cloudMessage(error)
+        }
+    }
+
+    /// 把选好的文件一个一个传到 folder 下面。只新建，同名的不覆盖。
+    /// 先按 upload_types 挡住类型不收、超过上限的，不读也不传
+    /// generation：表单打开时的 CloudSession.generation。中途换了账号或服务器，就不传
+    func upload(_ urls: [URL], to folder: String, generation: Int) async {
+        guard !uploading, generation == CloudSession.shared.generation else { return }
+        sync()
+        let g = gen
+        uploading = true; uploadLog = []
+        defer { uploading = false; uploadStep = nil }
+        var created = 0
+        for (i, url) in urls.enumerated() {
+            guard g == CloudSession.shared.generation else { return }
+            let name = url.lastPathComponent.precomposedStringWithCanonicalMapping
+            let caps = self.caps ?? .legacy()
+            uploadStep = urls.count > 1 ? "正在上传 \(i + 1)/\(urls.count)：\(name)" : "正在上传：\(name)"
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            guard let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize else {
+                uploadLog.append("「\(name)」：读不到这个文件"); continue
+            }
+            if let p = CloudMineRules.problem(name: name, size: size, caps: caps) { uploadLog.append(p); continue }
+            guard let dest = CloudMineRules.destination(folder: folder, name: name) else {
+                uploadLog.append("「\(name)」：文件名或文件夹层数不合规，没有上传"); continue
+            }
+            guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), data.count == size else {
+                uploadLog.append("「\(name)」：读不到这个文件"); continue
+            }
+            do {
+                _ = try await CloudSession.shared.authed { try CloudRequest.privateUpload($0, path: dest, data: data, token: $1) }
+                uploadLog.append("「\(name)」已上传")
+                created += 1
+            } catch is CancellationError {
+                return
+            } catch CloudError.api(400, "not_markdown", _, _) {
+                self.caps = caps.markdownOnly()
+                uploadLog.append("「\(name)」：这个服务器只收 .md 文件")
+            } catch CloudError.api(_, "too_large", _, _) {
+                uploadLog.append("「\(name)」太大了，服务器没收")
+            } catch {
+                uploadLog.append("「\(name)」：" + cloudMessage(error))
+                // 登录过期、连不上、空间满：后面的也传不上，停下
+                if case CloudError.api(_, let code, _, _) = error, !["quota_exceeded", "too_many_entries", "busy"].contains(code) { continue }
+                break
+            }
+        }
+        if created > 0 && g == CloudSession.shared.generation {
+            treeVersion += 1
+            await loadCaps()
+        }
+    }
+}

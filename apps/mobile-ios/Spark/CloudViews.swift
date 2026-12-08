@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Spark Cloud 的界面（公共这一侧）：设置页的一节、登录/注册表单、底栏的云端页、读云端文章。
 /// 云端文章只读：没有划线、批注、写文件的菜单项。内容不进 Vault、不进搜索、不进「最新」页。
@@ -90,7 +91,7 @@ struct CloudSettingsCard: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(p.paper2, in: RoundedRectangle(cornerRadius: 16))
             .overlay(RoundedRectangle(cornerRadius: 16).stroke(p.rule.opacity(0.6)))
-            Text("只读公共内容，不会上传你的笔记。忘了密码请联系管理员。")
+            Text("看公共内容。笔记不会自动上传，「我的」里只传你自己选的文件。忘了密码请联系管理员。")
                 .font(.system(size: 12.5)).foregroundStyle(p.ink2).lineLimit(2).padding(.horizontal, 4)
         }
         .onAppear {
@@ -250,6 +251,8 @@ struct CloudView: View {
     @State private var session = CloudSession.shared
     @State private var sheet: CloudAuthSheet.Mode?
     @State private var manageFollows = false
+    @State private var mineUpload: CloudUploadTarget?   // 「我的」的两个表单挂在 List 外：行滚出屏幕会被回收
+    @State private var mineTrash = false
     @AppStorage("cloud.tab") private var tabRaw = CloudKinds.defaultTab
     private var tab: String { CloudKinds.shown(tabRaw, catalog: store.catalog) }
 
@@ -273,7 +276,7 @@ struct CloudView: View {
                     // 服务器回过 404：还没有广场
                     if store.squareSupported == false { soon("广场还在做") } else { squarePart }
                 }
-                else if tab == CloudKinds.mine { CloudMinePart() }
+                else if tab == CloudKinds.mine { CloudMinePart(uploadFolder: $mineUpload, showTrash: $mineTrash) }
                 else if let kind = CloudKinds.kind(of: tab) { kindPart(kind) }
             }
         }
@@ -288,6 +291,8 @@ struct CloudView: View {
         }
         .sheet(item: $sheet) { CloudAuthSheet(mode: $0) }
         .sheet(isPresented: $manageFollows) { CloudFollowSheet() }
+        .sheet(item: $mineUpload) { CloudUploadSheet(folders: $0.folders, start: $0.folder) }
+        .sheet(isPresented: $mineTrash) { CloudTrashSheet() }
         .onAppear { session.retryKeychain() }
         // 一直挂着（按状态换 if/else 会让整个 List 重建）；没登录时下拉什么也不做
         .refreshable {
@@ -434,34 +439,51 @@ struct CloudFollowSheet: View {
     }
 }
 
-/// 「我的」栏：私有区的文件夹和文件，只读（只有 GET，不写、不删、不传）
+/// 「我的」栏：私有区的文件夹和文件。清单、文件只用 GET 读；上传（只新建）和回收区走 CloudMine（v0.4）。
+/// 入口按 GET /private/usage 显示：upload_types 决定能传哪些类型，有 trash 才有回收区
 struct CloudMinePart: View {
     @Environment(\.palette) private var p
     @State private var session = CloudSession.shared
+    @State private var mine = CloudMine.shared
+    @State private var paths: [String] = []
     @State private var nodes: [CloudTreeNode] = []
     @State private var loaded = false
     @State private var error: String?
+    @Binding var uploadFolder: CloudUploadTarget?
+    @Binding var showTrash: Bool
 
     var body: some View {
         Group {
+            if let caps = mine.caps {
+                HStack(spacing: 20) {
+                    Button { uploadFolder = CloudUploadTarget(folder: nil, folders: CloudMineRules.folders(fromFiles: paths)) } label: { Label("上传", systemImage: "square.and.arrow.up") }
+                    if caps.trashDays != nil {
+                        Button { showTrash = true } label: { Label("回收区", systemImage: "trash") }
+                    }
+                    Spacer()
+                }
+                .buttonStyle(.borderless).font(.system(size: 15)).foregroundStyle(p.accent).frame(minHeight: 44)
+            }
             // 第一次还没取回来也要有一行（List 里没有行，.task 就挂不上，永远不取）
             if !loaded && error == nil { ProgressView().frame(maxWidth: .infinity) }
             if let error { Text(error).font(.system(size: 13)).foregroundStyle(p.danger) }
             if loaded && nodes.isEmpty && error == nil {
                 Text("这里还没有内容").font(.system(size: 13)).foregroundStyle(p.ink2)
             }
-            CloudTreeRows(nodes: nodes)
+            CloudTreeRows(nodes: nodes, canUpload: mine.caps != nil) { uploadFolder = CloudUploadTarget(folder: $0, folders: CloudMineRules.folders(fromFiles: paths)) }
         }
         .listRowBackground(Color.clear).listRowSeparator(.hidden)
-        .task(id: session.generation) { await load() }
+        .task(id: "\(session.generation)|\(mine.treeVersion)") { await load() }
     }
 
     private func load() async {
         do {
             let r = try await session.authed { try CloudRequest.make($0, method: "GET", path: "/private/tree", token: $1) }
-            nodes = CloudTreeNode.build(CloudTreeNode.paths(r.body))
+            paths = CloudTreeNode.paths(r.body)
+            nodes = CloudTreeNode.build(paths)
             error = nil
             loaded = true
+            await mine.loadCaps()       // 用量：决定上传、回收区入口
         } catch is CancellationError {
         } catch {
             self.error = cloudMessage(error)
@@ -469,28 +491,156 @@ struct CloudMinePart: View {
     }
 }
 
-/// 一层文件夹和文件；文件夹点开再往下（DisclosureGroup）
+/// 上传表单打开时选好的文件夹（从文件夹上长按进来）；nil 用默认的
+struct CloudUploadTarget: Identifiable {
+    let folder: String?
+    let folders: [String]   // 打开时的文件夹清单
+    var id: String { folder ?? "" }
+}
+
+/// 一层文件夹和文件；文件夹点开再往下（DisclosureGroup），长按文件夹能「上传到这里」
 struct CloudTreeRows: View {
     let nodes: [CloudTreeNode]
+    var canUpload = false
+    var uploadHere: (String) -> Void = { _ in }
     @Environment(\.palette) private var p
 
     var body: some View {
         ForEach(nodes) { n in
             if let kids = n.children {
                 DisclosureGroup {
-                    CloudTreeRows(nodes: kids)
+                    CloudTreeRows(nodes: kids, canUpload: canUpload, uploadHere: uploadHere)
                 } label: {
                     Label(n.name, systemImage: "folder").font(.system(size: 16)).foregroundStyle(p.ink)
+                        .contextMenu {
+                            if canUpload && CloudMineRules.destination(folder: n.path, name: "x.md") != nil {
+                                Button { uploadHere(n.path) } label: { Label("上传到这里…", systemImage: "square.and.arrow.up") }
+                            }
+                        }
                 }
                 .tint(p.ink2)
                 .listRowBackground(Color.clear).listRowSeparatorTint(p.rule)
             } else {
                 PlainLink(value: CloudArticleRef(path: n.path, title: (n.name as NSString).deletingPathExtension, meta: "我的", priv: true)) {
-                    Label(n.name, systemImage: "doc.text").font(.system(size: 16)).foregroundStyle(p.ink).padding(.vertical, 4)
+                    Label(n.name, systemImage: CloudMineRules.symbol(n.path)).font(.system(size: 16)).foregroundStyle(p.ink).padding(.vertical, 4)
                 }
                 .listRowBackground(Color.clear).listRowSeparatorTint(p.rule)
             }
         }
+    }
+}
+
+/// 上传到「我的」：选文件夹，再选文件。只新建，同名的不覆盖
+struct CloudUploadSheet: View {
+    let folders: [String]
+    let start: String?
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.palette) private var p
+    @State private var mine = CloudMine.shared
+    @State private var folder = ""
+    @State private var picking = false
+    @State private var openedGen = CloudSession.shared.generation   // 表单打开时的账号
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Picker("传到", selection: $folder) {
+                        ForEach(folders, id: \.self) { Text(String($0.dropFirst(CloudMineRules.root.count + 1))).tag($0) }
+                    }
+                } footer: {
+                    if let caps = mine.caps {
+                        Text(CloudMineRules.typesSummary(caps))
+                    }
+                }
+                Section {
+                    Button("选文件…") { picking = true }.disabled(mine.uploading || folder.isEmpty)
+                    if let step = mine.uploadStep { HStack { ProgressView(); Text(step).font(.system(size: 14)).foregroundStyle(p.ink2) } }
+                    ForEach(Array(mine.uploadLog.enumerated()), id: \.offset) { Text($0.element).font(.system(size: 14)).foregroundStyle(p.ink2) }
+                }
+            }
+            .navigationTitle("上传到我的").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() }.disabled(mine.uploading) } }
+            .fileImporter(isPresented: $picking, allowedContentTypes: CloudMineUI.types(mine.caps), allowsMultipleSelection: true) { r in
+                guard case .success(let urls) = r, !urls.isEmpty else { return }
+                let target = folder
+                Task { await mine.upload(urls, to: target, generation: openedGen) }
+            }
+        }
+        .interactiveDismissDisabled(mine.uploading)
+        .onAppear { if folder.isEmpty { folder = start.flatMap { folders.contains($0) ? $0 : nil } ?? CloudMineUI.defaultFolder(folders) } }
+    }
+}
+
+/// 回收区：恢复、彻底删除。彻底删除前要确认
+struct CloudTrashSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.palette) private var p
+    @State private var mine = CloudMine.shared
+    @State private var confirm: CloudTrashItem?
+    @State private var note: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    if let e = mine.trashError { Text(e).foregroundStyle(p.danger) }
+                    if let note { Text(note).foregroundStyle(p.danger) }
+                    if !mine.trashLoaded && mine.trashError == nil { ProgressView().frame(maxWidth: .infinity) }
+                    if mine.trashLoaded && mine.trash.isEmpty { Text("回收区是空的").foregroundStyle(p.ink2) }
+                    ForEach(mine.trash) { item in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(item.name).font(.system(size: 16)).foregroundStyle(p.ink)
+                            Text(CloudMineUI.trashLine(item)).font(.system(size: 13)).foregroundStyle(p.ink2)
+                            HStack(spacing: 20) {
+                                if item.restorable {
+                                    Button("恢复") { run { await mine.restore(item) } }
+                                }
+                                Button("彻底删除", role: .destructive) { confirm = item }
+                                if mine.trashBusy == item.id { ProgressView() }
+                            }
+                            .buttonStyle(.borderless).font(.system(size: 15)).disabled(mine.trashBusy != nil)
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    if mine.trashTruncated { Text("只列出了最近的 5000 个").font(.system(size: 13)).foregroundStyle(p.ink2) }
+                } footer: {
+                    if let d = mine.caps?.trashDays { Text("删掉的文件在这里放 \(d) 天，\(d) 天后自动清除。") }
+                }
+            }
+            .navigationTitle("回收区").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            .refreshable { await mine.loadTrash() }
+            .task { await mine.loadTrash() }
+            .confirmationDialog("彻底删除「\(confirm?.name ?? "")」？", isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }),
+                                titleVisibility: .visible, presenting: confirm) { item in
+                Button("彻底删除", role: .destructive) { run { await mine.purge(item) } }
+                Button("取消", role: .cancel) {}
+            } message: { _ in Text("彻底删除后不能恢复。") }
+        }
+    }
+
+    private func run(_ op: @escaping () async -> String?) {
+        note = nil
+        Task { note = await op() }
+    }
+}
+
+/// 「我的」界面上的小工具（选文件的类型、默认文件夹、回收区一行字）
+enum CloudMineUI {
+    static func types(_ caps: CloudMineCaps?) -> [UTType] {
+        (caps ?? .legacy()).extensions.compactMap { UTType(filenameExtension: $0) }
+    }
+
+    static func defaultFolder(_ folders: [String]) -> String {
+        let notes = CloudMineRules.root + "/笔记"
+        return folders.contains(notes) ? notes : folders.first ?? ""
+    }
+
+    static func trashLine(_ item: CloudTrashItem) -> String {
+        let place = item.path.map { "原来在 " + ($0 as NSString).deletingLastPathComponent } ?? "找不到原位置，只能彻底删除"
+        let left = max(0, Int(ceil(item.expiresAt.timeIntervalSinceNow / 86400)))
+        return place + " · " + ByteCountFormatter.string(fromByteCount: Int64(item.size), countStyle: .file) + " · \(left) 天后自动清除"
     }
 }
 
@@ -517,7 +667,7 @@ struct CloudArticleView: View {
                 if !ref.meta.isEmpty { Text(ref.meta).font(.system(size: 13)).foregroundStyle(p.ink2) }
                 if cached { Text("没连上网，显示上次看过的内容").font(.system(size: 13)).foregroundStyle(p.ink2) }
                 if let error {
-                    Text(error).foregroundStyle(p.danger)
+                    Text(error).foregroundStyle(error.hasPrefix(CloudMineRules.notOpenableText) ? p.ink2 : p.danger)
                 } else if !loaded {
                     ProgressView()
                 } else {
@@ -559,6 +709,11 @@ struct CloudArticleView: View {
     }
 
     private func load() async {
+        // 「我的」里的图片、PDF 等：不取、不当正文解析，只写一句话
+        if ref.priv && !CloudMineRules.isMarkdown(ref.path) {
+            error = CloudMineRules.notOpenableText + "：" + (ref.path as NSString).lastPathComponent
+            return
+        }
         do {
             let r = ref.priv ? try await privateText(ref.path) : try await CloudStore.shared.article(ref.path)
             blocks = Markdown.stripPreamble(Markdown.parse(r.text))

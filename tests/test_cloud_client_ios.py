@@ -876,9 +876,10 @@ def test_静态_URLSession拒绝重定向_不缓存_证书照常校验():
                  "cfg.timeoutIntervalForResource = spec.timeout ?? CloudRequest.timeout",
                  "try NetGate.check()"]:
         assert need in send, need
-    # 放宽等待时间的只有推荐剪藏的建草稿、传图、发布三步（上传大），别的请求照旧 CloudRequest.timeout
+    # 放宽等待时间的只有推荐剪藏的建草稿、传图、发布三步，和「我的」上传一个文件（都是上传大），别的请求照旧 CloudRequest.timeout
     core = _text("CloudCore.swift")
-    assert core.count("spec.timeout = uploadTimeout") == 3 and core.count(".timeout = ") == 3
+    assert core.count("spec.timeout = uploadTimeout") == 4 and core.count(".timeout = ") == 4
+    assert "spec.timeout = uploadTimeout" in _block(core, "static func privateUpload(")
     assert "static let timeout: TimeInterval = 30" in core
     assert "h.expectedContentLength > Int64(maxBytes)" in redir and "dataTask.cancel()" in redir
     assert send.index("try NetGate.check()") < send.index("URLRequest(") < send.index("session.dataTask(with:")
@@ -901,6 +902,13 @@ def test_静态_云端内容不进笔记库_搜索_最新页_同步():
         t = _text(name)
         if name == "CloudFixtureStub.swift":
             t = t.replace('("GET", "/private/tree")', "").replace('("GET", "/private/file")', "")
+            # v0.4：用量、回收区的样例返回；写、恢复、彻底删除一律 offlineFixture（tests/test_cloud_mine_client.py）
+            t = t.replace('("GET", "/private/usage")', "").replace('("GET", "/private/trash")', "")
+            t = t.replace('("PUT", "/private/file"), ("DELETE", "/private/file")', "").replace('path.hasPrefix("/private/trash/")', "")
+        if name == "CloudCore.swift":       # v0.4：「我的」的用量、上传（只新建）、回收区，请求只在 CloudRequest 这五个函数里拼
+            for fn in ["static func privateUsage(", "static func privateUpload(", "static func privateTrash(",
+                       "static func privateTrashRestore(", "static func privateTrashPurge("]:
+                t = t.replace(_block(t, fn), "")
         if name == "CloudViews.swift":      # 我的（云端私有区）只读：只有这两个 GET 请求路径，别的 /private 不许出现（test_cloud_tab_ios.py 查没有写、删）
             t = t.replace('path: "/private/tree"', "").replace('path: "/private/file"', "")
         for bad in ["Vault.root", "@Environment(Vault.self)", "vault.", "LibrarySearch", "Outbox", "ServerTasks", "ClipProcessor", "/private"]:
@@ -1001,7 +1009,7 @@ def test_IP地址_钥匙串account和缓存文件夹名不涉及(probe):
     assert "kSecAttrAccount as String: account" in client                                                # account 直接用 endpoint.id
 
 
-KEY_NAMES = {"spark.cloud.token", "cloud.host", "cloud.email", "cloud.expires", "cloud.tab", "doc.text"}   # doc.text 是 SF Symbol 名     # 钥匙串 service 和 UserDefaults 键名，不是域名
+KEY_NAMES = {"spark.cloud.token", "cloud.host", "cloud.email", "cloud.expires", "cloud.tab", "doc.text", "doc.richtext", "square.and.arrow.up"}   # doc.text 等是 SF Symbol 名     # 钥匙串 service 和 UserDefaults 键名，不是域名
 
 
 def test_静态_Cloud代码里没有域名字面量():

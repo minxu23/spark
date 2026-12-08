@@ -1,12 +1,14 @@
 import Foundation
 
-/// 「我的」栏的联网：私有区的清单和文件。只有两个 GET（/private/tree、/private/file），
-/// 不写、不删、不传，不取图，不缓存（不进 CloudCache，不落盘）。令牌只由 CloudSession.authed 带上。
+/// 「我的」栏的读：私有区的清单和文件。只有两个 GET（/private/tree、/private/file），
+/// 不取图，不缓存（不进 CloudCache，不落盘）。令牌只由 CloudSession.authed 带上。
+/// 上传（只新建）和回收区在共用的 CloudMine（CloudClient.swift），不在这里。
 @MainActor
 enum CloudPrivate {
-    static func tree() async throws -> [CloudLogic.TreeNode] {
+    /// 清单里的文件路径（上传表单要用它列出已有的子文件夹）
+    static func paths() async throws -> [String] {
         let r = try await CloudSession.shared.authed { ep, t in try CloudRequest.make(ep, method: "GET", path: "/private/tree", token: t) }
-        return CloudLogic.TreeNode.build(CloudLogic.TreeNode.paths(r.body))
+        return CloudLogic.TreeNode.paths(r.body)
     }
 
     static func file(_ path: String) async throws -> String {

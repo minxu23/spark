@@ -388,6 +388,21 @@ enum CloudText {
         "images_missing": "图片还没传完",
         "too_many_drafts": "没发布的草稿最多 3 个，先发布或等它过期",
         "too_large": "这篇或它的图片太大了，服务器没收",
+        // v0.4：「我的」上传、回收区（文字跟服务端的 message 一致）
+        "bad_type": "只收 .md、png、jpg、jpeg、gif、webp、pdf",
+        "not_markdown": "这个服务器只收 .md 文件",
+        "exists": "原位置已经有同名文件，没有覆盖",
+        "not_restorable": "找不到原位置，只能彻底删除",
+        "too_deep": "文件夹层数太多，Spark 下最多 12 层",
+        "name_too_long": "名字太长，每一段最多 200 字节",
+        "length_required": "客户端出错了，请更新 App",
+        "name_conflict": "已经有一个只差大小写的同名文件",
+        "path_conflict": "路径上有一段不是文件夹",
+        "precondition_failed": "这个文件夹里已经有同名文件，没有覆盖",
+        "precondition_required": "客户端出错了，请更新 App",
+        "bad_precondition": "客户端出错了，请更新 App",
+        "quota_exceeded": "云端空间满了。先清一下回收区或删掉不用的文件",
+        "too_many_entries": "云端的文件太多了，先删掉一些",
     ]
 
     static func message(status: Int, code: String, message: String, retryAfter: Int?) -> String {
@@ -396,6 +411,8 @@ enum CloudText {
             if let s = retryAfter, s > 0 { return "试得太频繁了，请 \(s) 秒后再试" }
             return "试得太频繁了，请稍后再试"
         }
+        // 空间满了：服务端的消息带已用和上限（不带路径），照原样显示
+        if code == "quota_exceeded", !message.isEmpty, message.count <= 200 { return message }
         if let t = byCode[code] { return t }
         if status >= 500 { return "服务器出错了，过一会儿再试" }
         return "服务器没接受这个请求（\(status)）"
@@ -777,5 +794,215 @@ enum CloudKinds {
     static func items(_ latest: [CloudLatestItem], kind: String, catalog: [CloudCatalogItem]) -> [CloudLatestItem] {
         let ids = Set(catalog.filter { canonical($0.kind) == kind || (kind == other && $0.kind.isEmpty) }.map(\.id))
         return latest.filter { ids.contains($0.subID) }
+    }
+}
+
+// MARK: 我的（私有区）：上传、回收区（v0.4，docs/云端规格/v0.4-私有区上传和回收区.md 第 1.5、2.3–2.5、2.7 节）
+
+/// GET /private/usage 里客户端要用的部分
+struct CloudMineCaps: Equatable {
+    /// 扩展名（带点、小写）→ 单个文件的上限（字节）
+    var uploadTypes: [String: Int]
+    /// 回收区保留天数；nil：服务器没有回收区，不显示入口
+    var trashDays: Int?
+    var usedBytes: Int?
+    var quotaBytes: Int?
+
+    static let markdownMax = 8 * 1024 * 1024
+
+    /// 旧服务器（没有 upload_types）：只收 .md、上限 8 MB，没有回收区
+    static func legacy(fileMax: Int? = nil) -> CloudMineCaps {
+        CloudMineCaps(uploadTypes: [".md": fileMax ?? markdownMax], trashDays: nil)
+    }
+
+    /// 上传回 400 not_markdown：服务器其实只收 .md，图片、PDF 的入口收起来
+    func markdownOnly() -> CloudMineCaps {
+        var c = self
+        c.uploadTypes = [".md": uploadTypes[".md"] ?? Self.markdownMax]
+        return c
+    }
+
+    /// 文件选择框里放行的扩展名（不带点），按字母排
+    var extensions: [String] { uploadTypes.keys.map { String($0.dropFirst()) }.sorted() }
+}
+
+/// 回收区里的一格
+struct CloudTrashItem: Equatable, Identifiable {
+    let id: String
+    /// 原路径；.origin 坏了是 nil，只能彻底删除
+    let path: String?
+    let name: String
+    let size: Int
+    let deletedAt: Date
+    let expiresAt: Date
+    let restorable: Bool
+}
+
+struct CloudTrashList: Equatable {
+    let items: [CloudTrashItem]
+    let truncated: Bool
+    let retentionDays: Int?
+}
+
+/// 上传、回收区的本地检查。只有纯逻辑，不联网
+enum CloudMineRules {
+    /// 私有库的七个顶层目录（cloud/private/vaults.py PRIVATE_TOP_DIRS）。只能传到这下面
+    static let topDirs = ["会议", "播客", "信息", "剪藏", "论文", "笔记", "报告"]
+    static let root = "Spark"
+    /// 路径每段最多 200 字节（UTF-8），Spark/ 往下最多 12 层（同服务端）
+    static let segmentMaxBytes = 200, maxDepth = 12
+
+    /// 能传进去的文件夹：七个顶层目录（库里空着也列），加上清单里已有的子文件夹。顶层按固定顺序，下面按路径排
+    static func folders(fromFiles paths: [String]) -> [String] {
+        var subs = Set<String>()
+        for p in paths {
+            let segs = p.split(separator: "/").map(String.init)
+            guard segs.count >= 4, segs[0] == root, topDirs.contains(segs[1]) else { continue }
+            for n in 3..<segs.count { subs.insert(segs[0..<n].joined(separator: "/")) }
+        }
+        return topDirs.flatMap { top -> [String] in
+            let base = root + "/" + top
+            return [base] + subs.filter { $0.hasPrefix(base + "/") }.sorted()
+        }
+    }
+
+    /// 传到哪：文件夹 + 文件名（文件名先转 NFC）。不合规返回 nil
+    static func destination(folder: String, name: String) -> String? {
+        let n = name.precomposedStringWithCanonicalMapping
+        guard !n.isEmpty, !n.contains("/"), !n.hasPrefix(".") else { return nil }
+        let full = folder + "/" + n
+        let segs = full.split(separator: "/", omittingEmptySubsequences: false)
+        guard CloudPath.valid(full), segs.count >= 3, segs.count - 2 <= maxDepth,   // Spark / 文件夹… / 文件名，跟服务端 len(parts)-2 一致
+              segs[0] == Substring(root), topDirs.contains(String(segs[1])),
+              segs.allSatisfy({ $0.utf8.count <= segmentMaxBytes }) else { return nil }
+        return full
+    }
+
+    /// 传之前挡住服务器不收的：扩展名不在 upload_types 里、超过这一类的上限。没问题返回 nil
+    static func problem(name: String, size: Int, caps: CloudMineCaps) -> String? {
+        let ext = "." + (name as NSString).pathExtension.lowercased()
+        guard let limit = caps.uploadTypes[ext] else {
+            return "「\(name)」：服务器只收 " + caps.extensions.map { "." + $0 }.joined(separator: "、")
+        }
+        if size > limit { return "「\(name)」超过 \(megabytes(limit)) MB，服务器不收" }
+        return nil
+    }
+
+    /// 私有区清单里会有图片和 PDF：只有 .md（不分大小写）读来当正文显示，别的不取
+    static func isMarkdown(_ path: String) -> Bool { (path as NSString).pathExtension.lowercased() == "md" }
+
+    static func symbol(_ path: String) -> String {
+        switch (path as NSString).pathExtension.lowercased() {
+        case "md": return "doc.text"
+        case "png", "jpg", "jpeg", "gif", "webp": return "photo"
+        case "pdf": return "doc.richtext"
+        default: return "doc"
+        }
+    }
+
+    static let notOpenableText = "这类文件还不能在这里打开"
+
+    /// 上传表单里的一句：上限相同的类型并在一起，按上限从小到大
+    static func typesSummary(_ caps: CloudMineCaps) -> String {
+        let groups = Dictionary(grouping: caps.uploadTypes.keys.sorted(), by: { caps.uploadTypes[$0] ?? 0 })
+        return "能传：" + groups.keys.sorted().map { limit in
+            groups[limit]!.joined(separator: "、") + "（\(megabytes(limit)) MB 以内）"
+        }.joined(separator: "；") + "。同名的文件不覆盖。"
+    }
+
+    static func megabytes(_ bytes: Int) -> String {
+        let mb = Double(bytes) / 1_048_576
+        return mb == mb.rounded() ? String(Int(mb)) : String(format: "%.1f", mb)
+    }
+
+    static func contentType(_ name: String) -> String {
+        switch (name as NSString).pathExtension.lowercased() {
+        case "md": return "text/markdown; charset=utf-8"
+        case "png": return "image/png"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "gif": return "image/gif"
+        case "webp": return "image/webp"
+        case "pdf": return "application/pdf"
+        default: return "application/octet-stream"
+        }
+    }
+
+    /// 回收区 id：同服务端 ^[0-9]{8}-[0-9]{6}-[0-9a-f]{16}$。不合规的不拼进网址
+    static func validTrashID(_ id: String) -> Bool {
+        let parts = id.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[0].utf8.count == 8, parts[1].utf8.count == 6, parts[2].utf8.count == 16 else { return false }
+        let digit: (UInt8) -> Bool = { $0 >= 0x30 && $0 <= 0x39 }
+        return parts[0].utf8.allSatisfy(digit) && parts[1].utf8.allSatisfy(digit)
+            && parts[2].utf8.allSatisfy { digit($0) || ($0 >= 0x61 && $0 <= 0x66) }
+    }
+}
+
+extension CloudRequest {
+    static func privateUsage(_ ep: CloudEndpoint, token: String) throws -> CloudRequestSpec {
+        try make(ep, method: "GET", path: "/private/usage", token: token)
+    }
+
+    /// 新建一个文件：带 If-None-Match: *，不覆盖已有的。请求体是文件原始字节（URLSession 按它带 Content-Length）
+    static func privateUpload(_ ep: CloudEndpoint, path: String, data: Data, token: String) throws -> CloudRequestSpec {
+        guard CloudMineRules.destination(folder: (path as NSString).deletingLastPathComponent,
+                                         name: (path as NSString).lastPathComponent) == path else { throw BuildError.badName }
+        var spec = try make(ep, method: "PUT", path: "/private/file", query: [("path", path)], token: token)
+        spec.body = data
+        spec.headers["Content-Type"] = CloudMineRules.contentType(path)
+        spec.headers["If-None-Match"] = "*"
+        spec.timeout = uploadTimeout
+        return spec
+    }
+
+    static func privateTrash(_ ep: CloudEndpoint, token: String) throws -> CloudRequestSpec {
+        try make(ep, method: "GET", path: "/private/trash", token: token)
+    }
+
+    static func privateTrashRestore(_ ep: CloudEndpoint, id: String, token: String) throws -> CloudRequestSpec {
+        guard CloudMineRules.validTrashID(id) else { throw BuildError.badName }
+        return try make(ep, method: "POST", path: "/private/trash/" + id + "/restore", token: token)
+    }
+
+    /// 彻底删除回收区里的一格。调用前界面要先让用户确认
+    static func privateTrashPurge(_ ep: CloudEndpoint, id: String, token: String) throws -> CloudRequestSpec {
+        guard CloudMineRules.validTrashID(id) else { throw BuildError.badName }
+        return try make(ep, method: "DELETE", path: "/private/trash/" + id, token: token)
+    }
+}
+
+extension CloudParse {
+    /// GET /private/usage。没有 upload_types：当作只收 .md；没有 trash：没有回收区
+    static func mineCaps(_ data: Data) throws -> CloudMineCaps {
+        guard let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { throw CloudError.badResponse }
+        let fileMax = (o["file_max_bytes"] as? NSNumber)?.intValue
+        var types: [String: Int] = [:]
+        for (k, v) in o["upload_types"] as? [String: Any] ?? [:] {
+            let ext = k.lowercased()
+            guard ext.hasPrefix("."), ext.count > 1, let n = (v as? NSNumber)?.intValue, n > 0 else { continue }
+            types[ext] = n
+        }
+        var caps = types.isEmpty ? CloudMineCaps.legacy(fileMax: fileMax.flatMap { $0 > 0 ? $0 : nil }) : CloudMineCaps(uploadTypes: types)
+        if let t = o["trash"] as? [String: Any], let d = (t["retention_days"] as? NSNumber)?.intValue, d >= 1 { caps.trashDays = d }
+        caps.usedBytes = (o["used_bytes"] as? NSNumber)?.intValue
+        caps.quotaBytes = (o["quota_bytes"] as? NSNumber)?.intValue
+        return caps
+    }
+
+    /// GET /private/trash。id 不合规的条目丢掉；path 不合规当作找不到原位置
+    static func trash(_ data: Data) throws -> CloudTrashList {
+        guard let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], let raw = o["items"] as? [[String: Any]]
+        else { throw CloudError.badResponse }
+        let items: [CloudTrashItem] = raw.compactMap { x in
+            guard let id = x["id"] as? String, CloudMineRules.validTrashID(id) else { return nil }
+            let path = (x["path"] as? String).flatMap { CloudPath.valid($0) ? $0 : nil }
+            let name = x["name"] as? String ?? path.map { ($0 as NSString).lastPathComponent } ?? "（没有名字）"
+            let deleted = (x["deleted_at"] as? NSNumber)?.doubleValue ?? 0
+            let expires = (x["expires_at"] as? NSNumber)?.doubleValue ?? deleted
+            return CloudTrashItem(id: id, path: path, name: name, size: (x["size"] as? NSNumber)?.intValue ?? 0,
+                                  deletedAt: Date(timeIntervalSince1970: deleted), expiresAt: Date(timeIntervalSince1970: expires),
+                                  restorable: (x["restorable"] as? Bool ?? false) && path != nil)
+        }
+        let days = (o["retention_days"] as? NSNumber)?.intValue
+        return CloudTrashList(items: items, truncated: o["truncated"] as? Bool ?? false, retentionDays: days.flatMap { $0 >= 1 ? $0 : nil })
     }
 }
