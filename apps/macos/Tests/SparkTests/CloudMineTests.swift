@@ -91,6 +91,44 @@ final class CloudMineTests: XCTestCase {
         XCTAssertThrowsError(try CloudRequest.privateUpload(ep, path: "Spark/笔记/../a.pdf", data: Data(), token: "t"))
     }
 
+    // MARK: 移到回收区
+
+    func testDeleteRequest() throws {
+        let ep = CloudEndpoint(host: "cloud.example.com", port: nil)
+        let sha = "0123456789abcdef0123456789abcdef01234567"
+        let spec = try CloudRequest.privateDelete(ep, path: "Spark/论文/a.pdf", sha: sha, token: "t")
+        XCTAssertEqual(spec.method, "DELETE")
+        XCTAssertEqual(spec.headers["If-Match"], "\"" + sha + "\"")
+        XCTAssertNil(spec.headers["If-None-Match"])
+        XCTAssertNil(spec.body)
+        XCTAssertTrue(spec.url.absoluteString.hasSuffix("/api/v1/private/file?path=Spark%2F%E8%AE%BA%E6%96%87%2Fa.pdf"))
+        // 路径不合规、sha 不合规：不拼请求
+        for bad in ["Spark/a.md", "Spark/别处/a.md", "Spark/笔记/../a.md", "Spark/笔记/.a.md", "/etc/passwd"] {
+            XCTAssertThrowsError(try CloudRequest.privateDelete(ep, path: bad, sha: sha, token: "t"), bad)
+        }
+        for bad in ["", String(sha.dropLast()), sha.uppercased(), sha + "0", "g" + sha.dropFirst(), "\"" + sha.dropFirst(2) + "\""] {
+            XCTAssertThrowsError(try CloudRequest.privateDelete(ep, path: "Spark/笔记/a.md", sha: String(bad), token: "t"), String(bad))
+        }
+    }
+
+    func testTreeShas() {
+        let sha = "0123456789abcdef0123456789abcdef01234567"
+        let body = Data("""
+        {"files": [{"path": "Spark/笔记/a.md", "sha": "\(sha)"}, {"path": "Spark/笔记/b.md", "sha": "XYZ"},
+                   {"path": "../x.md", "sha": "\(sha)"}, {"path": "Spark/剪藏/c.png"}]}
+        """.utf8)
+        XCTAssertEqual(CloudParse.mineShas(body), ["Spark/笔记/a.md": sha])
+        XCTAssertEqual(CloudParse.mineShas(Data("not json".utf8)), [:])
+    }
+
+    func testTrashConfirmText() {
+        var caps = CloudMineCaps.legacy(fileMax: nil)
+        XCTAssertFalse(CloudMineRules.trashConfirmText(caps).contains("恢复"))      // 旧服务器：不说能恢复
+        XCTAssertFalse(CloudMineRules.trashConfirmText(nil).contains("恢复"))
+        caps.trashDays = 30
+        XCTAssertEqual(CloudMineRules.trashConfirmText(caps), "移到回收区后，30 天内可以在回收区恢复。")
+    }
+
     // MARK: 回收区
 
     func testTrashID() {

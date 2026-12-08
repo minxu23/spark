@@ -852,6 +852,13 @@ final class CloudMine {
     /// 正在恢复或彻底删除的那一格
     private(set) var trashBusy: String?
 
+    /// 清单里每个文件的 sha（移到回收区时放进 If-Match）
+    private var shas: [String: String] = [:]
+    /// 正在移到回收区的文件
+    private(set) var deleting: String?
+    /// 移到回收区失败时给人看的一句话；成功或换账号时清掉
+    var notice: String?
+
     private(set) var uploading = false
     private(set) var uploadStep: String?
     /// 这一次上传每个文件的结果（一行一个）
@@ -867,6 +874,51 @@ final class CloudMine {
         gen = now
         caps = nil; trash = []; trashLoaded = false; trashTruncated = false; trashError = nil; trashBusy = nil
         uploadStep = nil; uploadLog = []
+        shas = [:]; deleting = nil; notice = nil
+    }
+
+    /// 清单取回来以后记下每个文件的 sha
+    func rememberTree(_ body: Data) {
+        sync()
+        shas = CloudParse.mineShas(body)
+    }
+
+    /// 移到回收区。界面要先让用户确认。
+    /// generation：确认框打开时的 CloudSession.generation。中途换了账号或服务器，就不删。
+    /// 真删成功返回 true；失败的原因放进 notice；取消、换了账号返回 false、不写 notice
+    @discardableResult
+    func trashFile(_ path: String, generation: Int) async -> Bool {
+        guard generation == CloudSession.shared.generation else { return false }
+        sync()
+        guard deleting == nil, trashBusy == nil, !uploading else { notice = "上一个还没做完，等它做完再删"; return false }
+        guard let sha = shas[path] else {
+            treeVersion += 1
+            notice = "列表已经刷新，请再试一次"
+            return false
+        }
+        let g = gen
+        deleting = path
+        defer { if g == CloudSession.shared.generation { deleting = nil } }
+        do {
+            _ = try await CloudSession.shared.authed { try CloudRequest.privateDelete($0, path: path, sha: sha, token: $1) }
+            guard g == CloudSession.shared.generation else { return false }
+            shas[path] = nil; notice = nil
+            treeVersion += 1
+            await loadCaps()
+            return true
+        } catch is CancellationError {
+            return false
+        } catch {
+            guard g == CloudSession.shared.generation else { return false }
+            let text: String
+            switch error {
+            case CloudError.api(404, _, _, _): text = "这个文件已经不在了，列表已刷新"; treeVersion += 1
+            case CloudError.api(412, _, _, _): text = "这个文件在别处改过了，没有删。列表已刷新，请再看一眼"; treeVersion += 1
+            default: text = cloudMessage(error)
+            }
+            notice = text
+            return false
+        }
     }
 
     /// 进「我的」时取用量：有没有回收区、能传哪些类型

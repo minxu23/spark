@@ -29,9 +29,9 @@ def test_上传只新建_带IfNoneMatch_不带IfMatch_放宽等待():
     assert "spec.timeout = uploadTimeout" in up
     # 拼请求之前先按规则核对路径（七个顶层目录、NFC、每段 200 字节、12 层）
     assert up.index("CloudMineRules.destination(") < up.index("try make(")
-    # 别处不拼 PUT/DELETE /private/file：删除文件这一批不做
-    assert CORE.count('path: "/private/file"') == 1
-    assert '"DELETE", path: "/private/file"' not in CORE + CLIENT + IOS + MAC_VIEW + MAC_PRIV
+    # /private/file 的写只在两处拼：上传（PUT）和移到回收区（DELETE）
+    assert CORE.count('path: "/private/file"') == 2
+    assert '"DELETE", path: "/private/file"' not in CLIENT + IOS + MAC_VIEW + MAC_PRIV
 
 
 def test_回收区id先核对再拼进网址():
@@ -124,3 +124,53 @@ def test_回收区操作_换账号以后旧条目不发请求():
     i_guard = op.index("guard trash.contains(where: { $0.id == item.id })")
     i_send = op.index("CloudSession.shared.authed(make)")
     assert i_sync < i_guard < i_send
+
+
+def test_移到回收区_带IfMatch_先核对路径和sha():
+    d = decl(CORE, "static func privateDelete(")
+    assert 'method: "DELETE", path: "/private/file"' in d
+    assert 'spec.headers["If-Match"] = "\\"" + sha + "\\""' in d
+    assert "If-None-Match" not in d
+    i_guard = d.index("CloudMineRules.canTrash(path)")
+    assert i_guard < d.index("CloudMineRules.validSha(sha) else { throw BuildError.badName }") < d.index("try make(")
+    # sha 从清单里取，不合规的不收
+    shas = decl(CORE, "static func mineShas(")
+    assert "CloudPath.valid(p), CloudMineRules.validSha(s)" in shas
+
+
+def test_移到回收区_只在确认框里调_确认文字按有没有回收区():
+    # 手机、Mac：trashFile 只出现在确认框的 destructive 按钮里
+    for src in (IOS, MAC_VIEW):
+        assert src.count(".trashFile(") == 1
+        i = src.index(".trashFile(")
+        dialog = src.rindex(".confirmationDialog(", 0, i)
+        assert 'Button("移到回收区", role: .destructive)' in src[dialog:i]
+        assert "CloudMineRules.trashConfirmText(" in src[i:i + 600]
+    text = decl(CORE, "static func trashConfirmText(")
+    assert "天内可以在回收区恢复" in text and "caps?.trashDays" in text
+    # 没有回收区天数：不说能恢复
+    assert text.count("恢复") == 1
+
+
+def test_移到回收区_换账号不发_出错刷新清单():
+    op = decl(CLIENT, "func trashFile(")
+    # 确认框打开时的账号跟现在不一样：不删
+    assert op.index("guard generation == CloudSession.shared.generation else { return false }") < op.index("sync()")
+    assert op.index("sync()") < op.index("guard let sha = shas[path]") < op.index("CloudRequest.privateDelete(")
+    assert 'guard deleting == nil, trashBusy == nil, !uploading else { notice = ' in op
+    # 只有真删成功才返回 true（Mac 据此关掉右边的阅读区）
+    assert op.count("return true") == 1
+    assert "case CloudError.api(404, _, _, _)" in op and "case CloudError.api(412, _, _, _)" in op
+    assert op.count("treeVersion += 1") == 4      # 没有 sha、成功、404、412 都重取清单
+    assert "await loadCaps()" in op               # 成功后刷新用量
+    # 换账号时清掉 sha 和提示
+    assert "shas = [:]; deleting = nil; notice = nil" in decl(CLIENT, "private func sync(")
+    # 两端取清单后都记 sha
+    assert "mine.rememberTree(r.body)" in IOS and "CloudMine.shared.rememberTree(r.body)" in MAC_PRIV
+    # 确认时带上点菜单那一刻的 generation
+    assert "trashFile(f.path, generation: f.generation)" in IOS
+    assert "mine.trashFile(path, generation: trashingGen)" in MAC_VIEW and "trashingGen = session.generation" in MAC_VIEW
+    # 删除入口只给能删的路径
+    assert "canTrash && CloudMineRules.canTrash(n.path)" in IOS and "CloudMineRules.canTrash(n.path)" in MAC_VIEW
+    # Mac：删掉的正好开着，关掉阅读区
+    assert "model.forget(path: path)" in MAC_VIEW

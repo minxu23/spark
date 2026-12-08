@@ -927,6 +927,22 @@ enum CloudMineRules {
         }
     }
 
+    /// git blob sha：40 位小写十六进制。删除时放进 If-Match
+    static func validSha(_ s: String) -> Bool {
+        s.utf8.count == 40 && s.utf8.allSatisfy { ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x61 && $0 <= 0x66) }
+    }
+
+    /// 能不能从「我的」里删：在 Spark/ 七个顶层目录下、路径合规（同上传的规则）
+    static func canTrash(_ path: String) -> Bool {
+        destination(folder: (path as NSString).deletingLastPathComponent, name: (path as NSString).lastPathComponent) == path
+    }
+
+    /// 移到回收区的确认文字。服务器没报回收区天数（旧服务器）：不说能恢复
+    static func trashConfirmText(_ caps: CloudMineCaps?) -> String {
+        if let d = caps?.trashDays { return "移到回收区后，\(d) 天内可以在回收区恢复。" }
+        return "移走以后，「我的」里就看不到这个文件了。"
+    }
+
     /// 回收区 id：同服务端 ^[0-9]{8}-[0-9]{6}-[0-9a-f]{16}$。不合规的不拼进网址
     static func validTrashID(_ id: String) -> Bool {
         let parts = id.split(separator: "-", omittingEmptySubsequences: false)
@@ -963,6 +979,15 @@ extension CloudRequest {
         return try make(ep, method: "POST", path: "/private/trash/" + id + "/restore", token: token)
     }
 
+    /// 把「我的」里的一个文件移到回收区。调用前界面要先让用户确认。
+    /// If-Match 带清单里的 sha：别处改过（sha 变了）服务器回 412，不删
+    static func privateDelete(_ ep: CloudEndpoint, path: String, sha: String, token: String) throws -> CloudRequestSpec {
+        guard CloudMineRules.canTrash(path), CloudMineRules.validSha(sha) else { throw BuildError.badName }
+        var spec = try make(ep, method: "DELETE", path: "/private/file", query: [("path", path)], token: token)
+        spec.headers["If-Match"] = "\"" + sha + "\""
+        return spec
+    }
+
     /// 彻底删除回收区里的一格。调用前界面要先让用户确认
     static func privateTrashPurge(_ ep: CloudEndpoint, id: String, token: String) throws -> CloudRequestSpec {
         guard CloudMineRules.validTrashID(id) else { throw BuildError.badName }
@@ -989,6 +1014,17 @@ extension CloudParse {
     }
 
     /// GET /private/trash。id 不合规的条目丢掉；path 不合规当作找不到原位置
+    /// GET /private/tree：路径 → sha。路径或 sha 不合规的不收（删不了）
+    static func mineShas(_ data: Data) -> [String: String] {
+        guard let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let files = o["files"] as? [[String: Any]] else { return [:] }
+        var out: [String: String] = [:]
+        for f in files {
+            if let p = f["path"] as? String, let s = f["sha"] as? String, CloudPath.valid(p), CloudMineRules.validSha(s) { out[p] = s }
+        }
+        return out
+    }
+
     static func trash(_ data: Data) throws -> CloudTrashList {
         guard let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], let raw = o["items"] as? [[String: Any]]
         else { throw CloudError.badResponse }

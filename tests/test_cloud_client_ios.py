@@ -905,9 +905,9 @@ def test_静态_云端内容不进笔记库_搜索_最新页_同步():
             # v0.4：用量、回收区的样例返回；写、恢复、彻底删除一律 offlineFixture（tests/test_cloud_mine_client.py）
             t = t.replace('("GET", "/private/usage")', "").replace('("GET", "/private/trash")', "")
             t = t.replace('("PUT", "/private/file"), ("DELETE", "/private/file")', "").replace('path.hasPrefix("/private/trash/")', "")
-        if name == "CloudCore.swift":       # v0.4：「我的」的用量、上传（只新建）、回收区，请求只在 CloudRequest 这五个函数里拼
+        if name == "CloudCore.swift":       # v0.4：「我的」的用量、上传（只新建）、移到回收区、回收区，请求只在 CloudRequest 这六个函数里拼
             for fn in ["static func privateUsage(", "static func privateUpload(", "static func privateTrash(",
-                       "static func privateTrashRestore(", "static func privateTrashPurge("]:
+                       "static func privateTrashRestore(", "static func privateTrashPurge(", "static func privateDelete("]:
                 t = t.replace(_block(t, fn), "")
         if name == "CloudViews.swift":      # 我的（云端私有区）只读：只有这两个 GET 请求路径，别的 /private 不许出现（test_cloud_tab_ios.py 查没有写、删）
             t = t.replace('path: "/private/tree"', "").replace('path: "/private/file"', "")

@@ -253,6 +253,7 @@ struct CloudView: View {
     @State private var manageFollows = false
     @State private var mineUpload: CloudUploadTarget?   // 「我的」的两个表单挂在 List 外：行滚出屏幕会被回收
     @State private var mineTrash = false
+    @State private var mineDelete: CloudMineFile?      // 要移到回收区的文件；确认框也挂在 List 外
     @AppStorage("cloud.tab") private var tabRaw = CloudKinds.defaultTab
     private var tab: String { CloudKinds.shown(tabRaw, catalog: store.catalog) }
 
@@ -276,7 +277,7 @@ struct CloudView: View {
                     // 服务器回过 404：还没有广场
                     if store.squareSupported == false { soon("广场还在做") } else { squarePart }
                 }
-                else if tab == CloudKinds.mine { CloudMinePart(uploadFolder: $mineUpload, showTrash: $mineTrash) }
+                else if tab == CloudKinds.mine { CloudMinePart(uploadFolder: $mineUpload, showTrash: $mineTrash, trashFile: $mineDelete) }
                 else if let kind = CloudKinds.kind(of: tab) { kindPart(kind) }
             }
         }
@@ -293,6 +294,13 @@ struct CloudView: View {
         .sheet(isPresented: $manageFollows) { CloudFollowSheet() }
         .sheet(item: $mineUpload) { CloudUploadSheet(folders: $0.folders, start: $0.folder) }
         .sheet(isPresented: $mineTrash) { CloudTrashSheet() }
+        .confirmationDialog(mineDelete.map { "把「\($0.name)」移到回收区？" } ?? "", isPresented: Binding(get: { mineDelete != nil }, set: { if !$0 { mineDelete = nil } }),
+                            titleVisibility: .visible, presenting: mineDelete) { f in
+            Button("移到回收区", role: .destructive) { Task { await CloudMine.shared.trashFile(f.path, generation: f.generation) } }
+            Button("取消", role: .cancel) {}
+        } message: { _ in
+            Text(CloudMineRules.trashConfirmText(CloudMine.shared.caps))
+        }
         .onAppear { session.retryKeychain() }
         // 一直挂着（按状态换 if/else 会让整个 List 重建）；没登录时下拉什么也不做
         .refreshable {
@@ -451,6 +459,7 @@ struct CloudMinePart: View {
     @State private var error: String?
     @Binding var uploadFolder: CloudUploadTarget?
     @Binding var showTrash: Bool
+    @Binding var trashFile: CloudMineFile?
 
     var body: some View {
         Group {
@@ -467,10 +476,14 @@ struct CloudMinePart: View {
             // 第一次还没取回来也要有一行（List 里没有行，.task 就挂不上，永远不取）
             if !loaded && error == nil { ProgressView().frame(maxWidth: .infinity) }
             if let error { Text(error).font(.system(size: 13)).foregroundStyle(p.danger) }
+            if let notice = mine.notice { Text(notice).font(.system(size: 13)).foregroundStyle(p.danger) }
+            if let d = mine.deleting { Text("正在移到回收区：" + (d as NSString).lastPathComponent).font(.system(size: 13)).foregroundStyle(p.ink2) }
             if loaded && nodes.isEmpty && error == nil {
                 Text("这里还没有内容").font(.system(size: 13)).foregroundStyle(p.ink2)
             }
-            CloudTreeRows(nodes: nodes, canUpload: mine.caps != nil) { uploadFolder = CloudUploadTarget(folder: $0, folders: CloudMineRules.folders(fromFiles: paths)) }
+            CloudTreeRows(nodes: nodes, canUpload: mine.caps != nil, canTrash: true,
+                          uploadHere: { uploadFolder = CloudUploadTarget(folder: $0, folders: CloudMineRules.folders(fromFiles: paths)) },
+                          trashHere: { mine.notice = nil; trashFile = CloudMineFile(path: $0, generation: CloudSession.shared.generation) })
         }
         .listRowBackground(Color.clear).listRowSeparator(.hidden)
         .task(id: "\(session.generation)|\(mine.treeVersion)") { await load() }
@@ -481,6 +494,7 @@ struct CloudMinePart: View {
             let r = try await session.authed { try CloudRequest.make($0, method: "GET", path: "/private/tree", token: $1) }
             paths = CloudTreeNode.paths(r.body)
             nodes = CloudTreeNode.build(paths)
+            mine.rememberTree(r.body)   // 每个文件的 sha：移到回收区时要带
             error = nil
             loaded = true
             await mine.loadCaps()       // 用量：决定上传、回收区入口
@@ -489,6 +503,14 @@ struct CloudMinePart: View {
             self.error = cloudMessage(error)
         }
     }
+}
+
+/// 要移到回收区的文件
+struct CloudMineFile: Identifiable {
+    let path: String
+    let generation: Int   // 点「移到回收区…」时的账号
+    var id: String { path }
+    var name: String { (path as NSString).lastPathComponent }
 }
 
 /// 上传表单打开时选好的文件夹（从文件夹上长按进来）；nil 用默认的
@@ -502,14 +524,16 @@ struct CloudUploadTarget: Identifiable {
 struct CloudTreeRows: View {
     let nodes: [CloudTreeNode]
     var canUpload = false
+    var canTrash = false
     var uploadHere: (String) -> Void = { _ in }
+    var trashHere: (String) -> Void = { _ in }
     @Environment(\.palette) private var p
 
     var body: some View {
         ForEach(nodes) { n in
             if let kids = n.children {
                 DisclosureGroup {
-                    CloudTreeRows(nodes: kids, canUpload: canUpload, uploadHere: uploadHere)
+                    CloudTreeRows(nodes: kids, canUpload: canUpload, canTrash: canTrash, uploadHere: uploadHere, trashHere: trashHere)
                 } label: {
                     Label(n.name, systemImage: "folder").font(.system(size: 16)).foregroundStyle(p.ink)
                         .contextMenu {
@@ -523,6 +547,11 @@ struct CloudTreeRows: View {
             } else {
                 PlainLink(value: CloudArticleRef(path: n.path, title: (n.name as NSString).deletingPathExtension, meta: "我的", priv: true)) {
                     Label(n.name, systemImage: CloudMineRules.symbol(n.path)).font(.system(size: 16)).foregroundStyle(p.ink).padding(.vertical, 4)
+                }
+                .contextMenu {
+                    if canTrash && CloudMineRules.canTrash(n.path) {
+                        Button(role: .destructive) { trashHere(n.path) } label: { Label("移到回收区…", systemImage: "trash") }
+                    }
                 }
                 .listRowBackground(Color.clear).listRowSeparatorTint(p.rule)
             }

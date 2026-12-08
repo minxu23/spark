@@ -475,6 +475,8 @@ private struct CloudMineList: View {
     @State private var error: String?
     @State private var uploadFolder: CloudUploadTarget?
     @State private var showTrash = false
+    @State private var trashing: String?     // 等用户确认、要移到回收区的文件
+    @State private var trashingGen = 0        // 点「移到回收区…」时的账号
 
     var body: some View {
         VStack(spacing: 0) {
@@ -491,6 +493,8 @@ private struct CloudMineList: View {
                 Divider()
             }
             if let error { Text(error).font(.caption).foregroundStyle(Color.red).padding(12).frame(maxWidth: .infinity, alignment: .leading) }
+            if let notice = mine.notice { Text(notice).font(.caption).foregroundStyle(Color.red).padding(.horizontal, 12).padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading) }
+            if let d = mine.deleting { Text("正在移到回收区：" + (d as NSString).lastPathComponent).font(.caption).foregroundStyle(SparkTheme.inkSecondary).padding(.horizontal, 12).padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading) }
             if !loaded && error == nil {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if loaded && nodes.isEmpty && error == nil {
@@ -502,6 +506,9 @@ private struct CloudMineList: View {
                         .contextMenu {
                             if n.children != nil, mine.caps != nil, CloudMineRules.destination(folder: n.path, name: "x.md") != nil {
                                 Button("上传到这里…") { uploadFolder = CloudUploadTarget(folder: n.path) }
+                            }
+                            if n.children == nil, CloudMineRules.canTrash(n.path) {
+                                Button("移到回收区…", role: .destructive) { mine.notice = nil; trashingGen = session.generation; trashing = n.path }
                             }
                         }
                 }
@@ -516,6 +523,18 @@ private struct CloudMineList: View {
         }
         .sheet(item: $uploadFolder) { CloudUploadSheet(folders: CloudMineRules.folders(fromFiles: paths), start: $0.folder) }
         .sheet(isPresented: $showTrash) { CloudTrashSheet() }
+        .confirmationDialog(trashing.map { "把「\(($0 as NSString).lastPathComponent)」移到回收区？" } ?? "",
+                            isPresented: Binding(get: { trashing != nil }, set: { if !$0 { trashing = nil } }),
+                            titleVisibility: .visible, presenting: trashing) { path in
+            Button("移到回收区", role: .destructive) {
+                Task {
+                    if await mine.trashFile(path, generation: trashingGen) { model.forget(path: path) }
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: { _ in
+            Text(CloudMineRules.trashConfirmText(mine.caps))
+        }
     }
 
     private func load() async {

@@ -261,6 +261,11 @@ final class CloudModel: ObservableObject {
     }
 
     /// 退出登录、换服务器、登录过期、换栏：丢掉当前文章
+    /// 「我的」里这个文件移到回收区了：右边正开着它就关掉，不再重试读它
+    func forget(path: String) {
+        if meta?.path == path || picked == path { reset() }
+    }
+
     func reset() {
         loadTask?.cancel(); loadTask = nil
         seenGeneration = CloudSession.shared.generation
