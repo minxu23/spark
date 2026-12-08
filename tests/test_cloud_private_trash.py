@@ -582,3 +582,115 @@ def test_列出和用量的保留天数跟配置一致(tmp_path):
     w = _new_world(tmp_path, trash_days=5)
     assert _list(w)["retention_days"] == 5
     assert _usage(w)["trash"] == {"retention_days": 5}
+
+
+# ---------------------------------------------------------------- v0.4 整段审查后补
+
+def test_自动清理_分批拿库锁_每批最多EXPIRE_BATCH个(world, monkeypatch):
+    w = world
+    now = 1_800_000_000
+    for i in range(5):
+        _delete_at(w, f"Spark/笔记/{i}.md", str(i), now - 40 * DAY + i)
+    monkeypatch.setattr(trash, "EXPIRE_BATCH", 2)
+    orig = files._locked
+    held = []
+
+    def counting(pv, timeout):
+        held.append(pv.account_id)
+        return orig(pv, timeout)
+    monkeypatch.setattr(files, "_locked", counting)
+    out = _clean(w, now)
+    assert out == {"expired": 5, "tmp": 0, "failed": 0}
+    # a：3 批清回收区，1 次清临时文件；b：回收区没有过期的不拿锁，1 次清临时文件
+    assert held.count(w["a"]) == 4 and held.count(w["b"]) == 1
+    assert _list(w)["items"] == [] and len(_audit(w, "private.trash_expired")) == 5
+
+
+def test_自动清理_两批之间被本人恢复的格子_跳过(world, monkeypatch):
+    w = world
+    now = 1_800_000_000
+    _delete_at(w, "Spark/笔记/留下.md", "留", now - 40 * DAY)
+    _delete_at(w, "Spark/笔记/清掉.md", "清", now - 40 * DAY + 1)
+    keep = [i["id"] for i in _list(w)["items"] if i["path"] == "Spark/笔记/留下.md"][0]
+    orig = files._locked
+    first = []
+
+    def restore_first(pv, timeout):
+        if not first:                       # 找完过期格子、第一次拿锁之前：本人恢复了一个
+            first.append(1)
+            assert _restore(w, keep).status_code == 200
+        return orig(pv, timeout)
+    monkeypatch.setattr(files, "_locked", restore_first)
+    assert _clean(w, now)["expired"] == 1
+    monkeypatch.setattr(files, "_locked", orig)
+    assert w["c"].get(w["ta"], "Spark/笔记/留下.md").status_code == 200
+    assert [json.loads(r["detail"])["path"] for r in _audit(w, "private.trash_expired")] == ["Spark/笔记/清掉.md"]
+
+
+def test_彻底删除_删到一半出错_审计已记_格子还在_能再删(world, monkeypatch):
+    w = world
+    sha = _put(w, NOTE, "正文")
+    _del(w, NOTE, sha)
+    tid = _list(w)["items"][0]["id"]
+
+    def broken(*a, **k):
+        raise OSError("磁盘出错")
+    conn = db.open_db(str(w["data"]))
+    try:
+        with monkeypatch.context() as m, pytest.raises(OSError):
+            m.setattr(trash.shutil, "rmtree", broken)      # 只在这一段里坏；不动别的 monkeypatch（守卫）
+            trash.purge(*_pv_cache(w), tid, conn)
+    finally:
+        conn.close()
+    assert len(_audit(w, "private.trash_purged")) == 1          # 先记审计：不会删了却没有审计
+    assert [i["id"] for i in _list(w)["items"]] == [tid]
+    assert _purge(w, tid).status_code == 200
+    assert _list(w)["items"] == [] and len(_audit(w, "private.trash_purged")) == 2
+
+
+def test_彻底删除_空日期目录去不掉_不算失败(world, monkeypatch):
+    w = world
+    sha = _put(w, NOTE, "正文")
+    _del(w, NOTE, sha)
+    tid = _list(w)["items"][0]["id"]
+
+    def broken(*a, **k):
+        raise PermissionError("去不掉")
+    monkeypatch.setattr(trash, "_rmdir_if_empty", broken)
+    assert _purge(w, tid).status_code == 200
+    assert _list(w)["items"] == []
+
+
+def test_自动清理_不合格式的日期目录和格子目录_不动(world):
+    w = world
+    now = 1_800_000_000
+    t = _user(w) / vaults.TRASH_DIR
+    odd = [t / "不是日期" / "101530-0123456789abcdef",              # 日期目录名不合格式
+           t / "2000-01-01" / "乱写的",                             # 格子目录名不合格式
+           t / "2000-01-01" / "1015300123456789abcdef",            # 少了连字符
+           t / "2000-02-30" / "101530-0123456789abcdef",           # 日期不存在
+           t / "2000-01-01" / "256199-0123456789abcdef"]           # 时刻不存在
+    for d in odd:
+        d.mkdir(parents=True)
+        (d / "a.md").write_text("留着")
+    assert _clean(w, now)["expired"] == 0
+    for d in odd:
+        assert (d / "a.md").read_text() == "留着"
+    assert _audit(w, "private.trash_expired") == []
+
+
+def test_清过时临时文件_只清普通文件_同名的目录和FIFO不动(world):
+    w = world
+    pv, cache = _pv_cache(w)
+    tmp = _user(w) / vaults.TMP_DIR
+    old = time.time() - files.STALE_TMP_SECONDS - 60
+    d = tmp / ("c" * 32 + ".tmp")
+    d.mkdir()
+    fifo = tmp / ("d" * 32 + ".tmp")
+    os.mkfifo(fifo)
+    f = tmp / ("e" * 32 + ".tmp")
+    f.write_bytes(b"x")
+    for p in (d, fifo, f):
+        os.utime(p, (old, old), follow_symlinks=False)
+    assert files.sweep_stale_tmp(pv, cache) == 1
+    assert d.is_dir() and fifo.exists() and not f.exists()

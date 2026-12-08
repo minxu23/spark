@@ -23,6 +23,8 @@ id：<YYYYMMDD>-<HHMMSS>-<16 位十六进制>，例 20261206-101530-0123456789ab
 
 彻底删除（purge）和过期清理（expire）：只删 users/<id>/trash/ 里合格式的格子，日期目录空了一并去掉。
 每去掉一个格子写一行审计：detail 只有原路径和大小（JSON），不记内容。总容量不挡。
+先提交审计、后删格子：删失败时审计多一行、格子留在回收区，不会文件没了却没有审计。
+过期清理每 EXPIRE_BATCH 个格子拿一次库锁，不一直占着这个账号的锁。
 - 本人：actor、target 都是账号 id，action 是 private.trash_purged。
 - worker：actor 是 worker，target 是账号 id，action 是 private.trash_expired。进回收区满 retention_days 天的才清。
 
@@ -54,6 +56,7 @@ TRASH_ID = re.compile(r"(\d{8})-(\d{6})-([0-9a-f]{16})", re.ASCII)      # 只用
 _DAY_DIR = re.compile(r"\d{4}-\d{2}-\d{2}", re.ASCII)
 _SLOT_DIR = re.compile(r"\d{6}-[0-9a-f]{16}", re.ASCII)
 MAX_LIST = 5000
+EXPIRE_BATCH = 100                # 自动清理每拿一次库锁最多清几个格子
 ORIGIN_MAX_BYTES = 64 * 1024
 DAY_SECONDS = 86400
 WORKER_ACTOR = "worker"
@@ -223,10 +226,14 @@ def _open_slot(trash_fd: int, day: str, slot: str) -> tuple[int, int]:
 
 
 def _remove_slot(trash_fd: int, day_fd: int, day: str, slot: str) -> None:
-    """去掉整个格子（按描述符删，不跟随符号链接），日期目录空了一并去掉。只在 trash/ 里。"""
+    """去掉整个格子（按描述符删，不跟随符号链接），日期目录空了一并去掉。只在 trash/ 里。
+    日期目录去不掉不算失败：格子已经删了（或文件已经恢复），不该因此回错。"""
     shutil.rmtree(slot, dir_fd=day_fd)
     files._fsync_dir(day_fd)
-    _rmdir_if_empty(trash_fd, day)
+    try:
+        _rmdir_if_empty(trash_fd, day)
+    except OSError:
+        pass
 
 
 def _rmdir_if_empty(parent_fd: int, name: str) -> None:
@@ -358,9 +365,8 @@ def purge(pv: vaults.PrivateVault, cache: Optional[files.AccountCache], trash_id
                     info = _inspect(slot_fd, day, slot, 0)
                 finally:
                     os.close(slot_fd)
-                with transaction(conn):        # 审计跟删除一起：删失败就回滚审计
-                    audit(conn, pv.account_id, ACTION_PURGED, pv.account_id, info.detail())
-                    _remove_slot(trash_fd, day_fd, day, slot)
+                _audit_then_remove(conn, trash_fd, day_fd, info,
+                                   actor=pv.account_id, action=ACTION_PURGED, target=pv.account_id)
             finally:
                 os.close(day_fd)
         finally:
@@ -372,29 +378,50 @@ def purge(pv: vaults.PrivateVault, cache: Optional[files.AccountCache], trash_id
 def expire(pv: vaults.PrivateVault, conn: sqlite3.Connection, *, days: int, now: Optional[float] = None,
            lock_timeout: float = vaults.LOCK_TIMEOUT) -> int:
     """worker 用：清掉进回收区满 days 天（删除时刻 + days 天 <= now）的格子，每个写一行审计 private.trash_expired。
-    返回清了几个。账号目录没建过时抛 files 的 503（调用方跳过这个账号）。"""
+    返回清了几个。账号目录没建过时抛 files 的 503（调用方跳过这个账号）。
+    先不拿锁找出过期的格子（删除时刻取自目录名，跟 list_items 一样只读），再每 EXPIRE_BATCH 个拿一次库锁清：
+    一次清几千个要好几十秒，一直拿着锁，这个账号的写、删、上传、恢复都会 503。
+    锁里重新打开、重新看格子：两次拿锁之间被本人恢复或彻底删除的，跳过。"""
     when = time.time() if now is None else now
     cutoff = when - int(days) * DAY_SECONDS
+    trash_fd = _trash_fd(pv)
+    try:
+        due = [(day, slot, deleted_at) for day, slot, deleted_at, _fd in _walk_slots(trash_fd)
+               if deleted_at <= cutoff]
+    finally:
+        os.close(trash_fd)
     removed = 0
-    with files._locked(pv, lock_timeout):
-        trash_fd = _trash_fd(pv)
-        try:
-            expired = []
-            for day, slot, deleted_at, slot_fd in _walk_slots(trash_fd):
-                if deleted_at <= cutoff:
-                    expired.append(_inspect(slot_fd, day, slot, deleted_at))
-            for info in expired:
-                try:
-                    day_fd = vaults.open_dir(info.day, trash_fd)
-                except vaults.Unavailable:
-                    continue
-                try:
-                    with transaction(conn):
-                        audit(conn, WORKER_ACTOR, ACTION_EXPIRED, pv.account_id, info.detail(), at=int(when))
-                        _remove_slot(trash_fd, day_fd, info.day, info.slot)
-                finally:
-                    os.close(day_fd)
-                removed += 1
-        finally:
-            os.close(trash_fd)
+    for start in range(0, len(due), EXPIRE_BATCH):
+        with files._locked(pv, lock_timeout):
+            trash_fd = _trash_fd(pv)
+            try:
+                for day, slot, deleted_at in due[start:start + EXPIRE_BATCH]:
+                    try:
+                        day_fd, slot_fd = _open_slot(trash_fd, day, slot)
+                    except ApiError:
+                        continue                   # 已经被恢复或彻底删除
+                    try:
+                        try:
+                            info = _inspect(slot_fd, day, slot, deleted_at)
+                        finally:
+                            os.close(slot_fd)
+                        _audit_then_remove(conn, trash_fd, day_fd, info, actor=WORKER_ACTOR,
+                                           action=ACTION_EXPIRED, target=pv.account_id, at=int(when))
+                    finally:
+                        os.close(day_fd)
+                    removed += 1
+            finally:
+                os.close(trash_fd)
     return removed
+
+
+def _audit_then_remove(conn: sqlite3.Connection, trash_fd: int, day_fd: int, info: Slot, *, actor: str,
+                       action: str, target: str, at: Optional[int] = None) -> None:
+    """彻底删一个格子并写审计。先提交审计、后删：删到一半出错时审计多一行、格子还在回收区（可以再删），
+    不会出现文件没了却没有审计。"""
+    with transaction(conn):
+        if at is None:
+            audit(conn, actor, action, target, info.detail())
+        else:
+            audit(conn, actor, action, target, info.detail(), at=at)
+    _remove_slot(trash_fd, day_fd, info.day, info.slot)
