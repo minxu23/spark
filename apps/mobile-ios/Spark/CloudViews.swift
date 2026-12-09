@@ -760,7 +760,7 @@ struct CloudArticleView: View {
             let r = ref.priv ? try await privateText(path) : try await CloudStore.shared.article(path)
             guard path == current else { return }
             let b = Markdown.stripPreamble(Markdown.parse(r.text))
-            blocks = files.first(where: { $0.path == path })?.role == .note ? Self.noteBody(b) : b
+            blocks = ref.priv ? b : Self.noteBody(b)     // 公共库的文章都去掉点不开的整理稿、文字记录（服务端没给页签时也一样）
             cached = r.fromCache
             error = nil
             loaded = true

@@ -1244,6 +1244,10 @@ def test_播客单集_云端阅读页有稿子页签():
     assert "ref.priv || ref.episodeFiles.count < 2 ? []" in v
     # 小结文末那行只留原链接
     assert "static func noteBody" in v and "原链接" in v
+    # 服务端没给页签时也去掉点不开的整理稿、文字记录；Mac 在渲染前去掉
+    assert "ref.priv ? b : Self.noteBody(b)" in v
+    mac = (ROOT / "apps/macos/Sources/Spark/CloudModel.swift").read_text()
+    assert "CloudLogic.trimEpisodeFooter(markdown: text)" in mac
     # 旧请求不论成功还是报错，都不覆盖新页签的状态
     assert v.count("guard path == current else { return }") >= 2
     stub = (SHARED / "CloudFixtureStub.swift").read_text()

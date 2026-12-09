@@ -235,7 +235,8 @@ final class CloudModel: ObservableObject {
                 case .mine:
                     (text, fromCache, renderPath, images) = (try await CloudPrivate.file(path), false, "", false)
                 }
-                let html = try await CloudRender.render(markdown: text, path: renderPath)
+                let shown = { if case .pub = target { return CloudLogic.trimEpisodeFooter(markdown: text) } else { return text } }()
+                let html = try await CloudRender.render(markdown: shown, path: renderPath)
                 guard let self, !Task.isCancelled, self.meta?.readingPath == path, CloudSession.shared.generation == gen else { return }
                 self.reader.show(html: html, images: images)
                 self.sourceURL = CloudLogic.sourceURL(markdown: text)

@@ -2,6 +2,26 @@ import XCTest
 @testable import Spark
 
 final class CloudLogicTests: XCTestCase {
+    // MARK: 播客小结文末的相对链接
+
+    func testTrimEpisodeFooterKeepsOnlySourceLink() {
+        let md = "正文\n\n---\n[整理稿](<../speech/X.md>) · [完整文字记录](<../transcripts/X.md>) · [原链接](https://example.com/ep3)\n"
+        XCTAssertEqual(CloudLogic.trimEpisodeFooter(markdown: md), "正文\n\n---\n[原链接](https://example.com/ep3)\n")
+    }
+
+    func testTrimEpisodeFooterDropsRuleWithoutSourceLink() {
+        let md = "正文\n\n---\n[整理稿](<../speech/X.md>) · [完整文字记录](<../transcripts/X.md>)\n"
+        XCTAssertEqual(CloudLogic.trimEpisodeFooter(markdown: md), "正文\n\n")
+    }
+
+    func testTrimEpisodeFooterLeavesOtherTextAlone() {
+        for md in ["正文\n\n---\n[原链接](https://example.com)\n", "正文里有 [别的](../a.md)\n\n结尾", "", "---\n[整理稿](<../speech/X.md>)"] {
+            // 最后一条：只有分隔线和相对链接也会被去掉，其余原样
+            if md.hasPrefix("---") { XCTAssertEqual(CloudLogic.trimEpisodeFooter(markdown: md), ""); continue }
+            XCTAssertEqual(CloudLogic.trimEpisodeFooter(markdown: md), md)
+        }
+    }
+
     // MARK: Place.cloud
 
     func testPlaceCloudRoundTrip() {

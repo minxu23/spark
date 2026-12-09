@@ -287,6 +287,23 @@ enum CloudLogic {
         return d
     }
 
+    /// 播客小结文末「[整理稿](<../speech/…>) · [完整文字记录](<../transcripts/…>) · [原链接](…)」那行：
+    /// 前两个是相对链接，云端阅读页点不开（页签在上面）。只留 http(s) 的原链接；没有原链接就连前面的分隔线一起去掉。
+    /// 只认「分隔线 + 含相对链接的一行」，别的内容原样返回。
+    static func trimEpisodeFooter(markdown: String) -> String {
+        var lines = markdown.components(separatedBy: "\n")
+        guard let last = lines.lastIndex(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }),
+              lines[last].contains("](<../") || lines[last].contains("](../"),
+              let rule = lines[..<last].lastIndex(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }),
+              lines[rule].trimmingCharacters(in: .whitespaces) == "---" else { return markdown }
+        if let r = lines[last].range(of: #"\[原链接\]\(https?://[^)\s]+\)"#, options: .regularExpression) {
+            lines[last] = String(lines[last][r])
+        } else {
+            lines.removeSubrange(rule...last)
+        }
+        return lines.joined(separator: "\n")
+    }
+
     /// 文章开头 frontmatter 里的 url：只收 http/https、非本机地址。没有返回 nil
     static func sourceURL(markdown: String) -> URL? {
         let lines = markdown.split(separator: "\n", maxSplits: 80, omittingEmptySubsequences: false)
