@@ -886,7 +886,8 @@ def test_make_release_package_contents(tmp_path):
     rel = {n[len(prefix):] for n in names if n.startswith(prefix)}
     for must in ("bin/spark-cloud", "cloud/__main__.py", "cloud/api/server.py", "cloud/worker/main.py",
                  "cloud/processing/seam.py", "core/__init__.py", "apps/__init__.py", "apps/summit/pipeline.py",
-                 "requirements.txt"):
+                 "apps/insight/pipeline.py", "apps/insight/llm.py", "apps/insight/vault.py",
+                 "apps/insight/output_paths.py", "requirements.txt"):
         assert must in rel, must
     for n in rel:
         parts = n.split("/")
@@ -895,7 +896,11 @@ def test_make_release_package_contents(tmp_path):
         assert not parts[-1].startswith("test_") and parts[-1] != "conftest.py", n
         assert parts[0] in ("", "bin", "cloud", "core", "apps", "requirements.txt"), n
         if parts[0] == "apps" and len(parts) > 2:
-            assert parts[1] == "summit", n
+            assert parts[1] in {"summit", "insight"}, n
+            if parts[1] == "insight":
+                assert len(parts) == 3 and parts[-1] in {
+                    "__init__.py", "llm.py", "output_paths.py", "pipeline.py", "vault.py",
+                }, n
     # 不覆盖已有的包
     again = subprocess.run([_bash(), str(MAKE_RELEASE), "HEAD", str(tmp_path)], capture_output=True, text=True,
                            timeout=120)

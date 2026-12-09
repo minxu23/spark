@@ -199,7 +199,9 @@ def test_meeting_minutes_owned_by_submitter(setup, monkeypatch, pasted):
     def mock_llm(prompt, backend, **options):
         assert source in prompt and "另一个账号" not in prompt
         assert backend == "openrouter" and options["api_key"] == KEY
-        return "## 行动项\nAlice 完成测试交付。"
+        assert "行动项只写记录中已经分派或明确答应做的事" in prompt
+        notes = "## 行动项\nAlice 完成测试交付。"
+        return f"```markdown\n{notes}\n```" if pasted else notes
 
     monkeypatch.setattr(llm, "complete", mock_llm)
     with closing(db.connect(db.db_path(str(root)))) as conn:
@@ -208,7 +210,8 @@ def test_meeting_minutes_owned_by_submitter(setup, monkeypatch, pasted):
         assert run_one(conn, str(root), report_jobs.load_cipher(), "test/model", files.Limits(), threading.Event(), pytest.fail)
     job = call(client, "GET", REPORTS, alice).json["jobs"][0]
     assert job["status"] == "done" and job["path"].startswith("Spark/会议/会议纪要/")
-    assert "## 行动项" in read_owned(client, alice, bob, job["path"])
+    saved = read_owned(client, alice, bob, job["path"])
+    assert "## 行动项" in saved and "```" not in saved
 
 
 @pytest.mark.parametrize("provider_fails", [False, True])

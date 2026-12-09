@@ -9,9 +9,8 @@
 #
 # - 只读仓库：不切分支、不改工作区、不写仓库里的任何文件。输出目录不能在仓库里面。
 # - 只打已提交的内容（git archive），工作区里没提交的改动、.git、.claude、node_modules 都不会进包。
-# - 只带这几样：bin/spark-cloud、cloud/、core/、apps/__init__.py、apps/summit/、requirements.txt。
-#   cloud/processing/seam.py 只导入 apps.summit。不带测试、点开头的文件、文档、web/、server/、tools/、
-#   别的 apps（手机、Mac、读书这些）。
+# - 包含 cloud/、core/、应用入口、依赖列表和云端处理所需的 Summit 与 Insight 模块。
+#   不打包测试、隐藏文件、Web 源码、桌面客户端或工具。
 # - 输出文件已存在就停下，不覆盖。
 
 set -euo pipefail
@@ -50,7 +49,8 @@ sum_file="$file.sha256"
 [ ! -e "$sum_file" ] || fail "已有 ${sum_file}，不覆盖"
 
 # 包里要有的东西。缺一样就停下（比如给了一个很老的提交）。
-paths=(bin/spark-cloud cloud core apps/__init__.py apps/summit requirements.txt)
+paths=(bin/spark-cloud cloud core apps/__init__.py apps/summit
+       apps/insight/{__init__,llm,output_paths,pipeline,vault}.py requirements.txt)
 for p in "${paths[@]}"; do
 	git -C "$repo" cat-file -e "$sha:$p" 2>/dev/null || fail "提交 $short 里没有 $p"
 done
