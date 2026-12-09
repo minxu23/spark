@@ -755,8 +755,8 @@ struct CloudArticleView: View {
             error = CloudMineRules.notOpenableText + "：" + (ref.path as NSString).lastPathComponent
             return
         }
+        let path = current
         do {
-            let path = current
             let r = ref.priv ? try await privateText(path) : try await CloudStore.shared.article(path)
             guard path == current else { return }
             let b = Markdown.stripPreamble(Markdown.parse(r.text))
@@ -766,6 +766,8 @@ struct CloudArticleView: View {
             loaded = true
         } catch is CancellationError {
         } catch {
+            // 旧请求晚于新请求报错：不覆盖新页签的状态
+            guard path == current else { return }
             self.error = cloudMessage(error)
         }
     }
