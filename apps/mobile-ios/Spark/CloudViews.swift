@@ -212,6 +212,8 @@ struct CloudArticleRef: Hashable {
     let meta: String
     /// 我的（私有区）里的文件：从 /private/file 读，不取图
     var priv = false
+    /// 播客单集的几份稿子（/public/latest 的 episode_files）：两份以上才给页签
+    var episodeFiles: [CloudEpisodeFile] = []
 }
 
 /// 我的（私有区）的文件清单排成文件夹和文件。只有纯逻辑
@@ -370,7 +372,8 @@ struct CloudView: View {
         }
         ForEach(items) { item in
             PlainLink(value: CloudArticleRef(path: item.path, title: item.title,
-                                             meta: [item.subName, CloudParse.dayLabel(item.date)].filter { !$0.isEmpty }.joined(separator: " · "))) {
+                                             meta: [item.subName, CloudParse.dayLabel(item.date)].filter { !$0.isEmpty }.joined(separator: " · "),
+                                             episodeFiles: item.episodeFiles)) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(item.title).font(.heading(17)).foregroundStyle(p.ink).lineSpacing(2)
                     Text([item.subName, CloudParse.dayLabel(item.date), item.recCount > 0 ? "\(item.recCount) 人推荐" : ""]
@@ -687,7 +690,13 @@ struct CloudArticleView: View {
     @State private var store = CloudStore.shared
     @State private var gen0 = CloudSession.shared.generation
     @State private var recommending = false
+    /// 播客单集正在读的那份稿子；nil 是条目的主文件（ref.path）。推荐始终推主文件
+    @State private var reading: String?
+    @State private var pageWidth: CGFloat = 0
     @Environment(\.dismiss) private var dismiss
+
+    private var files: [CloudEpisodeFile] { ref.priv || ref.episodeFiles.count < 2 ? [] : ref.episodeFiles }
+    private var current: String { reading ?? ref.path }
 
     var body: some View {
         ScrollView {
@@ -702,7 +711,7 @@ struct CloudArticleView: View {
                 } else {
                     MarkdownView(blocks: blocks)
                         .environment(\.mdOfflineOnly, true)      // 外链图不取，公式网页不联网
-                        .environment(\.mdCloudImage, { [path = ref.path, priv = ref.priv] src in
+                        .environment(\.mdCloudImage, { [path = current, priv = ref.priv] src in
                             guard !priv, let full = CloudPath.imagePath(article: path, src: src) else { return nil }
                             return await CloudStore.shared.image(full)
                         })
@@ -711,10 +720,13 @@ struct CloudArticleView: View {
             .padding(.horizontal, 20).padding(.vertical, 16)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
         .readableColumn()
         .pageStyle()
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            // 播客单集：小结、整理稿、文字记录切换，跟书架里读单集一样放在导航栏正中
+            if !files.isEmpty { ToolbarItem(placement: .principal) { tabPicker } }
             // 公共库的条目才能推荐；「我的」里的不行
             if !ref.priv && store.canRecommend {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -723,7 +735,7 @@ struct CloudArticleView: View {
             }
         }
         .sheet(isPresented: $recommending) { CloudRecommendSheet(path: ref.path, title: ref.title) }
-        .task(id: ref.path) { gen0 = session.generation; await load() }
+        .task(id: current) { gen0 = session.generation; await load() }
         // 退出登录、换服务器、登录过期：这一篇是旧服务器的内容，清空并退回上一页
         .onChange(of: session.generation) { _, now in
             if now != gen0 { blocks = []; loaded = false; error = nil; dismiss() }
@@ -744,8 +756,11 @@ struct CloudArticleView: View {
             return
         }
         do {
-            let r = ref.priv ? try await privateText(ref.path) : try await CloudStore.shared.article(ref.path)
-            blocks = Markdown.stripPreamble(Markdown.parse(r.text))
+            let path = current
+            let r = ref.priv ? try await privateText(path) : try await CloudStore.shared.article(path)
+            guard path == current else { return }
+            let b = Markdown.stripPreamble(Markdown.parse(r.text))
+            blocks = files.first(where: { $0.path == path })?.role == .note ? Self.noteBody(b) : b
             cached = r.fromCache
             error = nil
             loaded = true
@@ -753,6 +768,46 @@ struct CloudArticleView: View {
         } catch {
             self.error = cloudMessage(error)
         }
+    }
+
+    /// 稿子页签：跟 ReaderShell.tabPicker 一样，窄屏（Duo 合上、SE）用 CompactTabs，别的用系统分段控件
+    @ViewBuilder
+    private var tabPicker: some View {
+        let tabs = files.compactMap { ReaderTab(rawValue: $0.role.rawValue) }
+        let sel = Binding<ReaderTab>(
+            get: { files.first(where: { $0.path == current }).flatMap { ReaderTab(rawValue: $0.role.rawValue) } ?? .note },
+            set: { t in
+                guard let f = files.first(where: { $0.role.rawValue == t.rawValue }), f.path != current else { return }
+                blocks = []; loaded = false; error = nil; cached = false
+                reading = f.path
+            })
+        if pageWidth > 0 && pageWidth < 390 {
+            CompactTabs(tabs: tabs, selection: sel)
+        } else {
+            Picker("稿子", selection: sel) {
+                ForEach(tabs, id: \.self) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .fixedSize()
+        }
+    }
+
+    /// 有页签时，小结文末「[整理稿](<../speech/…>) · [完整文字记录](<../transcripts/…>) · [原链接](…)」那行：
+    /// 前两个上面切换就是（手机上也点不开），只留原链接；没有原链接就连分隔线一起去掉
+    static func noteBody(_ blocks: [MDBlock]) -> [MDBlock] {
+        var out: [MDBlock] = []
+        var i = 0
+        while i < blocks.count {
+            if case .rule = blocks[i], i + 1 < blocks.count, case .paragraph(let next) = blocks[i + 1],
+               next.contains("](<../") || next.contains("](../") {
+                if let r = next.range(of: #"\[原链接\]\(https?://[^)\s]+\)"#, options: .regularExpression) {
+                    out.append(blocks[i]); out.append(.paragraph(String(next[r])))
+                }
+                i += 2; continue
+            }
+            out.append(blocks[i]); i += 1
+        }
+        return out
     }
 }
 

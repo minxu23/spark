@@ -1225,3 +1225,24 @@ def test_静态_macOS同证书不同构建删不掉别的构建写的条目_清�
     # iOS 的行为不变：iOS 分支里没有 Update 清空（write() 里原有的重复条目 Update 不算）
     other = _non_mac_lines(store)
     assert "blank(" not in other and "errSecInvalidOwnerEdit" not in other and "if d.isEmpty" not in other
+
+
+def test_播客单集_云端阅读页有稿子页签():
+    """手机云端读播客：用 /public/latest 的 episode_files 给「小结、整理稿、文字记录」页签，跟书架里读单集一样。"""
+    v = (SPARK / "CloudViews.swift").read_text()
+    # 条目把几份稿子带进阅读页
+    assert "episodeFiles: item.episodeFiles" in v
+    assert "var episodeFiles: [CloudEpisodeFile] = []" in v
+    # 页签放导航栏正中，窄屏用 CompactTabs；按正在读的那份取正文
+    assert "ToolbarItem(placement: .principal) { tabPicker }" in v
+    assert "CompactTabs(tabs: tabs, selection: sel)" in v
+    assert ".task(id: current)" in v
+    assert "CloudStore.shared.article(path)" in v
+    # 推荐始终推主文件
+    assert "CloudRecommendSheet(path: ref.path" in v
+    # 「我的」里的文件不给页签
+    assert "ref.priv || ref.episodeFiles.count < 2 ? []" in v
+    # 小结文末那行只留原链接
+    assert "static func noteBody" in v and "原链接" in v
+    stub = (SHARED / "CloudFixtureStub.swift").read_text()
+    assert '"episode_files": {"note"' in stub

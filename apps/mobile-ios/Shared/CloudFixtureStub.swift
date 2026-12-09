@@ -16,7 +16,7 @@ enum CloudFixtureStub {
 
     private static let latestPage1 = """
     {"items": [
-      {"sub_id": "p1", "sub_name": "示例播客", "kind": "episode", "title": "第三期：把笔记变成习惯", "date": "2026-12-03", "path": "Spark/播客/示例播客/speech/003_第三期.md", "scope": "public"},
+      {"sub_id": "p1", "sub_name": "示例播客", "kind": "episode", "title": "第三期：把笔记变成习惯", "date": "2026-12-03", "path": "Spark/播客/示例播客/notes/20261203 第三期.md", "scope": "public", "episode_files": {"note": "Spark/播客/示例播客/notes/20261203 第三期.md", "speech": "Spark/播客/示例播客/speech/20261203_第三期.md", "transcript": "Spark/播客/示例播客/transcripts/20261203_第三期.md"}},
       {"sub_id": "t1", "sub_name": "示例周刊", "kind": "article", "title": "一份给长期阅读者的清单", "date": "2026-12-02", "path": "Spark/信息/示例周刊/20261202_清单.md", "scope": "public"},
       {"sub_id": "p1", "sub_name": "示例播客", "kind": "episode", "title": "第二期：没有日期的一期", "date": "", "path": "Spark/播客/示例播客/speech/002_第二期.md", "scope": "public"}
     ], "next_before": "stub-page-2"}
@@ -99,6 +99,13 @@ enum CloudFixtureStub {
         case ("GET", "/public/file"):
             let p = q["path"] ?? ""
             if p.hasSuffix(".png") { return CloudResponse(status: 200, body: png, headers: ["content-type": "image/png"]) }
+            // 第三期：小结、整理稿、文字记录三份，阅读页上能切换
+            if p.hasSuffix("第三期.md") {
+                let text = p.contains("/notes/")
+                    ? "## 一句话\n\n这是第三期的小结。\n\n---\n[整理稿](<../speech/20261203_第三期.md>) · [完整文字记录](<../transcripts/20261203_第三期.md>) · [原链接](https://example.com/ep3)\n"
+                    : p.contains("/speech/") ? "这是第三期的整理稿。\n\n主持人：今天聊把笔记变成习惯。\n" : "这是第三期的文字记录。\n\n[00:00] 大家好。\n"
+                return CloudResponse(status: 200, body: Data(text.utf8), headers: ["content-type": "text/markdown"])
+            }
             if p.hasSuffix(".md") {
                 let text = "# 一份给长期阅读者的清单\n\n这是云端样例文章，只读：没有划线和批注。\n\n![示例图](attachments/x.png)\n\n- 先读标题，再读小结\n- 想留下的，存进自己的笔记库\n\n![外链图不取](https://example.com/a.png)\n"
                 return CloudResponse(status: 200, body: Data(text.utf8), headers: ["content-type": "text/markdown"])

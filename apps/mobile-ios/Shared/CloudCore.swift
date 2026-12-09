@@ -542,7 +542,7 @@ struct CloudCatalogItem: Equatable, Identifiable {
     let removed: Bool
 }
 
-struct CloudEpisodeFile: Equatable, Identifiable {
+struct CloudEpisodeFile: Hashable, Identifiable {
     enum Role: String, CaseIterable {
         case note, speech, transcript
 
