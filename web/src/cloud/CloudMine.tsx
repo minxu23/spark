@@ -75,7 +75,9 @@ function relativeImage(notePath: string, src: string): string | null {
   }
 }
 
-export function PrivateReader({ path, token, onExpired }: { path: string; token: string; onExpired: () => void }) {
+export function PrivateReader({ path, token, onExpired, onOpenNote }: {
+  path: string; token: string; onExpired: () => void; onOpenNote?: (path: string) => void;
+}) {
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [downloading, setDownloading] = useState(false);
@@ -125,6 +127,17 @@ export function PrivateReader({ path, token, onExpired }: { path: string; token:
     {markdown && (text !== null ? <article className="cloud-note">
       <Markdown remarkPlugins={[remarkGfm]} skipHtml components={{
         a({ href, children }) {
+          if (onOpenNote && href && !/^(?:[a-z][a-z0-9+.-]*:|\/|#)/iu.test(href)) {
+            try {
+              const relative = decodeURIComponent(href);
+              if (!relative.includes('/') && !relative.includes('\\') && /^\d{2} .+\.md$|^大会总结\.md$/u.test(relative)) {
+                return <button type="button" className="cloud-document-link"
+                  onClick={() => onOpenNote(path.slice(0, path.lastIndexOf('/') + 1) + relative)}>{children}</button>;
+              }
+            } catch {
+              // Leave malformed URLs as regular reader links.
+            }
+          }
           return <a href={href} rel="noreferrer">{children}</a>;
         },
         img({ src, alt }) {
@@ -140,13 +153,15 @@ export function PrivateReader({ path, token, onExpired }: { path: string; token:
   </>;
 }
 
-export default function CloudMine({ token, onExpired }: { token: string; onExpired: () => void }) {
+export default function CloudMine({ token, onExpired, tool }: {
+  token: string; onExpired: () => void; tool?: 'reading' | 'cleanup';
+}) {
   const [files, setFiles] = useState<PrivateFile[]>([]);
   const [usage, setUsage] = useState<PrivateUsage | null>(null);
   const [trash, setTrash] = useState<TrashListing | null>(null);
   const [editor, setEditor] = useState<{ path?: string } | null>(null);
-  const [showTrash, setShowTrash] = useState(false);
-  const [folder, setFolder] = useState(PRIVATE_ROOT);
+  const [showTrash, setShowTrash] = useState(tool === 'cleanup');
+  const [folder, setFolder] = useState(tool === 'reading' ? `${PRIVATE_ROOT}/笔记` : PRIVATE_ROOT);
   const [selected, setSelected] = useState<PrivateFile | null>(null);
   const [confirmPurge, setConfirmPurge] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
@@ -261,9 +276,10 @@ export default function CloudMine({ token, onExpired }: { token: string; onExpir
   }
 
   const retentionDays = trash?.retention_days ?? usage?.trash?.retention_days;
-  return <main className="container cloud-page" aria-busy={loading || busy}>
+  const Container = tool ? 'section' : 'main';
+  return <Container className={tool ? 'cloud-embedded-tool' : 'container cloud-page'} aria-busy={loading || busy}>
     <div className="cloud-page-heading">
-      <h1>我的</h1>
+      {tool ? <h2>{tool === 'cleanup' ? '数据清理' : '批注随记'}</h2> : <h1>我的</h1>}
       {!editor && <div className="cloud-options">
         {!showTrash && !selected && <button type="button" className="btn primary" disabled={loading || busy}
           onClick={() => setEditor({})}>写随手记</button>}
@@ -369,5 +385,5 @@ export default function CloudMine({ token, onExpired }: { token: string; onExpir
       </ul>
       {!loading && !error && !children.size && !visibleFiles.length && <p className="empty-box">这个文件夹是空的。</p>}
     </>}
-  </main>;
+  </Container>;
 }

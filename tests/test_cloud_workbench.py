@@ -10,7 +10,7 @@ from cloud import db
 from cloud.accounts import passwords, service, sessions
 from cloud.api.app import create_app
 from cloud.private import files, report_jobs
-from cloud.worker.workbench import run_one
+from cloud.worker.workbench import run_one, run_preview_once
 
 DOMAIN = "spark.example.com"
 REPORTS = "/api/v1/workbench/reports"
@@ -621,3 +621,231 @@ def test_private_playlist_passes_only_canonical_ids_to_caption_reader(tmp_path, 
     )
     assert calls == [vid]
     assert result == [("Opening remarks", f"https://www.youtube.com/watch?v={vid}", "Public captions from the meeting.")]
+
+
+
+def test_preview_and_generate_selected_meeting_documents(setup, monkeypatch):
+    from cloud.processing import seam
+    from cloud.worker import urlguard
+
+    root, app, (alice, bob) = setup
+    client = app.test_client()
+    agenda = "https://conference.example.org/program"
+    first = "https://www.youtube.com/watch?v=aaaaaaaaaaa"
+    second = "https://www.youtube.com/watch?v=bbbbbbbbbbb"
+    third = "https://www.youtube.com/watch?v=ccccccccccc"
+    seen = []
+
+    def playlist(url, limit):
+        return {"summit_title": "公开技术会议", "entries": [
+            {"url": first, "id": "aaaaaaaaaaa", "title": "Talk A", "duration": 300},
+            {"url": second, "id": "bbbbbbbbbbb", "title": "Talk B", "duration": 500},
+            {"url": third, "id": "ccccccccccc", "title": "Main Stage", "is_raw_session": True},
+        ]}
+
+    def get_page(url, _):
+        assert url == agenda
+        return (b'<div class="event"><div class="event-time">9:00 AM</div><a href="' + second.encode()
+                + b'">B</a></div>', url)
+
+    def captions(url, directory, limit, stop, *, subtitle):
+        assert url in (first, second)
+        assert subtitle == "en"
+        seen.append(url)
+        return [(("Talk B" if url == second else "Talk A"), url, f"{url[-1]} testing transcript")]
+
+    monkeypatch.setattr(seam, "private_youtube_entries", playlist)
+    monkeypatch.setattr(urlguard, "fetch_private", get_page)
+    route = "/api/v1/workbench/meeting-topics"
+    request = {"link_text": "https://www.youtube.com/playlist?list=PL-example", "agenda_url": agenda}
+    assert call(client, "POST", route, json=request).status_code == 401
+    assert call(client, "POST", route, alice, json={**request, "agenda_url": "http://localhost/"}).status_code == 400
+    response = call(client, "POST", route, alice, json=request)
+    assert response.status_code == 202, response.json
+    result_uri = f"{route}/{response.json['id']}"
+    assert call(client, "GET", result_uri, bob).status_code == 404
+    assert call(client, "GET", result_uri, alice).json["status"] == "queued"
+    with closing(db.connect(db.db_path(str(root)))) as conn:
+        assert run_preview_once(conn, report_jobs.load_cipher(), threading.Event(), pytest.fail)
+    state = call(client, "GET", result_uri, alice).json
+    assert state["status"] == "done", state
+    preview = state["result"]
+    assert preview["title"] == "公开技术会议"
+    assert preview["agenda_matched"] == 1
+    assert [item["url"] for item in preview["entries"]] == [second, first, third]
+    assert preview["entries"][-1]["full_session"]
+    assert call(client, "GET", result_uri, bob).status_code == 404
+
+    def generate_summary(title, text, length, key, model, stop):
+        assert length == "detailed" and key == KEY
+        return f"{title} 的议题小结"
+
+    def generate_speech(title, text, subtitle, language, key, model, stop):
+        assert (subtitle, language, key) == ("en", "separate", KEY)
+        return [("整理稿（中文）", "中文版"), ("整理稿（英文）", "English version")]
+
+    monkeypatch.setattr(seam, "private_youtube_material", captions)
+    monkeypatch.setattr(seam, "private_topic_summary", generate_summary)
+    monkeypatch.setattr(seam, "private_speech_scripts", generate_speech)
+    monkeypatch.setattr(seam, "private_meeting", lambda title, text, *args:
+                        "# 大会总结\n\n" + text if text.index("Talk B") < text.index("Talk A") else pytest.fail())
+    payload = {"kind": "meeting", "title": "公开技术会议", "links": [second, first],
+               "api_key": KEY, "consent": True, "meeting_options": {
+                   "outputs": ["transcript", "summary", "speech", "overall"], "subtitle": "en",
+                   "speech_language": "separate", "summary_length": "detailed",
+               }}
+    response = call(client, "POST", REPORTS, alice, json=payload)
+    assert response.status_code == 202, response.json
+    with closing(db.connect(db.db_path(str(root)))) as conn:
+        assert run_one(conn, str(root), report_jobs.load_cipher(), "test/model", files.Limits(), threading.Event(), pytest.fail)
+    assert seen == [second, first]
+    job, = call(client, "GET", REPORTS, alice).json["jobs"]
+    assert job["status"] == "done" and job["path"].endswith("/会议导览.md"), job
+    folder = job["path"].rsplit("/", 1)[0]
+    overview = read_owned(client, alice, bob, job["path"])
+    assert "01 整理稿（中文）.md" in overview and "02 议题小结.md" in overview
+    assert "Main Stage" not in overview and overview.index("Talk B") < overview.index("Talk A")
+    assert "b testing transcript" in read_owned(client, alice, bob, f"{folder}/01 文字记录.md")
+    assert "English version" in read_owned(client, alice, bob, f"{folder}/02 整理稿（英文）.md")
+    assert "Talk A 的议题小结" in read_owned(client, alice, bob, f"{folder}/02 议题小结.md")
+    assert "大会总结" in read_owned(client, alice, bob, f"{folder}/大会总结.md")
+
+
+def test_meeting_only_saves_transcript_without_provider_key_or_consent(setup, monkeypatch):
+    from core import llm
+
+    root, app, (alice, bob) = setup
+    client = app.test_client()
+    monkeypatch.setattr(llm, "complete", lambda *args, **kwargs: pytest.fail("transcript only used a provider"))
+    request = {"kind": "meeting", "title": "私有记录", "transcript": "已有的私有会议原文。",
+               "meeting_options": {"outputs": ["transcript"]}}
+    assert call(client, "POST", REPORTS, alice, json=request).status_code == 202
+    with closing(db.connect(db.db_path(str(root)))) as conn:
+        assert run_one(conn, str(root), report_jobs.load_cipher(), "test/model", files.Limits(), threading.Event(), pytest.fail)
+    job, = call(client, "GET", REPORTS, alice).json["jobs"]
+    assert job["status"] == "done", job
+    folder = job["path"].rsplit("/", 1)[0]
+    assert "已有的私有会议原文" in read_owned(client, alice, bob, f"{folder}/01 文字记录.md")
+    assert call(client, "GET", PRIVATE_FILE, alice, query_string={"path": f"{folder}/大会总结.md"}).status_code == 404
+
+
+def test_manual_feed_preview_and_selected_import_are_account_scoped(setup, monkeypatch):
+    from cloud.worker import private_feed
+    from cloud.worker.workbench import run_feed_once
+
+    root, app, (alice, bob) = setup
+    client = app.test_client()
+    entries = [{"id": char * 64, "title": title, "day": "20261208",
+                "link": "https://example.org/article", "body": "公开来源的正文", "audio": "", "ext": ""}
+               for char, title in [("a", "保留这篇"), ("b", "不导入这篇")]]
+    monkeypatch.setattr(private_feed, "load", lambda url: entries)
+    request = {"title": "手动信息订阅", "kind": "track", "url": "https://example.org/feed", "run_mode": "manual"}
+    response = call(client, "POST", FEEDS, alice, json=request)
+    assert response.status_code == 201, response.json
+    item_id = response.json["id"]
+    route = f"{FEEDS}/{item_id}/candidates"
+    with closing(db.connect(db.db_path(str(root)))) as conn:
+        def run():
+            assert run_feed_once(conn, str(root), report_jobs.load_cipher(), "test/model", files.Limits(),
+                                 threading.Event(), pytest.fail)
+        run()
+        assert call(client, "GET", TREE, alice).json["files"] == []
+        inbox = "/api/v1/workbench/subscription-inbox?kind=track"
+        assert len(call(client, "GET", inbox, alice).json["items"]) == 2
+        assert not call(client, "GET", inbox, bob).json["items"]
+        selection = {"items": ["a" * 64]}
+        assert call(client, "POST", route, bob, json=selection).status_code == 404
+        assert call(client, "POST", route, alice, json=selection).status_code == 202
+        assert call(client, "POST", route, alice, json=selection).status_code == 202
+        run()
+        library = "/api/v1/workbench/subscription-library?kind=track"
+        item, = call(client, "GET", library, alice).json["items"]
+        assert item["title"] == "保留这篇"
+        assert "公开来源的正文" in read_owned(client, alice, bob, item["path"])
+        assert call(client, "GET", library, bob).json["items"] == []
+        remaining, = call(client, "GET", inbox, alice).json["items"]
+        assert remaining["title"] == "不导入这篇" and not remaining["requested"]
+
+
+def test_temporary_capture_finishes_once_and_clears_processing_key(setup, monkeypatch):
+    from cloud.worker import urlguard
+    from cloud.worker.workbench import run_feed_once
+    from core import llm
+
+    root, app, (alice, bob) = setup
+    client = app.test_client()
+    public = b"<html><head><title>Example</title></head><body><article><p>One-time source content.</p></article></body></html>"
+    monkeypatch.setattr(urlguard, "fetch_private", lambda url, limit: (public, url))
+    monkeypatch.setattr(llm, "complete", lambda *args, **kwargs: "临时小结")
+    request = {"title": "临时阅读", "kind": "track", "url": "https://example.org/article",
+               "run_mode": "once", "model_key": KEY, "consent": True}
+    response = call(client, "POST", FEEDS, alice, json=request)
+    assert response.status_code == 201, response.json
+    with closing(db.connect(db.db_path(str(root)))) as conn:
+        args = (conn, str(root), report_jobs.load_cipher(), "test/model", files.Limits(),
+                threading.Event(), pytest.fail)
+        assert run_feed_once(*args)
+        row = conn.execute("SELECT enabled, config FROM private_feeds").fetchone()
+        assert tuple(row) == (0, b"")
+        assert not run_feed_once(*args)
+    item, = call(client, "GET", TREE, alice).json["files"]
+    assert "临时小结" in read_owned(client, alice, bob, item["path"])
+
+
+def test_stop_leaves_account_transcriptions_pending(setup):
+    root, app, (alice, bob) = setup
+    client = app.test_client()
+    route = "/api/v1/workbench/transcriptions"
+    response = call(client, "PUT", route, alice, json={"action": "stop"})
+    assert response.json == {"paused": True, "stopped": True, "max_pending": 8}
+    assert not call(client, "GET", REPORTS, bob).json["transcription_queue"]["paused"]
+    request = {"title": "待转写", "url": "https://example.org/sample.mp3", "api_key": KEY, "consent": True}
+    assert call(client, "POST", "/api/v1/workbench/transcription-links", alice, json=request).status_code == 202
+    with closing(db.connect(db.db_path(str(root)))) as conn:
+        assert report_jobs.claim(conn) is None
+        assert call(client, "PUT", route, alice, json={"action": "resume"}).json["paused"] is False
+        assert report_jobs.claim(conn)["kind"] == "transcribe"
+
+
+@pytest.mark.parametrize(("variant", "marker"), [("reading", "阅读复盘"), ("topic", "时间线"),
+                                                 ("clips", "以前的剪藏"), ("discuss", "我的问题")])
+def test_report_variants_use_only_selected_private_notes(setup, monkeypatch, variant, marker):
+    from core import llm
+
+    root, app, (alice, bob) = setup
+    client = app.test_client()
+    sha = add_source(client, alice, "# 一份私有读物\n\n只有 Alice 的内容。")
+    add_source(client, bob, "# 不应被读取的内容")
+    calls = []
+
+    def generate(prompt, backend, **options):
+        assert marker in prompt and "一份私有读物" in prompt and "不应被读取" not in prompt
+        assert backend == "openrouter" and options["model"] == "test/custom"
+        calls.append(prompt)
+        return "TITLE: 测试复盘\n\n## 核对\n生成完成。"
+
+    monkeypatch.setattr(llm, "complete", generate)
+    request = {**body("review", sha), "report_options": {"variant": variant, "focus": "我的问题", "model": "test/custom"}}
+    response = call(client, "POST", REPORTS, alice, json=request)
+    assert response.status_code == 202, response.json
+    with closing(db.connect(db.db_path(str(root)))) as conn:
+        assert run_one(conn, str(root), report_jobs.load_cipher(), "test/model", files.Limits(), threading.Event(), pytest.fail)
+    assert len(calls) == 1
+    job, = call(client, "GET", REPORTS, alice).json["jobs"]
+    assert "生成完成" in read_owned(client, alice, bob, job["path"])
+
+
+def test_private_annotations_save_reflection_without_losing_marks(setup):
+    _, app, (alice, bob) = setup
+    client = app.test_client()
+    sha = add_source(client, alice, "# 标题\n\n==记下来的话==[^note-1]\n\n[^note-1]: 原批注\n")
+    endpoint = "/api/v1/reading/annotations"
+    query = {"path": NOTE}
+    payload = {"path": NOTE, "sha": sha, "reflection": "读完以后留下的想法"}
+    assert call(client, "GET", endpoint, bob, query_string=query).status_code == 404
+    assert call(client, "PUT", endpoint, bob, json=payload).status_code == 404
+    response = call(client, "PUT", endpoint, alice, json=payload)
+    assert response.status_code == 200, response.json
+    assert response.json["items"][0]["notes"] == ["原批注"]
+    assert response.json["reflection"] == payload["reflection"]
+    assert call(client, "PUT", endpoint, alice, json=payload).status_code == 412

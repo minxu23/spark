@@ -58,11 +58,15 @@ const CLOUD_API_METHODS = new Map([
   ['/private/file', ['GET', 'PUT', 'DELETE']],
   ['/private/trash', ['GET']],
   ['/workbench/reports', ['GET', 'POST']],
+  ['/workbench/meeting-topics', ['POST']],
   ['/workbench/transcriptions', ['POST', 'PUT']],
   ['/workbench/transcription-links', ['POST']],
   ['/workbench/subscriptions', ['GET', 'POST']],
+  ['/workbench/subscription-inbox', ['GET']],
+  ['/workbench/subscription-library', ['GET']],
   ['/reading/flags', ['GET', 'PUT']],
   ['/reading/jottings', ['GET', 'POST', 'PUT']],
+  ['/reading/annotations', ['GET', 'PUT']],
 ]);
 const TRASH_ITEM_ROUTE = /^\/private\/trash\/[0-9]{8}-[0-9]{6}-[a-f0-9]{16}(\/restore)?$/;
 
@@ -70,6 +74,8 @@ function cloudMethods(route) {
   if (/^\/follows\/[A-Za-z0-9_-]+$/.test(route)) return ['PUT', 'DELETE'];
   if (/^\/workbench\/subscriptions\/[0-9a-f]{32}$/.test(route)) return ['PUT', 'DELETE'];
   if (/^\/workbench\/subscriptions\/[0-9a-f]{32}\/items$/.test(route)) return ['GET'];
+  if (/^\/workbench\/subscriptions\/[0-9a-f]{32}\/candidates$/.test(route)) return ['GET', 'POST'];
+  if (/^\/workbench\/meeting-topics\/[0-9a-f]{32}$/.test(route)) return ['GET'];
   if (/^\/workbench\/transcriptions\/[0-9a-f]{32}$/.test(route)) return ['DELETE'];
   const trashItem = TRASH_ITEM_ROUTE.exec(route);
   if (trashItem) return [trashItem[1] ? 'POST' : 'DELETE'];

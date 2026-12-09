@@ -253,6 +253,8 @@ test('云端代理保留会话与文档路径，隔离个人版令牌并拒绝�
     { method: 'GET', route: '/private/usage' },
     { method: 'GET', route: '/workbench/reports' },
     { method: 'POST', route: '/workbench/reports' },
+    { method: 'POST', route: '/workbench/meeting-topics' },
+    { method: 'GET', route: `/workbench/meeting-topics/${feedId}` },
     { method: 'POST', route: '/workbench/transcriptions', headers: {
       'Content-Type': 'multipart/form-data; boundary=test-recording',
     }, body: '--test-recording--' },
@@ -260,6 +262,10 @@ test('云端代理保留会话与文档路径，隔离个人版令牌并拒绝�
     { method: 'DELETE', route: `/workbench/transcriptions/${feedId}` },
     { method: 'POST', route: '/workbench/transcription-links' },
     { method: 'GET', route: '/workbench/subscriptions' },
+    { method: 'GET', route: '/workbench/subscription-inbox?kind=track' },
+    { method: 'GET', route: '/workbench/subscription-library?kind=track' },
+    { method: 'POST', route: `/workbench/subscriptions/${feedId}/candidates` },
+    { method: 'GET', route: `/workbench/subscriptions/${feedId}/candidates` },
     { method: 'GET', route: `/workbench/subscriptions/${feedId}/items` },
     { method: 'POST', route: '/workbench/subscriptions' },
     { method: 'PUT', route: `/workbench/subscriptions/${feedId}` },
@@ -267,6 +273,8 @@ test('云端代理保留会话与文档路径，隔离个人版令牌并拒绝�
     { method: 'GET', route: '/reading/flags?flag=starred' },
     { method: 'PUT', route: '/reading/flags' },
     { method: 'GET', route: `/reading/jottings?${query}` },
+    { method: 'GET', route: `/reading/annotations?${query}` },
+    { method: 'PUT', route: '/reading/annotations' },
     { method: 'POST', route: '/reading/jottings' },
     { method: 'PUT', route: '/reading/jottings' },
     { method: 'GET', route: privatePath },
@@ -319,7 +327,10 @@ test('云端代理保留会话与文档路径，隔离个人版令牌并拒绝�
 });
 
 test('上游不可达时返回 502 JSON', async () => {
-  const deadUpstreamPort = upstreamPort + 1000;
+  const deadUpstream = http.createServer((request) => request.socket.destroy());
+  const deadUpstreamPort = await new Promise((resolve) => {
+    deadUpstream.listen(0, '127.0.0.1', () => resolve(deadUpstream.address().port));
+  });
   const offlineServer = createAppServer({
     distDir: tempDist,
     upstreamUrl: `http://127.0.0.1:${deadUpstreamPort}`,
@@ -334,5 +345,6 @@ test('上游不可达时返回 502 JSON', async () => {
     assert.match(data.error, /无法连接到 Spark 后端服务/);
   } finally {
     await new Promise((resolve) => offlineServer.close(resolve));
+    await new Promise((resolve) => deadUpstream.close(resolve));
   }
 });

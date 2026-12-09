@@ -5,9 +5,10 @@ import type { PrivateFeed, PrivateFeedItem } from './api';
 
 const STATUS = { queued: '已排队', running: '正在检查', done: '已检查', failed: '检查失败' };
 
-export default function CloudPrivateFeeds({ token, enabled, kind, onExpired, onOpenNote }: {
+export default function CloudPrivateFeeds({ token, enabled, kind, onExpired, onOpenNote, workbenchTools }: {
   token: string;
   enabled: boolean;
+  workbenchTools?: boolean;
   kind: PrivateFeed['kind'];
   onExpired: () => void;
   onOpenNote: (path: string, title: string) => void;
@@ -21,6 +22,7 @@ export default function CloudPrivateFeeds({ token, enabled, kind, onExpired, onO
   const [error, setError] = useState('');
   const [version, setVersion] = useState(0);
   const [removing, setRemoving] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState<string | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -30,7 +32,7 @@ export default function CloudPrivateFeeds({ token, enabled, kind, onExpired, onO
       try {
         const feeds = await listPrivateFeeds(token, controller.signal);
         if (controller.signal.aborted) return;
-        const matching = feeds.filter((feed) => feed.kind === kind);
+        const matching = feeds.filter((feed) => feed.kind === kind && feed.run_mode !== 'once');
         setItems(matching);
         if (selected) {
           const entries = await listPrivateFeedItems(token, selected.id, controller.signal);
@@ -57,7 +59,9 @@ export default function CloudPrivateFeeds({ token, enabled, kind, onExpired, onO
     const read = (field: string) => String(fields.get(field) ?? '').trim();
     const data = {
       title: read('title'), url: read('url'), kind, model_key: read('model_key'),
-      asr_key: read('asr_key'), consent: fields.get('consent') === 'on',
+      asr_key: read('asr_key'),
+      run_mode: workbenchTools && fields.get('run_mode') === 'manual' ? 'manual' as const : 'auto' as const,
+      summary_length: read('summary_length') || 'medium', consent: fields.get('consent') === 'on',
     };
     if ((data.model_key || data.asr_key) && !data.consent) {
       setError('请确认密钥托管和自动处理授权。');
@@ -81,13 +85,15 @@ export default function CloudPrivateFeeds({ token, enabled, kind, onExpired, onO
     }
   }
 
-  async function change(id: string, action: Parameters<typeof changePrivateFeed>[2]) {
+  async function change(id: string, action: Parameters<typeof changePrivateFeed>[2],
+    options?: Parameters<typeof changePrivateFeed>[3]) {
     if (busy) return;
     setBusy(true);
     setError('');
     try {
-      await changePrivateFeed(token, id, action);
+      await changePrivateFeed(token, id, action, options);
       setRemoving(null);
+      setRenaming(null);
       if (action === 'remove' && selected?.id === id) setSelected(null);
       setVersion((current) => current + 1);
     } catch (error) {
@@ -104,7 +110,15 @@ export default function CloudPrivateFeeds({ token, enabled, kind, onExpired, onO
     <h2>{label}订阅</h2>
     {error && <p className="error-banner" role="alert">{error}</p>}
     {enabled && <form className="cloud-panel cloud-form" onSubmit={add}>
-      <p>每小时检查更新，将新条目保存到「我的」私有库。</p>
+      {workbenchTools ? <>
+        <label htmlFor="feed-run-mode">处理方式</label>
+        <select id="feed-run-mode" name="run_mode"><option value="manual">查看新条目后勾选</option>
+          <option value="auto">自动导入新条目</option></select>
+        <label htmlFor="feed-summary-length">小结篇幅</label>
+        <select id="feed-summary-length" name="summary_length" defaultValue="medium">
+          <option value="short">简洁</option><option value="medium">标准</option><option value="detailed">详细</option>
+        </select>
+      </> : <p>每小时检查更新，将新条目保存到「我的」私有库。</p>}
       <label htmlFor="feed-title">订阅名称</label>
       <input id="feed-title" name="title" maxLength={100} required disabled={busy} />
       <label htmlFor="feed-url">{kind === 'podcast' ? 'HTTPS RSS、Atom、播客主页或 Apple Podcasts 节目链接' : 'HTTPS RSS、Atom 或网站主页'}</label>
@@ -127,11 +141,19 @@ export default function CloudPrivateFeeds({ token, enabled, kind, onExpired, onO
       {items?.map((item) => <li key={item.id} className="cloud-list-item cloud-private-row">
         <div>
           <h3>{item.title}</h3>
-          <p className="cloud-muted">{item.kind === 'podcast' ? '播客' : '信息'} · {item.host} · {item.enabled
+          <p className="cloud-muted">{item.kind === 'podcast' ? '播客' : '信息'} · {item.host} · {item.run_mode === 'manual' ? '手动导入 · ' : ''}{item.enabled
             ? STATUS[item.status] : '已暂停'}{item.detail && ` · ${item.detail}`}</p>
         </div>
         <div className="cloud-workbench-modes">
-          {removing === item.id ? <>
+          {renaming === item.id ? <form className="cloud-options" onSubmit={(event) => {
+            event.preventDefault();
+            const title = String(new FormData(event.currentTarget).get('title') ?? '').trim();
+            if (title) void change(item.id, 'rename', { title });
+          }}>
+            <input aria-label="订阅新名称" name="title" defaultValue={item.title} maxLength={100} required disabled={busy} />
+            <button type="submit" className="btn sm" disabled={busy}>保存名称</button>
+            <button type="button" className="btn sm" onClick={() => setRenaming(null)}>取消</button>
+          </form> : removing === item.id ? <>
             <p>移除订阅后，已导入的笔记会保留。</p>
             <button type="button" className="btn sm" disabled={busy} onClick={() => void change(item.id, 'remove')}>确认移除</button>
             <button type="button" className="btn sm" disabled={busy} onClick={() => setRemoving(null)}>取消</button>
@@ -146,6 +168,13 @@ export default function CloudPrivateFeeds({ token, enabled, kind, onExpired, onO
               onClick={() => void change(item.id, 'check')}>立即检查</button>
             <button type="button" className="btn sm" disabled={busy || !enabled}
               onClick={() => void change(item.id, item.enabled ? 'pause' : 'resume')}>{item.enabled ? '暂停' : '继续'}</button>
+            {workbenchTools && <>
+              <button type="button" className="btn sm" disabled={busy || !enabled} onClick={() => setRenaming(item.id)}>改名</button>
+              <button type="button" className="btn sm" disabled={busy || !enabled || item.status === 'running'}
+                onClick={() => void change(item.id, 'mode', { run_mode: item.run_mode === 'manual' ? 'auto' : 'manual' })}>
+                {item.run_mode === 'manual' ? '改为自动导入' : '改为手动导入'}
+              </button>
+            </>}
             <button type="button" className="btn sm" disabled={busy} onClick={() => setRemoving(item.id)}>移除</button>
           </>}
         </div>

@@ -74,10 +74,14 @@ LOGGED_IN_PRIVATE = {
     ("private.trash_list", "GET"), ("private.trash_restore", "POST"), ("private.trash_purge", "DELETE"),
     ("reading.flags", "GET"), ("reading.update_flag", "PUT"), ("reading.read_jotting", "GET"),
     ("reading.save_jotting", "POST"), ("reading.save_jotting", "PUT"),
+    ("reading.annotations", "GET"), ("reading.annotations", "PUT"),
     ("workbench.reports", "GET"), ("workbench.submit_report", "POST"), ("workbench.submit_transcription", "POST"),
+    ("workbench.meeting_topics", "POST"), ("workbench.meeting_topics_result", "GET"),
     ("workbench.private_subscriptions", "GET"), ("workbench.add_subscription", "POST"),
     ("workbench.change_subscription", "PUT"), ("workbench.change_subscription", "DELETE"),
     ("workbench.subscription_items", "GET"), ("workbench.change_transcription_queue", "PUT"),
+    ("workbench.subscription_inbox", "GET"), ("workbench.subscription_library", "GET"),
+    ("workbench.subscription_candidates", "GET"), ("workbench.subscription_candidates", "POST"),
     ("workbench.cancel_transcription", "DELETE"), ("workbench.submit_transcription_link", "POST"),
 }
 # 扫一遍时放在最后的（会换掉或作废 A 的令牌）
@@ -680,7 +684,8 @@ def test_9_worker和processing不导入private():
         "cloud/worker/private_trash.py": {"cloud.private", "cloud.private.files",
                                           "cloud.private.trash", "cloud.private.vaults"},
         "cloud/worker/workbench.py": {"cloud.private", "cloud.private.audio", "cloud.private.feeds",
-                                      "cloud.private.files", "cloud.private.report_jobs", "cloud.private.vaults"},
+                                     "cloud.private.files", "cloud.private.meeting_previews",
+                                     "cloud.private.report_jobs", "cloud.private.vaults"},
     }
     for sub in ("worker", "processing"):
         files_ = _py(CLOUD / sub)

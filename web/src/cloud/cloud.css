@@ -415,3 +415,43 @@
   justify-self: start;
   margin: 0 0 0.75rem;
 }
+
+.cloud-meeting-topics {
+  display: grid;
+  gap: 0.5rem;
+}
+.cloud-meeting-topics :is(h3, p) {
+  margin: 0;
+}
+.cloud-meeting-topics label small {
+  display: block;
+}
+.cloud-meeting-outputs,
+.cloud-meeting-agenda {
+  border: 1px solid var(--line, #ddd9d0);
+  border-radius: 0.6rem;
+  min-width: 0;
+  padding: 0.6rem 0.8rem;
+}
+.cloud-meeting-outputs {
+  display: grid;
+  gap: 0.4rem;
+  margin: 0;
+}
+.cloud-meeting-agenda[open] > * + * {
+  margin-top: 0.5rem;
+}
+.cloud-document-link {
+  appearance: none;
+  background: none;
+  border: 0;
+  color: var(--accent, #2253aa);
+  cursor: pointer;
+  font: inherit;
+  padding: 0;
+  text-decoration: underline;
+}
+
+.cloud-feed-picks { margin-top: 0.75rem; }
+.cloud-feed-picks small { display: block; }
+.cloud-embedded-tool { min-width: 0; }

@@ -25,10 +25,12 @@ export default function CloudTranscriptionQueue({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [view, setView] = useState<'all' | 'pending' | 'history'>('all');
   const queue = listing.transcription_queue;
   const jobs = listing.jobs.filter(({ kind }) => kind === 'transcribe');
   const waiting = jobs.filter(({ status }) => status === 'queued').length;
   const running = jobs.some(({ status }) => status === 'running');
+  const finished = jobs.filter(({ status }) => status === 'done' || status === 'failed').length;
   const cap = queue?.max_pending ?? 1;
   const available = Math.max(0, cap - waiting - Number(running));
   const maxBytes = listing.audio_max_bytes ?? 24000000;
@@ -79,6 +81,7 @@ export default function CloudTranscriptionQueue({
         }
       }
       form.reset();
+      setView('all');
     } catch (error) {
       showError(error);
     } finally {
@@ -87,7 +90,7 @@ export default function CloudTranscriptionQueue({
     }
   }
 
-  async function change(jobId?: string) {
+  async function change(queueAction: 'pause' | 'resume' | 'stop', jobId?: string) {
     setBusy(true);
     setError('');
     setNotice('');
@@ -96,7 +99,7 @@ export default function CloudTranscriptionQueue({
         await cancelTranscription(token, jobId);
         onRefresh();
       } else {
-        onQueueChange(await setTranscriptionPaused(token, !queue?.paused));
+        onQueueChange(await setTranscriptionPaused(token, queueAction));
       }
     } catch (error) {
       showError(error);
@@ -111,12 +114,17 @@ export default function CloudTranscriptionQueue({
     {notice && <p role="status">{notice}</p>}
     <div className="cloud-page-heading">
       <h2>转写队列</h2>
-      {queue && <button type="button" className="btn" disabled={busy} onClick={() => void change()}>
-        {queue.paused ? '续跑' : '暂停'}
-      </button>}
+      {queue && <div className="cloud-options">
+        <button type="button" className="btn" onClick={onRefresh} disabled={busy}>刷新队列</button>
+        <button type="button" className="btn primary" disabled={busy} onClick={() =>
+          void change(queue.paused ? 'resume' : 'pause')}>{queue.stopped ? '开始转写' : queue.paused ? '续跑' : '暂停'}</button>
+        {listing.workbench_tools && !queue.stopped && <button type="button" className="btn" disabled={busy || (!waiting && !running)}
+          onClick={() => void change('stop')}>停止这一批</button>}
+      </div>}
     </div>
     {queue && <p className="cloud-muted" aria-live="polite">
-      {queue.paused ? (running ? '当前录音完成后暂停' : '已暂停') : (running ? '正在转写' : '队列已开启')}
+      {queue.stopped ? (running ? '当前录音完成后停止' : '已停止，待转写项目保留')
+        : queue.paused ? (running ? '当前录音完成后暂停' : '已暂停') : (running ? '正在转写' : '队列已开启')}
       {waiting > 0 && ` · 待转写 ${waiting} 项`}
     </p>}
     <div className="ws-nav cloud-source-switch" role="group" aria-label="录音来源">
@@ -146,8 +154,16 @@ export default function CloudTranscriptionQueue({
         {busy ? '正在提交…' : available ? '加入转写队列' : '转写队列已满'}
       </button>
     </form>
+    <div className="cloud-options" role="group" aria-label="转写任务列表">
+      <button type="button" className="btn sm" aria-pressed={view === 'all'} onClick={() => setView('all')}>全部</button>
+      <button type="button" className="btn sm" aria-pressed={view === 'pending'} onClick={() => setView('pending')}>
+        队列（{waiting + Number(running)}）</button>
+      <button type="button" className="btn sm" aria-pressed={view === 'history'} onClick={() => setView('history')}>
+        转写历史（{finished}）</button>
+    </div>
     {jobs.length > 0 && <ul className="cloud-list">
-      {jobs.map((job) => <li key={job.id} className="cloud-list-item cloud-private-row">
+      {jobs.filter(({ status }) => view === 'all' || (status === 'queued' || status === 'running') === (view === 'pending'))
+        .map((job) => <li key={job.id} className="cloud-list-item cloud-private-row">
         <div>
           <h3>{job.title}</h3>
           <p className="cloud-muted">{STATUS[job.status]}{job.error && ` · ${job.error}`}</p>
@@ -156,7 +172,7 @@ export default function CloudTranscriptionQueue({
           if (job.path) onOpenNote(job.path, job.title);
         }}>查看文字记录</button>}
         {queue && job.status === 'queued' && <button type="button" className="btn sm" disabled={busy}
-          aria-label={`移出队列 ${job.title}`} onClick={() => void change(job.id)}>移出队列</button>}
+          aria-label={`移出队列 ${job.title}`} onClick={() => void change('stop', job.id)}>移出队列</button>}
       </li>)}
     </ul>}
   </section>;

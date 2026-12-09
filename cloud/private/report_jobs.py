@@ -104,17 +104,19 @@ def list_for_account(conn, account_id: str) -> list[dict]:
 
 
 def transcription_queue(conn, account_id):
-    return {
-        "paused": conn.execute(
-            "SELECT 1 FROM private_transcription_pauses WHERE account_id = ?", (account_id,),
-        ).fetchone() is not None,
-        "max_pending": MAX_TRANSCRIPTIONS,
-    }
+    row = conn.execute("SELECT stopped FROM private_transcription_pauses WHERE account_id = ?", (account_id,)).fetchone()
+    state = {"paused": row is not None, "max_pending": MAX_TRANSCRIPTIONS}
+    if row is not None and row["stopped"]:
+        state["stopped"] = True
+    return state
 
 
-def set_paused(conn, account_id, paused):
+def set_paused(conn, account_id, paused, *, stopped=False):
     if paused:
-        conn.execute("INSERT OR IGNORE INTO private_transcription_pauses (account_id) VALUES (?)", (account_id,))
+        conn.execute(
+            "INSERT INTO private_transcription_pauses (account_id, stopped) VALUES (?, ?)"
+            " ON CONFLICT (account_id) DO UPDATE SET stopped = excluded.stopped", (account_id, int(stopped)),
+        )
     else:
         conn.execute("DELETE FROM private_transcription_pauses WHERE account_id = ?", (account_id,))
     return transcription_queue(conn, account_id)

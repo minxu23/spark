@@ -233,6 +233,7 @@ export interface ReportJob {
 export interface TranscriptionQueue {
   paused: boolean;
   max_pending: number;
+  stopped?: boolean;
 }
 
 export interface ReportListing {
@@ -241,6 +242,8 @@ export interface ReportListing {
   max_sources: number;
   audio_formats?: string[];
   max_links?: number;
+  meeting_preview?: number;
+  workbench_tools?: boolean;
   transcription_queue?: TranscriptionQueue;
   audio_max_bytes?: number;
 }
@@ -256,6 +259,46 @@ export async function getReports(token: string, signal: AbortSignal): Promise<Re
   }
 }
 
+export interface MeetingTopic {
+  url: string;
+  title: string;
+  track: string;
+  speaker: string;
+  day: string;
+  time: string;
+  duration: number | null;
+  full_session: boolean;
+}
+
+export interface MeetingPreview {
+  title: string;
+  entries: MeetingTopic[];
+  missing: number[];
+  truncated: boolean;
+  agenda_matched: number;
+}
+
+export type MeetingOutput = 'transcript' | 'summary' | 'speech' | 'overall';
+
+export async function previewMeeting(token: string, linkText: string, agendaUrl: string): Promise<MeetingPreview> {
+  const response = await request('/workbench/meeting-topics',
+    jsonBody('POST', { link_text: linkText, agenda_url: agendaUrl }), token);
+  const { id } = await response.json() as { id: string };
+  const path = '/workbench/meeting-topics/' + encodeURIComponent(id);
+  const stopAt = Date.now() + 90_000;
+  while (Date.now() < stopAt) {
+    await new Promise(resolve => setTimeout(resolve, 1200));
+    const state = await (await request(path, {}, token)).json() as {
+      status: ReportJob['status']; result?: MeetingPreview;
+    };
+    if (state.status === 'done' && state.result) return state.result;
+    if (state.status === 'failed') {
+      throw new Error('无法读取议题列表或官网议程，请核对链接。');
+    }
+  }
+  throw new Error('议题还在读取，可以稍后点「获取议题列表」重试。');
+}
+
 export async function submitReport(token: string, report: {
   kind: Exclude<ReportJob['kind'], 'transcribe'>;
   title: string;
@@ -263,6 +306,9 @@ export async function submitReport(token: string, report: {
   sources: Pick<PrivateFile, 'path' | 'sha'>[];
   transcript?: string;
   link_text?: string;
+  links?: string[];
+  meeting_options?: { outputs: MeetingOutput[]; summary_length: string; speech_language: string; subtitle: string };
+  report_options?: { variant: string; focus: string; depth: string; model: string; days: number; months: number };
   consent: boolean;
 }): Promise<ReportJob> {
   if (new TextEncoder().encode(JSON.stringify(report)).length > 64 * 1024) {
@@ -283,9 +329,9 @@ export async function submitTranscriptionLink(token: string, item: {
   return (await request('/workbench/transcription-links', jsonBody('POST', item), token)).json();
 }
 
-export async function setTranscriptionPaused(token: string, paused: boolean): Promise<TranscriptionQueue> {
+export async function setTranscriptionPaused(token: string, action: 'pause' | 'resume' | 'stop'): Promise<TranscriptionQueue> {
   return (await request('/workbench/transcriptions', jsonBody('PUT', {
-    action: paused ? 'pause' : 'resume',
+    action,
   }), token)).json();
 }
 
@@ -298,6 +344,7 @@ export interface PrivateFeed {
   title: string;
   host: string;
   kind: 'podcast' | 'track';
+  run_mode?: 'auto' | 'manual' | 'once';
   enabled: 0 | 1;
   status: ReportJob['status'];
   detail: string | null;
@@ -310,14 +357,16 @@ export async function listPrivateFeeds(token: string, signal: AbortSignal): Prom
 
 export async function addPrivateFeed(token: string, feed: {
   title: string; url: string; kind: PrivateFeed['kind']; model_key: string; asr_key: string; consent: boolean;
+  run_mode?: 'auto' | 'manual' | 'once'; summary_length?: string;
 }): Promise<PrivateFeed> {
   return (await request('/workbench/subscriptions', jsonBody('POST', feed), token)).json();
 }
 
-export async function changePrivateFeed(token: string, id: string, action: 'check' | 'pause' | 'resume' | 'remove'):
+export async function changePrivateFeed(token: string, id: string, action: 'check' | 'pause' | 'resume' | 'remove' | 'rename' | 'mode',
+  options?: { title?: string; run_mode?: 'auto' | 'manual' }):
 Promise<void> {
   await request('/workbench/subscriptions/' + encodeURIComponent(id),
-    action === 'remove' ? { method: 'DELETE' } : jsonBody('PUT', { action }), token);
+    action === 'remove' ? { method: 'DELETE' } : jsonBody('PUT', { action, ...options }), token);
 }
 
 export interface PrivateFeedItem {
@@ -387,4 +436,46 @@ Promise<PrivateFile> {
     throw new ApiError('随手记太长，请缩短后再保存。', 413);
   }
   return (await request('/reading/jottings', jsonBody(original ? 'PUT' : 'POST', payload), token)).json();
+}
+
+
+export interface PrivateFeedCandidate {
+  item_id: string;
+  title: string;
+  published: string;
+  requested: number;
+  enabled: number;
+  feed_id: string;
+  feed_title: string;
+}
+
+export async function subscriptionInbox(token: string, kind: PrivateFeed['kind'], signal: AbortSignal):
+Promise<PrivateFeedCandidate[]> {
+  return (await (await request('/workbench/subscription-inbox?kind=' + kind, { signal }, token)).json()).items;
+}
+
+export async function subscriptionLibrary(token: string, kind: PrivateFeed['kind'], signal: AbortSignal):
+Promise<Array<PrivateFeedItem & { feed_id: string; feed_title: string }>> {
+  return (await (await request('/workbench/subscription-library?kind=' + kind, { signal }, token)).json()).items;
+}
+
+export async function importFeedCandidates(token: string, id: string, items: string[]) {
+  return (await request('/workbench/subscriptions/' + encodeURIComponent(id) + '/candidates',
+    jsonBody('POST', { items }), token)).json() as Promise<{ queued: number }>;
+}
+
+
+export interface PrivateAnnotations {
+  sha: string;
+  reflection: string;
+  items: Array<{ section: string; mark: string; notes: string[] }>;
+  loose: string[];
+}
+
+export async function readAnnotations(token: string, path: string, signal: AbortSignal): Promise<PrivateAnnotations> {
+  return (await request('/reading/annotations' + pathQuery(path), { signal }, token)).json();
+}
+
+export async function saveReflection(token: string, path: string, sha: string, reflection: string): Promise<PrivateAnnotations> {
+  return (await request('/reading/annotations', jsonBody('PUT', { path, sha, reflection }), token)).json();
 }

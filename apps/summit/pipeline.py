@@ -1083,7 +1083,7 @@ def _extract_entry_id(url: str) -> str:
 _TRAILING_VIDEO_TAG_RE = re.compile(r"\s*\[Video\]\s*$", re.IGNORECASE)
 
 
-def fetch_agenda_order(agenda_url: str, entries: Optional[list[dict]] = None) -> dict:
+def fetch_agenda_order(agenda_url: str, entries: Optional[list[dict]] = None, *, http_get=None) -> dict:
     """抓取会议官网议程页面，尽量解析出每场议题对应的 YouTube 视频、以及它在议程里的真实顺序
     （按"天 -> 时间 -> 分会场"排序，同一时间不同分会场按分会场名做稳定排序）。
 
@@ -1103,10 +1103,10 @@ def fetch_agenda_order(agenda_url: str, entries: Optional[list[dict]] = None) ->
     返回 {"matched": {<video_id>: {"order": int, "day":, "track":, "time":, "agenda_title":,
     "agenda_speaker":}}}，order 是可以直接用于排序的整数，值本身没有业务含义。
     """
-    html_bytes = sources.http_get(agenda_url)
-    soup = BeautifulSoup(html_bytes, "lxml")
+    fetch = http_get or sources.http_get
+    soup = BeautifulSoup(fetch(agenda_url), "lxml")
     from .agenda import fetch_fnvirtual_agenda
-    dynamic = fetch_fnvirtual_agenda(soup, agenda_url, entries or [], sources.http_get)
+    dynamic = fetch_fnvirtual_agenda(soup, agenda_url, entries or [], fetch)
     if dynamic is not None:
         return dynamic
 

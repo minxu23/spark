@@ -125,3 +125,39 @@ def save_jotting():
     result = files.write(pv, cache, path, encoded,
                          if_none_match=creating, if_match=base, limits=limits())
     return jsonify(result), 201 if creating else 200
+
+
+
+@bp.route("/annotations", methods=["GET", "PUT"], provide_automatic_options=False)
+def annotations():
+    from cloud.api.private import limits, private_root
+    from cloud.private import files
+    from core import annotations as notes
+
+    data = request.get_json(silent=True) if request.method == "PUT" else None
+    if request.method == "PUT" and not isinstance(data, dict):
+        raise ApiError(400, "bad_request", "请选择要更新的读后感")
+    path = data.get("path") if data is not None else request.args.get("path")
+    _document("private", path)
+    pv, cache = private_root()
+    raw, sha = files.read(pv, cache, path)
+    text = _jotting_text(raw)
+    if data is not None:
+        expected, body = data.get("sha"), data.get("reflection")
+        if not isinstance(expected, str) or not _SHA.fullmatch(expected):
+            raise ApiError(400, "bad_request", "请重新打开这篇笔记")
+        if expected != sha:
+            raise files.PreconditionFailed(sha)
+        if not isinstance(body, str) or len(body) > 6000:
+            raise ApiError(400, "bad_request", "读后感最多 6000 字")
+        text = notes.with_reflection(text, body)
+        try:
+            encoded = text.encode("utf-8")
+        except UnicodeEncodeError:
+            raise ApiError(400, "bad_text_encoding", "读后感需要是有效的 UTF-8 文本") from None
+        sha = files.write(pv, cache, path, encoded, if_match=sha, limits=limits())["sha"]
+    note = notes.reading_note(text)
+    items = [{"section": item["section"][:120], "mark": item["mark"][:1000],
+              "notes": [entry[:1000] for entry in item["notes"][:20]]} for item in note["items"][:60]]
+    return jsonify({"sha": sha, "reflection": note["reflection"][:6000], "items": items,
+                    "loose": [item[:1000] for item in note["loose"][:40]]})
