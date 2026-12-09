@@ -18,7 +18,7 @@ TYPES = {
     ".mpeg": "audio/mpeg", ".mpga": "audio/mpeg", ".m4a": "audio/mp4",
     ".ogg": "audio/ogg", ".wav": "audio/wav", ".webm": "audio/webm",
 }
-_STAGE = re.compile(r"[0-9a-f]{32}\.tmp")
+_STAGE = re.compile(r"(?:audio-)?[0-9a-f]{32}\.tmp")
 
 
 def extension(name: str) -> str:
@@ -34,7 +34,7 @@ def stage(pv, cache, upload, limits) -> tuple[str, str]:
     upload.stream.seek(0)
     if not 0 < size <= MAX_BYTES:
         raise ApiError(413, "too_large", "录音必须大于 0 且不超过 24 MB")
-    name = uuid.uuid4().hex + ".tmp"
+    name = "audio-" + uuid.uuid4().hex + ".tmp"
     with vaults.vault_lock(pv):
         used = files.usage(pv, cache, fresh=True)
         if used.entries >= limits.max_entries or used.total + files.disk_bytes(size) > limits.quota_bytes:

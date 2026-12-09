@@ -581,7 +581,7 @@ def test_别的接口请求体上限仍是64KB_逐条核对(world):
     app, ta = world["app"], world["ta"]
     seen_put = seen_audio = False
     for rule in app.url_map.iter_rules():
-        url = rule.rule.replace("<sub_id>", "p1").replace("<feed_id>", "a" * 32)
+        url = rule.rule.replace("<sub_id>", "p1").replace("<feed_id>", "a" * 32).replace("<job_id>", "a" * 32)
         for m in sorted(rule.methods - {"HEAD", "OPTIONS"}):
             for tok in (ta, None):
                 headers = {"Host": DOMAIN}

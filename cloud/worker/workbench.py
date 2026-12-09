@@ -15,7 +15,7 @@ from core.api_v1.errors import ApiError
 from cloud import config
 from cloud.db import connect, db_path, open_db
 from cloud.private import audio, feeds, files, report_jobs, vaults
-from cloud.worker import private_feed, urlguard
+from cloud.worker import private_feed, private_links, urlguard
 
 MAX_NOTE_CHARS = 12_000
 POLL_SECONDS = 2
@@ -36,8 +36,9 @@ def _name(text):
     return re.sub(r"[^\w -]", "", unicodedata.normalize("NFC", text))[:28].strip(" _-") or "未命名"
 
 
-def _day():
-    return datetime.now(timezone.utc).strftime("%Y%m%d")
+def _basename(job):
+    day = datetime.fromtimestamp(job["created_at"], timezone.utc).strftime("%Y%m%d")
+    return f"{day} {_name(job['title'])}-{job['id'][:12]}"
 
 
 def _read_sources(pv, cache, sources, max_chars=MAX_NOTE_CHARS):
@@ -53,14 +54,27 @@ def _read_sources(pv, cache, sources, max_chars=MAX_NOTE_CHARS):
     return inputs
 
 
-def _make_content(job, payload, pv, cache, key, model, stop):
+def _make_content(job, payload, pv, cache, key, model, limits, stop):
     kind, title = job["kind"], job["title"]
     if kind == "transcribe":
         ext = payload["ext"]
-        text = _seam().private_transcription(audio.read(pv, payload["audio"]), ext, audio.TYPES[ext], key)
+        if payload.get("linked"):
+            source = json.loads(key)
+            key = source["key"]
+            recording, _ = urlguard.fetch_private(source["url"], audio.MAX_BYTES)
+        else:
+            recording = audio.read(pv, payload["audio"])
+        text = _seam().private_transcription(recording, ext, audio.TYPES[ext], key)
         return f"# {title}\n\n{text}\n", key
     if kind == "meeting":
-        if isinstance(payload, dict) and payload.get("pasted"):
+        if isinstance(payload, dict) and payload.get("linked"):
+            options = json.loads(key)
+            key = options["key"]
+            materials, transcript = private_links.collect(_seam(), options["links"], stop.is_set)
+            material_path = f"Spark/会议/文字记录/{_basename(job)}.md"
+            kept = f"# {title}\n\n{materials}\n".replace(key, "[已隐藏]")
+            files.write(pv, cache, material_path, kept.encode("utf-8"), if_none_match=True, limits=limits)
+        elif isinstance(payload, dict) and payload.get("pasted"):
             pasted = json.loads(key)
             transcript, key = pasted["transcript"], pasted["key"]
         else:
@@ -71,13 +85,34 @@ def _make_content(job, payload, pv, cache, key, model, stop):
     return _seam().private_report(kind, title, _read_sources(pv, cache, payload), key, model, stop.is_set), key
 
 
+def _output_path(job, payload):
+    kind = job["kind"]
+    if kind == "transcribe" and payload.get("feed_id"):
+        return payload["output"]
+    folder = "会议" if kind in ("meeting", "transcribe") else "报告"
+    return f"Spark/{folder}/{report_jobs.KINDS[kind]}/{_basename(job)}.md"
+
+
+def _has_file(pv, cache, path):
+    try:
+        files.read(pv, cache, path)
+        return True
+    except ApiError as e:
+        if e.status != 404:
+            raise
+        return False
+
+
 def run_one(conn, data_root, cipher, model, limits, stop, log) -> bool:
     job = report_jobs.claim(conn)
     if job is None:
         return False
+    if stop.is_set():
+        report_jobs.release_claim(conn, job["id"])
+        return False
 
     error = "云端任务处理失败，请检查材料和本次使用的模型密钥后重试"
-    path = None
+    output = None
     payload, pv = None, None
     try:
         payload = json.loads(job["sources"])
@@ -86,15 +121,22 @@ def run_one(conn, data_root, cipher, model, limits, stop, log) -> bool:
             raise PermissionError()
         vaults.ensure(pv)
         cache = files.AccountCache(pv.account_id)
-        content, key = _make_content(job, payload, pv, cache, report_jobs.credential(cipher, job), model, stop)
-        if stop.is_set() or not report_jobs.account_active(conn, job["account_id"]):
+        transcribing = job["kind"] == "transcribe"
+        target = _output_path(job, payload)
+        if transcribing and payload.get("feed_id") and not feeds.get(conn, job["account_id"], payload["feed_id"]):
+            error = "这项播客订阅已移除"
             raise PermissionError()
-        kind = job["kind"]
-        folder = "会议" if kind in ("meeting", "transcribe") else "报告"
-        candidate = f"Spark/{folder}/{report_jobs.KINDS[kind]}/{_day()} {_name(job['title'])}-{job['id'][:12]}.md"
-        files.write(pv, cache, candidate, content.replace(key, "[已隐藏]").encode("utf-8"),
-                    if_none_match=True, limits=limits)
-        path = candidate
+        if transcribing and _has_file(pv, cache, target):
+            output = target  # 服务可能在文件落盘后、任务入账前退出。
+        else:
+            content, key = _make_content(job, payload, pv, cache, report_jobs.credential(cipher, job), model, limits, stop)
+            if ((stop.is_set() and not transcribing) or not report_jobs.account_active(conn, job["account_id"])):
+                raise PermissionError()
+            files.write(pv, cache, target, content.replace(key, "[已隐藏]").encode("utf-8"),
+                        if_none_match=True, limits=limits)
+            output = target
+    except private_links.NoMaterial:
+        error = "链接没有可读取的正文或字幕。可先转写录音，再选择文字记录整理。"
     except MeetingTooLong:
         error = "会议记录超过 18,000 字，请拆成较短的材料后重试"
     except files.PreconditionFailed:
@@ -106,28 +148,16 @@ def run_one(conn, data_root, cipher, model, limits, stop, log) -> bool:
             log(f"私有工作台任务失败（{e.code}）")
     except Exception as e:  # 文件内容、链接和密钥都不进日志
         log(f"私有工作台任务失败（{type(e).__name__}）")
-    finally:
-        if job["kind"] == "transcribe" and pv is not None and isinstance(payload, dict):
-            try:
-                audio.remove(pv, payload.get("audio", ""))
-            except OSError as e:
-                log(f"录音暂存清理失败（{type(e).__name__}）")
-    report_jobs.finish(conn, job["id"], path=path, error=None if path else error)
+    report_jobs.finish(conn, job["id"], path=output, error=None if output else error)
+    if job["kind"] == "transcribe" and pv is not None and isinstance(payload, dict):
+        try:
+            audio.remove(pv, payload.get("audio", ""))
+        except OSError as e:
+            log(f"录音暂存清理失败（{type(e).__name__}）")
     return True
 
 
 def _markdown(entry, options, model, stop):
-    transcript = ""
-    asr_failed = False
-    if options["asr_key"] and entry["audio"]:
-        try:
-            data, _ = urlguard.fetch_private(entry["audio"], audio.MAX_BYTES)
-            ext = entry["ext"]
-            if stop.is_set():
-                raise InterruptedError()
-            transcript = _seam().private_transcription(data, ext, audio.TYPES[ext], options["asr_key"])
-        except Exception:
-            asr_failed = True
     lines = [f"# {entry['title']}"]
     if entry["day"]:
         lines.append("发布时间：" + entry["day"])
@@ -135,7 +165,7 @@ def _markdown(entry, options, model, stop):
         lines.append(f"[查看原文](<{entry['link']}>)")
     if entry["audio"]:
         lines.append(f"[打开音频](<{entry['audio']}>)")
-    body = transcript or entry["body"]
+    body = entry["body"]
     summary_failed = False
     if options["model_key"] and body:
         try:
@@ -150,17 +180,24 @@ def _markdown(entry, options, model, stop):
             summary_failed = True
     if entry["body"]:
         lines += ["## 订阅源内容", entry["body"]]
-    if transcript:
-        lines += ["## 文字记录", transcript]
-    if asr_failed:
-        lines.append("自动转写未完成，已保留订阅源资料。")
     if summary_failed:
         lines.append("自动小结未完成，已保留原始资料。")
     text = "\n\n".join(lines) + "\n"
     for secret in (options["asr_key"], options["model_key"]):
         if secret:
             text = text.replace(secret, "[已隐藏]")
-    return text, asr_failed or summary_failed
+    return text, summary_failed
+
+
+def _queue_episode(conn, cipher, account_id, feed_id, path, entry, key):
+    if not (key and entry["audio"] and entry["ext"]):
+        return
+    job_input = {"linked": True, "ext": entry["ext"], "feed_id": feed_id,
+                 "output": path[:-3] + " 文字记录.md"}
+    report_jobs.enqueue(conn, cipher, account_id, "transcribe", entry["title"], job_input,
+                        json.dumps({"key": key, "url": entry["audio"]}),
+                        dedup_key=f"{feed_id}-{entry['id']}")
+
 
 
 def run_feed_once(conn, data_root, cipher, model, limits, stop, log) -> bool:
@@ -178,19 +215,16 @@ def run_feed_once(conn, data_root, cipher, model, limits, stop, log) -> bool:
         new = [entry for entry in private_feed.load(options["url"]) if not feeds.saved(conn, feed_id, entry["id"])]
         folder = "播客" if feed["kind"] == "podcast" else "信息"
         source = f"{_name(feed['title'])}-{feed_id[:10]}"
+        queue_full = False
         for entry in new[:FEED_BATCH]:
             if stop.is_set() or not feeds.active(conn, feed_id):
                 break
             day = f"{entry['day']} " if entry["day"] else ""
             proposed = f"Spark/{folder}/{source}/{day}{_name(entry['title'])}-{entry['id'][:12]}.md"
-            path = feeds.reserve(conn, feed_id, entry["id"], proposed)
+            path = feeds.reserve(conn, feed_id, entry["id"], proposed, entry["title"], entry["day"])
             if path is None:
                 continue
-            try:
-                files.read(pv, cache, path)
-            except ApiError as e:
-                if e.status != 404:
-                    raise
+            if not _has_file(pv, cache, path):
                 content, degraded = _markdown(entry, options, model, stop)
                 if stop.is_set() or not feeds.active(conn, feed_id):
                     break
@@ -199,11 +233,18 @@ def run_feed_once(conn, data_root, cipher, model, limits, stop, log) -> bool:
                 except files.PreconditionFailed:
                     pass   # 已写到保留的路径，不覆盖本人的文件。
                 incomplete += int(degraded)
+            try:
+                _queue_episode(conn, cipher, account_id, feed_id, path, entry, options["asr_key"])
+            except report_jobs.Busy:
+                queue_full = True
+                break
             feeds.mark_saved(conn, feed_id, entry["id"])
             count += 1
         more = len(new) > FEED_BATCH and count == FEED_BATCH
         ok = True
         detail = f"新增 {count} 条" + (f"，{incomplete} 条仅保留已有材料" if incomplete else "")
+        if queue_full:
+            detail += "。转写队列已满，剩余条目会在下次检查时继续。"
     except Exception as e:
         log(f"私人订阅检查失败（{type(e).__name__}）")
     feeds.finish(conn, feed_id, ok=ok, detail=detail, continue_batch=more)

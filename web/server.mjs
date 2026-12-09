@@ -58,7 +58,8 @@ const CLOUD_API_METHODS = new Map([
   ['/private/file', ['GET', 'PUT', 'DELETE']],
   ['/private/trash', ['GET']],
   ['/workbench/reports', ['GET', 'POST']],
-  ['/workbench/transcriptions', ['POST']],
+  ['/workbench/transcriptions', ['POST', 'PUT']],
+  ['/workbench/transcription-links', ['POST']],
   ['/workbench/subscriptions', ['GET', 'POST']],
   ['/reading/flags', ['GET', 'PUT']],
   ['/reading/jottings', ['GET', 'POST', 'PUT']],
@@ -68,6 +69,8 @@ const TRASH_ITEM_ROUTE = /^\/private\/trash\/[0-9]{8}-[0-9]{6}-[a-f0-9]{16}(\/re
 function cloudMethods(route) {
   if (/^\/follows\/[A-Za-z0-9_-]+$/.test(route)) return ['PUT', 'DELETE'];
   if (/^\/workbench\/subscriptions\/[0-9a-f]{32}$/.test(route)) return ['PUT', 'DELETE'];
+  if (/^\/workbench\/subscriptions\/[0-9a-f]{32}\/items$/.test(route)) return ['GET'];
+  if (/^\/workbench\/transcriptions\/[0-9a-f]{32}$/.test(route)) return ['DELETE'];
   const trashItem = TRASH_ITEM_ROUTE.exec(route);
   if (trashItem) return [trashItem[1] ? 'POST' : 'DELETE'];
   return CLOUD_API_METHODS.get(route);

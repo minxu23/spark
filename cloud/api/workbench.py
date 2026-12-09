@@ -10,9 +10,11 @@ from cloud.api.private import limits, private_root
 from cloud.private import audio, feeds, files, report_jobs
 from cloud.public import subscriptions as public_subscriptions
 from core.api_v1.errors import ApiError
+from core.sources import extract_urls
 
 bp = Blueprint("workbench", __name__)
 TRANSCRIBE_ENDPOINT = "workbench.submit_transcription"
+MAX_LINKS = 6
 
 
 def _cipher():
@@ -34,6 +36,19 @@ def _api_key(value, provider):
     return value
 
 
+def _https_url(value):
+    if not isinstance(value, str) or len(value) > 2048 or not value.isascii() or not value.isprintable():
+        raise ApiError(400, "bad_link", "请输入有效的 HTTPS 链接")
+    try:
+        url = public_subscriptions.check_url(value)
+        parts = urlsplit(url)
+        if parts.scheme != "https" or parts.fragment or parts.port not in (None, 443):
+            raise ValueError()
+    except ValueError:
+        raise ApiError(400, "bad_link", "请输入有效的 HTTPS 链接") from None
+    return url
+
+
 def _enqueue(cipher, kind, title, sources, api_key):
     try:
         return report_jobs.enqueue(db(), cipher, g.session.account_id, kind, title, sources, api_key)
@@ -49,6 +64,8 @@ def reports():
         "max_sources": report_jobs.MAX_SOURCES,
         "audio_max_bytes": audio.MAX_BYTES,
         "audio_formats": list(audio.TYPES),
+        "max_links": MAX_LINKS,
+        "transcription_queue": report_jobs.transcription_queue(db(), g.session.account_id),
     })
 
 
@@ -63,6 +80,21 @@ def submit_report():
         raise ApiError(400, "bad_request", "请选择洞察分析、综合复盘或会议整理")
     title = _title(data.get("title"))
     api_key = _api_key(data.get("api_key"), "OpenRouter")
+    links = data.get("links")
+    link_text = data.get("link_text")
+    if link_text is not None:
+        if links is not None or not isinstance(link_text, str) or len(link_text) > 18_000:
+            raise ApiError(400, "bad_request", "请粘贴包含有效链接的文字")
+        links = extract_urls(link_text)
+    if links is not None:
+        if kind != "meeting" or sources or data.get("transcript") is not None or not isinstance(links, list) \
+                or not 1 <= len(links) <= MAX_LINKS:
+            raise ApiError(400, "bad_request", f"会议整理可导入 1–{MAX_LINKS} 条链接")
+        links = list(dict.fromkeys(_https_url(link) for link in links))
+        job = _enqueue(cipher, kind, title, {"linked": True},
+                       json.dumps({"key": api_key, "links": links}, ensure_ascii=False))
+        return jsonify(job), 202
+
     transcript = data.get("transcript")
     if kind == "meeting" and transcript is not None:
         if not isinstance(transcript, str) or not transcript.strip() or len(transcript) > report_jobs.MEETING_MAX_CHARS or sources:
@@ -118,6 +150,48 @@ def submit_transcription():
         gate.leave()
 
 
+@bp.route("/transcriptions", methods=["PUT"], provide_automatic_options=False)
+def change_transcription_queue():
+    _cipher()
+    body = request.get_json(silent=True)
+    action = body.get("action") if isinstance(body, dict) else None
+    if action not in ("pause", "resume"):
+        raise ApiError(400, "bad_request", "请选择暂停或续跑")
+    return jsonify(report_jobs.set_paused(db(), g.session.account_id, action == "pause"))
+
+
+@bp.route("/transcriptions/<job_id>", methods=["DELETE"], provide_automatic_options=False)
+def cancel_transcription(job_id):
+    if not report_jobs.ID_PATTERN.fullmatch(job_id):
+        raise ApiError(404, "not_found", "没有这项转写任务")
+    try:
+        source = report_jobs.cancel_transcription(db(), g.session.account_id, job_id)
+    except report_jobs.AlreadyStarted:
+        raise ApiError(409, "conflict", "这项任务已经开始或结束") from None
+    if source is None:
+        raise ApiError(404, "not_found", "没有这项转写任务")
+    if "audio" in source:
+        pv, cache = private_root()
+        audio.remove(pv, source["audio"])
+        with cache.lock:
+            cache.usage = None
+    return jsonify({"ok": True})
+
+
+@bp.route("/transcription-links", methods=["POST"], provide_automatic_options=False)
+def submit_transcription_link():
+    cipher = _cipher()
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or body.get("consent") is not True:
+        raise ApiError(400, "bad_request", "请确认将本次录音交给 OpenAI 转写")
+    url = _https_url(body.get("url"))
+    ext = audio.extension(urlsplit(url).path)
+    title = _title(body.get("title"))
+    key = _api_key(body.get("api_key"), "OpenAI")
+    return jsonify(_enqueue(cipher, "transcribe", title, {"linked": True, "ext": ext},
+                            json.dumps({"url": url, "key": key}))), 202
+
+
 @bp.route("/subscriptions", methods=["GET"], provide_automatic_options=False)
 def private_subscriptions():
     return jsonify({"items": feeds.listing(db(), g.session.account_id), "interval_seconds": feeds.INTERVAL})
@@ -130,16 +204,11 @@ def add_subscription():
     if not isinstance(data, dict):
         raise ApiError(400, "bad_request", "请填写私人订阅")
     title = _title(data.get("title"))
-    kind, url = data.get("kind"), data.get("url")
-    if kind not in ("podcast", "track") or not isinstance(url, str) or len(url) > 2048 or not url.isprintable():
-        raise ApiError(400, "bad_request", "请选择播客或信息订阅，并填写 RSS/Atom 地址")
-    try:
-        url = public_subscriptions.check_url(url)
-        parts = urlsplit(url)
-        if parts.scheme != "https" or parts.fragment or parts.port not in (None, 443):
-            raise ValueError()
-    except ValueError:
-        raise ApiError(400, "bad_request", "请输入 HTTPS 的 RSS/Atom 地址") from None
+    kind = data.get("kind")
+    if kind not in ("podcast", "track"):
+        raise ApiError(400, "bad_request", "请选择播客或信息订阅")
+    url = _https_url(data.get("url"))
+    parts = urlsplit(url)
     model_key, asr_key = data.get("model_key", ""), data.get("asr_key", "")
     if model_key:
         model_key = _api_key(model_key, "OpenRouter")
@@ -179,3 +248,13 @@ def change_subscription(feed_id):
     if action == "check" and not result["enabled"]:
         raise ApiError(409, "subscription_paused", "请先恢复这个私人订阅")
     return jsonify(result)
+
+
+@bp.route("/subscriptions/<feed_id>/items", methods=["GET"], provide_automatic_options=False)
+def subscription_items(feed_id):
+    if not report_jobs.ID_PATTERN.fullmatch(feed_id):
+        raise ApiError(404, "not_found", "没有这个私人订阅")
+    items = feeds.items(db(), g.session.account_id, feed_id)
+    if items is None:
+        raise ApiError(404, "not_found", "没有这个私人订阅")
+    return jsonify({"items": items})

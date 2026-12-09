@@ -513,13 +513,14 @@ def _apply_rss_titles(raw_entries: list, feed_url: str) -> list:
 _CHANNEL_SUBTAB_EXCLUDE_RE =re.compile(r"/(shorts|streams|playlists|community|store|about)(/|$|\?)", re.IGNORECASE)
 
 
-def _fetch_youtube_playlist(url: str, recent: int = 0, cookies: Optional["CookieSource"] = None) -> dict:
+def _fetch_youtube_playlist(url: str, recent: int = 0, cookies: Optional["CookieSource"] = None, *,
+                            playlist_limit: int = 0) -> dict:
     """轻量拉取播放列表元数据（不解析每条视频的完整信息，速度快）。
     url 先规范化成 YouTube 自己的链接再交给 yt-dlp（见 parse_youtube_url）。
 
     recent>0 且是频道页（从新到旧排）时只翻到最新的 recent 期：大频道有上千期，
     全部翻一遍要几十秒，检查新单集用不着。返回里 capped=True 表示后面可能还有。
-    播放列表的顺序由作者定，不截。"""
+    播放列表默认按作者顺序全部列出；云端私有导入可显式限制条目数。"""
     link = _require_youtube(url)
     url = link.url
     ydl_opts = {
@@ -529,6 +530,8 @@ def _fetch_youtube_playlist(url: str, recent: int = 0, cookies: Optional["Cookie
         "skip_download": True,
         "ignoreerrors": True,
     }
+    if playlist_limit > 0:
+        ydl_opts["playlistend"] = playlist_limit
     if recent > 0 and link.channel_path:
         ydl_opts["playlistend"] = recent
     else:

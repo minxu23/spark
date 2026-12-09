@@ -234,7 +234,6 @@ def test_transcription_staging_and_cleanup(setup, monkeypatch, provider_fails):
     assert upload(alice, "false").status_code == 400
     assert upload(alice, filename="private-name.txt").status_code == 400
     assert upload(alice).status_code == 202
-    assert upload(alice).status_code == 409
     staged, = (root / "users").glob("*/tmp/*.tmp")
     assert staged.stat().st_mode & 0o777 == 0o600
     assert staged.read_bytes() == data
@@ -326,10 +325,18 @@ def test_private_feed_roundtrip(setup, monkeypatch, kind):
         path = entry["path"]
         expected_folder = "播客" if kind == "podcast" else "信息"
         assert path.startswith(f"Spark/{expected_folder}/")
+        feed_items = call(client, "GET", route + "/items", alice)
+        assert feed_items.json["items"] == [{"path": path, "title": "第一期", "published": ""}]
+        assert call(client, "GET", route + "/items", bob).status_code == 404
         notes = read_owned(client, alice, bob, path)
         assert "测试订阅小结" in notes and "订阅资料" in notes
         if kind == "podcast":
-            assert "测试播客文字记录" in notes
+            assert fetched.count(audio_url) == 0
+            assert run_one(conn, str(root), report_jobs.load_cipher(), "test/model", files.Limits(),
+                           threading.Event(), pytest.fail)
+            transcription = call(client, "GET", REPORTS, alice).json["jobs"][0]
+            assert transcription["path"].startswith("Spark/播客/")
+            assert "测试播客文字记录" in read_owned(client, alice, bob, transcription["path"])
             assert fetched.count(audio_url) == 1
         else:
             assert audio_url not in fetched and "文字记录" not in notes
@@ -430,3 +437,187 @@ def test_recording_provider_request_uses_fixed_endpoint(monkeypatch):
 
     monkeypatch.setattr(http.client, "HTTPSConnection", Connection)
     assert seam.private_transcription(b"RIFF", ".wav", "audio/wav", "fixture-recording-key") == "fixture provider transcription"
+
+
+def test_linked_meeting_uses_imported_text_and_stores_sources_separately(setup, monkeypatch):
+    from cloud.worker import urlguard
+    from core import llm
+
+    root, app, (alice, bob) = setup
+    client = app.test_client()
+    html_url = "https://example.org/meeting?token=private-link-token"
+    captions = "https://media.example.org/recording.vtt"
+    requests = []
+
+    def fetch(url, limit):
+        requests.append(url)
+        if url == html_url:
+            return (b"<html><head><title>Meeting notes</title></head><body><article>"
+                    b"<p>Alice agreed to deploy the revised documentation by Friday.</p>"
+                    b"</article></body></html>"), url
+        assert url == captions
+        return b"WEBVTT\n\n00:00:01.000 --> 00:00:05.000\nBob will review the test results.\n\n", url
+
+    def generate(prompt, provider, **config):
+        assert "Alice agreed to deploy" in prompt and "Bob will review" in prompt
+        assert "private-link-token" not in prompt
+        assert provider == "openrouter" and config["api_key"] == KEY
+        return "## 行动项\n两条公开材料已经整理。"
+
+    monkeypatch.setattr(urlguard, "fetch_private", fetch)
+    monkeypatch.setattr(llm, "complete", generate)
+    payload = {"kind": "meeting", "title": "链接会议", "sources": [], "api_key": KEY,
+               "link_text": f"资料一：{html_url}\n字幕：{captions}", "consent": True}
+    invalid = call(client, "POST", REPORTS, alice, json={**payload, "link_text": "http://example.org/transcript"})
+    assert invalid.status_code == 400
+    queued = call(client, "POST", REPORTS, alice, json=payload)
+    assert queued.status_code == 202, queued.json
+    with closing(db.connect(db.db_path(str(root)))) as conn:
+        row = conn.execute("SELECT sources, credential FROM private_report_jobs").fetchone()
+        assert "example.org" not in row["sources"] and b"private-link-token" not in row["credential"]
+        assert run_one(conn, str(root), report_jobs.load_cipher(), "test/model", files.Limits(), threading.Event(), pytest.fail)
+    assert requests == [html_url, captions]
+    job = call(client, "GET", REPORTS, alice).json["jobs"][0]
+    assert job["status"] == "done", job
+    assert "两条公开材料" in read_owned(client, alice, bob, job["path"])
+    material, = [item["path"] for item in call(client, "GET", TREE, alice).json["files"]
+                 if item["path"].startswith("Spark/会议/文字记录/")]
+    saved = read_owned(client, alice, bob, material)
+    assert "Alice agreed" in saved and "Bob will review" in saved and "private-link-token" not in saved
+
+
+def test_pause_transcription_queue_and_resume_after_restart(setup, monkeypatch):
+    from io import BytesIO
+
+    from cloud.private import files, vaults
+    from cloud.processing import seam
+    from cloud.worker import urlguard
+
+    root, app, (alice, bob) = setup
+    client = app.test_client()
+    submitted = []
+    recording = b"RIFF fixture"
+    remote_audio = "https://media.example.org/recording.mp3?token=private-audio"
+
+    def enqueue(token, title):
+        result = call(client, "POST", TRANSCRIPTIONS, token, data={
+            "title": title, "consent": "true", "api_key": "fixture-openai-key",
+            "audio": (BytesIO(recording), title + ".wav"),
+        })
+        assert result.status_code == 202
+        return result.json
+
+    def action(token, value):
+        return call(client, "PUT", TRANSCRIPTIONS, token, json={"action": value})
+
+    def fetch(url, limit):
+        assert url == remote_audio
+        return b"test remote bytes", url
+
+    def transcribe(raw, ext, mime, key):
+        submitted.append(raw)
+        if raw == recording and len(submitted) == 2:
+            assert action(alice, "pause").json["paused"]  # the one already running still finishes
+        return "测试账号隔离与续跑。"
+
+    assert action(alice, "pause").json["paused"]
+    assert not call(client, "GET", REPORTS, bob).json["transcription_queue"]["paused"]
+    first = enqueue(alice, "甲上传")
+    discarded = enqueue(alice, "甲撤销")
+    bob_job = enqueue(bob, "乙上传")
+    second = call(client, "POST", "/api/v1/workbench/transcription-links", alice, json={
+        "title": "甲链接", "url": remote_audio, "api_key": "fixture-openai-key", "consent": True,
+    })
+    assert second.status_code == 202
+    cancelled = TRANSCRIPTIONS + "/" + discarded["id"]
+    assert call(client, "DELETE", cancelled, bob).status_code == 404
+    assert call(client, "DELETE", cancelled, alice).status_code == 200
+    assert len(list((root / "users").glob("*/tmp/audio-*.tmp"))) == 2
+
+    monkeypatch.setattr(urlguard, "fetch_private", fetch)
+    monkeypatch.setattr(seam, "private_transcription", transcribe)
+    with closing(db.connect(db.db_path(str(root)))) as conn:
+        cipher = report_jobs.load_cipher()
+
+        def once():
+            return run_one(conn, str(root), cipher, "test/model", files.Limits(), threading.Event(), pytest.fail)
+
+        # Simulate a pause across a service restart and a long break.
+        conn.execute("UPDATE private_report_jobs SET created_at = created_at - 7200 WHERE id = ?", (first["id"],))
+        account_id = conn.execute("SELECT account_id FROM private_report_jobs WHERE id = ?", (first["id"],)).fetchone()[0]
+        pv = vaults.locate(str(root), account_id)
+        current = next((root / "users" / account_id / "tmp").glob("audio-*.tmp"))
+        import time
+        import os
+        os.utime(current, (time.time() - 7200, time.time() - 7200))
+        assert files.sweep_stale_tmp(pv, files.AccountCache(account_id)) == 0
+        report_jobs.recover(conn)
+        assert once() and submitted == [recording]
+        assert not once() and submitted == [recording]
+        assert action(alice, "resume").json["paused"] is False
+        claimed = report_jobs.claim(conn)
+        assert claimed["id"] == first["id"]
+        report_jobs.recover(conn)
+        assert once() and submitted == [recording, recording]
+        assert not once() and submitted == [recording, recording]
+        assert action(alice, "resume").json["paused"] is False
+        assert once() and submitted[-1] == b"test remote bytes"
+    a_jobs = {row["id"]: row for row in call(client, "GET", REPORTS, alice).json["jobs"]}
+    b_jobs = {row["id"]: row for row in call(client, "GET", REPORTS, bob).json["jobs"]}
+    assert set(b_jobs) == {bob_job["id"]}
+    for job_id in (first["id"], second.json["id"]):
+        job = a_jobs[job_id]
+        assert job["status"] == "done"
+        assert "续跑" in read_owned(client, alice, bob, job["path"])
+    assert "移出转写队列" in a_jobs[discarded["id"]]["error"]
+    assert not list((root / "users").glob("*/tmp/audio-*.tmp"))
+
+
+def test_private_feed_discovers_site_feed_and_apple_podcast(monkeypatch):
+    from cloud.worker import private_feed, urlguard
+    article = "https://journal.example.org/"
+    feed = "https://journal.example.org/feed.xml"
+    apple = "https://podcasts.apple.com/us/podcast/fixture/id123456"
+    lookup = "https://itunes.apple.com/lookup?id=123456&entity=podcast"
+    content = b'<rss version="2.0"><channel><item><guid>one</guid><title>Headline</title></item></channel></rss>'
+
+    def fetch(url, limit):
+        bodies = {
+            article: b'<link rel="alternate" type="application/rss+xml" href="/feed.xml">',
+            lookup: ('{"results":[{"collectionId":123456,"feedUrl":"' + feed + '"}]}').encode(),
+            feed: content,
+        }
+        return bodies[url], url
+
+    monkeypatch.setattr(urlguard, "fetch_private", fetch)
+    for url in (article, apple):
+        entry, = private_feed.load(url)
+        assert entry["title"] == "Headline"
+
+
+def test_private_playlist_passes_only_canonical_ids_to_caption_reader(tmp_path, monkeypatch):
+    from cloud.processing import seam
+
+    vid = "2fxk2FBPHhY"
+    source = tmp_path / "fixture.en.vtt"
+    source.write_text("WEBVTT\n\n00:00:00.000 --> 00:00:04.000\nPublic captions from the meeting.\n")
+    calls = []
+
+    def playlist(url, *, cookies, playlist_limit):
+        assert url == "https://www.youtube.com/playlist?list=PLabcdef0123456789012345"
+        assert cookies == seam.COOKIES and playlist_limit == 3
+        return {"entries": [{"id": vid, "title": "Opening remarks", "url": f"https://www.youtube.com/watch?v={vid}"}]}
+
+    def captions(video_id, folder, languages, *, cookies):
+        assert video_id == vid and folder == str(tmp_path)
+        assert languages == ["zh", "zh-Hans", "en"] and cookies == seam.COOKIES
+        calls.append(video_id)
+        return {"path": str(source)}
+
+    monkeypatch.setattr(seam.pipeline, "_fetch_youtube_playlist", playlist)
+    monkeypatch.setattr(seam.pipeline, "download_subtitle", captions)
+    result = seam.private_youtube_material(
+        "https://youtube.com/playlist?list=PLabcdef0123456789012345&arbitrary=unused", str(tmp_path), 3, lambda: False,
+    )
+    assert calls == [vid]
+    assert result == [("Opening remarks", f"https://www.youtube.com/watch?v={vid}", "Public captions from the meeting.")]

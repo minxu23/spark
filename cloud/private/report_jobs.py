@@ -14,6 +14,8 @@ KEY_ENV = "SPARK_CLOUD_REPORT_KEY_FILE"
 MAX_SOURCES = 12
 MEETING_MAX_CHARS = 18_000
 MAX_QUEUED = 32
+MAX_TRANSCRIPTIONS = 8
+TRANSCRIPTION_TTL = 7 * 24 * 60 * 60
 QUEUE_TTL = 30 * 60
 HISTORY_TTL = 30 * 24 * 60 * 60
 KINDS = {"insight": "洞察分析", "review": "复盘", "meeting": "会议纪要", "transcribe": "文字记录"}
@@ -57,24 +59,37 @@ def unseal(cipher, account_id: str, item_id: str, value: bytes) -> str:
     return cipher.decrypt(value[:12], value[12:], _associated_data(account_id, item_id)).decode("utf-8")
 
 
-def enqueue(conn, cipher, account_id: str, kind: str, title: str, sources: list | dict, api_key: str) -> dict:
+def enqueue(conn, cipher, account_id: str, kind: str, title: str, sources: list | dict, api_key: str,
+            *, dedup_key: str | None = None) -> dict:
     if cipher is None:
         raise Unavailable()
     job_id = new_id()
     encrypted = seal(cipher, account_id, job_id, api_key)
     timestamp = now()
     with transaction(conn):
-        if conn.execute(
-            "SELECT 1 FROM private_report_jobs WHERE account_id = ? AND status IN ('queued', 'running')",
-            (account_id,),
-        ).fetchone():
-            raise Busy("你已有一项工作台任务正在排队或运行")
-        if conn.execute("SELECT count(*) FROM private_report_jobs WHERE status = 'queued'").fetchone()[0] >= MAX_QUEUED:
+        if dedup_key is not None:
+            previous = conn.execute(
+                f"SELECT {_PUBLIC_COLUMNS} FROM private_report_jobs WHERE account_id = ? AND dedup_key = ?",
+                (account_id, dedup_key),
+            ).fetchone()
+            if previous:
+                return dict(previous)
+        is_transcription = kind == "transcribe"
+        count = conn.execute(
+            "SELECT count(*) FROM private_report_jobs WHERE account_id = ? AND (kind = 'transcribe') = ?"
+            " AND status IN ('queued', 'running')", (account_id, is_transcription),
+        ).fetchone()[0]
+        if count >= (MAX_TRANSCRIPTIONS if is_transcription else 1):
+            raise Busy(f"转写队列最多容纳 {MAX_TRANSCRIPTIONS} 项待处理录音" if is_transcription
+                       else "你已有一项工作台任务正在排队或运行")
+        if conn.execute("SELECT count(*) FROM private_report_jobs WHERE status = 'queued'"
+                        " AND (kind = 'transcribe') = ?", (is_transcription,)).fetchone()[0] >= MAX_QUEUED:
             raise Busy("工作台队列已满，请稍后再试")
         conn.execute(
-            "INSERT INTO private_report_jobs (id, account_id, kind, title, sources, credential, status, created_at, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
-            (job_id, account_id, kind, title, json.dumps(sources, ensure_ascii=False), encrypted, timestamp, timestamp),
+            "INSERT INTO private_report_jobs (id, account_id, kind, title, sources, credential, status, created_at,"
+            " updated_at, dedup_key) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)",
+            (job_id, account_id, kind, title, json.dumps(sources, ensure_ascii=False), encrypted, timestamp,
+             timestamp, dedup_key),
         )
     return dict(conn.execute(
         f"SELECT {_PUBLIC_COLUMNS} FROM private_report_jobs WHERE id = ? AND account_id = ?", (job_id, account_id),
@@ -83,16 +98,57 @@ def enqueue(conn, cipher, account_id: str, kind: str, title: str, sources: list 
 
 def list_for_account(conn, account_id: str) -> list[dict]:
     return [dict(row) for row in conn.execute(
-        f"SELECT {_PUBLIC_COLUMNS} FROM private_report_jobs WHERE account_id = ? ORDER BY created_at DESC, id DESC LIMIT 50",
-        (account_id,),
+        f"SELECT {_PUBLIC_COLUMNS} FROM private_report_jobs WHERE account_id = ?"
+        " ORDER BY (status IN ('queued', 'running')) DESC, created_at DESC, id DESC LIMIT 50", (account_id,),
     )]
+
+
+def transcription_queue(conn, account_id):
+    return {
+        "paused": conn.execute(
+            "SELECT 1 FROM private_transcription_pauses WHERE account_id = ?", (account_id,),
+        ).fetchone() is not None,
+        "max_pending": MAX_TRANSCRIPTIONS,
+    }
+
+
+def set_paused(conn, account_id, paused):
+    if paused:
+        conn.execute("INSERT OR IGNORE INTO private_transcription_pauses (account_id) VALUES (?)", (account_id,))
+    else:
+        conn.execute("DELETE FROM private_transcription_pauses WHERE account_id = ?", (account_id,))
+    return transcription_queue(conn, account_id)
+
+
+class AlreadyStarted(Exception):
+    pass
+
+
+def cancel_transcription(conn, account_id, job_id):
+    with transaction(conn):
+        row = conn.execute(
+            "SELECT status, sources, error FROM private_report_jobs WHERE id = ? AND account_id = ? AND kind = 'transcribe'",
+            (job_id, account_id),
+        ).fetchone()
+        if row is None:
+            return None
+        if row["status"] == "failed" and row["error"] == "已移出转写队列":
+            return {}
+        if row["status"] != "queued":
+            raise AlreadyStarted()
+        conn.execute(
+            "UPDATE private_report_jobs SET status = 'failed', credential = NULL, sources = '[]', updated_at = ?,"
+            " error = '已移出转写队列' WHERE id = ?", (now(), job_id),
+        )
+        return json.loads(row["sources"])
 
 
 def _expire(conn, timestamp: int) -> None:
     conn.execute(
         "UPDATE private_report_jobs SET status = 'failed', credential = NULL, sources = '[]',"
-        " updated_at = ?, error = '任务已过期，请重新提交' WHERE status = 'queued' AND created_at < ?",
-        (timestamp, timestamp - QUEUE_TTL),
+        " updated_at = ?, error = '任务已过期，请重新提交' WHERE status = 'queued'"
+        " AND created_at < CASE WHEN kind = 'transcribe' THEN ? ELSE ? END",
+        (timestamp, timestamp - TRANSCRIPTION_TTL, timestamp - QUEUE_TTL),
     )
     conn.execute(
         "DELETE FROM private_report_jobs WHERE status IN ('done', 'failed') AND updated_at < ?",
@@ -101,8 +157,12 @@ def _expire(conn, timestamp: int) -> None:
 
 
 def recover(conn) -> None:
-    """Call only while holding the report-worker process lock."""
+    """Call only while holding the workbench-worker process lock."""
     with transaction(conn):
+        conn.execute(
+            "UPDATE private_report_jobs SET status = 'queued', updated_at = ?"
+            " WHERE status = 'running' AND kind = 'transcribe'", (now(),),
+        )
         conn.execute(
             "UPDATE private_report_jobs SET status = 'failed', credential = NULL, sources = '[]', updated_at = ?,"
             " error = '服务重启中断了任务，请先在私有库检查结果，再决定是否重试' WHERE status = 'running'",
@@ -115,12 +175,20 @@ def claim(conn) -> dict | None:
     with transaction(conn):
         _expire(conn, timestamp)
         row = conn.execute(
-            "SELECT * FROM private_report_jobs WHERE status = 'queued' ORDER BY created_at, id LIMIT 1"
+            "SELECT j.* FROM private_report_jobs j"
+            " LEFT JOIN private_transcription_pauses p ON p.account_id = j.account_id"
+            " WHERE j.status = 'queued' AND (j.kind != 'transcribe' OR p.account_id IS NULL)"
+            " ORDER BY j.created_at, j.rowid LIMIT 1"
         ).fetchone()
         if row is None:
             return None
         conn.execute("UPDATE private_report_jobs SET status = 'running', updated_at = ? WHERE id = ?", (timestamp, row["id"]))
         return dict(row)
+
+
+def release_claim(conn, job_id):
+    conn.execute("UPDATE private_report_jobs SET status = 'queued', updated_at = ?"
+                 " WHERE id = ? AND status = 'running'", (now(), job_id))
 
 
 def credential(cipher, job: dict) -> str:

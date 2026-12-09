@@ -121,13 +121,13 @@ def finish(conn, feed_id, *, ok, detail, continue_batch=False):
     )
 
 
-def reserve(conn, feed_id, item_id, proposed):
+def reserve(conn, feed_id, item_id, proposed, title, published):
     with transaction(conn):
         if not active(conn, feed_id):
             return None
         conn.execute(
-            "INSERT OR IGNORE INTO private_feed_items (feed_id, item_id, path) VALUES (?, ?, ?)",
-            (feed_id, item_id, proposed),
+            "INSERT OR IGNORE INTO private_feed_items (feed_id, item_id, path, title, published) VALUES (?, ?, ?, ?, ?)",
+            (feed_id, item_id, proposed, title, published),
         )
         row = conn.execute("SELECT path, saved FROM private_feed_items WHERE feed_id = ? AND item_id = ?",
                            (feed_id, item_id)).fetchone()
@@ -142,3 +142,13 @@ def saved(conn, feed_id, item_id):
 
 def mark_saved(conn, feed_id, item_id):
     conn.execute("UPDATE private_feed_items SET saved = 1 WHERE feed_id = ? AND item_id = ?", (feed_id, item_id))
+
+
+def items(conn, account_id, feed_id):
+    if get(conn, account_id, feed_id) is None:
+        return None
+    return [dict(row) for row in conn.execute(
+        "SELECT i.title, i.published, i.path FROM private_feed_items i JOIN private_feeds f ON f.id = i.feed_id"
+        " WHERE f.account_id = ? AND f.id = ? AND i.saved = 1 ORDER BY i.published DESC, i.path DESC LIMIT 200",
+        (account_id, feed_id),
+    )]

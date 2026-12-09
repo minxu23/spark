@@ -256,7 +256,11 @@ test('云端代理保留会话与文档路径，隔离个人版令牌并拒绝�
     { method: 'POST', route: '/workbench/transcriptions', headers: {
       'Content-Type': 'multipart/form-data; boundary=test-recording',
     }, body: '--test-recording--' },
+    { method: 'PUT', route: '/workbench/transcriptions' },
+    { method: 'DELETE', route: `/workbench/transcriptions/${feedId}` },
+    { method: 'POST', route: '/workbench/transcription-links' },
     { method: 'GET', route: '/workbench/subscriptions' },
+    { method: 'GET', route: `/workbench/subscriptions/${feedId}/items` },
     { method: 'POST', route: '/workbench/subscriptions' },
     { method: 'PUT', route: `/workbench/subscriptions/${feedId}` },
     { method: 'DELETE', route: `/workbench/subscriptions/${feedId}` },

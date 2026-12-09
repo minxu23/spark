@@ -35,10 +35,11 @@
 			path /workbench/transcriptions
 		}
 		@allowed expression <<CEL
+			(method('GET') && path_regexp('^/workbench/subscriptions/[0-9a-f]{32}/items$')) ||
 			(method('GET') && path('/health', '/catalog', '/latest', '/public/file', '/square', '/recommendations', '/private/tree', '/private/usage', '/private/file', '/private/trash', '/workbench/reports', '/workbench/subscriptions', '/reading/flags', '/reading/jottings')) ||
-			(method('POST') && path_regexp('^/(auth/(login|register|logout)|recommend|workbench/(reports|subscriptions)|reading/jottings|private/trash/[0-9]{8}-[0-9]{6}-[a-f0-9]{16}/restore)$')) ||
-			(method('PUT') && path_regexp('^/(account/nickname|reading/(flags|jottings)|workbench/subscriptions/[0-9a-f]{32}|follows/[A-Za-z0-9_-]+)$')) ||
-			(method('DELETE') && path_regexp('^/(recommend|private/file|workbench/subscriptions/[0-9a-f]{32}|follows/[A-Za-z0-9_-]+|private/trash/[0-9]{8}-[0-9]{6}-[a-f0-9]{16})$'))
+			(method('POST') && path_regexp('^/(auth/(login|register|logout)|recommend|workbench/(reports|subscriptions|transcription-links)|reading/jottings|private/trash/[0-9]{8}-[0-9]{6}-[a-f0-9]{16}/restore)$')) ||
+			(method('PUT') && path_regexp('^/(account/nickname|reading/(flags|jottings)|workbench/(transcriptions|subscriptions/[0-9a-f]{32})|follows/[A-Za-z0-9_-]+)$')) ||
+			(method('DELETE') && path_regexp('^/(recommend|private/file|workbench/(subscriptions|transcriptions)/[0-9a-f]{32}|follows/[A-Za-z0-9_-]+|private/trash/[0-9]{8}-[0-9]{6}-[a-f0-9]{16})$'))
 			CEL
 		route {
 			respond @foreign_write "Forbidden" 403

@@ -361,3 +361,31 @@ def private_transcription(content: bytes, ext: str, mime: str, api_key: str) -> 
         return text.strip()
     finally:
         connection.close()
+
+
+def private_youtube_material(url: str, out_dir: str, limit: int, stop: Callable[[], bool]) -> list[tuple[str, str, str]] | None:
+    """Use the Summit subtitle reader for canonical YouTube video and playlist IDs."""
+    link = pipeline.parse_youtube_url(url)
+    if link is None:
+        return None
+    if link.channel_path:
+        raise ValueError("会议链接请提供一条视频或播放列表")
+    if link.video_id and not link.playlist_id:
+        entries = [{"id": link.video_id, "url": link.video_url}]
+    else:
+        entries = (pipeline._fetch_youtube_playlist(link.url, cookies=COOKIES, playlist_limit=limit)
+                   .get("entries") or [])[:limit]
+    result = []
+    for entry in entries:
+        if stop():
+            raise InterruptedError()
+        found = pipeline.download_subtitle(entry["id"], out_dir, ["zh", "zh-Hans", "en"], cookies=COOKIES)
+        if found:
+            body = caption_text(found["path"])
+            if body:
+                result.append((found.get("title") or entry.get("title") or "YouTube 字幕", entry["url"], body))
+    return result
+
+
+def caption_text(path: str) -> str:
+    return "\n\n".join(text for _, text in pipeline.vtt_to_paragraphs(path))

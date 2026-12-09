@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import re
 from urllib.parse import urljoin, urlsplit
 
 import feedparser
@@ -47,11 +49,36 @@ def _audio(entry, base):
     return "", ""
 
 
-def load(url: str) -> list[dict]:
+def _download_feed(url):
+    if sources.is_apple_podcast_url(url):
+        # iTunes lookup only receives the numeric show ID. The returned RSS goes through the same HTTPS guard.
+        show = re.search(r"/id(\d{4,20})(?:/|$)", urlsplit(url).path)
+        if show is None:
+            raise ValueError("无法识别 Apple Podcasts 节目")
+        response, _ = urlguard.fetch_private(f"https://itunes.apple.com/lookup?id={show[1]}&entity=podcast", 512 * 1024)
+        results = json.loads(response).get("results", [])
+        url = next((item["feedUrl"] for item in results if str(item.get("collectionId")) == show[1]
+                    and isinstance(item.get("feedUrl"), str)), "")
+        if not url:
+            raise ValueError("Apple Podcasts 没有公开的 RSS 地址")
     raw, base = urlguard.fetch_private(url, MAX_FEED_BYTES)
     feed = feedparser.parse(raw)
-    if not feed.version:
-        raise ValueError("链接没有提供 RSS 或 Atom")
+    if feed.version:
+        return feed, base
+    page = sources._html_soup(raw)
+    for link in page.select('link[rel~="alternate"][type="application/rss+xml"], link[rel~="alternate"][type="application/atom+xml"]'):
+        candidate = web_link(link.get("href"), base)
+        if candidate.startswith("https://"):
+            raw, base = urlguard.fetch_private(candidate, MAX_FEED_BYTES)
+            feed = feedparser.parse(raw)
+            if feed.version:
+                return feed, base
+            break
+    raise ValueError("链接未提供可读取的 RSS 或 Atom")
+
+
+def load(url: str) -> list[dict]:
+    feed, base = _download_feed(url)
     entries = []
     ids = set()
     for row in feed.entries[:MAX_ENTRIES]:

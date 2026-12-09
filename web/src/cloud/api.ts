@@ -230,11 +230,18 @@ export interface ReportJob {
   error: string | null;
 }
 
+export interface TranscriptionQueue {
+  paused: boolean;
+  max_pending: number;
+}
+
 export interface ReportListing {
   enabled: boolean;
   jobs: ReportJob[];
   max_sources: number;
   audio_formats?: string[];
+  max_links?: number;
+  transcription_queue?: TranscriptionQueue;
   audio_max_bytes?: number;
 }
 
@@ -255,6 +262,7 @@ export async function submitReport(token: string, report: {
   api_key: string;
   sources: Pick<PrivateFile, 'path' | 'sha'>[];
   transcript?: string;
+  link_text?: string;
   consent: boolean;
 }): Promise<ReportJob> {
   if (new TextEncoder().encode(JSON.stringify(report)).length > 64 * 1024) {
@@ -267,6 +275,22 @@ export async function submitTranscription(token: string, data: FormData): Promis
   return (await request('/workbench/transcriptions', {
     method: 'POST', body: data, signal: AbortSignal.timeout(330000),
   }, token)).json();
+}
+
+export async function submitTranscriptionLink(token: string, item: {
+  url: string; title: string; api_key: string; consent: boolean;
+}): Promise<ReportJob> {
+  return (await request('/workbench/transcription-links', jsonBody('POST', item), token)).json();
+}
+
+export async function setTranscriptionPaused(token: string, paused: boolean): Promise<TranscriptionQueue> {
+  return (await request('/workbench/transcriptions', jsonBody('PUT', {
+    action: paused ? 'pause' : 'resume',
+  }), token)).json();
+}
+
+export async function cancelTranscription(token: string, id: string): Promise<void> {
+  await request('/workbench/transcriptions/' + encodeURIComponent(id), { method: 'DELETE' }, token);
 }
 
 export interface PrivateFeed {
@@ -294,6 +318,17 @@ export async function changePrivateFeed(token: string, id: string, action: 'chec
 Promise<void> {
   await request('/workbench/subscriptions/' + encodeURIComponent(id),
     action === 'remove' ? { method: 'DELETE' } : jsonBody('PUT', { action }), token);
+}
+
+export interface PrivateFeedItem {
+  path: string;
+  title: string;
+  published: string;
+}
+
+export async function listPrivateFeedItems(token: string, id: string, signal: AbortSignal): Promise<PrivateFeedItem[]> {
+  const response = await request('/workbench/subscriptions/' + encodeURIComponent(id) + '/items', { signal }, token);
+  return (await response.json()).items;
 }
 
 export type ReadingFlag = 'starred' | 'later';
