@@ -14,6 +14,13 @@ final class CloudLogicTests: XCTestCase {
         XCTAssertEqual(CloudLogic.trimEpisodeFooter(markdown: md), "正文\n\n")
     }
 
+    func testTrimEpisodeFooterNeedsRuleBeforeLastLine() {
+        // 文末没有分隔线：不当成页脚，原样返回
+        for md in ["正文\n\n[整理稿](<../speech/X.md>) · [原链接](https://example.com)\n", "正文\n[整理稿](<../speech/X.md>)"] {
+            XCTAssertEqual(CloudLogic.trimEpisodeFooter(markdown: md), md)
+        }
+    }
+
     func testTrimEpisodeFooterLeavesOtherTextAlone() {
         for md in ["正文\n\n---\n[原链接](https://example.com)\n", "正文里有 [别的](../a.md)\n\n结尾", "", "---\n[整理稿](<../speech/X.md>)"] {
             // 最后一条：只有分隔线和相对链接也会被去掉，其余原样
