@@ -30,6 +30,10 @@ struct RelatedRow: Identifiable {
 
 struct RelatedSection: View {
     let key: String
+    /// 滚动定位用的 id（目录里的「相关推荐」滚到这里）
+    static let anchor = "related-section"
+    /// 有几条推荐：读页拿它决定目录里放不放「相关推荐」
+    var onCount: (Int) -> Void = { _ in }
     @Environment(Vault.self) private var vault
     @Environment(\.palette) private var p
     @State private var rows: [RelatedRow] = []
@@ -68,7 +72,9 @@ struct RelatedSection: View {
             let refs = await RelatedCache.load(vault).items(for: key)
             let lib = vault.library
             rows = await Task.detached(priority: .userInitiated) { Self.resolve(refs, in: lib) }.value
+            onCount(rows.count)
         }
+        .id(Self.anchor)
     }
 
     @ViewBuilder

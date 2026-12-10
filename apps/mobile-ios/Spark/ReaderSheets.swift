@@ -3,6 +3,8 @@ import SwiftUI
 /// 目录 + 我的高亮（电脑上阅读页划的，存在单集笔记的「我的高亮」一节，手机上只看）
 struct TocSheet: View {
     let headings: [(index: Int, level: Int, text: String)]
+    var hasRelated = false                     // 这一篇有相关推荐：目录最后放一行「相关推荐」
+    var onRelated: (() -> Void)? = nil
     let notePath: String?
     let inlineMarks: [String]?     // 剪藏：文章里 ==划的重点==
     var notes: [DocEdit.Note] = [] // 剪藏：划的字上写的批注
@@ -28,7 +30,7 @@ struct TocSheet: View {
                 }
                 List {
                     if tab == 0 {
-                        if headings.isEmpty {
+                        if headings.isEmpty && !hasRelated {
                             Text("这一篇没有小标题").foregroundStyle(p.ink2)
                         }
                         ForEach(headings, id: \.index) { h in
@@ -38,6 +40,15 @@ struct TocSheet: View {
                             } label: {
                                 Text(h.text).font(.system(size: 15)).foregroundStyle(p.ink)
                                     .padding(.leading, Double(max(0, h.level - 2)) * 14)
+                                    .frame(minHeight: 36, alignment: .leading)
+                            }
+                        }
+                        if hasRelated, let onRelated {
+                            Button {
+                                onRelated()
+                                dismiss()
+                            } label: {
+                                Text("相关推荐").font(.system(size: 15)).foregroundStyle(p.ink)
                                     .frame(minHeight: 36, alignment: .leading)
                             }
                         }

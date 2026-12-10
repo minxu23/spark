@@ -24,6 +24,10 @@ struct ReaderShell: View {
     @State private var showPrefs = false
     @State private var showToc = false
     @State private var jump: Int?
+    /// 这一篇的相关推荐有几条（0：目录里不放「相关推荐」）
+    @State private var relatedCount = 0
+    /// jump 的特殊值：滚到页尾的「相关推荐」
+    private static let jumpRelated = -1
     @State private var focused = false
     @State private var markTip = false
     @State private var starred = false
@@ -216,7 +220,7 @@ struct ReaderShell: View {
                             .environment(\.mdBaseDir, path.map { ($0 as NSString).deletingLastPathComponent })
                             .environment(\.mdEdit, edit)
                         if let current { DocNotesFooter(notes: current) }
-                        if features.related, let key = input.relatedKey { RelatedSection(key: key) }
+                        if features.related, let key = input.relatedKey { RelatedSection(key: key) { relatedCount = $0 } }
                     } else if features.cellularConfirm {
                         downloadView
                     } else if let error {
@@ -246,6 +250,11 @@ struct ReaderShell: View {
             .onChange(of: jump) { _, i in
                 guard let i else { return }
                 reading.jumped = true
+                if i == Self.jumpRelated {
+                    withAnimation { proxy.scrollTo(RelatedSection.anchor, anchor: .top) }
+                    jump = nil
+                    return
+                }
                 // 带公式的文章是一整块网页：让网页量出那一块在哪，再滚外面这层
                 if isMath {
                     NotificationCenter.default.post(name: MathArticle.scrollToBlock, object: i)
@@ -696,7 +705,8 @@ struct ReaderShell: View {
         let text = current.flatMap { vault.localText($0.path) }
         // 文件读不到时：单集退回去看小结里老的「我的高亮」，文档当没有划线（照旧）
         let marks: [String]? = current == nil ? nil : (text.map(DocEdit.marks) ?? (input.isEpisode ? nil : DocEdit.marks("")))
-        return TocSheet(headings: Markdown.headings(blocks), notePath: input.legacyHighlightsPath,
+        return TocSheet(headings: Markdown.headings(blocks), hasRelated: relatedCount > 0 && features.related,
+                        onRelated: { jump = Self.jumpRelated }, notePath: input.legacyHighlightsPath,
                         inlineMarks: marks, notes: text.map(DocEdit.notes) ?? [],
                         onMark: { scroll(to: $0) }, onOpenNote: current.map { n in { n.showNote = true } }) { jump = $0 }
     }
