@@ -153,8 +153,11 @@ export function PrivateReader({ path, token, onExpired, onOpenNote }: {
   </>;
 }
 
-export default function CloudMine({ token, onExpired, tool }: {
-  token: string; onExpired: () => void; tool?: 'reading' | 'cleanup';
+export default function CloudMine({ token, onExpired, tool, onOpenWorkbench }: {
+  token: string;
+  onExpired: () => void;
+  tool?: 'reading' | 'cleanup';
+  onOpenWorkbench?: () => void;
 }) {
   const [files, setFiles] = useState<PrivateFile[]>([]);
   const [usage, setUsage] = useState<PrivateUsage | null>(null);
@@ -290,11 +293,13 @@ export default function CloudMine({ token, onExpired, tool }: {
         }}>刷新</button>
       </div>}
     </div>
-    <div className="cloud-options cloud-kind-filter" role="group" aria-label="私有区">
+    <div className="cloud-options cloud-kind-filter" role="group" aria-label={onOpenWorkbench ? '我的页面' : '私有区'}>
       <button type="button" className="btn sm" aria-pressed={!showTrash} disabled={busy}
         onClick={() => chooseView(false)}>私有文件</button>
       {(usage?.trash || showTrash) && <button type="button" className="btn sm" aria-pressed={showTrash} disabled={busy}
         onClick={() => chooseView(true)}>回收区</button>}
+      {onOpenWorkbench && <button type="button" className="btn sm" disabled={busy || Boolean(editor)}
+        onClick={onOpenWorkbench}>工作台</button>}
     </div>
     {usage && <p className="cloud-muted">云端空间 {sizeLabel(usage.used_bytes)} / {sizeLabel(usage.quota_bytes)}</p>}
     {error && <p className="error-banner" role="alert">{error}</p>}

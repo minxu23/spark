@@ -35,7 +35,9 @@ function clearKey(form: HTMLFormElement) {
   if (field instanceof HTMLInputElement) field.value = '';
 }
 
-export default function CloudWorkbench({ token, onExpired }: { token: string; onExpired: () => void }) {
+export default function CloudWorkbench({ token, onExpired, onBack }: {
+  token: string; onExpired: () => void; onBack: () => void;
+}) {
   const [listing, setListing] = useState<ReportListing | null>(null);
   const [files, setFiles] = useState<PrivateFile[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
@@ -266,13 +268,16 @@ export default function CloudWorkbench({ token, onExpired }: { token: string; on
   return <main className="container cloud-page">
     <div className="cloud-page-heading">
       <h1>工作台</h1>
-      {!opened && !isSubscription && <button type="button" className="btn" disabled={loading || busy} onClick={() => {
-        setError('');
-        setPollError('');
-        setLoading(true);
-        setSelected([]);
-        setVersion((current) => current + 1);
-      }}>刷新</button>}
+      <div className="cloud-options">
+        <button type="button" className="btn" disabled={busy} onClick={onBack}>返回我的</button>
+        {!opened && !isSubscription && <button type="button" className="btn" disabled={loading || busy} onClick={() => {
+          setError('');
+          setPollError('');
+          setLoading(true);
+          setSelected([]);
+          setVersion((current) => current + 1);
+        }}>刷新</button>}
+      </div>
     </div>
     {(error || pollError) && <p className="error-banner" role="alert">{error || pollError}</p>}
     {loading && <p role="status">正在读取…</p>}

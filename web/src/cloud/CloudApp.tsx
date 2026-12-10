@@ -14,12 +14,11 @@ import CloudReadingFlags from './CloudReadingFlags';
 import './cloud.css';
 
 const TABS = [
-  ['catalog', '订阅目录'],
   ['latest', '我的最新'],
+  ['catalog', '订阅目录'],
   ['square', '广场'],
-  ['mine', '我的'],
   ['bookmarks', '收藏'],
-  ['workbench', '工作台'],
+  ['mine', '我的'],
 ] as const;
 
 type Tab = typeof TABS[number][0];
@@ -148,7 +147,8 @@ function NoteBody({ path, token, onExpired }: { path: string; token: string; onE
 
 function Workspace({ session, onEnd }: { session: CloudSession; onEnd: (notice?: string) => void }) {
   const { token } = session;
-  const [tab, setTab] = useState<Tab>('catalog');
+  const [tab, setTab] = useState<Tab>('latest');
+  const [workbenchOpen, setWorkbenchOpen] = useState(false);
   const [kindFilter, setKindFilter] = useState<KindFilter>('all');
   const [catalog, setCatalog] = useState<CloudSubscription[]>([]);
   const [latest, setLatest] = useState<CloudEntry[]>([]);
@@ -265,6 +265,7 @@ function Workspace({ session, onEnd }: { session: CloudSession; onEnd: (notice?:
 
   function chooseTab(next: Tab) {
     setSelected(null);
+    setWorkbenchOpen(false);
     if (tab !== next) {
       setTab(next);
       setLoading(true);
@@ -315,8 +316,11 @@ function Workspace({ session, onEnd }: { session: CloudSession; onEnd: (notice?:
           const podcast = latest.find((item) => item.path === entry.path);
           setSelected({ ...entry, sub_id: podcast?.sub_id ?? '', episode_files: podcast?.episode_files });
         }} /> :
-        tab === 'mine' ? <CloudMine token={token} onExpired={onExpired} /> :
-        tab === 'workbench' ? <CloudWorkbench token={token} onExpired={onExpired} /> :
+        tab === 'mine' ? (
+          workbenchOpen
+            ? <CloudWorkbench token={token} onExpired={onExpired} onBack={() => setWorkbenchOpen(false)} />
+            : <CloudMine token={token} onExpired={onExpired} onOpenWorkbench={() => setWorkbenchOpen(true)} />
+        ) :
         tab === 'bookmarks' ? <CloudBookmarks token={token} onExpired={onExpired} onOpenPublic={(entry) => {
           const known = latest.find((item) => item.path === entry.path);
           setSelected(known ?? { path: entry.path, title: entry.title || entry.path, kind: 'article',
@@ -367,9 +371,13 @@ function Workspace({ session, onEnd }: { session: CloudSession; onEnd: (notice?:
                 </li>
               ))}
             </ul>
-          ) : !error && <p className="empty-box">{kindFilter === 'all'
-            ? '关注有内容的订阅后，已处理的笔记会出现在这里。'
-            : nextBefore ? '当前没有这类笔记，可以继续加载。' : '这个分类还没有新的笔记。'}</p>}
+          ) : !error && <div className="empty-box">
+            <p>{kindFilter === 'all'
+              ? '关注有内容的订阅后，已处理的笔记会出现在这里。'
+              : nextBefore ? '当前没有这类笔记，可以继续加载。' : '这个分类还没有新的笔记。'}</p>
+            {kindFilter === 'all' && !catalog.some((sub) => sub.following) &&
+              <button type="button" className="btn" onClick={() => chooseTab('catalog')}>去订阅目录</button>}
+          </div>}
           {tab === 'latest' && !loading && nextBefore && (
             <button type="button" className="btn cloud-load-more" disabled={loadingMore}
               onClick={() => void loadMore()}>{loadingMore ? '正在加载…' : '加载更多'}</button>
