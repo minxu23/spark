@@ -139,3 +139,30 @@ class 手机列表和电脑备选对齐(unittest.TestCase):
         from pathlib import Path
         js = (Path(__file__).resolve().parent.parent / "static/settings.js").read_text(encoding="utf-8")
         self.assertNotIn("commonOpenRouter", js)
+
+
+class 备选的属性和价格(unittest.TestCase):
+    def _picks(self):
+        return {o["v"]: o for o in mc.catalog(allow_fetch=False)["openrouter"]}
+
+    def test_省钱档cheap_质量档不是(self):
+        opts = self._picks()
+        for mid, _, _ in mc.OPENROUTER_CHEAP_PICKS:
+            self.assertTrue(opts[mid]["cheap"], mid)
+        for mid, _, _ in mc.OPENROUTER_STRONG_PICKS:
+            self.assertFalse(opts[mid]["cheap"], mid)
+
+    def test_只有deepseek_v4_pro不能看图(self):
+        opts = self._picks()
+        for mid, _, _ in mc.OPENROUTER_CHEAP_PICKS + mc.OPENROUTER_STRONG_PICKS:
+            self.assertEqual(opts[mid]["vision"], mid != "deepseek/deepseek-v4-pro", mid)
+
+    def test_价格写在说明里_2026_12_10_的公开价(self):
+        want = {"deepseek/deepseek-v4.1-flash": "0.12 / 0.48", "qwen/qwen3.8-flash": "0.11 / 0.38",
+                "z-ai/glm-5.3-flash": "0.105 / 0.34", "openai/gpt-6-luna": "0.10 / 0.50",
+                "z-ai/glm-5.4": "1.40 / 4.40", "openai/gpt-6.1-terra": "1.00 / 5.00", "openai/gpt-6.2-sol": "2.00 / 10.00",
+                "qwen/qwen4-max": "1.43 / 4.28", "deepseek/deepseek-v4-pro": "0.89 / 1.51"}
+        opts = self._picks()
+        for mid, price in want.items():
+            self.assertIn(f"${price}", opts[mid]["t"], mid)
+        self.assertEqual(set(want), {m for m, _, _ in mc.OPENROUTER_CHEAP_PICKS + mc.OPENROUTER_STRONG_PICKS})
