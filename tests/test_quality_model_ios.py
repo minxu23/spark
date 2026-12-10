@@ -111,7 +111,10 @@ def test_resummarize_uses_quality_run():
     assert "QualityModel.run(base: config.model, quality: quality)" in body
     assert "QualityModel.pick(quality: LLM.Config.storedQuality(config.provider), base: config.model)" in body
     assert "c.model = m" in body
-    assert re.search(r"Clips\.summarize\([^)]*config: c,[^)]*rewrite: true\)", body, re.S)
+    assert re.search(r"Clips\.summarize\([^)]*config: c,[^)]*rewrite: !first\)", body, re.S)
+    # 文件里还没有摘要：第一次写，不用高质量模型、不提档
+    assert "let first = Clips.lacksSummary(text)" in body
+    assert "first ? nil : QualityModel.pick(" in body
     assert "config: config" not in body.split("QualityModel.run")[1].split("DocEdit")[0]
 
 
@@ -143,3 +146,13 @@ def test_quality_never_in_keychain():
     for line in src.splitlines():
         if "kSec" in line or "SecItem" in line:
             assert "quality" not in line.lower(), line
+
+
+def test_没有摘要时菜单叫写摘要_判断同电脑():
+    """文件里没有整行的「## 摘要」：菜单叫「写摘要」，点了不用高质量模型、不提档（电脑 clip_compose.lacks_summary 同规则）。"""
+    src = swift_src("Spark/ReaderShell.swift")
+    assert '(lacksSummary ? "写摘要" : "重写摘要")' in src
+    assert "private var lacksSummary: Bool" in src
+    clips = swift_src("Spark/Clips.swift")
+    assert 'static func lacksSummary(_ text: String) -> Bool' in clips
+    assert r'(?md)^## 摘要[ \t]*\r?$' in clips

@@ -263,6 +263,12 @@ enum Clips {
         return rewrite ? min(level + 1, detailed) : level
     }
 
+    /// 文件里还没有整行的「## 摘要」（摘要没写成过也是）：点「重写摘要」等于第一次写，不用高质量模型、不提档。
+    /// 电脑 clip_compose.lacks_summary，同一规则（行尾可以有空白和 \r）
+    static func lacksSummary(_ text: String) -> Bool {
+        text.range(of: #"(?md)^## 摘要[ \t]*\r?$"#, options: .regularExpression) == nil
+    }
+
     /// 译文段（带汉字的「> 」段）：定档时不算（电脑 clip_compose._CJK_QUOTE_RE）。
     /// 结尾写 \z 不写 \Z：ICU 的 \Z 还认最后一个换行前面，跟 Python 不一样
     static let translationQuote = #"(?m)\n\n> [^\n]*[一-鿿][^\n]*(?=\n\n|\z)"#

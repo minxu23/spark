@@ -667,7 +667,7 @@ struct ReaderShell: View {
                 Button("怎么划重点、批注", systemImage: "highlighter") { markTip = true }
             }
             if features.resummarize && canResummarize {
-                Button(summarizing ? "正在写摘要…" : "重写摘要", systemImage: "text.badge.star") { Task { await resummarize() } }
+                Button(summarizing ? "正在写摘要…" : (lacksSummary ? "写摘要" : "重写摘要"), systemImage: "text.badge.star") { Task { await resummarize() } }
                     .disabled(summarizing || jobs.config == nil)
             }
             if features.translate && canTranslate {
@@ -905,6 +905,12 @@ struct ReaderShell: View {
         return ClipTranslate.needed(PathRules.isPaper(path) ? PaperRead.beforeFollowUp(body) : body)
     }
 
+    /// 文件里还没有摘要：菜单叫「写摘要」（读不到文件按有摘要算）
+    private var lacksSummary: Bool {
+        guard let path, let text = vault.localText(path) else { return false }
+        return Clips.lacksSummary(text)
+    }
+
     /// 能重写摘要：正文不是太短、也不只是订阅源预告（Clips.summarySkip，同电脑 clip_compose.summary_skip）
     private var canResummarize: Bool {
         guard let path, let text = vault.localText(path) else { return true }
@@ -960,12 +966,14 @@ struct ReaderShell: View {
         do {
             // 重写摘要：剪藏和信息文章按正文长短定的档位提一档（Clips.summaryLevel），论文不看它
             // 高质量摘要模型只在这里用；调用失败退回逐条用的模型（新收的、批量的不走这里）
-            let quality = QualityModel.pick(quality: LLM.Config.storedQuality(config.provider), base: config.model)
+            // 文件里还没有摘要（没写成过）：等于第一次写，不用高质量模型、不提档（电脑 clip_capture._fill_one 同规则）
+            let first = Clips.lacksSummary(text)
+            let quality = first ? nil : QualityModel.pick(quality: LLM.Config.storedQuality(config.provider), base: config.model)
             let isPaper = PathRules.clipFolderOf(path) == PathRules.paperFolder
             let s = try await QualityModel.run(base: config.model, quality: quality) { m in
                 var c = config
                 c.model = m
-                return try await Clips.summarize(article, existingTags: used, config: c, paper: isPaper, rewrite: true)
+                return try await Clips.summarize(article, existingTags: used, config: c, paper: isPaper, rewrite: !first)
             }
             // 写摘要的时候可能存进了追问、划了线：摘要换在手机上最新的那份上（只换「## 摘要」一节和文件头的 tags、tldr）
             guard let latest = vault.localText(path) else { note = "摘要没写成：手机上没有这篇的文件了"; return }

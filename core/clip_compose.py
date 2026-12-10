@@ -871,8 +871,9 @@ def untranslated(body: str) -> int:
 
 
 def lacks_summary(text: str) -> bool:
-    """文件里还没有「## 摘要」一节（只看结构，不管正文长短）。"""
-    return "\n## 摘要\n" not in text
+    """文件里还没有「## 摘要」一节（只看结构，不管正文长短）。摘要写失败时文件里也没有这一节，同样算还没有。
+    只认整行的「## 摘要」（行尾可以有空白和 \r，同 with_summary）。手机 Clips.lacksSummary 同一规则。"""
+    return _SUMMARY_HEAD_RE.search(text) is None
 
 
 def needs_summary(text: str, paper: bool = False, feed: bool = False) -> bool:

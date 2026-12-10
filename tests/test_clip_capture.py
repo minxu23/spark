@@ -180,6 +180,42 @@ def test_resummarize_replaces_old_summary_only(capture, monkeypatch):
     assert len(prompts) == 1, '中文的不翻译'
 
 
+def test_重写摘要_没有摘要时按补摘要走_不用高质量模型不提档(capture, monkeypatch):
+    """文件里没有「## 摘要」（没写成过）：点「重写摘要」等于第一次写，用逐条的模型、不提档；有摘要时才用高质量模型、提档。"""
+    from core import clip_compose
+    body = '字' * clip_compose.GUIDE_MIN_CHARS    # 刚好是简短档；提一档就是标准
+    used = []
+
+    def make():
+        def ask(prompt, max_tokens=4000, timeout=600, images=None):
+            used.append(('逐条', _level_of(prompt)))
+            return 'TLDR: 新的一句话\nTAGS: AI芯片\n- 要点'
+
+        def quality(prompt, max_tokens=4000, timeout=600, images=None):
+            used.append(('高质量', _level_of(prompt)))
+            return 'TLDR: 新的一句话\nTAGS: AI芯片\n- 要点'
+        ask.quality = quality
+        return ask
+    monkeypatch.setattr(clip_capture, '_ask', make)
+    rel = 'Spark/剪藏/20261109_旧.md'
+    _saved_clip(capture, body)    # 没有摘要
+    job = wait(clip_capture.start_fill({'paths': [rel], 'mode': 'resummarize'}))
+    assert not job['error'], job
+    assert used == [('逐条', '简短')]
+    used.clear()
+    job = wait(clip_capture.start_fill({'paths': [rel], 'mode': 'resummarize'}))    # 现在有摘要了：真正的重写
+    assert not job['error'], job
+    assert used == [('高质量', '标准')]
+
+
+def test_lacks_summary_只认整行的摘要标题():
+    from core import clip_compose
+    assert clip_compose.lacks_summary('---\n---\n\n# 题\n\n## 正文\n\n字\n')
+    assert not clip_compose.lacks_summary('# 题\n\n## 摘要\n\n一句话\n\n## 正文\n')
+    assert not clip_compose.lacks_summary('# 题\n\n## 摘要 \r\n\n一句话\n\n## 正文\n')   # 行尾空白、\r 也认
+    assert clip_compose.lacks_summary('# 题\n\n#### 摘要解读\n\n## 正文\n')               # 别的标题不算
+
+
 def test_fill_rejects_bad_requests(capture, monkeypatch):
     _saved_clip(capture, '正文')
     with pytest.raises(remote_tasks.TaskError, match='没配好模型'):
@@ -412,7 +448,7 @@ def test_重写摘要定档不算译文和读后感_剪藏和信息文章都是�
     assert len(TRANSLATED_BODY) > cc.GUIDE_MIN_CHARS
     assert len(english + '\n\n' + REFLECTION) > cc.GUIDE_MIN_CHARS
     assert not cc.wants_translation_body(TRANSLATED_BODY), '已经译完：重写摘要不再发翻译请求'
-    tail = f'## 正文\n\n{TRANSLATED_BODY}\n\n[阅读原文](https://example.com/a)\n\n{REFLECTION}\n'
+    tail = f'## 摘要\n\n旧的\n\n## 正文\n\n{TRANSLATED_BODY}\n\n[阅读原文](https://example.com/a)\n\n{REFLECTION}\n'
     clip = _saved_clip(capture, '')
     clip.write_text(clip.read_text().split('## 正文')[0] + tail, encoding='utf-8')
     feed = _feed(capture, monkeypatch, '---\ntitle: "A"\nsource: "AI Insider"\nurl: "https://example.com/a"\n---\n\n# A\n\n' + tail)

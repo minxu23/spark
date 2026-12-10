@@ -685,7 +685,8 @@ def test_summary_level_same_on_phone():
     # 手机的「重写摘要」：剪藏、信息文章、论文同一个调用，只传 rewrite，不按路径分档
     shell = open(os.path.join(IOS, "ReaderShell.swift"), encoding="utf-8").read()
     assert "let isPaper = PathRules.clipFolderOf(path) == PathRules.paperFolder" in shell
-    assert "Clips.summarize(article, existingTags: used, config: c, paper: isPaper, rewrite: true)" in shell
+    assert "Clips.summarize(article, existingTags: used, config: c, paper: isPaper, rewrite: !first)" in shell
+    assert "let first = Clips.lacksSummary(text)" in shell
     # 重写摘要的正文跟电脑 body_of 一样取（translatable：到「[阅读原文]」为止，读后感、批注定义不算），不是「## 正文」后面整段
     resum = shell[shell.index("private func resummarize()"):shell.index("static func isLeadBlock(")]
     assert "let body = Self.translatable(text, paper: PathRules.isPaper(path)) ?? text" in resum

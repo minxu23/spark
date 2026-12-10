@@ -441,7 +441,7 @@ def test_论文摘要走论文提示词和手机接线(tmp_path, monkeypatch):
     spark = os.path.join(ROOT, "apps", "mobile-ios", "Spark")
     for f, needles in (("Clips.swift", ("paper: folder == PathRules.paperFolder",)),
                        ("ReaderShell.swift", ("let isPaper = PathRules.clipFolderOf(path) == PathRules.paperFolder",
-                                              "paper: isPaper, rewrite: true"))):
+                                              "paper: isPaper, rewrite: !first"))):
         text = open(os.path.join(spark, f), encoding="utf-8").read()
         for needle in needles:
             assert needle in text, needle

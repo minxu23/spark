@@ -686,7 +686,9 @@ def _fill_one(job_id, rel, mode, root, ask, label):
         # 重写摘要：剪藏和信息文章按正文长短定的档位提一档（简短→标准，标准→详细）；补缺的摘要照抓取时的档
         summary = clip_compose.summarize(clip_compose.article_of(text, paper), used, ask,
                                          paper=clips.clip_folder(rel) == clips.PAPERS_DIR,
-                                         rewrite=mode == 'resummarize')
+                                         # 文件里还没有摘要（没写成过）：点「重写摘要」等于第一次写，按补摘要走：
+                                         # 用逐条的模型、不提档（有摘要才是真正的重写）
+                                         rewrite=mode == 'resummarize' and not clip_compose.lacks_summary(text))
     body = translated = None
     # 论文不自动翻译（点「翻译成中文」才译）：重写摘要时不顺带补翻译
     if not (paper and mode == 'resummarize') and clip_compose.wants_translation(text, paper=paper):
