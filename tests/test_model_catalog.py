@@ -60,6 +60,9 @@ class FetchAndCacheTests(unittest.TestCase):
         self.assertEqual(cat["source"], {"api": "live", "openrouter": "live"})
         self.assertEqual([o["v"] for o in cat["openrouter"]],
                          ["~anthropic/claude-sonnet-latest", "anthropic/claude-sonnet-6",
+                          "deepseek/deepseek-v4.1-flash", "qwen/qwen3.8-flash", "z-ai/glm-5.3-flash", "openai/gpt-6-luna",
+                          "z-ai/glm-5.4", "openai/gpt-6.1-terra", "openai/gpt-6.2-sol",
+                          "qwen/qwen4-max", "deepseek/deepseek-v4-pro",
                           "~openai/gpt-luna-latest", "~openai/gpt-sol-latest"])
 
     def test_拉不到时保留缓存里的旧数据_没缓存用内置(self):
@@ -109,3 +112,30 @@ class RouteTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class 手机列表和电脑备选对齐(unittest.TestCase):
+    def test_手机_openrouter_建议列表含电脑的省钱备选(self):
+        import re
+        from pathlib import Path
+        swift = (Path(__file__).resolve().parent.parent / "apps/mobile-ios/Spark/LLM.swift").read_text(encoding="utf-8")
+        block = swift[swift.index("case .openrouter: ["):]
+        block = block[:block.index("]") + 1]
+        ids = re.findall(r'"([^"]+)"', block)
+        picks = [m for m, _, _ in mc.OPENROUTER_CHEAP_PICKS + mc.OPENROUTER_STRONG_PICKS]
+        self.assertEqual(picks, ids[-len(picks):])
+        self.assertTrue(all(i.startswith("anthropic/") for i in ids[:-len(picks)]))
+
+    def test_备选在目录里_别名排最后(self):
+        cat = mc.catalog(allow_fetch=False)["openrouter"]
+        vs = [o["v"] for o in cat]
+        picks = [m for m, _, _ in mc.OPENROUTER_CHEAP_PICKS + mc.OPENROUTER_STRONG_PICKS]
+        for mid in picks:
+            self.assertIn(mid, vs)
+        self.assertEqual(vs[-2:], ["~openai/gpt-luna-latest", "~openai/gpt-sol-latest"])
+        self.assertLess(max(vs.index(m) for m in picks), len(vs) - 2)
+
+    def test_网页设置页不再自己存一份列表(self):
+        from pathlib import Path
+        js = (Path(__file__).resolve().parent.parent / "static/settings.js").read_text(encoding="utf-8")
+        self.assertNotIn("commonOpenRouter", js)

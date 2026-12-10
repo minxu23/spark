@@ -25,7 +25,11 @@ enum LLM {
         var suggestedModels: [String] {
             switch self {
             case .anthropic: ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-1"]
-            case .openrouter: ["anthropic/claude-sonnet-5.5", "anthropic/claude-opus-5.5", "anthropic/claude-haiku-5.5"]
+            // 后面九个是备选（先四个省钱的，再五个质量优先的），跟电脑 core/model_catalog 的 OPENROUTER_CHEAP_PICKS、OPENROUTER_STRONG_PICKS 同一份（tests/test_model_catalog.py 核对）
+            case .openrouter: ["anthropic/claude-sonnet-5.5", "anthropic/claude-opus-5.5", "anthropic/claude-haiku-5.5",
+                               "deepseek/deepseek-v4.1-flash", "qwen/qwen3.8-flash", "z-ai/glm-5.3-flash", "openai/gpt-6-luna",
+                               "z-ai/glm-5.4", "openai/gpt-6.1-terra", "openai/gpt-6.2-sol",
+                               "qwen/qwen4-max", "deepseek/deepseek-v4-pro"]
             case .openaiCompatible: []
             }
         }

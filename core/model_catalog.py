@@ -62,7 +62,31 @@ OPENROUTER_LATEST = {
     "fable": "~anthropic/claude-fable-latest", "haiku": "~anthropic/claude-haiku-latest",
 }
 
-# OpenRouter 官方系列别名会自动跟随最新发布版本。
+# 手选的高性价比备选（2026-12-10 按 OpenRouter 公开价格挑的）：中文摘要够用、比 Sonnet 便宜一个数量级、都能看图。
+# id、每百万 token 输入/输出美元价；手机 LLM.swift 的 openrouter 列表写同样几个 id（tests/test_model_catalog.py 核对）。
+OPENROUTER_CHEAP_PICKS = [
+    ("deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "0.12 / 0.48"),
+    ("qwen/qwen3.8-flash", "Qwen3.8 Flash", "0.11 / 0.38"),
+    ("z-ai/glm-5.3-flash", "GLM-5.3 Flash", "0.105 / 0.34"),
+    ("openai/gpt-6-luna", "GPT-6 Luna", "0.10 / 0.50"),
+]
+# 再高一档（质量优先，价格是 Sonnet 的一半以下到相当）：不算省钱档
+OPENROUTER_STRONG_PICKS = [
+    ("z-ai/glm-5.4", "GLM-5.4", "1.40 / 4.40"),
+    ("openai/gpt-6.1-terra", "GPT-6.1 Terra", "1.00 / 5.00"),
+    ("openai/gpt-6.2-sol", "GPT-6.2 Sol", "2.00 / 10.00"),
+    ("qwen/qwen4-max", "Qwen4 Max", "1.43 / 4.28"),
+    ("deepseek/deepseek-v4-pro", "DeepSeek V4 Pro（只有文字）", "0.89 / 1.51"),
+]
+OPENROUTER_PICKS = [
+    {"v": mid, "t": f"{mid} — {name}，省钱，能看图，每百万字输入/输出 ${price}", "cheap": True, "vision": True}
+    for mid, name, price in OPENROUTER_CHEAP_PICKS
+] + [
+    {"v": mid, "t": f"{mid} — {name}，质量优先，每百万字输入/输出 ${price}", "cheap": False, "vision": "只有文字" not in name}
+    for mid, name, price in OPENROUTER_STRONG_PICKS
+]
+
+# OpenRouter 官方系列别名会自动跟随最新发布版本。放在最后。
 OPENROUTER_COMMON = [
     {"v": "~openai/gpt-luna-latest", "t": "~openai/gpt-luna-latest — Luna 最新版，适合小结和总结", "cheap": True},
     {"v": "~openai/gpt-sol-latest", "t": "~openai/gpt-sol-latest — Sol 最新版，适合总结", "cheap": False},
@@ -207,7 +231,7 @@ def catalog(*, max_age: float = REFRESH_SECONDS, allow_fetch: bool = True,
     orr = [tuple(x) for x in cache.get("openrouter") or []] or BUILTIN_OPENROUTER
     return {
         "api": build_options(api),
-        "openrouter": build_options(orr, latest_aliases=True) + OPENROUTER_COMMON,
+        "openrouter": build_options(orr, latest_aliases=True) + OPENROUTER_PICKS + OPENROUTER_COMMON,
         "source": {"api": "live" if cache.get("api") else "builtin",
                    "openrouter": "live" if cache.get("openrouter") else "builtin"},
         "updated_at": {"api": cache.get("api_at"), "openrouter": cache.get("openrouter_at")},
