@@ -896,6 +896,7 @@ struct ClipShelf: View {
     @State private var writing = false
     @State private var moving: ClipMeta?
     @State private var renaming: ClipMeta?
+    @State private var remarking: ClipMeta?
     /// 书架右上角菜单点了「挑几篇写综合小结」
     var pickRequest: Binding<Bool> = .constant(false)
     /// 书架的「星标」分类：只列加了星标的，标签和篇数也只算这些
@@ -1029,6 +1030,7 @@ struct ClipShelf: View {
                                 }
                                 if DocEdit.editable(m.path) {
                                     Button("改名称", systemImage: "pencil") { renaming = m }
+                                    Button(m.note.isEmpty ? "写备注…" : "改备注…", systemImage: "note.text") { remarking = m }
                                 }
                                 Button("移到主题…", systemImage: "folder") { moving = m }
                                 share(m) { Label("分享", systemImage: "square.and.arrow.up") }
@@ -1047,6 +1049,17 @@ struct ClipShelf: View {
         .sheet(isPresented: $addingOthers) { OtherArticlesPicker(picked: $picked) }
         .sheet(item: $renaming) { m in
             RenameSheet(current: m.title) { t in Task { await edit(m) { DocEdit.retitled($0, t) } } }
+        }
+        .sheet(item: $remarking) { m in
+            RemarkSheet(what: "这篇", current: vault.localText(m.path).map(RemarkOps.fileNote) ?? m.note) { raw in
+                switch RemarkOps.check(raw) {
+                case .tooLong(let c): return RemarkStore.Outcome.tooLong(c).message
+                case .ok(let n):
+                    guard vault.localText(m.path)?.hasPrefix("---\n") == true else { return "这篇还没下载到手机上，或文件没有文件头，写不了备注" }
+                    Task { await edit(m) { DocEdit.noted($0, n) } }
+                    return nil
+                }
+            }
         }
         .sheet(item: $moving) { m in
             MoveToTopicSheet(meta: m, allTags: tags.map(\.0)) { new in Task { await retag(m, new) } }
@@ -1073,6 +1086,7 @@ struct ClipShelf: View {
                                     Image(systemName: "star.fill").font(.system(size: 11)).foregroundStyle(.orange).accessibilityLabel("星标")
                                 }
                                 if m.isLater { LaterBadge() }
+                                if !m.note.isEmpty { RemarkMark() }
                                 if m.stub { StubBadge() }
                                 PendingBadge(path: m.path)
                                 Spacer()

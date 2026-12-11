@@ -2,7 +2,7 @@ import SwiftUI
 
 /// 跟智能体说一句话整理列表（docs/方案-Spark智能体与折叠综述.md 第 5 节）：「最新」右上角的按钮推出这一页。
 /// 提示词、解析、校验、预览都在手机上做（OrganizeRules / OrganizePlan，规则同电脑 core/tag_organize），
-/// 模型用手机自己的模型设置（LLM.swift）。动作只有 fold、delete_rule、add_tag、remove_tag、query。
+/// 模型用手机自己的模型设置（LLM.swift）。动作有 fold、delete_rule、add_tag、remove_tag、query，加上交给电脑做的六种（AgentOps：set_note、rename_source、edit_front、replace_text、set_icon、clear_icon；卡片在 AgentOpCards.swift）。
 /// 执行、撤销见 OrganizeStore。对话只在这次打开 App 期间留着，不存盘。
 
 struct AgentRoute: Hashable {}
@@ -17,7 +17,7 @@ enum AgentPrompt {
 
     reply 必须有。plans 可以是空列表，最多 8 条，每条是一张独立的指令卡片。用户的话说不清要整理什么，就在 reply 里问清楚，plans 留空。
 
-    指令有五种：
+    指令有十一种（前五种整理列表，后六种改备注、名字、文件、图标）：
     {"action": "fold", "name": "组名", "where": {条件}}
       存一条长期的折叠规则：命中的文章在列表里收成一组，组名就是 name（比如「a16z 投资短讯」）；只改显示，不改文章。以后新进来的文章命中了也自动归进这一组。用户说「折叠」「收起来」「归成一组」「这类短讯别占地方」时用它。fold 的条件只能用 types、domains、source_contains、folder、title_contains。
     {"action": "delete_rule", "rule": "规则 id"}
@@ -29,7 +29,24 @@ enum AgentPrompt {
     {"action": "query", "where": {条件}}
       只把筛出来的文章列给用户看，不改任何东西。回答「有多少篇」「有哪些」这类问题用它。
 
-    where 里的条件全部同时满足才算命中。add_tag、remove_tag、fold 至少写一个条件；query 可以不写（表示全部）：
+    {"action": "set_note", "target": {"kind": "source" 或 "path", "path": "来源 rel 或文章路径"}, "note": "备注"}
+      给来源或一篇文章写备注（写自己的话，不是改正文）。note 是空字符串表示清除备注。note 最多 2000 字。
+    {"action": "rename_source", "rel": "来源 rel", "name": "新名字"}
+      只改来源在列表里的显示名（1 到 60 个字，不含 / 和换行），不改文件夹名。
+    {"action": "edit_front", "key": "字段", "value": "新值", "where": {条件}}
+      改文章文件头的一个字段：title、author、published、url 这类，一次最多 50 篇。不能用在播客单集和演讲上。
+    {"action": "replace_text", "find": "原文", "replace": "新文字", "where": {条件}, "case_sensitive": true 或 false}
+      把命中文章正文里的普通文字替换掉（find 最多 200 字，不含换行；不动划线、批注、读后感、代码块）。一次最多 50 篇、500 处。不能用在播客单集和演讲上。
+    {"action": "set_icon", "rel": "来源 rel"}
+      给来源换一个图标。你不用挑图：卡片会向电脑要三张候选，用户点一张再执行。
+    {"action": "clear_icon", "rel": "来源 rel"}
+      清除来源自选的图标，回到原来的封面。
+
+    取数：你没有取数工具，只能用下面清单里的来源、标签、域名、文件夹、规则做依据。要看正文、要核对文章内容的事，你做不了，照拒绝话术说。
+
+    做不到的事，reply 写三句话，plans 留空：第一句以「这个我做不了。」开头，说清做不了什么；第二句说缺什么；第三句说能不能换办法，没有就写「暂时没有替代办法。」。不道歉，不绕弯。
+
+    where 里的条件全部同时满足才算命中。add_tag、remove_tag、fold、edit_front、replace_text 至少写一个条件；query 可以不写（表示全部）：
     - types：类型列表，从 clip（剪藏）、paper（论文）、episode（播客）、talk（演讲）、track（信息文章）里选
     - domains：网址域名列表，子域名也算。一个网站有几个域名就都写上，比如 Twitter 写 ["x.com", "twitter.com"]
     - source_contains：来源名里包含的文字
@@ -41,7 +58,8 @@ enum AgentPrompt {
 
     规则：
     1. 标签照用户说的写，可以是新标签，不超过 20 个字，不用「AI」「人工智能」「科技」「技术」这类泛词。
-    2. 只能用上面这些动作、字段和条件。合并标签在手机上做不了，请用户到 Mac 上说。按正文内容筛、移动、改名、删除文章都做不了：在 reply 里说明，plans 留空。
+    2. 只能用上面这些动作、字段和条件。合并标签在手机上做不了，请用户到 Mac 上说。按正文内容筛、移动文章、改文件夹名、删除文章都做不了：按上面的三句话说明，plans 留空。
+    来源 rel 照「来源 rel」清单写。
     3. 来源名、域名、文件夹尽量照下面清单里的写法。
     4. 用户要改前面的某条指令，就拿「前面给过的指令」里那条改好，作为新的一条放进 plans；没改的不要重复给。
     5. 今天是 {today}。
@@ -51,6 +69,9 @@ enum AgentPrompt {
 
     来源名（篇数）：
     {sources}
+
+    来源 rel（显示名、类型、篇数）：
+    {rels}
 
     网址域名（篇数）：
     {domains}
@@ -93,6 +114,7 @@ enum AgentPrompt {
         }
         let vocab = tags.sorted { $0.value != $1.value ? $0.value > $1.value : OrganizeRules.less($0.key, $1.key) }.prefix(vocabMax)
             .map { "\($0.key)（\($0.value)）" }.joined(separator: "、")
+        let rels = store.sources.prefix(listMax).map { "\(String($0.rel.prefix(80)))（\(String($0.name.prefix(40)))，\($0.kind)，\($0.count)）" }.joined(separator: "、")
         let rules = store.rules.map { "- \($0.id)「\(String($0.name.prefix(40)))」：\(OrganizeRules.describe($0.whereJSON))" }.joined(separator: "\n")
         var msgs = history.suffix(historyMessages).map { ($0.user, String($0.text.prefix(messageChars))) }
         while msgs.count > 1 && msgs.reduce(0, { $0 + $1.1.count }) > historyChars { msgs.removeFirst() }
@@ -101,11 +123,11 @@ enum AgentPrompt {
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd"
         let fill = ["{name}": name, "{today}": f.string(from: .now), "{vocab}": vocab.isEmpty ? "（还没有）" : vocab,
-                    "{sources}": counted(sources), "{domains}": counted(domains), "{folders}": counted(folders),
+                    "{sources}": counted(sources), "{rels}": rels.isEmpty ? "（没有）" : rels, "{domains}": counted(domains), "{folders}": counted(folders),
                     "{rules}": rules.isEmpty ? "（还没有）" : rules, "{plans}": plans.isEmpty ? "（还没有）" : plans.suffix(16).joined(separator: "\n"),
                     "{history}": talk]
         var out = "", rest = Substring(template)
-        while let r = rest.range(of: #"\{(name|today|vocab|sources|domains|folders|rules|plans|history)\}"#, options: .regularExpression) {
+        while let r = rest.range(of: #"\{(name|today|vocab|sources|rels|domains|folders|rules|plans|history)\}"#, options: .regularExpression) {
             out += rest[..<r.lowerBound]
             out += fill[String(rest[r])] ?? ""
             rest = rest[r.upperBound...]
@@ -128,6 +150,8 @@ struct AgentCard: Identifiable {
     var frozen: OrganizePreview?
     /// 卡片第一次生成的说明（删规则：规则删掉以后条件还在这里）
     var descText: String?
+    /// 新操作（AgentOps）卡片：执行那一刻记下的一句话（交给电脑几篇、选了哪张图）
+    var summary: String?
 }
 
 struct AgentMessage: Identifiable {
@@ -201,12 +225,25 @@ final class AgentChat {
         do {
             let r = try OrganizePlan.parse(text)
             var cards = r.plans.map { raw -> AgentCard in
-                do { return AgentCard(plan: try OrganizePlan.validate(raw)) } catch let e as OrganizeRules.Failure {
+                do {
+                    if let a = (raw as? [String: Any])?["action"] as? String, AgentOps.isAgentOp(a) {
+                        return AgentCard(plan: try AgentOps.validate(raw, known: store.agentKnown, draft: a == "set_icon"))
+                    }
+                    return AgentCard(plan: try OrganizePlan.validate(raw))
+                } catch let e as OrganizeRules.Failure {
                     return AgentCard(plan: nil, error: e.message)
                 } catch { return AgentCard(plan: nil, error: "\(error)") }
             }
             if r.dropped > 0 { cards.append(AgentCard(plan: nil, error: "还有 \(r.dropped) 条超出了一次 \(OrganizePlan.maxPlans) 条的上限，没有采用")) }
-            messages.append(AgentMessage(user: false, text: r.reply, cards: cards))
+            // 做不到：模型照拒绝话术回（以「这个我做不了」开头、没给指令），或给了不认识的动作 → 记到本机「做不到的事」
+            var reply = r.reply
+            if cards.isEmpty, let ref = AgentCannot.refusal(reply: r.reply) {
+                AgentCannotStore.shared.note(ask: said, why: ref.why, alt: ref.alt)
+                reply += "\n（已记入「做不到的事」）"
+            } else if let bad = cards.first(where: { $0.plan == nil && ($0.error ?? "").contains("不认识的动作") }), cards.allSatisfy({ $0.plan == nil }) {
+                AgentCannotStore.shared.note(ask: said, why: bad.error ?? "")
+            }
+            messages.append(AgentMessage(user: false, text: reply, cards: cards))
         } catch {
             messages.append(AgentMessage(user: false, text: "这次没听懂，换个说法再试一次。", notice: .retry))
         }
@@ -400,7 +437,13 @@ struct AgentChatView: View {
         } else {
             VStack(alignment: .leading, spacing: 10) {
                 if !m.text.isEmpty { Text(m.text).font(.system(size: 15)).lineSpacing(3).foregroundStyle(p.ink) }
-                ForEach(m.cards) { c in AgentCardView(card: c, said: lastUserText(before: m)) { openRule = $0 } }
+                ForEach(m.cards) { c in
+                    if let a = c.plan?["action"] as? String, AgentOps.isAgentOp(a) {
+                        AgentOpCardView(card: c, said: lastUserText(before: m))
+                    } else {
+                        AgentCardView(card: c, said: lastUserText(before: m)) { openRule = $0 }
+                    }
+                }
             }
         }
     }

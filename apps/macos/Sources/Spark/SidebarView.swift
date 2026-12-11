@@ -78,6 +78,7 @@ struct SidebarView: View {
                         SidebarSourceRow(
                             show: show,
                             hasCover: model.source(show.rel)?.hasCover == true,
+                            iconV: model.source(show.rel)?.iconV,
                             actionSymbol: "xmark",
                             actionHelp: "取消固定",
                             onAction: { model.unpinSource(show.rel) }
@@ -96,6 +97,7 @@ struct SidebarView: View {
                         SidebarSourceRow(
                             show: show,
                             hasCover: model.source(show.rel)?.hasCover == true,
+                            iconV: model.source(show.rel)?.iconV,
                             actionSymbol: "plus",
                             actionHelp: "固定到上方",
                             onAction: { model.pinSource(show.rel) }
@@ -208,6 +210,7 @@ private struct SidebarSectionHeader: View {
 private struct SidebarSourceRow: View {
     let show: ShowInfo
     var hasCover = false
+    var iconV: Int64? = nil
     let actionSymbol: String
     let actionHelp: String
     let onAction: () -> Void
@@ -216,7 +219,7 @@ private struct SidebarSourceRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            SourceCover(name: show.name, rel: show.rel, hasCover: hasCover, corner: 4)
+            SourceCover(name: show.name, rel: show.rel, hasCover: hasCover, iconV: iconV, corner: 4)
                 .frame(width: 18, height: 18)
             Text(show.name)
                 .lineLimit(1)

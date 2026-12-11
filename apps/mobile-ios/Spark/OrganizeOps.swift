@@ -67,8 +67,9 @@ enum OrganizeOps {
     static let queuePath = "organize"
     /// 改名的队列路径：连着改两次，旧名字不会后到盖掉新名字
     static let namePath = "agent/name"
-    /// 这四种只走服务端：解除配对后不交回 GitHub 或发件箱（用户说的话不进 Issue）
-    static let serverOnlyTypes: Set<String> = ["organize_plan", "organize_undo", "agent_name", "fold_digest"]
+    /// 这几种只走服务端：解除配对后不交回 GitHub 或发件箱（用户说的话、备注不进 Issue）。
+    /// Shared/ServerTasks.swift 里还有一份同样的名单，两份要一致（tests/test_remarks_ios.py 核对）
+    static let serverOnlyTypes: Set<String> = ["organize_plan", "organize_undo", "agent_name", "fold_digest", "remark_set", "agent_op"]
 
     /// 一件任务的终结记录（ServerTasks.Record 里用得上的几项）
     struct Record: Equatable {

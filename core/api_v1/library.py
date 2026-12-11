@@ -64,6 +64,19 @@ def register(app) -> None:
         resp.headers["Cache-Control"] = "private, max-age=86400"
         return resp
 
+    @app.get("/agent/icons/candidates")
+    def icon_candidates():
+        """来源图标的三个候选：{"items":[{id, png(data URI), svg}]}。没装 Pillow 回 503。rel 要在来源列表里。"""
+        from core.agent_ops import icons
+        rel = request.args.get("rel", "")
+        sandbox.check_relative(rel)
+        try:
+            return jsonify(icons.candidates_json(rel))
+        except icons.IconError as e:
+            if e.status == 503:
+                raise ApiError(503, "pillow_missing", str(e)) from None
+            raise ApiError(400, "invalid_request", str(e)) from None
+
     @app.get("/tags")
     def tags_index():
         """标签索引，格式同 Spark/.tags.json：{version, aliases, kinds, docs, sources}。

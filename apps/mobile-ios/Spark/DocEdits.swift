@@ -11,6 +11,10 @@ enum DocEdit {
     /// 不用逐类开。剪藏索引、摘录、节目 / 会议文件夹的总览页这类生成的列表页除外。电脑上 core/annotations.annotatable 同一条规则
     static func annotatable(_ path: String) -> Bool { PathRules.annotatable(path) }   // 规则在 PathRules.annotatable
 
+    /// 改备注（剪藏、论文、剪藏写法的信息文章）：文件头 note 和正文「- 备注：」一起改，空备注两处都删。
+    /// 写法在 RemarkOps.noted（只用 Foundation，能单独测）
+    static func noted(_ text: String, _ note: String) -> String { RemarkOps.noted(text, note) }
+
     /// 改标题：文件头的 title 和第一行「# 标题」。文件名不动，别的地方的链接不会断
     static func retitled(_ text: String, _ title: String) -> String {
         var lines = text.components(separatedBy: "\n")

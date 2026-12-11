@@ -69,6 +69,7 @@ from core import feed_ledger as core_feed_ledger
 from core import jottings as core_jottings
 from core import layout as core_layout
 from core import manifest as core_manifest
+from core import remarks as core_remarks
 from core import summit_dates
 from core import tags as core_tags
 from core import track_translate as core_track
@@ -1655,8 +1656,33 @@ def _stub_note(path: str) -> str:
             '<span class="stub-msg" role="status" aria-live="polite"></span></p></div>')
 
 
+_META_LIST_RE = re.compile(r'(<ul class="meta-list">.*?)(</ul>)', re.S)
+
+
+def _with_side_remark(body: str, path: str) -> str:
+    """旁路文件里的备注（单集、旧信息文章）：文档信息里多一行「备注：…」。文件里的备注本来就在说明行里，不重复加。"""
+    try:
+        rel = _vault_rel(path)[len(core_vault.SPARK_DIRNAME) + 1:]
+        loc = core_remarks.locate(rel)
+        note = core_remarks.get_item(loc[1], loc[2]) if loc[0] == "item" else ""
+    except (core_remarks.RemarkError, OSError):
+        return body
+    if not note:
+        return body
+    li = f"<li>备注：{html.escape(note)}</li>"
+    m = _META_LIST_RE.search(body)
+    if m:
+        return body[:m.start()] + m.group(1) + li + m.group(2) + body[m.end():]
+    if '<details class="docmeta">' in body:
+        return body.replace("</details>", f'<ul class="meta-list">{li}</ul></details>', 1)
+    block = f'<details class="docmeta"><summary>文档信息</summary><ul class="meta-list">{li}</ul></details>\n'
+    i = body.find("</h1>")
+    return block + body if i < 0 else body[:i + 5] + "\n" + block + body[i + 5:]
+
+
 def _file_page(path: str, rel: str):
     title, body, heads = _doc(path)
+    body = _with_side_remark(body, path)
     wide = 'class="pair' in body   # 也算 "pair pair-item"（只有列表项对照的文章）
     actions = _later_button(path) + _actions(rel)
     back, styles = _fold_back(), ()
@@ -2059,6 +2085,8 @@ def _clip_json(c: dict, name: str, read: set[str], show: str = "", clip_urls: se
                 resummarize=resummarize)
     if fill:
         item["fill"] = fill
+    if c.get("has_note"):
+        item["note"] = True   # 有备注：列表行出小图标（只在有的时候才有这个键）
     if video:
         # 视频：link 只有链接（菜单给「下载视频」）、pending 手机上点了待下载、have 已下载（文件不在了退回 link）
         vf = clip_video.info(clip_capture._read(full))["file"] if video == "have" else ""
@@ -2159,6 +2187,10 @@ def api_items():
     if isinstance(data, dict) and isinstance(data.get("items"), list):
         from core import organize_rules
         organize_rules.annotate(data["items"], _vault_root_for_rules())
+        try:
+            core_remarks.annotate_items(data["items"])
+        except Exception:  # noqa: BLE001  备注图标取不到不影响列表
+            pass
         resp.set_data(json.dumps(data, ensure_ascii=False))
     return resp
 
@@ -2656,20 +2688,9 @@ def _annotate_target(data: dict) -> str:
 
 
 def _retitled(text: str, title: str) -> str:
-    """改标题：文件头的 title 和第一行「# 标题」，文件名不动，别处的链接不会断（同手机 DocEdit.retitled）。"""
-    lines = text.split("\n")
-    in_head = bool(lines) and lines[0] == "---"
-    for i, line in enumerate(lines):
-        if in_head:
-            if i > 0 and line == "---":
-                in_head = False
-            elif i > 0 and line.startswith("title:"):
-                lines[i] = "title: " + json.dumps(title, ensure_ascii=False)
-            continue
-        if line.startswith("# "):
-            lines[i] = f"# {title}"
-            break
-    return "\n".join(lines)
+    """改标题：文件头的 title 和第一行「# 标题」。实现在 core/agent_ops/files.retitled（智能体的 edit_front 用同一个）。"""
+    from core.agent_ops import files as agent_files
+    return agent_files.retitled(text, title)
 
 
 def _retitle_ok(path: str) -> bool:
@@ -3316,6 +3337,74 @@ def api_retitle():
     return jsonify({"ok": True, "mtime": _mtime(path), "title": title})
 
 
+def _remark_json(fn):
+    """备注接口的公共外壳：RemarkError 换成状态码和说明。"""
+    try:
+        return fn()
+    except core_remarks.Conflict as e:
+        return jsonify({"error": str(e), "cur": e.cur}), 409
+    except core_remarks.RemarkError as e:
+        return jsonify({"error": str(e)}), e.status
+    except OSError as e:
+        return jsonify({"error": f"写文件失败：{e}"}), 500
+
+
+def _remark_path(raw) -> str:
+    """相对 Spark/ 的路径；不能读写的（点开头、保险箱、跑出 Spark/）当找不到。"""
+    path = _resolve(str(raw or ""))
+    if not path:
+        raise core_remarks.NotFound("找不到这个文件")
+    return _vault_rel(path)[len(core_vault.SPARK_DIRNAME) + 1:]
+
+
+@app.route("/api/remark")
+def api_remark_get():
+    """读一篇的备注：?path=相对 Spark/ 的文章路径。{note, store: file|side, target, editable}。"""
+    def run():
+        rel = _remark_path(request.args.get("path"))
+        if core_layout.is_vault_rel(rel):
+            raise core_remarks.NotFound("找不到这个文件")
+        return jsonify(core_remarks.get(rel))
+    return _remark_json(run)
+
+
+@app.route("/api/remark", methods=["POST"])
+def api_remark_set():
+    """写一篇的备注：{path, note, base_note}。base_note 是调用方看到的旧备注；现在的值跟它不一样回 409（带 cur）。"""
+    data = request.get_json(silent=True) or {}
+
+    def run():
+        if not isinstance(data.get("note"), str) or not isinstance(data.get("base_note", ""), str):
+            raise core_remarks.RemarkError("note、base_note 要写成字符串")
+        rel = _remark_path(data.get("path"))
+        got = core_remarks.set_any(rel, data["note"], data.get("base_note", ""))
+        out = {"ok": True, "note": got["note"]}
+        if got["status"] == "same":
+            out["same"] = True
+        return jsonify(out)
+    return _remark_json(run)
+
+
+@app.route("/api/remark/source")
+def api_remark_source_get():
+    def run():
+        return jsonify(core_remarks.get_source(str(request.args.get("rel") or "")))
+    return _remark_json(run)
+
+
+@app.route("/api/remark/source", methods=["POST"])
+def api_remark_source_set():
+    data = request.get_json(silent=True) or {}
+
+    def run():
+        if not isinstance(data.get("note"), str) or not isinstance(data.get("base_note", ""), str):
+            raise core_remarks.RemarkError("note、base_note 要写成字符串")
+        got = core_remarks.write_source(str(data.get("rel") or ""), data["note"], data.get("base_note", ""),
+                                        name=str(data.get("name") or ""))
+        return jsonify({"ok": True, "note": got["note"]})
+    return _remark_json(run)
+
+
 @app.route("/api/event_dates", methods=["POST"])
 def api_event_dates():
     """会议文件夹页上改会议时间：{folder, start, end}，start 空着是清掉手动填的（回到自动）。
@@ -3948,12 +4037,16 @@ def api_tag_organize_stop():
 
 @app.route("/api/tags/organize/apply", methods=["POST"])
 def api_tag_organize_apply():
-    """{chat_id, plan_id, paths}：执行一条指令。服务端按存下的指令重新筛，只认 paths 里仍然命中的。"""
+    """{chat_id, plan_id, paths, shas?}：执行一条指令。服务端按存下的指令重新筛，只认 paths 里仍然命中的。
+    shas（可选）：预览里每篇的 sha256；新的文件类操作执行时对不上的篇跳过。"""
     from core import tag_organize
     data = _organize_body("chat_id", "plan_id")
     if data is None or not isinstance(data.get("paths", []), list):
         return jsonify(error="要给 chat_id、plan_id、paths"), 400
-    return _organize(tag_organize.apply_plan, data["chat_id"], data["plan_id"], data.get("paths", []))
+    shas = data.get("shas")
+    if shas is not None and not (isinstance(shas, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in shas.items())):
+        return jsonify(error="shas 要是 {路径: sha256}"), 400
+    return _organize(tag_organize.apply_plan, data["chat_id"], data["plan_id"], data.get("paths", []), "", None, shas)
 
 
 @app.route("/api/tags/organize/undo", methods=["POST"])
@@ -4151,6 +4244,40 @@ def api_agent():
             return jsonify(error=str(e)), 400
     return jsonify({"name": agent_profile.load_name(), "default": agent_profile.DEFAULT_NAME,
                     "max": agent_profile.NAME_MAX})
+
+
+@app.route("/api/icons/candidates", methods=["POST"])
+def api_icon_candidates():
+    """来源图标的三个候选：体 {rel}，回 {items:[{id, png(data URI), svg}]}。没装 Pillow 回 503，rel 不在来源列表回 400。"""
+    from core.agent_ops import icons
+    data = request.get_json(silent=True) or {}
+    try:
+        return jsonify(icons.candidates_json(data.get("rel")))
+    except icons.IconError as e:
+        return jsonify(error=str(e)), e.status
+
+
+@app.route("/api/agent/cannot", methods=["GET", "DELETE"])
+def api_agent_cannot():
+    """智能体做不到的清单（core/agent_cannot）：GET {items: [...]}；DELETE 清空，回 {ok, removed}。"""
+    from core import agent_cannot
+    try:
+        if request.method == "DELETE":
+            return jsonify({"ok": True, "removed": agent_cannot.clear()})
+        return jsonify({"items": sorted(agent_cannot.load(), key=lambda x: -(x.get("at") or 0))})
+    except agent_cannot.CannotError as e:
+        return jsonify(error=str(e)), e.status
+
+
+@app.route("/api/agent/cannot/<item_id>", methods=["DELETE"])
+def api_agent_cannot_item(item_id):
+    from core import agent_cannot
+    try:
+        if not agent_cannot.remove(item_id):
+            return jsonify(error="没有这一条"), 404
+    except agent_cannot.CannotError as e:
+        return jsonify(error=str(e)), e.status
+    return jsonify({"ok": True})
 
 
 @app.route("/spark")

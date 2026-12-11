@@ -83,6 +83,7 @@ struct ReaderFeatures: Equatable {
     var star = false               // 星标
     var later = false              // 稍后再读：星标为有的种类都有（of 里照星标定）；按路径收窄时还要路径能做笔记（ReaderPlace.narrowed）
     var rename = false             // 改名称
+    var remark = false             // 备注（一篇一条，写在文件头和正文，或电脑的 Spark/.remarks.json 里；规格 docs/规格-备注与智能助手.md）
     var delete = false             // 删除
     var languageSwitch = false     // 语言切换（中文 / 英文 / 对照）：内容确实是对照稿时才显示
     var translate = false          // 翻译成中文
@@ -107,36 +108,36 @@ struct ReaderFeatures: Equatable {
         let episodeLink: ReaderLink = inFeed ? .web : .video
         switch kind {
         case .clip, .paper:
-            f.notes = true; f.star = true; f.rename = true; f.delete = true
+            f.notes = true; f.star = true; f.rename = true; f.delete = true; f.remark = true
             f.languageSwitch = true; f.translate = true; f.resummarize = true
             f.pendingNotice = true; f.images = true; f.clipTidy = true; f.related = true
             f.paperAsk = kind == .paper
             f.link = .web
         case .paperPDF:
             // 显示的是 PDF 原件，不是文件里的字：笔记、翻译、写摘要、图片这些都在文字页签上做
-            f.star = true; f.rename = true; f.delete = true; f.paperAsk = true
+            f.star = true; f.rename = true; f.delete = true; f.paperAsk = true; f.remark = true
             f.link = .web
         case .article:
-            f.notes = true; f.star = true; f.pendingNotice = true; f.cellularConfirm = true; f.related = true
+            f.notes = true; f.star = true; f.pendingNotice = true; f.cellularConfirm = true; f.related = true; f.remark = true
             // 外文文章电脑上逐段配了译文（原文段后面跟「> 译文」）：和整理稿一样能选中文、英文、对照
             f.languageSwitch = true; f.untranslatedNotice = true
             f.link = .web
         case .articleSummary:
             // 文件拿不到时显示处理记录里的小结（.recordSummary），不报错：没有流量下载确认
-            f.notes = true; f.star = true; f.pendingNotice = true; f.related = true
+            f.notes = true; f.star = true; f.pendingNotice = true; f.related = true; f.remark = true
             f.link = .web
         case .summary:
-            f.notes = true; f.star = true; f.pendingNotice = true; f.summaryFilter = true; f.related = true
+            f.notes = true; f.star = true; f.pendingNotice = true; f.summaryFilter = true; f.related = true; f.remark = true
             f.link = episodeLink
         case .recordSummary:
-            f.star = true; f.fromRecord = true
+            f.star = true; f.fromRecord = true; f.remark = true
             f.link = episodeLink
         case .speech:
             f.notes = true; f.star = true; f.languageSwitch = true; f.untranslatedNotice = true
-            f.pendingNotice = true; f.cellularConfirm = true
+            f.pendingNotice = true; f.cellularConfirm = true; f.remark = true
             f.link = episodeLink
         case .transcript:
-            f.notes = true; f.star = true; f.pendingNotice = true; f.cellularConfirm = true; f.transcriptNote = true
+            f.notes = true; f.star = true; f.pendingNotice = true; f.cellularConfirm = true; f.transcriptNote = true; f.remark = true
             f.link = episodeLink
         case .brief, .report, .material:
             f.notes = true; f.star = true; f.pendingNotice = true
@@ -157,6 +158,7 @@ struct ReaderFeatures: Equatable {
         ("星标", { yn($0.star) }),
         ("稍后再读", { yn($0.later) }),
         ("改名称", { yn($0.rename) }),
+        ("备注", { yn($0.remark) }),
         ("删除", { yn($0.delete) }),
         ("语言切换", { yn($0.languageSwitch) }),
         ("翻译成中文", { yn($0.translate) }),

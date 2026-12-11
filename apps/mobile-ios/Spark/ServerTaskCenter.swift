@@ -83,6 +83,7 @@ final class ServerTaskCenter {
         if !syncPaired() {
             await handBack(vault: vault)
             OrganizeStore.shared.settle()   // 整理任务不交回旧路，记成只在本机
+            RemarkStore.shared.settle()     // 备注同样
             return
         }
         switch await ServerTasks.drain() {
@@ -91,6 +92,7 @@ final class ServerTaskCenter {
         case .halt(let why): problem = why
         }
         OrganizeStore.shared.settle()   // 整理任务交上去的结果（noop、Mac 没收）
+        RemarkStore.shared.settle()     // 备注交上去的结果（applied、same、conflict、电脑没收）
         rebuild()
     }
 

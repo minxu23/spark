@@ -46,7 +46,10 @@ struct LatestView: View {
         }
         .refreshable { await vault.sync() }
         // 同步完、书架重建后重算折叠（规则文件跟着同步来）
-        .task(id: "\(vault.lastSync?.timeIntervalSince1970 ?? 0)|\(vault.library.feed.count)") { await OrganizeStore.shared.reload(vault) }
+        .task(id: "\(vault.lastSync?.timeIntervalSince1970 ?? 0)|\(vault.library.feed.count)") {
+            RemarkStore.shared.refresh(vault)
+            await OrganizeStore.shared.reload(vault)
+        }
         .navigationDestination(for: FoldRoute.self) { FoldDigestView(ruleID: $0.ruleID) }
         .navigationDestination(for: AgentRoute.self) { _ in AgentChatView() }
         .navigationDestination(for: Episode.self) { ReaderView(episode: $0) }
@@ -180,29 +183,32 @@ struct FeedRow: View {
     let item: FeedItem
     let unread: Bool
     @Environment(ReadPrefs.self) private var prefs
+    @Environment(Vault.self) private var vault
     @Environment(\.palette) private var p
+    private let remarks = RemarkStore.shared
 
     var body: some View {
         switch item {
         case .episode(let e):
             PlainLink(value: e) {
-                content(source: e.showName, meta: e.durationLabel, title: e.title, tldr: e.tldr, kind: e.kind)
+                content(source: e.showName, meta: e.durationLabel, title: e.title, tldr: e.tldr, kind: e.kind, noted: remarks.hasNote(e))
             }
             .saveToClips(e)
         case .doc(let d):
             PlainLink(value: d) {
                 content(source: d.source, meta: d.kind == .report ? "报告" : d.kind == .clip || d.kind == .paper ? d.kind.label : d.kind == .note ? "" : "简报",
-                        title: d.title, tldr: d.tldr, kind: d.kind)
+                        title: d.title, tldr: d.tldr, kind: d.kind, noted: vault.library.notedClips.contains(d.path))
             }
         }
     }
 
-    private func content(source: String, meta: String, title: String, tldr: String, kind: Category) -> some View {
+    private func content(source: String, meta: String, title: String, tldr: String, kind: Category, noted: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 7) {
                 Circle().fill(kind.color).frame(width: 8, height: 8).accessibilityHidden(true)
                 Text(source).lineLimit(1)
                 Spacer()
+                if noted { RemarkMark() }
                 Text(meta)
             }
             .font(.system(size: 12.5)).foregroundStyle(p.ink2)

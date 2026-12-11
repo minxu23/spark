@@ -1219,3 +1219,17 @@ def test_briefing_changed_during_replace_is_not_written(tmp_path, monkeypatch):
     plan = run(tmp_path, vault)
     assert "手改" in f.read_text(encoding="utf-8") and f"notes/{NOTE_NAME}" in f.read_text(encoding="utf-8")
     assert "被改了" in plan["links"]["error"]
+
+
+def test_remark_with_same_id_in_other_folder_is_not_carried(tmp_path, monkeypatch):
+    """同编号的一期在另一个文件夹里有备注：这一篇不拿，也不清掉那条记录（审核 B1）。"""
+    from core import remarks
+    monkeypatch.setenv("SPARK_SETTINGS", str(tmp_path / "settings" / "settings.json"))
+    vault = make_vault(tmp_path)
+    other = vault / "Spark" / "信息" / "别的订阅"
+    other.mkdir(parents=True)
+    remarks.update_side(lambda d: d["items"].update({"c8ba9982c4cd8b99": {"folder": "信息/别的订阅", "note": "别人的备注", "at": 1}}),
+                        str(vault))
+    run(tmp_path, vault)
+    assert remarks.read_side(str(vault))["items"]["c8ba9982c4cd8b99"]["note"] == "别人的备注"
+    assert not any("别人的备注" in p.read_text(encoding="utf-8") for p in folder_of(vault).glob("*.md"))

@@ -20,6 +20,9 @@ struct Library {
     /// 「最新」：所有单集、文章和报告按日期混排。建书架时排一次存着——「最新」页每画一次要用三回，不能回回重排几千条
     let feed: [FeedItem]
 
+    /// 文件头里有备注的剪藏、论文（路径）：「最新」里的行显示备注小标记用（建书架时顺手收，不另读文件）
+    var notedClips: Set<String> = []
+
     init(shows: [Show], reports: [Doc], clips: [Doc] = [], notes: [Doc] = [], papers: [Doc] = []) {
         self.shows = shows; self.reports = reports; self.clips = clips; self.notes = notes; self.papers = papers
         let eps = shows.flatMap(\.episodes).filter { !$0.date.isEmpty }.map(FeedItem.episode)
@@ -94,8 +97,10 @@ struct Library {
                 return Doc(path: path, kind: .report, source: "复盘", fullTitle: head)
             }
         // 剪藏和论文（剪藏式文档）：来源（公众号名）、原标题、一句话写在文件头里
+        var notedClips = Set<String>()
         let clipLike = tree.keys.filter(Clips.isClip).sorted(by: >).map { path in
             let f = front(path)
+            if !(f["note"] ?? "").isEmpty { notedClips.insert(path) }
             var d = Doc.clip(path: path, source: f["source"] ?? "", title: f["title"] ?? "", tldr: f["tldr"] ?? "")
             (d.day, d.instant) = Doc.clipDay(clipped: Clips.clippedDay(path: path, front: f), clippedAt: f["clipped_at"] ?? "")
             return d
@@ -108,7 +113,9 @@ struct Library {
             (d.day, d.instant) = Doc.clipDay(clipped: "", clippedAt: f["created_at"] ?? "")
             return d
         }
-        return Library(shows: shows, reports: reports.sorted { $0.path < $1.path }, clips: clips, notes: notes, papers: papers)
+        var lib = Library(shows: shows, reports: reports.sorted { $0.path < $1.path }, clips: clips, notes: notes, papers: papers)
+        lib.notedClips = notedClips
+        return lib
     }
 }
 
@@ -236,6 +243,8 @@ struct Episode: Identifiable, Hashable {
     private(set) var headerTags: [String] = []
     /// 付费文章：文件头 paid: true（只有前半篇）；只有信息文章会是真，折叠规则的 paid 条件认它
     private(set) var paid = false
+    /// 文件头里的备注（剪藏写法的信息文章；其他的备注在电脑的 .remarks.json 里，见 RemarkStore）
+    private(set) var headerNote = ""
     let body: String
     let guests: [String]
     let notePath: String?
@@ -300,6 +309,7 @@ struct Episode: Identifiable, Hashable {
         if let t = f["tldr"]?.trimmingCharacters(in: .whitespaces), !t.isEmpty { tldr = t }
         if let t = f["tags"] { headerTags = Clips.tags(t) }
         paid = f["paid"] == "true"
+        headerNote = f["note"] ?? ""
     }
 
     var durationLabel: String {

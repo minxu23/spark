@@ -171,7 +171,7 @@ def _where(raw, action: str) -> dict:
     return out
 
 
-def validate_plan(raw) -> dict:
+def _legacy_validate_plan(raw) -> dict:
     """模型给的一条指令 → 规范化的指令；不合格抛 OrganizeError（带原因）。"""
     if not isinstance(raw, dict):
         raise OrganizeError("指令要是一个 JSON 对象")
@@ -678,7 +678,7 @@ def _classify(e: dict, action: str, tag: str, aliases: dict, root: str) -> tuple
     return "change", ""
 
 
-def preview(instr: dict, lib: dict) -> dict:
+def _legacy_preview(instr: dict, lib: dict) -> dict:
     """按指令在本地筛，返回预览（不写）。merge 的 src 不在库里、已经并过了：抛 OrganizeError。"""
     if instr["action"] == "merge":
         return _preview_merge(instr, lib)
@@ -812,32 +812,12 @@ def _write_front_batch(root: str, plans: list[tuple[str, str, dict]], skipped: l
                 continue
             new, rec, delta = got
             writes[vrel] = (text, new, rec, delta)
-        for vrel, (old, _new, rec, _delta) in list(writes.items()):
-            try:
-                with open(os.path.join(root, *vrel.split("/")), "rb") as f:
-                    same = f.read() == old.encode("utf-8")
-            except OSError:
-                same = False
-            if not same:
-                skipped.append({"path": rec["path"], "reason": "刚才又被改过，这篇没改"})
-                del writes[vrel]
-        if not writes:
-            return done
-        _journal(root, {k: (o, n) for k, (o, n, _r, _d) in writes.items()})
-        _record_rewrites([(k, o, n, d) for k, (o, n, _r, d) in writes.items()])
-        for vrel, (old, new, rec, _delta) in writes.items():
-            full = os.path.join(root, *vrel.split("/"))
-            try:
-                migrate_times._write_keep_times(full, new)
-            except OSError as e:
-                skipped.append({"path": rec["path"], "reason": f"写不进去：{e}"})
-                continue
-            done.append(rec)
-        for folder in sorted({clips.clip_folder(f"{vault.SPARK_DIRNAME}/{r['path']}") for r in done} - {""}):
-            try:
-                clips.rebuild_index(root, folder)
-            except OSError:
-                pass
+        from core.agent_ops import writer
+        edits = [{"path": vrel.split("/", 1)[1], "new": new, "expect": writer.sha(old), "delta": delta, "rec": rec}
+                 for vrel, (old, new, rec, delta) in writes.items()]
+        got = writer.write_batch(root, edits, journal=True)
+        skipped.extend(got["skipped"])
+        done = got["done"]
     if done:
         _notify()
     return done
@@ -1184,7 +1164,7 @@ def _mark_undone(op_id: str, now: float) -> None:
 
 # ---------------------------------------------------------------- 执行、撤销
 
-def apply_instruction(instr: dict, paths: list, root: str = "", now: Optional[float] = None,
+def _legacy_apply_instruction(instr: dict, paths: list, root: str = "", now: Optional[float] = None,
                       rule_id: Optional[str] = None, log_id: Optional[str] = None) -> dict:
     """执行一条指令。add_tag、remove_tag：按指令重新筛，只认 paths 里仍然命中、仍然要改的；merge 不看 paths。
     rule_id：fold 存规则时用这个 id（手机交来的 organize_plan，core/organize_remote），别的动作不看。
@@ -1198,7 +1178,8 @@ def apply_instruction(instr: dict, paths: list, root: str = "", now: Optional[fl
         return _apply_rule(instr, root, now, rule_id, log_id)
     lib = _library(root)
     root = lib["root"]
-    op = {"id": log_id or uuid.uuid4().hex, "at": now, "action": instr["action"], "instruction": instr, "undone": False}
+    op = {"id": log_id or uuid.uuid4().hex, "at": now, "action": instr["action"], "op_name": instr["action"],
+          "instruction": instr, "undone": False}
     skipped: list[dict] = []
     if instr["action"] == "merge":
         op.update(_merge_apply(root, instr, lib))
@@ -1261,8 +1242,8 @@ def _apply_rule(instr: dict, root: str, now: float, rule_id: Optional[str] = Non
                 raise OrganizeError("没有这条规则（可能已经删掉了）")
     except organize_rules.RulesError as e:
         raise OrganizeError(str(e)) from None
-    op = {"id": log_id or uuid.uuid4().hex, "at": now, "action": instr["action"], "instruction": instr, "undone": False,
-          "rule": rule, "changes": []}
+    op = {"id": log_id or uuid.uuid4().hex, "at": now, "action": instr["action"], "op_name": instr["action"],
+          "instruction": instr, "undone": False, "rule": rule, "changes": []}
     warning = ""
     try:
         _log_op(op)
@@ -1272,7 +1253,7 @@ def _apply_rule(instr: dict, root: str, now: float, rule_id: Optional[str] = Non
     return {"op": op["id"], "changed": [], "skipped": [], "warning": warning, "rule": rule["id"]}
 
 
-def undo_op(op_id: str, root: str = "", now: Optional[float] = None) -> dict:
+def _legacy_undo_op(op_id: str, root: str = "", now: Optional[float] = None) -> dict:
     """撤销一次操作：对记录里实际改过的路径做反向动作。返回 {restored: [路径或别名], skipped: [{path, reason}]}。"""
     if not isinstance(op_id, str) or not re.fullmatch(r"[0-9a-f]{32}", op_id):
         raise OrganizeError("操作记录 id 写法不对")
@@ -1322,6 +1303,82 @@ def undo_op(op_id: str, root: str = "", now: Optional[float] = None) -> dict:
     return {"restored": restored, "skipped": skipped}
 
 
+# ---------------------------------------------------------------- 操作注册表的转发（core/agent_ops）
+# 旧六项（ACTIONS）照旧走上面的 _legacy_ 函数；别的动作名查注册表（core/agent_ops），查不到就是「不认识的动作」。
+# 公开的四个函数名不变，调用方（organize_remote、聊天、测试）不用改。
+
+def _registered(action):
+    """不属于旧六项、而且在注册表里登记了的操作；没有返回 None。"""
+    if not isinstance(action, str) or action in ACTIONS:
+        return None
+    from core import agent_ops
+    return agent_ops.get(action)
+
+
+def _op_error(e) -> "OrganizeError":
+    return OrganizeError(str(e))
+
+
+def validate_plan(raw) -> dict:
+    """一条指令 → 规范化的指令；不合格抛 OrganizeError。旧六项走原来的校验；别的动作按注册表里它自己的字段校验。"""
+    op = _registered(raw.get("action")) if isinstance(raw, dict) else None
+    if op is None:
+        return _legacy_validate_plan(raw)
+    from core import agent_ops
+    try:
+        return agent_ops.validated(op, raw)
+    except agent_ops.OpError as e:
+        raise _op_error(e) from None
+
+
+def preview(instr: dict, lib: dict) -> dict:
+    op = _registered(instr.get("action")) if isinstance(instr, dict) else None
+    if op is None:
+        return _legacy_preview(instr, lib)
+    from core import agent_ops
+    try:
+        return op.preview(instr, {"lib": lib, "root": lib.get("root", "")})
+    except agent_ops.OpError as e:
+        raise _op_error(e) from None
+
+
+def apply_instruction(instr: dict, paths: list, root: str = "", now: Optional[float] = None,
+                      rule_id: Optional[str] = None, log_id: Optional[str] = None,
+                      expect: Optional[dict] = None) -> dict:
+    """expect：{路径: 预览时那篇的 sha256}，只有新操作用：对不上的篇跳过。"""
+    op = _registered(instr.get("action")) if isinstance(instr, dict) else None
+    if op is None:
+        return _legacy_apply_instruction(instr, paths, root, now, rule_id, log_id)
+    from core import agent_ops
+    instr = validate_plan(instr)
+    ctx = {"root": root or vault.vault_root(), "now": time.time() if now is None else now, "paths": paths,
+           "log_id": log_id or uuid.uuid4().hex, "expect": expect or {}}
+    try:
+        return op.apply(instr, ctx)
+    except agent_ops.OpError as e:
+        raise _op_error(e) from None
+
+
+def undo_op(op_id: str, root: str = "", now: Optional[float] = None) -> dict:
+    """撤销一次操作。记录带 op_name 而且不是旧六项：交给注册表里那个操作；注册表里没有（别的版本做的）：说明并拒绝。
+    没有 op_name 的老记录、旧六项的记录：原来的撤销。"""
+    op = get_op(op_id) if isinstance(op_id, str) and re.fullmatch(r"[0-9a-f]{32}", op_id) else None
+    name = op.get("op_name") if isinstance(op, dict) else None
+    if not isinstance(name, str) or name in ACTIONS or op.get("undone"):
+        return _legacy_undo_op(op_id, root, now)
+    from core import agent_ops
+    reg = agent_ops.get(name)
+    if reg is None:
+        raise OrganizeError(f"这次的操作（{name}）是别的版本做的，这个版本不认识，没法撤销")
+    now = time.time() if now is None else now
+    try:
+        got = reg.undo(op, {"root": root or vault.vault_root(), "now": now})
+    except agent_ops.OpError as e:
+        raise _op_error(e) from None
+    _mark_undone(op_id, now)
+    return got
+
+
 # ---------------------------------------------------------------- 模型
 
 PROMPT = """你帮用户整理 Spark 笔记库的标签。笔记库里有剪藏、论文、播客、演讲、信息文章，每篇有若干标签。你看不到正文，也不能直接改文件：你只把用户的意思翻成指令，程序按指令在本地筛出文章、给用户看预览，用户点了「执行」才改。
@@ -1331,6 +1388,8 @@ PROMPT = """你帮用户整理 Spark 笔记库的标签。笔记库里有剪藏�
 
 reply 必须有。plans 可以是空列表，最多 8 条，每条是一张独立的指令卡片。
 用户的话说不清要整理什么（比如只说「整理一下」），就在 reply 里问清楚，plans 留空；也可以看下面的已有标签和写法相近的标签，直接提出几条合并建议。
+
+用户要的事下面的指令都做不到，plans 留空，reply 只写三句：第一句「这个我做不了。」；第二句说缺什么；第三句说替代办法，没有就写「暂时没有替代办法。」。不道歉，不说「我是 AI」，不假装能做。
 
 指令有六种：
 {"action": "add_tag", "tag": "标签", "where": {条件}, "suggest": ["已有标签"]}
@@ -1348,6 +1407,27 @@ reply 必须有。plans 可以是空列表，最多 8 条，每条是一张独�
 {"action": "delete_rule", "rule": "规则 id"}
   删掉下面「已有的规则」里的一条。用户说「不要折叠了」「删掉那条规则」时用它。用户问有哪些规则，就在 reply 里列出来，plans 留空。
 
+另外有六种文件类指令。它们先给预览，用户点了「执行」才改，改了都能撤销：
+{"action": "set_note", "target": {"kind": "path", "path": "文章或单集路径"}, "note": "备注"}
+  给一篇文章或单集写备注，note 给空串就是清除。给整个来源写备注，kind 写 "source"，path 写来源的文件夹（相对 Spark/）。一次只改一个。
+{"action": "rename_source", "rel": "来源文件夹（相对 Spark/）", "name": "新的显示名"}
+  只改来源在列表里的显示名（1 到 60 字，不含 / 和换行），不改文件夹名。
+{"action": "edit_front", "where": {条件}, "key": "title|source|author|published|tldr|lang", "value": "新值"}
+  改筛出来的剪藏、论文、信息文章的文件头。一次最多 50 篇。url、clipped、tags、note 这类不能改。
+{"action": "replace_text", "where": {条件}, "find": "原文字", "replace": "新文字", "case_sensitive": false}
+  把筛出来的剪藏、论文、信息文章正文里的 find 换成 replace，不改划线、批注、读后感、注释、代码块。find 和 replace 不能含换行，各最多 200 字。一次最多 50 篇、500 处。
+  edit_front 和 replace_text 不能用在播客单集和演讲上。
+{"action": "set_icon", "rel": "来源文件夹（相对 Spark/，写 list_sources 里的 rel）", "candidate": "c1"}
+  给一个来源（播客、会议、信息源）换自选图标。程序按来源名画三个候选 c1、c2、c3，用户在卡片上点选，所以你默认写 c1。
+  用户说「几个会的图标都重新设计」时，每个会给一条（一轮最多 8 条）；会议的 rel 先用 list_sources 查。图标由程序画：你不能指定颜色、形状和文字，也不能用用户给的图片。
+{"action": "clear_icon", "rel": "来源文件夹"}
+  去掉自选图标，回到抓来的封面或首字母。
+
+要先看数据再决定时，这一轮可以只回：{"tools": [{"name": "工具名", "args": {…}}, …]}（不带 reply 和 plans）。程序跑完把结果给你，你再回最终的 JSON。一句话里最多要 3 轮。工具都只读：
+  list_sources（来源清单）、list_articles（args: where；最多 120 篇，带有没有备注）、count（args: where）、list_tags、
+  read_front（args: path；文件头，每项最多 300 字）、read_section（args: path, heading；读文章里一个二级标题下的一节，最多 1500 字，一轮最多 5 次，标题要一字不差，保险箱里的文章读不了）、read_note（args: target）。
+  取回来的原文只用来回答这一句，不会存档，也不要在 reply 里整段照抄。
+
 where 里的条件可以组合，全部同时满足才算命中。add_tag、remove_tag 至少写一个条件；query 可以不写（表示全部）：
 - types：类型列表，从 clip（剪藏）、paper（论文）、episode（播客）、talk（演讲）、track（信息文章）里选
 - domains：网址域名列表，子域名也算。一个网站有几个域名就都写上，比如 Twitter 写 ["x.com", "twitter.com"]
@@ -1360,7 +1440,7 @@ where 里的条件可以组合，全部同时满足才算命中。add_tag、remo
 
 规则：
 1. 标签照用户说的写，可以是新标签。用户要的标签跟已有标签意思相同或写法相近时，照用户的写，把那几个已有标签放进 suggest（只能从下面的已有标签里选，最多 3 个）。
-2. 只能用上面这些动作、字段和条件。按正文内容筛、移动、改名、删除、星标都做不了：在 reply 里说明，plans 留空。
+2. 只能用上面这些动作、字段和条件。按正文内容筛、搬文章、删除、星标、联网抓取、执行命令都做不了：在 reply 里说明，plans 留空。
 3. 来源名、域名、文件夹尽量照下面清单里的写法。
 4. 用户要改前面的某条指令（比如「论文不要算进去」「标签改叫 X」「只要今年的」），就拿「前面给过的指令」里那条的 JSON 改好，作为新的一条放进 plans；没改的指令不要重复给。已执行的不用再给；要反过来做，就给一条相反的指令，或者提醒用户点那条的「撤销」。
 5. 今天是 {today}。
@@ -1433,6 +1513,8 @@ def _plan_summary(plan: dict, lib: dict) -> str:
         pv = preview(instr, lib)
     except OrganizeError as e:
         return f"{head} {body}\n   现在重新筛：{e}"
+    if instr["action"] not in ACTIONS:     # 注册表里的新操作：预览自己带一句摘要
+        return f"{head} {body}\n   {_one_line(pv.get('summary') or '', 300)}"
     if instr["action"] in RULE_ACTIONS:
         verb = "折叠成一组" if instr["action"] == "fold" else "删掉规则"
         res = f"{verb}「{pv['name']}」：条件 {pv['conditions']}；现在命中 {pv['matched']} 篇"
@@ -1563,22 +1645,99 @@ def chat(text: str, chat_id: Optional[str] = None, root: str = "", ask: Optional
         raise OrganizeError(f"模型没回上来：{e}") from e
     if _take_stopped(turn):
         raise OrganizeError("已停下，这一轮没有记下")
+    from core.agent_ops import tools as agent_tools
+    shown: list[str] = []
+    tool_ctx: dict = {"root": lib["root"], "lib": lib}
+    for _round in range(agent_tools.TOOL_ROUNDS):
+        calls = _tool_request(answer)
+        if calls is None:
+            break
+        if "budget" not in tool_ctx:
+            # 取数结果并入对话后，历史加数据合计不超过 HISTORY_CHARS：先给数据留 TOOL_MIN 字，历史超了就截最早的
+            while len(history) > 1 and sum(len(m["text"]) for m in history) > HISTORY_CHARS - agent_tools.TOOL_MIN:
+                history.pop(0)
+            prompt = build_prompt(history, _all_plans(prev) if prev else [], lib,
+                                  datetime.fromtimestamp(now).date().isoformat())
+            tool_ctx["budget"] = max(0, HISTORY_CHARS - sum(len(m["text"]) for m in history))
+        results, lines = agent_tools.run_round(calls, tool_ctx)
+        shown += [x for x in lines if x not in shown]
+        prompt += ("\n\n你要的数据（只用于这一句，不会存档）：\n" + results +
+                   "\n\n请据此回最终的 JSON（带 reply 和 plans）。" +
+                   ("" if _round + 1 < agent_tools.TOOL_ROUNDS else "不能再要数据了。"))
+        try:
+            answer = ask(prompt, max_tokens=4000, timeout=180)
+        except OrganizeError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            raise OrganizeError(f"模型没回上来：{e}") from e
+        if _take_stopped(turn):
+            raise OrganizeError("已停下，这一轮没有记下")
     reply, raw_plans, dropped = parse_reply(answer)
+    said = reply
+    if shown:      # 读过的原文不进存档：对话里只留一句「读了《标题》的某节」
+        reply = "\n".join(shown) + "\n" + reply
     stored = []
     for p in raw_plans:
         pid = tag_chats.new_plan_id()
         try:
-            stored.append({"id": pid, "instruction": validate_plan(p), "status": "pending", "op": ""})
+            instr = validate_plan(p)
+            if instr["action"] == "set_note" and "base_note" not in instr:
+                # 备注的旧值在生成计划这一刻记下：执行时别处改过就不覆盖（规格 §6.4 set_note）
+                from core.agent_ops import files as agent_files
+                instr["base_note"] = agent_files._read_note(instr["target"], lib["root"])
+            stored.append({"id": pid, "instruction": instr, "status": "pending", "op": ""})
         except OrganizeError as e:
             stored.append({"id": pid, "instruction": None, "status": "invalid", "op": "", "error": str(e),
                            "raw": _one_line(json.dumps(p, ensure_ascii=False), 300)})
     if dropped:
         reply += f"\n（模型给了超过 {MAX_PLANS} 条指令，多出的 {dropped} 条没有采用）"
+    _note_cannot(text, said, stored)
     try:
         cid = tag_chats.append_turn(chat_id, text, reply, stored, now=now)
     except tag_chats.StoreError as e:
         raise _err(e) from e
     return view_chat(cid, lib["root"], now)
+
+
+def _tool_request(answer: str) -> Optional[list]:
+    """模型这一轮只是在要数据：回复是 {"tools": [...]}，没有 reply 和 plans。不是就返回 None（走正常解析）。"""
+    s = str(answer or "").strip()
+    m = _FENCE_RE.fullmatch(s)
+    if m:
+        s = m.group(1).strip()
+    if not (s.startswith("{") and s.endswith("}")):
+        return None
+    try:
+        obj = json.loads(s)
+    except ValueError:
+        return None
+    if isinstance(obj, dict) and isinstance(obj.get("tools"), list) and obj["tools"] \
+            and not obj.get("reply") and not obj.get("plans"):
+        return obj["tools"]
+    return None
+
+
+CANNOT_LEAD = "这个我做不了"
+
+
+def _note_cannot(text: str, reply: str, stored: list) -> None:
+    """用户要的事做不到：记进「做不到」清单（core/agent_cannot）。两种情况：模型自己说做不了；模型给了注册表里没有的动作。
+    清单写不进去不影响对话。只记用户说的话和一句原因，不记文章内容。"""
+    from core import agent_cannot
+    why, alt = "", ""
+    if reply.startswith(CANNOT_LEAD) and not stored:
+        parts = [x for x in re.split(r"(?<=[。！？])", reply.replace("\n", "")) if x.strip()]
+        why = parts[1] if len(parts) > 1 else ""
+        alt = parts[2] if len(parts) > 2 else ""
+    else:
+        bad = [x for x in stored if x["status"] == "invalid" and "不认识的动作" in (x.get("error") or "")]
+        if not bad:
+            return
+        why = "指令里的动作没有登记：" + str(bad[0]["error"])
+    try:
+        agent_cannot.record(text, why, alt)
+    except agent_cannot.CannotError:
+        pass
 
 
 def _plan_view(p: dict, lib_get) -> dict:
@@ -1591,7 +1750,7 @@ def _plan_view(p: dict, lib_get) -> dict:
         if op is None:
             out["op_missing"] = True
         else:
-            out["changed"] = len(op.get("changes") or op.get("aliases_after") or [])
+            out["changed"] = len(op.get("changes") or op.get("aliases_after") or []) or int(op.get("n_changed") or 0)
             if op.get("undone"):
                 out["status"] = "undone"
     try:
@@ -1628,7 +1787,8 @@ def view_chat(chat_id: str, root: str = "", now: Optional[float] = None) -> dict
     return {"id": c["id"], "created_at": c.get("created_at") or 0, "updated_at": c.get("updated_at") or 0, "messages": msgs}
 
 
-def apply_plan(chat_id: str, plan_id: str, paths: list, root: str = "", now: Optional[float] = None) -> dict:
+def apply_plan(chat_id: str, plan_id: str, paths: list, root: str = "", now: Optional[float] = None,
+               expect: Optional[dict] = None) -> dict:
     """执行对话里的一条指令（指令取服务端存的那份，不用前端传的）。返回 {result, chat}。"""
     try:
         plan = tag_chats.get_plan(chat_id, plan_id, now)
@@ -1637,7 +1797,7 @@ def apply_plan(chat_id: str, plan_id: str, paths: list, root: str = "", now: Opt
     if plan.get("status") not in ("pending", "undone"):
         raise OrganizeError({"applied": "这条已经执行过了", "dismissed": "这条已经不要了", "invalid": "这条没有采用，不能执行"}
                             .get(plan.get("status"), "这条不能执行"))
-    result = apply_instruction(plan.get("instruction"), paths, root, now)
+    result = apply_instruction(plan.get("instruction"), paths, root, now, expect=expect)
     if result["op"]:
         tag_chats.set_plan(chat_id, plan_id, now, status="applied", op=result["op"])
     return {"result": result, "chat": view_chat(chat_id, root, now)}

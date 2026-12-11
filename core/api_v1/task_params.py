@@ -53,6 +53,10 @@ _PLAIN = {
     "organize_plan": {"op_id", "plan", "said", "paths"},
     "organize_undo": {"op_id"},
     "agent_name": {"name"},
+    # 备注（core/remarks_remote）：target 是 {kind, folder, id} 或 {kind, rel}，由 remarks 自己按相对路径查，不当磁盘路径
+    "remark_set": {"op_id", "target", "note", "base_note"},
+    # 智能体的新操作（core/agent_remote）：plan 由注册表里那个操作校验
+    "agent_op": {"op_id", "plan", "shas"},
     "fold_digest": {"digest"},
     # 保险箱（core/vault_remote）：密文、明文包、保险箱头都是内容不是路径；rel、item.path 由 vault_remote 自己按相对路径查
     "vault_put": {"op_id", "file_id", "rel", "blob", "hashes", "vault_sha256"},

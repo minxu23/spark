@@ -83,6 +83,7 @@ struct LibraryView: View {
 
     /// 右上角「任务」上的数字：还没跑完的（进行中、等电脑接手）和没成功的
     @State private var badge = (count: 0, failed: false)
+    private let icons = SourceIconStore.shared
 
     private func loadBadge() async {
         var count = 0, failed = false
@@ -155,9 +156,12 @@ struct LibraryView: View {
                 let _ = CrashLog.list("书架·\(tab.label)", listed.map(\.id))
                 ForEach(listed) { s in
                     PlainLink(value: s) {
-                        row(s.name, [s.countLabel, s.latest.isEmpty ? "" : "\(Dates.label(s.latest))更新"]
-                                .filter { !$0.isEmpty }.joined(separator: "，"),
-                            unread: s.episodes.filter { !readState.isRead($0.id) }.count)
+                        HStack(spacing: 12) {
+                            if icons.has(s.rel) { SourceIconView(rel: s.rel) }
+                            row(s.name, [s.countLabel, s.latest.isEmpty ? "" : "\(Dates.label(s.latest))更新"]
+                                    .filter { !$0.isEmpty }.joined(separator: "，"),
+                                unread: s.episodes.filter { !readState.isRead($0.id) }.count)
+                        }
                     }
                     .listRowBackground(Color.clear).listRowSeparatorTint(p.rule)
                 }
@@ -189,6 +193,7 @@ struct LibraryView: View {
             }
         }
         .task { await loadBadge() }
+        .task(id: vault.lastSync?.timeIntervalSince1970 ?? 0) { await icons.refresh() }   // 电脑上选的来源图标；连不上就用手机上存的
         .task { if !OrganizeStore.shared.loaded { await OrganizeStore.shared.reload(vault) } }
         // 存进剪藏的成功提示：离开书架（打开文章、换到别的标签）或换页签后不再显示；失败的留着（ClipProcessor.statusSticky）
         .onDisappear { ClipProcessor.shared.dropFinishedResult() }
@@ -371,6 +376,7 @@ struct LibraryView: View {
                     .frame(width: 48, height: 46)
                     .background(p.paper2, in: RoundedRectangle(cornerRadius: 10))
                     .accessibilityHidden(true)
+                    if icons.has(s.rel) { SourceIconView(rel: s.rel) }
                     row(s.name, s.countLabel + (s.topics.isEmpty ? "" : " · \(s.topics.count) 个主题")
                             + (s.eventText.isEmpty ? "" : "\n\(s.eventText)"), unread: unread(s))
                 }
@@ -419,6 +425,7 @@ struct LibraryView: View {
                 ForEach(sortedGroups[cat] ?? []) { s in
                     PlainLink(value: s) {
                         HStack(spacing: 12) {
+                            if icons.has(s.rel) { SourceIconView(rel: s.rel) }
                             sourceBadge(subs[s.id]?.source_type)
                             row(s.name, [s.countLabel, s.latest.isEmpty ? "" : "\(Dates.label(s.latest))更新"].filter { !$0.isEmpty }.joined(separator: "，"),
                                 unread: unread(s))
@@ -519,6 +526,9 @@ struct ShowView: View {
     @State private var topic: String?
     /// 看单集还是简讯：有简讯的节目，标题下面一个切换，不用翻到底
     @State private var showFlashes = false
+    @State private var remarkingSource = false
+    private let remarks = RemarkStore.shared
+    private let icons = SourceIconStore.shared
     /// 单集怎么排：会议默认按议程，节目和信息跟进默认新的在前；分别记住
     @AppStorage("show.order.summit") private var summitOrder = "agenda"
     @AppStorage("show.order.series") private var seriesOrder = "newest"
@@ -586,10 +596,20 @@ struct ShowView: View {
     var body: some View {
         List {
             VStack(alignment: .leading, spacing: 6) {
+                // 有自选图标的来源：图标在名字上面（名字可能很长，放不进一行）；没有就什么都不加
+                if !isBriefs, icons.has(show.rel) { SourceIconView(rel: show.rel, size: 56).padding(.bottom, 2) }
                 Text(isBriefs ? "信息简报" : show.name).font(.heading(26)).foregroundStyle(p.ink)
                 Text(meta).font(.system(size: 13.5)).foregroundStyle(p.ink2)
+                if !isBriefs { sourceRemark }
             }
+            .task { await icons.refresh() }
             .listRowBackground(Color.clear).listRowSeparator(.hidden)
+            .task(id: "\(vault.lastSync?.timeIntervalSince1970 ?? 0)|\(vault.library.feed.count)") { remarks.refresh(vault) }
+            .sheet(isPresented: $remarkingSource) {
+                RemarkSheet(what: "这个来源", current: remarks.sourceNote(of: show)) { raw in
+                    remarks.save(.source(rel: show.rel), raw: raw, what: show.name).message
+                }
+            }
 
             if flashCount > 0 {
                 Picker("看哪些", selection: $showFlashes) {
@@ -714,6 +734,22 @@ struct ShowView: View {
         }
     }
 
+    /// 来源的备注：有就显示成卡片（点一下改），没有给一个「写备注」按钮
+    @ViewBuilder
+    private var sourceRemark: some View {
+        let t = RemarkOps.Target.source(rel: show.rel)
+        let note = remarks.sourceNote(of: show)
+        if note.isEmpty && remarks.status(t) == .none {
+            Button { remarkingSource = true } label: {
+                Label("写备注", systemImage: "note.text").font(.subheadline).tapTarget()
+            }
+            .buttonStyle(.plain).foregroundStyle(p.accent)
+            .accessibilityHint("给这个来源写一条备注")
+        } else {
+            RemarkCard(note: note, target: t, noun: "这个来源", what: show.name) { remarkingSource = true }
+        }
+    }
+
     private func episodeRow(_ i: Int, _ e: Episode) -> some View {
         PlainLink(value: e) {
             VStack(alignment: .leading, spacing: 4) {
@@ -726,6 +762,7 @@ struct ShowView: View {
                         Circle().fill(p.accent).frame(width: 7, height: 7).accessibilityLabel("未读")
                     }
                     Text(Markdown.latinQuotes(e.title)).font(.heading(16)).foregroundStyle(p.ink).lineSpacing(3)
+                    if remarks.hasNote(e) { RemarkMark() }
                 }
                 if show.kind == .track, !e.tldr.isEmpty {
                     Text(e.tldr).font(.system(size: 13.5)).foregroundStyle(p.ink2).lineSpacing(2).lineLimit(2)

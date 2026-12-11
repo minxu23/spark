@@ -125,3 +125,17 @@ html.spark-page main.spark { max-width: none; padding: 14px 16px 16px; display: 
 .spark-sys .btn { margin-top: 2px; }
 .spark-form { display: flex; gap: 8px; align-items: flex-end; padding-top: 10px; border-top: 1px solid var(--rule); }
 .spark-form textarea { flex: 1; resize: vertical; font: 14.5px/1.5 var(--sans); padding: 8px 10px; border: 1px solid var(--rule); border-radius: 6px; background: var(--paper); color: var(--ink); }
+/* 助手的新卡片：图标候选、逐篇改前改后、旧→新（spark.js 的 iconStrip、diffList、textChange） */
+.org-card .icon-cands { display: flex; gap: 10px; margin: .5em 0; }
+.org-card .icon-cands .cand { padding: 3px; border: 2px solid var(--rule); border-radius: 12px; background: var(--paper); cursor: pointer; line-height: 0; }
+.org-card .icon-cands .cand img { display: block; width: 64px; height: 64px; border-radius: 10px; }
+.org-card .icon-cands .cand:hover:not(:disabled), .org-card .icon-cands .cand:focus-visible { border-color: var(--accent); }
+.org-card .icon-cands .cand.on { border-color: var(--accent); }
+.org-card .icon-cands .cand:disabled { cursor: default; }
+.org-card ul.picks.diff li { padding: 4px 0; }
+.org-card .dl-head { display: flex; gap: .5em; align-items: baseline; }
+.org-card .dl-pair { margin: .3em 0; font: 12.5px/1.5 var(--sans); }
+.org-card .dl-old, .org-card .dl-new { padding: 1px 6px; border-radius: 3px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.org-card .dl-old { background: rgba(192, 57, 43, .16); }
+.org-card .dl-new { background: rgba(39, 142, 74, .18); margin-top: 1px; }
+.org-card .undo-hint { display: block; margin-top: .4em; color: var(--ink-2); }

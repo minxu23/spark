@@ -362,6 +362,9 @@ def place_out(tmp_path_factory):
     return json.loads(p.stdout)
 
 
+REMARK_KINDS = {"剪藏", "论文", "论文（PDF）", "信息文章（原文）", "信息文章（小结）", "单集小结", "处理记录里的小结", "整理稿", "文字记录"}
+
+
 def _norm(on):
     return ",".join(sorted(x for x in on.split(",") if x))
 
@@ -370,7 +373,8 @@ def _check(cases, got, label):
     diffs = []
     for c, g in zip(cases, got):
         kind, on, link = g.split("|")
-        want = (c[-3], _norm(c[-2]), c[-1])
+        # 备注（I1 加的开关）：这些种类有，期望值是按重构前写的，不含它，这里补上
+        want = (c[-3], _norm(c[-2] + (",备注" if c[-3] in REMARK_KINDS else "")), c[-1])
         if (kind, _norm(on), link) != want:
             diffs.append(f"{label} {c[:4] if label == '单集' else c[0]}：期望 {want}，代码是 {(kind, _norm(on), link)}")
     assert len(got) == len(cases)

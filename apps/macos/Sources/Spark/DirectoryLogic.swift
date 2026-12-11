@@ -13,8 +13,14 @@ struct SourceInfo: Codable, Identifiable, Hashable {
     let year: Int?
     /// 第 3a 批加的：本机服务有没有缓存好的封面。老服务没有这个字段，当成没有
     let cover: Bool?
+    /// 有备注才有（服务 list_sources 的 note，规格 §3.3）；老服务没有这个字段，当成没有
+    var note: Bool?
+    /// 有自选图标才有（服务 icon_v，毫秒整数，每次换图标、撤销都变大）；封面地址带 &v=，缓存键含它
+    var icon_v: Int64?
 
     var id: String { rel }
+    var hasNote: Bool { note == true }
+    var iconV: Int64? { icon_v }
     var hasCover: Bool { cover == true }
 }
 
@@ -172,6 +178,19 @@ enum DirectoryLogic {
 
 /// 拼进网址查询串的值：只留 ASCII 字母、数字和 - . _ ~，其余（含 & + = # 空格和中文）都百分号编码。
 /// .urlQueryAllowed 和 URLComponents.queryItems 都不编码 & 或 +，服务端会把「C++」读成「C  」、把「a&b」截成「a」
+/// 封面的地址和缓存键。自选图标（iconV 不为空）换图后键和地址都变，旧图不残留
+enum CoverKey {
+    static func cacheKey(rel: String, iconV: Int64?) -> String {
+        iconV.map { "\(rel)|v\($0)" } ?? rel
+    }
+
+    static func path(rel: String, iconV: Int64?) -> String {
+        var q = [("rel", rel)]
+        if let iconV { q.append(("v", String(iconV))) }
+        return QueryText.path("api/v1/sources/cover", q)
+    }
+}
+
 enum QueryText {
     private static let allowed = CharacterSet(charactersIn:
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")

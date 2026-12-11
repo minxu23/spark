@@ -308,7 +308,7 @@ def test_整理指令撤销综述同一个队列路径_改名固定路径():
     store = swift_src("Spark/OrganizeStore.swift")
     ops = swift_src("Spark/OrganizeOps.swift")
     assert 'static let queuePath = "organize"' in ops and 'static let namePath = "agent/name"' in ops
-    assert store.count("path: OrganizeOps.queuePath") == 3      # 指令、撤销、综述
+    assert store.count("path: OrganizeOps.queuePath") == 4      # 指令、撤销、综述、助手新操作（agent_op，executeAgentOp）
     assert "path: OrganizeOps.namePath" in store
     assert 'path: "organize/' not in store
 

@@ -63,7 +63,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from core import clip_compose, clips, layout, paths, triple_migrate as tm  # noqa: E402
+from core import clip_compose, clips, layout, paths, remarks, triple_migrate as tm  # noqa: E402
 from core import manifest as core_manifest  # noqa: E402
 from core import output_layout  # noqa: E402
 from core import tags as core_tags  # noqa: E402
@@ -330,6 +330,13 @@ def _plan_item(item, folder, moved, rows, by_note, by_rel, existing, tag_index, 
     bad = _verify(res)
     if bad:
         raise tm.Review("核对不过：" + "；".join(bad))
+    # 旁路文件里这一期的备注（条目 id 不变，存法从旁路文件变成文件头和正文说明行）：写进新文件；旧记录写完再清
+    sp = _spark_dir(folder)
+    side = remarks.peek_item_note(rid, os.path.dirname(sp), spark_rel_folder) if sp else ""
+    if side:
+        res.text = remarks.with_file_note(res.text, side)
+        item["remark_id"] = rid
+        item["remark_folder"] = spark_rel_folder
     item["result"] = res
     target = os.path.join(folder, new_rel)
     step = {"old": "写完新文件之后、改处理记录之前", "new": "改完处理记录之后、挪旧文件之前"}[state]
@@ -710,6 +717,10 @@ def apply_item(root: str, folder_rel: str, item: dict, backup: str, locks_dir: O
         with open(dest, "rb") as f:
             if f.read() != item["data"][sub]:
                 return f"{rel} 挪到备份后读回来不一样：{dest}"
+    if item.get("remark_id"):   # 备注已经在新文件里：旁路文件里的记录最后清（中途停下重跑时，新文件跟算出来的一样）
+        sp = _spark_dir(folder)
+        if sp:
+            remarks.take_item_note(item["remark_id"], os.path.dirname(sp), item.get("remark_folder") or "")
     return None
 
 

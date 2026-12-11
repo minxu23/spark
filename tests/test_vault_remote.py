@@ -687,3 +687,20 @@ def test_密码长度_原文和NFC码点数都不超过1024(lib):
         vault_safe.SESSION.change_password(root, e, "新密码")
     with pytest.raises(vault_safe.VaultUserError, match="太长"):
         vault_safe.SESSION.change_password(root, "旧", e)
+
+
+
+def test_放进_这篇有旁路备注_拒收_备注和原文都不动(env):
+    """审核 B3：手机的包里没有 records.remark，放进去会让明文备注留在 .remarks.json。临时办法：电脑上放。"""
+    from core import remarks
+    root, key, v1 = env
+    folder, row = _feed_lib(root)
+    body, _ = phone_put(root, key, FEED)
+    remarks.update_side(lambda d: d["items"].update({"g1": {"folder": "信息/某订阅", "note": "秘密备注", "at": 1}}), str(root))
+    snapshot = {p: b for p, b in _visible_files(root)}
+    r = submit(v1, "vault_put", body)
+    assert r.status_code == 400 and "先在电脑上放进保险箱" in r.get_json()["error"]["message"], r.get_json()
+    assert remarks.read_side(str(root))["items"]["g1"]["note"] == "秘密备注"
+    assert (root / FEED).exists() and vault_box.list_ids(root) == []
+    assert {p: b for p, b in _visible_files(root) if not str(p).endswith(".remarks.json")} == \
+        {p: b for p, b in snapshot.items() if not str(p).endswith(".remarks.json")}

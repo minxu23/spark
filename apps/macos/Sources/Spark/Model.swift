@@ -82,6 +82,8 @@ struct Item: Codable, Identifiable, Hashable {
     var saved: Bool?
     /// 属于某个折叠组：同一个 fold.id 的几篇在列表里收成一行（FoldLogic.group）
     var fold: FoldRef?
+    /// 有备注才有（服务 /read/api/items，规格 docs/规格-备注与智能助手.md §4.1）；列表行显示小标记
+    var note: Bool?
 }
 
 /// 剪藏列表的排法，跟手机（ClipSort）一样三种
@@ -789,8 +791,8 @@ final class AppModel: ObservableObject {
     }
 
     /// 本机服务上的来源封面（第 3a 批）。App 不直接连外网
-    static func coverURL(_ rel: String) -> URL? {
-        URL(string: QueryText.path("api/v1/sources/cover", [("rel", rel)]), relativeTo: SparkServer.baseURL)
+    static func coverURL(_ rel: String, iconV: Int64? = nil) -> URL? {
+        URL(string: CoverKey.path(rel: rel, iconV: iconV), relativeTo: SparkServer.baseURL)
     }
 
     func source(_ rel: String) -> SourceInfo? { sources.first { $0.rel == rel } }
@@ -882,6 +884,9 @@ final class AppModel: ObservableObject {
         switch AgentLogic.parse(body) {
         case .name(let name): agentName = name
         case .rules: loadList()          // 折叠规则变了：重取列表，折叠行跟着变
+        case .sources:                   // 图标、显示名、备注、文件头、文字变了：来源（目录页、侧栏、命令面板）和列表重取
+            refreshSources()
+            loadList()
         case .tags: break                // 标签显示：Mac 端没有单独的标签栏，忽略
         case .open(let path):
             agentVisible = false
@@ -1004,6 +1009,60 @@ final class AppModel: ObservableObject {
     var canRetitle: Bool {
         guard let id = pickedItem?.id, currentPane === reader else { return false }
         return MacPathRules.editable(id)
+    }
+
+    /// 能写备注的：文章、单集、演讲（不含复盘、保险箱）。单集和演讲没有「更多」菜单，靠工具栏独立按钮
+    var canRemark: Bool {
+        guard let id = pickedItem?.id, currentPane === reader, !readPlace.isWideStage else { return false }
+        return RemarkLogic.canRemark(path: id)
+    }
+
+    private func remarkRequest(_ path: String, query: [(String, String)]) -> URLRequest? {
+        URL(string: QueryText.path(path, query), relativeTo: SparkServer.baseURL).map { URLRequest(url: $0) }
+    }
+
+    private func readRemark(_ path: String, query: [(String, String)]) async -> RemarkLogic.Loaded {
+        guard let req = remarkRequest(path, query: query),
+              let (data, response) = try? await SparkServer.session.data(for: req) else { return .failed(RemarkLogic.offlineMessage) }
+        return RemarkLogic.loaded(status: (response as? HTTPURLResponse)?.statusCode ?? 0, data: data)
+    }
+
+    private func writeRemark(_ path: String, body: [String: String], note: String) async -> RemarkLogic.Outcome {
+        var req = URLRequest(url: URL(string: path, relativeTo: SparkServer.baseURL)!)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        guard let (data, response) = try? await SparkServer.session.data(for: req) else { return .failed(RemarkLogic.offlineMessage) }
+        return RemarkLogic.outcome(status: (response as? HTTPURLResponse)?.statusCode ?? 0, data: data, sent: note)
+    }
+
+    /// 读一篇的备注（path 是相对 Spark/ 的路径；单集的整理稿、文字记录读到同一条）
+    func remark(path: String) async -> RemarkLogic.Loaded {
+        await readRemark("read/api/remark", query: [("path", path)])
+    }
+
+    /// 写一篇的备注；note 为空是清除。base 是面板打开时读到的值（服务靠它判断别处有没有改过）
+    func setRemark(path: String, note: String, base: String) async -> RemarkLogic.Outcome {
+        let out = await writeRemark("read/api/remark", body: ["path": path, "note": note, "base_note": base], note: note)
+        if case .saved = out { remarkSaved() }
+        return out
+    }
+
+    func sourceRemark(rel: String) async -> RemarkLogic.Loaded {
+        await readRemark("read/api/remark/source", query: [("rel", rel)])
+    }
+
+    func setSourceRemark(rel: String, note: String, base: String) async -> RemarkLogic.Outcome {
+        let out = await writeRemark("read/api/remark/source", body: ["rel": rel, "note": note, "base_note": base], note: note)
+        if case .saved = out { remarkSaved() }
+        return out
+    }
+
+    /// 写好后：阅读页重新载入（折起的信息块里备注跟着变），列表和目录页的小标记刷新
+    private func remarkSaved() {
+        if currentPane === reader { reader.webView.reload() }
+        loadList()
+        refreshSources()
     }
 
     /// 改名称：只改文件头的 title 和第一行标题，文件名不动。返回出错的说明，成功返回 nil

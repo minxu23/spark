@@ -219,6 +219,10 @@ def put(root: str, params: dict) -> dict:
             vault_safe._finish_put(root, rel, want, warnings)
             return {"status": "applied", "file_id": file_id, "warnings": warnings}
         g = vault_safe._gather(root, rel, full)
+        if g.get("remark"):
+            # 手机的包里没有这篇的旁路备注（records.remark），放进去会让明文备注留在 .remarks.json，取出时又带不回。
+            # 临时办法：不动旁路，不丢备注，请用户在电脑上放。完整办法：Swift 打包加 records.remark，留待后续。
+            raise PlanError("这篇有备注，先在电脑上放进保险箱，或先清除备注")
         cur = _current_hashes(g)
         if set(cur["attachments"]) != set(want["attachments"]):   # 集合要完全相等，不只比交集
             raise PlanError(ATTACH_MESSAGE)

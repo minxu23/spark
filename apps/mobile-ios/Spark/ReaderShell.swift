@@ -43,6 +43,8 @@ struct ReaderShell: View {
     @State private var deleting: Doc?
     @State private var title: String?
     @State private var renaming = false
+    @State private var remarking = false
+    @State private var remarks = RemarkStore.shared
     @State private var sharing: ShareRequest?
     /// 「推荐到广场」（Spark Cloud v0.3）：自己的剪藏去掉笔记后放进云端广场
     @State private var cloudSharing = false
@@ -160,6 +162,48 @@ struct ReaderShell: View {
         return MarkAnchor.Scope(section: sec, tidy: features.clipTidy, skipHighlights: features.summaryFilter)
     }
 
+    // MARK: 备注（docs/规格-备注与智能助手.md §5.2）
+
+    /// 备注写在文件里（剪藏、论文、剪藏写法的信息文章：文件头 note 加正文「- 备注：」）还是在电脑的 .remarks.json 里（播客单集、演讲、旧写法的信息文章）
+    private var remarkInFile: Bool { input.docLike && !legacyFormat.contains(tab) }
+    private var remarkPath: String? { input.pages.compactMap(\.path).first }
+    /// 存在 .remarks.json 里时的键；备注在文件里的是 nil
+    private var remarkTarget: RemarkOps.Target? {
+        guard features.remark, !remarkInFile, let e = input.episode else { return nil }
+        return RemarkStore.target(e)
+    }
+    /// 现在显示的备注
+    private var remarkNow: String {
+        guard features.remark else { return "" }
+        if remarkInFile { return remarkPath.flatMap { vault.localText($0) }.map(RemarkOps.fileNote) ?? "" }
+        return remarkTarget.map { remarks.note($0) } ?? ""
+    }
+    /// 能写备注：在文件里的要手机上有这份文件（没下载的写不了）；在电脑索引里的随时能写
+    private var canRemark: Bool {
+        guard features.remark else { return false }
+        if remarkPath?.contains("保险箱") == true { return false }
+        if remarkInFile { return remarkPath.flatMap { vault.localText($0) }?.hasPrefix("---\n") == true }   // 没有文件头的旧写法文件写不进备注
+        return remarkTarget != nil
+    }
+
+    /// 备注面板点保存：nil 是存好了；一句话是没存上的原因
+    private func saveRemark(_ raw: String) -> String? {
+        if remarkInFile {
+            guard let p = remarkPath, let text = vault.localText(p) else { return "这篇还没下载到手机上，写不了备注" }
+            guard text.hasPrefix("---\n") else { return "这篇的文件没有文件头，手机上写不了备注" }
+            let n: String
+            switch RemarkOps.check(raw) {
+            case .tooLong(let c): return RemarkStore.Outcome.tooLong(c).message
+            case .ok(let v): n = v
+            }
+            let t = input.pages.first { $0.path == p }?.tab ?? tab
+            save(DocEdit.noted(text, n), tab: t)
+            return nil
+        }
+        guard let target = remarkTarget else { return "这篇不能写备注" }
+        return remarks.save(target, raw: raw, what: title ?? input.title).message
+    }
+
     private var showStar: Bool { features.star && input.starPath != nil }
     /// 删除要等文件读到了（在手机上）才给：没在手机上的删了进不了手机废纸篓、放不回来（Vault.delete 只在有内容时存进废纸篓）。
     /// 文档和按剪藏排成一页的信息文章同一条
@@ -178,6 +222,9 @@ struct ReaderShell: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     header
+                    if features.remark {
+                        RemarkCard(note: remarkNow, target: remarkTarget, noun: "这篇", what: title ?? input.title) { remarking = true }
+                    }
                     if let note {
                         Text(note).font(.system(size: 13)).foregroundStyle(p.ink2).padding(.bottom, spacing.small)
                     }
@@ -415,6 +462,10 @@ struct ReaderShell: View {
                 save(DocEdit.retitled(text, t), tab: tab)
             }
         }
+        .sheet(isPresented: $remarking) {
+            RemarkSheet(what: "这篇", current: remarkNow, onSave: saveRemark)
+        }
+        .task(id: "\(vault.lastSync?.timeIntervalSince1970 ?? 0)|\(vault.library.feed.count)") { remarks.refresh(vault) }
         .onAppear {
             // 从读书笔记点进来：先切到划线所在的那份稿子
             if !input.pages.contains(where: { $0.tab == tab }), let first = input.pages.first { tab = first.tab }
@@ -617,7 +668,7 @@ struct ReaderShell: View {
 
     /// 「更多」里除了删除还有没有别的
     private var hasMoreItems: Bool {
-        showLater || features.rename || (current != nil && !isMath) || (features.resummarize && canResummarize) || (features.translate && canTranslate) || features.followUp
+        showLater || features.rename || canRemark || (current != nil && !isMath) || (features.resummarize && canResummarize) || (features.translate && canTranslate) || features.followUp
             || !videoState.isEmpty && videoState != "have" || features.paperAsk || input.pdfURL != nil || canShare
     }
 
@@ -666,6 +717,9 @@ struct ReaderShell: View {
             }
             if features.rename {
                 Button("改名称", systemImage: "pencil") { renaming = true }
+            }
+            if canRemark {
+                Button(remarkNow.isEmpty ? "写备注" : "改备注", systemImage: "note.text") { remarking = true }
             }
             if canShare {
                 Button("分享", systemImage: "square.and.arrow.up") { share() }

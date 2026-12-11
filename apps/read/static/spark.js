@@ -6,12 +6,106 @@
 //   {type: "name", name}     改了名字：工具栏按钮跟着换；
 //   {type: "rules"}          存、删、撤销了折叠规则：列表要重新取 /read/api/items 再折叠；
 //   {type: "tags"}           加、去、撤销了标签：标签相关的显示要重取；
+//   {type: "sources"}        应用、撤销了换图标、改来源显示名、改备注、改文件头、替换文字：Mac 重取来源列表（目录页、侧栏、命令面板换图改名）和文章列表；
 //   {type: "open", url}      点了卡片里的一篇：外壳在阅读栏打开这个地址（不在浮层里打开）。
 //   {type: "close"}          点了右上角的关闭：外壳收起浮层（浏览器里没有外壳，这个按钮不显示）。
 // 外壳调用：SparkAgent.refresh()（每次打开浮层）、SparkAgent.focus()（打开后把光标放进输入框）。
 // Esc 分层：改名时只取消改名、菜单开着时只收菜单（preventDefault，外壳注入的 Esc 脚本就不再收浮层）。
+// ---------------------------------------------------------------- 卡片的纯逻辑（不碰 DOM；node 里 require 这个文件只得到它，测试见 tests/test_spark_cards.py）
+const SparkCardLogic = (function () {
+  "use strict";
+  const ICON_ACTIONS = ["set_icon", "clear_icon"];
+  const DIFF_ACTIONS = ["replace_text", "edit_front"];     // 逐篇预览，可勾选
+  const TEXT_ACTIONS = ["set_note", "rename_source"];      // 旧 → 新
+  const NEW_ACTIONS = [...ICON_ACTIONS, ...DIFF_ACTIONS, ...TEXT_ACTIONS];
+  const NEW_TEXT = { set_icon: "换图标", clear_icon: "去掉自选图标", replace_text: "替换文字", edit_front: "改文件头",
+    set_note: "改备注", rename_source: "改显示名" };
+  const DIFF_SHOW = 5;                                     // 逐篇预览先列几篇，其余折叠
+  const UNDO_HINT = "只能撤销最近 20 次操作。";
+  const isNew = (a) => NEW_ACTIONS.includes(a);
+  const base = (rel) => String(rel || "").split("/").pop();
+  const quote = (t) => (t ? `「${t}」` : "「（没有）」");
+
+  function head(pv) {
+    if (pv.action === "set_icon" || pv.action === "clear_icon") return `${NEW_TEXT[pv.action]}：${base(pv.rel)}`;
+    if (pv.action === "rename_source") return `${NEW_TEXT.rename_source}：${base(pv.rel)}`;
+    if (pv.action === "set_note") return `${NEW_TEXT.set_note}：${base(pv.target && pv.target.path)}`;
+    return NEW_TEXT[pv.action];
+  }
+
+  // 卡片正文那句：服务端的 summary 为准；逐篇的补上范围
+  function describe(pv) {
+    if (pv.same) return "已经是这样，不用改。";
+    if (DIFF_ACTIONS.includes(pv.action)) {
+      const n = (pv.items || []).length;
+      const extra = [pv.unchanged && `已经是这样 ${pv.unchanged} 篇`, pv.skipped && pv.skipped.length && `跳过 ${pv.skipped.length} 篇`].filter(Boolean);
+      return `${pv.plain || pv.summary || ""}。` + (n ? `要改 ${n} 篇。` : "没有要改的。") + (extra.length ? extra.join("，") + "。" : "");
+    }
+    return pv.summary || "";
+  }
+
+  // 有没有东西可执行（执行按钮要不要出现）
+  function canApply(pv) {
+    if (pv.ok === false || pv.same) return false;
+    if (DIFF_ACTIONS.includes(pv.action)) return (pv.items || []).length > 0;
+    return true;
+  }
+
+  // 预览里每篇的 sha，只取勾了的；执行时随 paths 一起交给 /apply 的 shas
+  function shasFor(items, paths) {
+    const keep = new Set(paths);
+    const out = {};
+    (items || []).forEach((it) => { if (it.sha && keep.has(it.path)) out[it.path] = it.sha; });
+    return out;
+  }
+
+  // 一篇的改前改后：replace_text 是 hits（最多 5 处），edit_front 是 diff（只含被改的行）；more 是「另有 N 处」
+  function changes(it) {
+    const rows = (it.hits || it.diff || []).map((h) => ({ before: h.before, after: h.after, line: h.line }));
+    return { rows, more: it.more || "" };
+  }
+
+  // 一篇一行的右边：replace_text 写处数，edit_front 写行数
+  function itemNote(action, it) {
+    if (action === "replace_text") return `${it.count != null ? it.count : (it.hits || []).length} 处`;
+    return `${(it.diff || []).length} 行`;
+  }
+
+  const split = (items, n) => ({ shown: items.slice(0, n == null ? DIFF_SHOW : n), rest: items.slice(n == null ? DIFF_SHOW : n) });
+
+  function done(p, pv) {
+    const n = p.changed != null ? p.changed : (pv.items || []).length;
+    return "✓ " + ({ set_icon: "图标换好了", clear_icon: "已去掉自选图标", rename_source: "显示名改好了", set_note: "备注改好了",
+      replace_text: `已替换 ${n} 篇`, edit_front: `已改 ${n} 篇` }[pv.action] || "已执行");
+  }
+
+  // 图标候选：服务端返回 {items:[{id,png}]}；png 是 data: 链接，只认 data:image/png
+  function candidates(d) {
+    return ((d && d.items) || []).filter((c) => c && /^c[1-3]$/.test(c.id) && /^data:image\/png;base64,/.test(c.png || ""));
+  }
+
+  // 点了另一张候选：计划已定，换一张就是新的一句话（交给模型出新计划）
+  function pickText(rel, c, index) {
+    return `给「${base(rel)}」换图标，用第 ${index + 1} 张（${c.id}）`;
+  }
+
+  // 模型没给 candidate、计划被拒时，从原话里认出是哪个来源（认不出返回空）
+  function iconRelFromRaw(raw) {
+    const t = String(raw || "");
+    if (!/set_icon/.test(t)) return "";
+    const m = /"rel"\s*:\s*"([^"]+)"/.exec(t);
+    return m ? m[1] : "";
+  }
+
+  return { ICON_ACTIONS, DIFF_ACTIONS, TEXT_ACTIONS, NEW_ACTIONS, DIFF_SHOW, UNDO_HINT, isNew, head, describe, canApply, shasFor, changes,
+    itemNote, split, done, candidates, pickText, iconRelFromRaw, quote };
+})();
+if (typeof module !== "undefined" && module.exports) module.exports = SparkCardLogic;
+
 (function () {
   "use strict";
+  if (typeof document === "undefined" || !document.getElementById("spark-name")) return;   // node 里只要上面的纯逻辑
+  const L = SparkCardLogic;
   const $ = (id) => document.getElementById(id);
   const BASE = ($("spark") && $("spark").dataset.base) || "/read";
   const API = BASE + "/api/tags/organize";
@@ -128,6 +222,7 @@
   }
 
   function describe(pv) {
+    if (L.isNew(pv.action)) return L.describe(pv);
     if (pv.action === "merge") {
       const srcs = pv.srcs.map((s) => `「${s.tag}」${s.count} 篇` + (s.via ? `（现在算在「${s.via}」下）` : "")).join("、");
       return `${srcs} → 「${pv.dst}」${pv.dst_count} 篇，合并后共 ${pv.total} 篇。合并只记在对照表里，不改原文。`;
@@ -142,9 +237,70 @@
 
   // 已执行的卡片上那句话（同手机的写法，见设计文档 3.6 的状态表）
   function doneText(p, pv) {
+    if (L.isNew(pv.action)) return L.done(p, pv);
     const n = p.changed != null ? p.changed : pv.items.length;
     return "✓ " + ({ fold: `已折叠 ${pv.matched} 篇`, delete_rule: "已删掉规则", merge: "已合并",
       add_tag: `加好了 ${n} 篇`, remove_tag: `去掉了 ${n} 篇的标签` }[pv.action] || "已执行");
+  }
+
+  // 图标候选：三张 PNG 并排，点选。当前计划的那张打勾；点另一张（还没执行时）等于换一句话，交给模型出新计划
+  function iconStrip(rel, chosen, canPick) {
+    const box = el("div", { className: "icon-cands", role: "group" });
+    box.setAttribute("aria-label", "图标候选");
+    const status = el("p", { className: "hint", textContent: "正在取候选图…" });
+    box.append(status);
+    call(BASE + "/api/icons/candidates", { rel }).then((d) => {
+      const list = L.candidates(d);
+      if (!list.length) { status.textContent = "没有候选图。"; status.className = "hint err"; return; }
+      status.remove();
+      list.forEach((c, i) => {
+        const b = el("button", { type: "button", className: "cand" + (c.id === chosen ? " on" : "") });
+        b.setAttribute("aria-label", `候选 ${i + 1}${c.id === chosen ? "，已选" : ""}`);
+        b.setAttribute("aria-pressed", String(c.id === chosen));
+        b.append(el("img", { src: c.png, alt: "", width: 64, height: 64 }));
+        b.disabled = !canPick || c.id === chosen;
+        b.addEventListener("click", () => {
+          $("spark-input").value = L.pickText(rel, c, i);
+          $("spark-form").requestSubmit();
+        });
+        box.append(b);
+      });
+    }).catch((e) => { status.textContent = friendly(e); status.className = "hint err"; });   // 503 没装 Pillow：服务端给了文案
+    return box;
+  }
+
+  // 逐篇预览（replace_text、edit_front）：每篇一行带勾选框，点开看改前改后（旧行红底、新行绿底）；超过 5 篇的折叠
+  function diffList(pv, checkable) {
+    const row = (it) => {
+      const ch = L.changes(it);
+      const label = el("span", { className: "dl-head" });
+      if (checkable) {
+        const box = el("input", { type: "checkbox", checked: true });
+        box.dataset.path = it.path;
+        box.setAttribute("aria-label", `改「${it.title || it.path}」`);
+        label.append(box);
+      }
+      label.append(itemTitle(it), el("small", { textContent: itemMeta(it) + "　" + L.itemNote(pv.action, it) }));
+      const lines = ch.rows.map((r) => el("div", { className: "dl-pair" },
+        el("div", { className: "dl-old", textContent: (r.line ? `${r.line}　` : "") + r.before }),
+        el("div", { className: "dl-new", textContent: r.after })));
+      if (ch.more) lines.push(el("small", { className: "hint", textContent: ch.more }));
+      return el("li", {}, label, el("details", { className: "more" }, el("summary", { className: "hint", textContent: "看改前改后" }), ...lines));
+    };
+    const { shown, rest } = L.split(pv.items);
+    const ul = el("ul", { className: "picks diff" }, ...shown.map(row));
+    if (!rest.length) return ul;
+    const more = el("ul", { className: "picks diff" }, ...rest.map(row));
+    const wrap = el("div", { className: "diff-wrap" }, ul,
+      el("details", { className: "more" }, el("summary", { className: "hint", textContent: `还有 ${rest.length} 篇` }), more));
+    return wrap;
+  }
+
+  // 备注、改显示名：旧 → 新
+  function textChange(pv) {
+    const old = pv.old, nw = pv.new;
+    return el("div", { className: "dl-pair" },
+      el("div", { className: "dl-old", textContent: old || "（没有）" }), el("div", { className: "dl-new", textContent: nw || "（清除）" }));
   }
 
   function planCard(p) {
@@ -153,14 +309,20 @@
     if (!pv) {
       card.append(el("p", { className: "hint err", textContent: p.error || "这条没有采用" }));
       if (p.raw) card.append(el("small", { className: "hint", textContent: p.raw }));
+      const rel = L.iconRelFromRaw(p.raw);   // 模型没说选哪张：给三张候选，点一张再出计划
+      if (rel) card.append(iconStrip(rel, "", p.status !== "dismissed"));
       return card;
     }
-    const head = pv.action === "merge" ? `${ACTION_TEXT.merge}：并到「${pv.dst}」` : pv.action === "query" ? ACTION_TEXT.query
+    const head = L.isNew(pv.action) ? L.head(pv) : pv.action === "merge" ? `${ACTION_TEXT.merge}：并到「${pv.dst}」` : pv.action === "query" ? ACTION_TEXT.query
       : RULE_ACTION(pv.action) ? `${ACTION_TEXT[pv.action]}「${pv.name}」` : `${ACTION_TEXT[pv.action]}「${pv.tag}」`;
     card.append(el("h3", { textContent: head }));
     const desc = el("p", { className: "desc", textContent: describe(pv) });
     if (pv.conditions) desc.title = `条件：${pv.conditions}`;
     card.append(desc);
+    if (L.ICON_ACTIONS.includes(pv.action) && pv.action === "set_icon") {
+      card.append(iconStrip(pv.rel, pv.candidate, p.status === "pending"));
+    }
+    if (L.TEXT_ACTIONS.includes(pv.action) && !pv.same) card.append(textChange(pv));
     if (pv.action === "fold" && pv.exists && p.status === "pending") {
       card.append(el("p", { className: "hint err", textContent: `已经有一条条件一样的规则：「${pv.exists.name}」。` }));
     }
@@ -183,8 +345,11 @@
     }
     // 要勾的（加、去标签还没执行）全列出来逐篇勾；其余最多列 6 篇
     const checkable = pending && (pv.action === "add_tag" || pv.action === "remove_tag");
+    const diffCheck = pending && L.DIFF_ACTIONS.includes(pv.action) && (pv.items || []).length > 0;
     let boxes = null;
-    if (pv.action !== "merge" && pv.items.length) {
+    if (diffCheck) { boxes = diffList(pv, true); card.append(boxes); }
+    else if (L.DIFF_ACTIONS.includes(pv.action) && (pv.items || []).length) card.append(diffList(pv, false));
+    else if (pv.action !== "merge" && (pv.items || []).length) {
       if (checkable) { boxes = itemList(pv.items, true); card.append(boxes); } else card.append(...cappedList(pv.items));
     }
     if (pv.skipped && pv.skipped.length) {
@@ -203,16 +368,20 @@
       note.className = "note done";
       row.append(note);
     }
-    if (pv.action !== "query" && pending && (pv.action === "merge" || RULE_ACTION(pv.action) || pv.items.length)) {
+    const applicable = L.isNew(pv.action) ? L.canApply(pv) : (pv.action === "merge" || RULE_ACTION(pv.action) || pv.items.length);
+    if (pv.action !== "query" && pending && applicable) {
       btn("执行", "primary", async () => {
         const paths = boxes ? [...boxes.querySelectorAll("input[type=checkbox]")].filter((b) => b.checked).map((b) => b.dataset.path) : [];
         if (boxes && !paths.length) { note.textContent = "一篇都没勾"; note.className = "note err"; return false; }
-        const d = await act("apply", { chat_id: chatId, plan_id: p.id, paths });
+        const body = { chat_id: chatId, plan_id: p.id, paths };
+        if (L.DIFF_ACTIONS.includes(pv.action)) body.shas = L.shasFor(pv.items, paths);   // 预览之后又改过的篇，服务端跳过
+        const d = await act("apply", body);
         if (!d) return false;
         const r = d.result;
         const extra = [r.skipped && r.skipped.length ? `跳过 ${r.skipped.length} 篇` : "", r.warning || ""].filter(Boolean).join("。");
         if (extra) flash[p.id] = { text: extra, err: !!r.warning };
-        if (r.rule) tellShell({ type: "rules" }); else if (r.changed && r.changed.length) tellShell({ type: "tags" });
+        if (L.isNew(pv.action)) tellShell({ type: "sources" });
+        else if (r.rule) tellShell({ type: "rules" }); else if (r.changed && r.changed.length) tellShell({ type: "tags" });
         drawChat(d.chat, true);
         return true;
       });
@@ -234,7 +403,7 @@
         if (!d) return false;
         const kept = d.result.skipped.length;
         if (kept) flash[p.id] = { text: `${kept} 处后来又改过，没有撤回`, err: true };
-        tellShell({ type: RULE_ACTION(pv.action) ? "rules" : "tags" });
+        tellShell({ type: L.isNew(pv.action) ? "sources" : RULE_ACTION(pv.action) ? "rules" : "tags" });
         drawChat(d.chat, true);
         return true;
       });
@@ -249,6 +418,7 @@
     }
     if (p.status !== "applied") row.append(note);
     card.append(row);
+    if (p.status === "applied" && !p.op_missing) card.append(el("small", { className: "hint undo-hint", textContent: L.UNDO_HINT }));
     return card;
   }
 

@@ -547,6 +547,11 @@ def get_cover(rel: str, *, spark_home: Optional[str] = None) -> Optional[tuple[s
     if not rel:
         return None
     key = _nfc(rel)
+    if spark_home is None:     # 用户自选的图标在设置目录，优先于抓来的封面（会议也一样）
+        from core import source_icons
+        own = source_icons.png_path(key)
+        if own:
+            return own, "image/png"
     with _INDEX_LOCK:
         entry = _load_index_unlocked(spark_home).get("items", {}).get(key)
     if not isinstance(entry, dict):
@@ -571,6 +576,9 @@ def cover_rels(*, spark_home: Optional[str] = None) -> set[str]:
     for key, entry in items.items():
         if isinstance(entry, dict) and _safe_cached_file(entry.get("file") or "", spark_home):
             out.add(_nfc(key))
+    if spark_home is None:
+        from core import source_icons
+        out |= source_icons.covered()
     return out
 
 

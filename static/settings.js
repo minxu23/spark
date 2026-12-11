@@ -863,4 +863,45 @@
     render();
     loadThemes();
   }
+  // 智能体「做不到」的清单：只读和清除，不走「保存设置」
+  (function cannotList() {
+    const list = $("cannotList");
+    const empty = $("cannotEmpty");
+    const clear = $("cannotClear");
+    if (!list) return;
+    function row(it) {
+      const div = document.createElement("div");
+      div.setAttribute("role", "listitem");
+      div.className = "hint";
+      const text = document.createElement("span");
+      let t = it.ask;
+      if (it.why) t += "：" + it.why;
+      if (it.alt) t += " " + it.alt;
+      if (it.count > 1) t += `（${it.count} 次）`;
+      text.textContent = t;
+      const del = document.createElement("button");
+      del.type = "button";
+      del.textContent = "删除";
+      del.addEventListener("click", async () => {
+        await fetch("/read/api/agent/cannot/" + it.id, { method: "DELETE" });
+        load();
+      });
+      div.append(text, " ", del);
+      return div;
+    }
+    async function load() {
+      try {
+        const r = await fetch("/read/api/agent/cannot");
+        const d = r.ok ? await r.json() : { items: [] };
+        list.replaceChildren(...d.items.map(row));
+        empty.classList.toggle("hidden", d.items.length > 0);
+        clear.classList.toggle("hidden", d.items.length === 0);
+      } catch (e) { /* 取不到就留着空表 */ }
+    }
+    clear.addEventListener("click", async () => {
+      await fetch("/read/api/agent/cannot", { method: "DELETE" });
+      load();
+    });
+    load();
+  })();
 })();

@@ -569,13 +569,22 @@ def _gather(root: str, rel: str, full: str) -> dict:
         except Exception:  # noqa: BLE001  处理记录读不出来：不放，免得以后又把它当新内容抓回明文
             raise VaultUserError("这个订阅的处理记录读不出来，先没放") from None
     spark_rel = layout.spark_rel(rel)
+    remark = None   # 旁路文件里这一篇的备注（旧写法的信息文章）：随包走，明文记录清掉
+    if feed_row:
+        try:
+            from core import remarks
+            note = remarks.peek_item_note(feed_row["id"], root, spark_rel.rsplit("/", 1)[0] if spark_rel else "")
+            if note and spark_rel:
+                remark = {"id": feed_row["id"], "folder": spark_rel.rsplit("/", 1)[0], "note": note}
+        except Exception:  # noqa: BLE001  读不出来就不带；旁路文件里那条原样留着
+            remark = None
     try:
         tag_doc = core_tags.load(root)["docs"].get(spark_rel)
     except Exception:  # noqa: BLE001
         tag_doc = None
     excerpts, rest, excerpts_text = _take_excerpts_full(root, rel)
     return {"data": data, "text": text, "attach": attach, "files": files, "feed_row": feed_row,
-            "spark_rel": spark_rel, "tag_doc": tag_doc, "excerpts": excerpts, "excerpts_rest": rest,
+            "spark_rel": spark_rel, "tag_doc": tag_doc, "remark": remark, "excerpts": excerpts, "excerpts_rest": rest,
             "excerpts_text": excerpts_text}
 
 
@@ -586,7 +595,8 @@ def _put_in(root: str, key: bytes, rel: str, full: str, now: Optional[str]) -> d
     meta = _meta_of(g["text"], rel, (g["feed_row"] or {}).get("row"))
     item = {"format": PACKAGE_FORMAT, "version": PACKAGE_VERSION, "kind": kind_of(rel), "path": rel, **meta,
             "added_at": now or time.strftime("%Y-%m-%dT%H:%M:%S%z"), "files": g["files"],
-            "records": {"feed_row": g["feed_row"], "tags": g["tag_doc"], "excerpts": g["excerpts"]}}
+            "records": {"feed_row": g["feed_row"], "tags": g["tag_doc"], "excerpts": g["excerpts"],
+                        "remark": g.get("remark")}}
     plain = pack_checked(item)
     # 1. 加密写密文，读回核对（vault_box.write_article 自带）
     try:
@@ -597,6 +607,12 @@ def _put_in(root: str, key: bytes, rel: str, full: str, now: Optional[str]) -> d
         raise write_error(e) from None
     # 2. 处理记录、摘录改掉，原文和附件移进废纸篓；任何一步出错整个撤回
     _commit(root, rel, full, str(box.article_path(root, file_id)), g, warnings)
+    if g.get("remark"):   # 备注已经进了密文：旁路文件里的明文记录清掉
+        try:
+            from core import remarks
+            remarks.take_item_note(g["remark"]["id"], root, g["remark"]["folder"])
+        except Exception as e:  # noqa: BLE001
+            _warn(warnings, f"备注的明文记录没清掉（{e}）")
     # 3. 别的派生数据：清不掉只记警告
     _forget(root, rel, g, warnings)
     return {"id": file_id, "title": meta["title"], "warnings": warnings}
@@ -916,6 +932,13 @@ def _restore_item(root: str, item: dict, file_id: str) -> dict:
                 _warn(warnings, "处理记录里那一行已经被改过，没放回")
         except Exception as e:  # noqa: BLE001
             _warn(warnings, f"处理记录那一行没放回（{e}）")
+    rk = rec.get("remark")
+    if isinstance(rk, dict) and isinstance(rk.get("note"), str) and isinstance(rk.get("id"), str):
+        try:
+            from core import remarks
+            remarks.set_item(str(rk.get("folder") or ""), rk["id"], rk["note"], None, root)
+        except Exception as e:  # noqa: BLE001
+            _warn(warnings, f"备注没放回（{e}）")
     if rec.get("tags") is not None:
         spark_rel = layout.spark_rel(rel)
         try:

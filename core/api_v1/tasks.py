@@ -35,7 +35,7 @@ from core import vault as core_vault
 from core.api_v1 import task_params
 from core.api_v1.errors import ApiError
 from core.errors import ServiceError
-from core import organize_remote, vault_remote
+from core import agent_remote, organize_remote, remarks_remote, vault_remote
 from core.services import direct, job_control, remote_run, to_response, transcribe_run
 
 # 提交的 kind → (DirectServices 的方法名, 任务落在注册表的哪一类)。手机任务用到的启动类接口都在这里。
@@ -60,7 +60,8 @@ REMOTE_KINDS: dict[str, str] = {
 TRANSCRIBE_KIND = "transcribe"     # 开始一批转写（没有字幕的节目）
 
 # 智能体整理：提交即执行完（core/organize_remote.submit），落在注册表的 organize 类
-ORGANIZE_KINDS: tuple[str, ...] = (*organize_remote.TYPES, *vault_remote.TYPES)
+ORGANIZE_KINDS: tuple[str, ...] = (*organize_remote.TYPES, *vault_remote.TYPES, *remarks_remote.TYPES,
+                                   *agent_remote.TYPES)
 # 保险箱的四种（core/vault_remote）：同样提交即执行完、落在 organize 类；请求体可以带整篇密文，上限见 MAX_VAULT_BODY
 VAULT_KINDS: tuple[str, ...] = vault_remote.TYPES
 MAX_VAULT_BODY = 50 * 1024 * 1024
@@ -181,12 +182,13 @@ def services_call(fn: Callable[[], Any]) -> tuple[int, Any]:
 
 
 def _organize_submit(kind: str, params: dict) -> dict:
-    mod = vault_remote if kind in VAULT_KINDS else organize_remote
+    mod = (vault_remote if kind in VAULT_KINDS else remarks_remote if kind in remarks_remote.TYPES
+           else agent_remote if kind in agent_remote.TYPES else organize_remote)
     try:
         return mod.submit(kind, params)
-    except (organize_remote.PlanError, vault_remote.PlanError) as e:
+    except (organize_remote.PlanError, vault_remote.PlanError, remarks_remote.PlanError) as e:
         raise ApiError(400, "invalid_request", _scrub(str(e))) from None
-    except (organize_remote.StoreFailed, vault_remote.StoreFailed) as e:
+    except (organize_remote.StoreFailed, vault_remote.StoreFailed, remarks_remote.StoreFailed) as e:
         raise ApiError(503, "store_unavailable", _scrub(str(e))) from None
 
 

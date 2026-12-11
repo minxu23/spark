@@ -74,6 +74,18 @@ enum ServerTasks {
             // 手机写好的折叠组综述（Spark/.fold-digests/<rule_id>.json）：电脑那份 written_at 更大时服务端不覆盖
             guard let digest = params["digest"] as? [String: Any] else { return nil }
             return ["kind": "fold_digest", "params": ["digest": digest]]
+        case "remark_set":
+            // 备注（播客单集、演讲、来源文件夹；剪藏式文章走 save）：{op_id, target, note, base_note}，note 空串是清除。
+            // 电脑按 op_id（12 位十六进制）认重发；回包 result.status 是 applied / same / conflict（docs/规格-备注与智能助手.md §4.2）
+            guard let op = params["op_id"] as? String, op.count == 12, op.allSatisfy({ "0123456789abcdef".contains($0) }),
+                  let target = params["target"] as? [String: Any], params["note"] is String, params["base_note"] is String else { return nil }
+            return ["kind": "remark_set", "params": ["op_id": op, "target": target, "note": params["note"] as Any, "base_note": params["base_note"] as Any]]
+        case "agent_op":
+            // 智能助手的新操作（I3 用）：{op_id, plan}，电脑提交即执行（§6.8）
+            guard let op = params["op_id"] as? String, params["plan"] is [String: Any] else { return nil }
+            var out: [String: Any] = ["op_id": op, "plan": params["plan"] as Any]
+            if let shas = params["shas"] as? [String: String] { out["shas"] = shas }   // 预览时每篇的 sha：电脑执行时对不上就跳过
+            return ["kind": "agent_op", "params": out]
         default:
             return nil
         }
@@ -362,8 +374,9 @@ enum ServerTasks {
         return out
     }
 
-    /// 只走服务端的任务类型（整理指令、撤销、改名、综述）
-    static let serverOnlyTypes: Set<String> = ["organize_plan", "organize_undo", "agent_name", "fold_digest"]
+    /// 只走服务端的任务类型（整理指令、撤销、改名、综述、备注、智能助手的操作）。
+    /// Spark/OrganizeOps.swift 里还有一份同样的名单，tests/test_remarks_ios.py 核对两份一致
+    static let serverOnlyTypes: Set<String> = ["organize_plan", "organize_undo", "agent_name", "fold_digest", "remark_set", "agent_op"]
     static func serverOnly(_ task: [String: Any]?) -> Bool { serverOnlyTypes.contains(task?["type"] as? String ?? "") }
     /// 解除配对时没交、也不交回旧路的件：状态文件里记的 state 和给人看的一句
     static let localState = "local"
@@ -459,6 +472,8 @@ enum ServerTasks {
         case "organize_plan", "organize_undo", "organize": return "整理"
         case "agent_name": return "改名"
         case "fold_digest": return "综述"
+        case "remark_set": return "备注"
+        case "agent_op": return "助手操作"
         case "summit": return "会议、节目"
         case "track": return "信息订阅"
         case "notes": return "洞察分析"

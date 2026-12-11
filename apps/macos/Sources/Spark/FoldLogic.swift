@@ -122,6 +122,7 @@ enum AgentLogic {
         case name(String)
         case rules
         case tags
+        case sources       // 换了来源图标、显示名，或改了备注、文件头、文字：重取来源和列表
         case open(String)
         case close
         case settings      // 没配模型：点了「打开系统设置」，到 AI 默认值那一节
@@ -134,6 +135,7 @@ enum AgentLogic {
         case "name": return .name(displayName(dict["name"] as? String))
         case "rules": return .rules
         case "tags": return .tags
+        case "sources": return .sources
         case "close": return .close
         case "settings": return .settings
         case "open":

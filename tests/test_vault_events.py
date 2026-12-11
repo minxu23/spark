@@ -683,6 +683,23 @@ def _run_tag_edit(env, lib, mp):
     assert tags.load()["aliases"] == {"大语言模型": "大模型"}
 
 
+def _run_remark_edit(env, lib, mp):
+    from core import remarks
+    os.makedirs(os.path.join(lib, "Spark", "播客", "某节目"))
+    got = remarks.write_source("播客/某节目", "一句备注", "", name="某节目")
+    assert got["note"] == "一句备注"
+
+
+def _run_agent_edit(env, lib, mp):
+    from core.agent_ops import writer
+    d = os.path.join(lib, "Spark", "剪藏")
+    os.makedirs(d)
+    open(os.path.join(d, "20261101_a.md"), "w", encoding="utf-8").write("---\ntitle: \"A\"\n---\n\n# A\n")
+    got = writer.write_batch(lib, [{"path": "剪藏/20261101_a.md", "new": "---\ntitle: \"B\"\n---\n\n# B\n"}],
+                             source="agent_edit")
+    assert got["done"]
+
+
 def _run_organize_rules(env, lib, mp):
     from core import organize_rules
     organize_rules.add("实验室博客", {"folder": "信息/x"})
@@ -806,6 +823,8 @@ DRIVERS = {
     "review_followup": _run_review_followup,
     "paper_ask_save": _run_paper_ask_save,
     "tag_edit": _run_tag_edit,
+    "remark_edit": _run_remark_edit,
+    "agent_edit": _run_agent_edit,
     "organize_rules": _run_organize_rules,
     "fold_digest": _run_fold_digest,
     "agent_profile": _run_agent_profile,
@@ -846,6 +865,8 @@ EXPECT = {
     "review_followup": ["edit"],
     "paper_ask_save": ["edit"],
     "tag_edit": ["edit"],
+    "remark_edit": ["edit"],
+    "agent_edit": ["edit"],
     "organize_rules": ["edit"],
     "fold_digest": ["edit"],
     "agent_profile": ["edit"],

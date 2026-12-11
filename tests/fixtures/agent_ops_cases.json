@@ -1,0 +1,715 @@
+[
+ {
+  "op": "set_note",
+  "plan": {
+   "target": {
+    "kind": "path",
+    "path": "剪藏/20261109_a.md"
+   },
+   "note": "备注"
+  },
+  "ok": true,
+  "error_contains": ""
+ },
+ {
+  "op": "set_note",
+  "plan": {
+   "target": {
+    "kind": "path",
+    "path": "剪藏/20261109_a.md"
+   },
+   "note": ""
+  },
+  "ok": true,
+  "error_contains": ""
+ },
+ {
+  "op": "set_note",
+  "plan": {
+   "target": {
+    "kind": "source",
+    "path": "播客/某节目"
+   },
+   "note": "节目备注"
+  },
+  "ok": true,
+  "error_contains": ""
+ },
+ {
+  "op": "set_note",
+  "plan": {
+   "target": {
+    "kind": "path",
+    "path": "剪藏/20261109_a.md"
+   },
+   "note": "x",
+   "base_note": "备注里有苹果"
+  },
+  "ok": true,
+  "error_contains": ""
+ },
+ {
+  "op": "set_note",
+  "plan": {
+   "target": {
+    "kind": "folder",
+    "path": "剪藏/20261109_a.md"
+   },
+   "note": "x"
+  },
+  "ok": false,
+  "error_contains": "target.kind"
+ },
+ {
+  "op": "set_note",
+  "plan": {
+   "target": {
+    "kind": "path",
+    "path": "../x.md"
+   },
+   "note": "x"
+  },
+  "ok": false,
+  "error_contains": "target.path"
+ },
+ {
+  "op": "set_note",
+  "plan": {
+   "target": {
+    "kind": "path",
+    "path": "剪藏/20261109_a.md"
+   }
+  },
+  "ok": false,
+  "error_contains": "note 要是文字"
+ },
+ {
+  "op": "set_note",
+  "plan": {
+   "target": {
+    "kind": "path",
+    "path": "剪藏/20261109_a.md"
+   },
+   "note": 5
+  },
+  "ok": false,
+  "error_contains": "note 要是文字"
+ },
+ {
+  "op": "set_note",
+  "plan": {
+   "target": "剪藏/a.md",
+   "note": "x"
+  },
+  "ok": false,
+  "error_contains": "target 要是"
+ },
+ {
+  "op": "set_note",
+  "plan": {
+   "target": {
+    "kind": "path",
+    "path": "保险箱/x.md"
+   },
+   "note": "x"
+  },
+  "ok": false,
+  "error_contains": ""
+ },
+ {
+  "op": "rename_source",
+  "plan": {
+   "rel": "播客/某节目",
+   "name": "新名"
+  },
+  "ok": true,
+  "error_contains": ""
+ },
+ {
+  "op": "rename_source",
+  "plan": {
+   "rel": "播客/某节目",
+   "name": "字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字"
+  },
+  "ok": true,
+  "error_contains": ""
+ },
+ {
+  "op": "rename_source",
+  "plan": {
+   "rel": "播客/某节目",
+   "name": ""
+  },
+  "ok": false,
+  "error_contains": "名称要"
+ },
+ {
+  "op": "rename_source",
+  "plan": {
+   "rel": "播客/某节目",
+   "name": "字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字"
+  },
+  "ok": false,
+  "error_contains": "名称要"
+ },
+ {
+  "op": "rename_source",
+  "plan": {
+   "rel": "播客/某节目",
+   "name": "a/b"
+  },
+  "ok": false,
+  "error_contains": "不能含"
+ },
+ {
+  "op": "rename_source",
+  "plan": {
+   "rel": "播客/某节目",
+   "name": "a\nb"
+  },
+  "ok": false,
+  "error_contains": "不能含"
+ },
+ {
+  "op": "rename_source",
+  "plan": {
+   "rel": "播客/没有这个",
+   "name": "x"
+  },
+  "ok": false,
+  "error_contains": "找不到这个来源"
+ },
+ {
+  "op": "rename_source",
+  "plan": {
+   "rel": "../x",
+   "name": "x"
+  },
+  "ok": false,
+  "error_contains": ""
+ },
+ {
+  "op": "edit_front",
+  "plan": {
+   "where": {
+    "folder": "剪藏"
+   },
+   "key": "title",
+   "value": "新标题"
+  },
+  "ok": true,
+  "error_contains": ""
+ },
+ {
+  "op": "edit_front",
+  "plan": {
+   "where": {
+    "folder": "剪藏"
+   },
+   "key": "source",
+   "value": "来源"
+  },
+  "ok": true,
+  "error_contains": ""
+ },
+ {
+  "op": "edit_front",
+  "plan": {
+   "where": {
+    "folder": "剪藏"
+   },
+   "key": "author",
+   "value": "作者"
+  },
+  "ok": true,
+  "error_contains": ""
+ },
+ {
+  "op": "edit_front",
+  "plan": {
+   "where": {
+    "folder": "剪藏"
+   },
+   "key": "tldr",
+   "value": "一句话"
+  },
+  "ok": true,
+  "error_contains": ""
+ },
+ {
+  "op": "edit_front",
+  "plan": {
+   "where": {
+    "folder": "剪藏"
+   },
+   "key": "lang",
+   "value": "zh"
+  },
+  "ok": true,
+  "error_contains": ""
+ },
+ {
+  "op": "edit_front",
+  "plan": {
+   "where": {
+    "folder": "剪藏"
+   },
+   "key": "published",
+   "value": "2026-09-01"
+  },
+  "ok": true,
+  "error_contains": ""
+ },
+ {
+  "op": "edit_front",
+  "plan": {
+   "where": {
+    "folder": "剪藏"
+   },
+   "key": "published",
+   "value": "2026-09-01T10:00:00+08:00"
+  },
+  "ok": true,
+  "error_contains": ""
+ },
+ {
+  "op": "edit_front",
+  "plan": {
+   "where": {
+    "folder": "剪藏"
+   },
+   "key": "published",
+   "value": "下周三"
+  },
+  "ok": false,
+  "error_contains": "认不出"
+ },
+ {
+  "op": "edit_front",
+  "plan": {
+   "where": {
+    "folder": "剪藏"
+   },
+   "key": "url",
+   "value": "x"
+  },
+  "ok": false,
+  "error_contains": "不能改"
+ },
+ {
+  "op": "edit_front",
+  "plan": {
+   "where": {
+    "folder": "剪藏"
+   },
+   "key": "clipped",
+   "value": "x"
+  },
+  "ok": false,
+  "error_contains": "不能改"
+ },
+ {
+  "op": "edit_front",
+  "plan": {
+   "where": {
+    "folder": "剪藏"
+   },
+   "key": "clipped_at",
+   "value": "x"
+  },
+  "ok": false,
+  "error_contains": "不能改"
+ },
+ {
+  "op": "edit_front",
+  "plan": {
+   "where": {
+    "folder": "剪藏"
+   },
+   "key": "tags",
+   "value": "x"
+  },
+  "ok": false,
+  "error_contains": "不能改"
+ },
+ {
+  "op": "edit_front",
+  "plan": {
+   "where": {
+    "folder": "剪藏"
+   },
+   "key": "later",
+   "value": "x"
+  },
+  "ok": false,
+  "error_contains": "不能改"
+ },
+ {
+  "op": "edit_front",
+  "plan": {
+   "where": {
+    "folder": "剪藏"
+   },
+   "key": "starred",
+   "value": "x"
+  },
+  "ok": false,
+  "error_contains": "不能改"
+ },
+ {
+  "op": "edit_front",
+  "plan": {
+   "where": {
+    "folder": "剪藏"
+   },
+   "key": "pinned",
+   "value": "x"
+  },
+  "ok": false,
+  "error_contains": "不能改"
+ },
+ {
+  "op": "edit_front",
+  "plan": {
+   "where": {
+    "folder": "剪藏"
+   },
+   "key": "paid",
+   "value": "x"
+  },
+  "ok": false,
+  "error_contains": "不能改"
+ },
+ {
+  "op": "edit_front",
+  "plan": {
+   "where": {
+    "folder": "剪藏"
+   },
+   "key": "stub",
+   "value": "x"
+  },
+  "ok": false,
+  "error_contains": "不能改"
+ },
+ {
+  "op": "edit_front",
+  "plan": {
+   "where": {
+    "folder": "剪藏"
+   },
+   "key": "note",
+   "value": "x"
+  },
+  "ok": false,
+  "error_contains": "不能改"
+ },
+ {
+  "op": "edit_front",
+  "plan": {
+   "where": {
+    "folder": "剪藏"
+   },
+   "key": "foo",
+   "value": "x"
+  },
+  "ok": false,
+  "error_contains": "key 要从"
+ },
+ {
+  "op": "edit_front",
+  "plan": {
+   "where": {
+    "folder": "剪藏"
+   },
+   "key": "title",
+   "value": ""
+  },
+  "ok": false,
+  "error_contains": "value 要是"
+ },
+ {
+  "op": "edit_front",
+  "plan": {
+   "where": {
+    "folder": "剪藏"
+   },
+   "key": "title",
+   "value": "字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字"
+  },
+  "ok": false,
+  "error_contains": "value 要是"
+ },
+ {
+  "op": "edit_front",
+  "plan": {
+   "where": {
+    "folder": "剪藏"
+   },
+   "key": "title",
+   "value": "a\nb"
+  },
+  "ok": false,
+  "error_contains": "value 要是"
+ },
+ {
+  "op": "edit_front",
+  "plan": {
+   "where": {},
+   "key": "title",
+   "value": "x"
+  },
+  "ok": false,
+  "error_contains": ""
+ },
+ {
+  "op": "edit_front",
+  "plan": {
+   "where": {
+    "types": [
+     "episode"
+    ]
+   },
+   "key": "title",
+   "value": "x"
+  },
+  "ok": false,
+  "error_contains": "单集和演讲"
+ },
+ {
+  "op": "edit_front",
+  "plan": {
+   "where": {
+    "types": [
+     "talk"
+    ]
+   },
+   "key": "title",
+   "value": "x"
+  },
+  "ok": false,
+  "error_contains": "单集和演讲"
+ },
+ {
+  "op": "replace_text",
+  "plan": {
+   "where": {
+    "folder": "剪藏"
+   },
+   "find": "苹果",
+   "replace": "梨"
+  },
+  "ok": true,
+  "error_contains": ""
+ },
+ {
+  "op": "replace_text",
+  "plan": {
+   "where": {
+    "folder": "剪藏"
+   },
+   "find": "苹果",
+   "replace": ""
+  },
+  "ok": true,
+  "error_contains": ""
+ },
+ {
+  "op": "replace_text",
+  "plan": {
+   "where": {
+    "folder": "剪藏"
+   },
+   "find": "apple",
+   "replace": "pear",
+   "case_sensitive": true
+  },
+  "ok": true,
+  "error_contains": ""
+ },
+ {
+  "op": "replace_text",
+  "plan": {
+   "where": {
+    "folder": "剪藏"
+   },
+   "find": "字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字",
+   "replace": "字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字"
+  },
+  "ok": true,
+  "error_contains": ""
+ },
+ {
+  "op": "replace_text",
+  "plan": {
+   "where": {
+    "folder": "剪藏"
+   },
+   "find": "a\nb",
+   "replace": "c"
+  },
+  "ok": false,
+  "error_contains": "换行"
+ },
+ {
+  "op": "replace_text",
+  "plan": {
+   "where": {
+    "folder": "剪藏"
+   },
+   "find": "a",
+   "replace": "c\nd"
+  },
+  "ok": false,
+  "error_contains": "换行"
+ },
+ {
+  "op": "replace_text",
+  "plan": {
+   "where": {
+    "folder": "剪藏"
+   },
+   "find": "",
+   "replace": "c"
+  },
+  "ok": false,
+  "error_contains": "find 要是"
+ },
+ {
+  "op": "replace_text",
+  "plan": {
+   "where": {
+    "folder": "剪藏"
+   },
+   "find": "字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字",
+   "replace": "c"
+  },
+  "ok": false,
+  "error_contains": "find 要是"
+ },
+ {
+  "op": "replace_text",
+  "plan": {
+   "where": {
+    "folder": "剪藏"
+   },
+   "find": "a",
+   "replace": "字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字"
+  },
+  "ok": false,
+  "error_contains": "replace 要是"
+ },
+ {
+  "op": "replace_text",
+  "plan": {
+   "where": {
+    "folder": "剪藏"
+   },
+   "find": "a",
+   "replace": "==x=="
+  },
+  "ok": false,
+  "error_contains": "不能含"
+ },
+ {
+  "op": "replace_text",
+  "plan": {
+   "where": {
+    "folder": "剪藏"
+   },
+   "find": "a",
+   "replace": "[^note-9]"
+  },
+  "ok": false,
+  "error_contains": "不能含"
+ },
+ {
+  "op": "replace_text",
+  "plan": {
+   "where": {
+    "folder": "剪藏"
+   },
+   "find": "a",
+   "replace": "%%"
+  },
+  "ok": false,
+  "error_contains": "不能含"
+ },
+ {
+  "op": "replace_text",
+  "plan": {
+   "where": {
+    "folder": "剪藏"
+   },
+   "find": "a",
+   "replace": "```"
+  },
+  "ok": false,
+  "error_contains": "不能含"
+ },
+ {
+  "op": "replace_text",
+  "plan": {
+   "where": {
+    "folder": "剪藏"
+   },
+   "find": "a",
+   "replace": "a"
+  },
+  "ok": false,
+  "error_contains": "一样"
+ },
+ {
+  "op": "replace_text",
+  "plan": {
+   "where": {
+    "folder": "剪藏"
+   },
+   "find": "a",
+   "replace": "b",
+   "case_sensitive": "yes"
+  },
+  "ok": false,
+  "error_contains": "case_sensitive"
+ },
+ {
+  "op": "replace_text",
+  "plan": {
+   "where": {},
+   "find": "a",
+   "replace": "b"
+  },
+  "ok": false,
+  "error_contains": ""
+ },
+ {
+  "op": "replace_text",
+  "plan": {
+   "where": {
+    "types": [
+     "episode"
+    ]
+   },
+   "find": "a",
+   "replace": "b"
+  },
+  "ok": false,
+  "error_contains": "单集和演讲"
+ },
+ {
+  "op": "clear_icon",
+  "plan": {
+   "rel": "播客/没有这个"
+  },
+  "ok": false,
+  "error_contains": ""
+ },
+ {
+  "op": "clear_icon",
+  "plan": {
+   "rel": "播客/某节目"
+  },
+  "ok": true,
+  "error_contains": ""
+ }
+]

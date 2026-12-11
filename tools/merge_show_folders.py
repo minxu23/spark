@@ -648,6 +648,7 @@ def apply_plan(vault_root: str, plan: dict, *, trash: Optional[Callable[[str], s
 
     try:
         done.update(_move_tags(vault_root, fresh))
+        done.update(_move_remarks(vault_root, fresh))
         from apps.summit import pipeline
         pipeline.refresh_series_outputs(tdir)
         if not skip_related:
@@ -750,6 +751,18 @@ def _apply_locked(spark_dir: str, tdir: str, plan: dict, trash: Callable[[str], 
         dest = trash(full)
         journal.append((f"从废纸篓挪回 {s}", lambda dest=dest, full=full: shutil.move(dest, full)))
         done["trashed"].append(dest)
+
+
+def _move_remarks(vault_root: str, plan: dict) -> dict:
+    """旁路文件 Spark/.remarks.json 里的备注跟着并：来源里条目的记录换到目标里留下的那一行的 id 上（两边都有就合成一句，
+    目标的在前）；来源文件夹本身的备注并到目标文件夹上。没有备注就不碰文件；重跑不重复。"""
+    from core import remarks
+    target = plan["target"]
+    names = plan["sources"] + plan.get("gone", [])
+    moves = [(c["id"], c["folder"], e["id"], target)
+             for e in plan["entries"] for c in e["candidates"] if c["folder"] != target]
+    return {"remarks_moved": remarks.move_item_records(moves, vault_root)
+            + remarks.move_source_records([(s, target) for s in names], vault_root)}
 
 
 def _move_tags(vault_root: str, plan: dict) -> dict:

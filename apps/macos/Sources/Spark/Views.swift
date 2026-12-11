@@ -566,6 +566,10 @@ private struct ItemRow: View {
                             .padding(.horizontal, 4).padding(.vertical, 1)
                             .overlay(RoundedRectangle(cornerRadius: 3).stroke(.tint.opacity(0.6), lineWidth: 0.5))
                     }
+                    if item.note == true {
+                        Image(systemName: "note.text").font(.system(size: 10)).foregroundStyle(.secondary)
+                            .accessibilityLabel(RemarkLogic.markLabel)
+                    }
                     if item.stub == true {
                         Text("正文还没抓到").font(.system(size: 10)).foregroundStyle(.secondary)
                     }
@@ -596,6 +600,7 @@ private struct ReaderPane: View {
     @State private var vaulting: Item?
     @State private var errorTitle = "没改成"
     @State private var cloudShare: CloudClipShareRequest?
+    @State private var remarking: RemarkTarget?
 
     /// 推荐到广场：先从本机笔记库读这篇的原文（去笔记、挑图都在本机做），再打开面板
     private func shareToCloud(_ item: Item) {
@@ -646,6 +651,7 @@ private struct ReaderPane: View {
                 Text("放进后要输入保险箱密码才能看，也不再发给模型、不进搜索。这篇之前已同步到 GitHub 的版本不会被抹掉。")
             }
             .sheet(item: $cloudShare) { CloudClipSharePanel($0) }
+            .sheet(item: $remarking) { RemarkSheet(model: model, target: $0) }
             .alert(errorTitle, isPresented: Binding(get: { renameError != nil }, set: { if !$0 { renameError = nil } })) {
                 Button("好") {}
             } message: {
@@ -682,6 +688,16 @@ private struct ReaderPane: View {
                             .help(item.later == true ? "移出稍后再读" : "稍后再读，收进左边的「稍后再读」")
                             .disabled(model.state != .running)
                         }
+                        // 备注：文章、单集、演讲都有这个独立按钮（单集和演讲没有「更多」菜单）；有备注时用强调色
+                        if model.canRemark, let item = model.pickedItem {
+                            let has = item.note == true
+                            Button { remarking = RemarkTarget(path: item.id, title: item.title) } label: {
+                                Label(RemarkLogic.buttonTitle(hasNote: has), systemImage: "note.text")
+                                    .foregroundStyle(has ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+                            }
+                            .help(has ? "改这篇的备注" : "给这篇写备注")
+                            .disabled(model.state != .running)
+                        }
                         // 信息订阅的文章：存进剪藏
                         if let item = model.pickedItem, let origin = item.origin {
                             let saving = model.clipSaving.contains(origin)
@@ -697,6 +713,9 @@ private struct ReaderPane: View {
                             let isClip = Place.isArticleID(item.id)
                             Menu {
                                 Button("改名称…") { newTitle = item.title; renaming = true }
+                                if model.canRemark {
+                                    Button(item.note == true ? "改备注…" : "备注…") { remarking = RemarkTarget(path: item.id, title: item.title) }
+                                }
                                 if isClip {
                                     // 旧写法的信息文章（没有文件头）：服务不收置顶、重写摘要，不给这两项
                                     if item.legacy != true {
@@ -1064,5 +1083,107 @@ private struct VaultUnlockSheetHost: View {
                 VaultGate(vault: vault, onCancel: { vault.cancelPendingPut() })
                     .frame(width: 440, height: 300)
             }
+    }
+}
+
+
+/// 备注面板要写的是什么：一篇（path 是相对 Spark/ 的路径），或一个来源（rel）
+struct RemarkTarget: Identifiable {
+    let id = UUID()
+    var path: String? = nil
+    var rel: String? = nil
+    let title: String
+}
+
+/// 备注面板：多行输入，「保存」「清除备注」「取消」。打开时先读当前备注，作为 base_note 一起交给服务；
+/// 别处改过了（409）时输入的文字留在面板里，不丢
+struct RemarkSheet: View {
+    @ObservedObject var model: AppModel
+    let target: RemarkTarget
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    @State private var base = ""
+    @State private var loaded = false
+    @State private var busy = false
+    @State private var problem: String?
+    @State private var conflict: String?
+    @FocusState private var focused: Bool
+
+    private var noun: String { target.rel == nil ? "这篇" : "这个来源" }
+    private var tooLong: Bool { RemarkLogic.isTooLong(text) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(target.rel == nil ? "备注" : "来源备注").font(.headline)
+            Text(target.title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            if !loaded && problem == nil {
+                ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 140)
+            } else {
+                TextEditor(text: $text)
+                    .font(.body)
+                    .focused($focused)
+                    .frame(minWidth: 380, minHeight: 140)
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(SparkTheme.borderStrong, lineWidth: 0.5))
+                    .disabled(!loaded || busy)
+                    .accessibilityLabel("备注")
+                    .accessibilityHint("写给\(noun)的备注，最多 \(RemarkLogic.maxLength) 字")
+                HStack {
+                    Text(RemarkLogic.counter(text)).font(.caption).monospacedDigit()
+                        .foregroundStyle(tooLong ? Color.red : Color.secondary)
+                    Spacer()
+                }
+            }
+            if let conflict {
+                Text(RemarkLogic.conflictText(cur: conflict)).font(.callout).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(RemarkLogic.conflictText(cur: conflict))
+                if !conflict.isEmpty {
+                    Button("载入电脑上的备注") { text = conflict; self.conflict = nil }.controlSize(.small)
+                }
+            }
+            if let problem {
+                Text(problem).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Button("清除备注", role: .destructive) { submit("") }
+                    .disabled(!loaded || busy || !RemarkLogic.canClear(base: base))
+                Spacer()
+                Button("取消", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("保存") { submit(text) }
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!loaded || busy || !RemarkLogic.canSave(text: text, base: base))
+            }
+        }
+        .padding(20)
+        .frame(width: 440)
+        .task { await load() }
+    }
+
+    private func load() async {
+        let result: RemarkLogic.Loaded
+        if let rel = target.rel { result = await model.sourceRemark(rel: rel) }
+        else { result = await model.remark(path: target.path ?? "") }
+        switch result {
+        case .note(let note):
+            base = note; text = note; loaded = true; focused = true
+        case .failed(let message):
+            problem = message
+        }
+    }
+
+    private func submit(_ note: String) {
+        busy = true; problem = nil
+        Task {
+            let out: RemarkLogic.Outcome
+            if let rel = target.rel { out = await model.setSourceRemark(rel: rel, note: note, base: base) }
+            else { out = await model.setRemark(path: target.path ?? "", note: note, base: base) }
+            busy = false
+            switch out {
+            case .saved: dismiss()
+            case .conflict(let cur): conflict = cur; base = cur
+            case .failed(let message): problem = message
+            }
+        }
     }
 }

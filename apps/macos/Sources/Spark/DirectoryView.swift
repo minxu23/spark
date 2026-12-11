@@ -8,6 +8,8 @@ struct SourceCover: View {
     let name: String
     let rel: String
     let hasCover: Bool
+    /// 自选图标的版本；换图标后 .task 的键变，重新取图
+    var iconV: Int64? = nil
     var corner: CGFloat = 10
     @State private var cover: CoverImage?
 
@@ -36,8 +38,8 @@ struct SourceCover: View {
         }
         .aspectRatio(1, contentMode: .fit)
         .accessibilityHidden(true)
-        .task(id: hasCover ? rel : "") {
-            cover = hasCover ? await CoverImage.load(rel) : nil
+        .task(id: hasCover ? CoverKey.cacheKey(rel: rel, iconV: iconV) : "") {
+            cover = hasCover ? await CoverImage.load(rel, iconV: iconV) : nil
         }
     }
 }
@@ -57,14 +59,16 @@ final class CoverImage {
 
     private static let cache = NSCache<NSString, CoverImage>()
 
-    static func load(_ rel: String) async -> CoverImage? {
-        if let hit = cache.object(forKey: rel as NSString) { return hit }
-        guard let url = AppModel.coverURL(rel),
+    static func load(_ rel: String, iconV: Int64? = nil) async -> CoverImage? {
+        let key = CoverKey.cacheKey(rel: rel, iconV: iconV) as NSString
+        if let hit = cache.object(forKey: key) { return hit }
+        guard let url = AppModel.coverURL(rel, iconV: iconV),
               let (data, response) = try? await SparkServer.session.data(from: url),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let image = NSImage(data: data) else { return nil }
-        let made = CoverImage(image: image, isLogo: looksLikeLogo(data))
-        cache.setObject(made, forKey: rel as NSString)
+        // 自选图标是 256×256 的整块图，铺满；不按透明度猜成标志缩到 85%
+        let made = CoverImage(image: image, isLogo: iconV == nil && looksLikeLogo(data))
+        cache.setObject(made, forKey: key)
         return made
     }
 
@@ -83,6 +87,7 @@ struct DirectoryView: View {
     @ObservedObject var model: AppModel
     let kind: SourceKind
     @FocusState private var searchFocused: Bool
+    @State private var remarking: RemarkTarget?
 
     private var query: Binding<DirectoryQuery> {
         Binding(get: { model.directoryQuery(kind) }, set: { model.setDirectoryQuery(kind, $0) })
@@ -107,6 +112,7 @@ struct DirectoryView: View {
             content
         }
         .background(SparkTheme.bgWindow)
+        .sheet(item: $remarking) { RemarkSheet(model: model, target: $0) }
     }
 
     private var header: some View {
@@ -230,7 +236,9 @@ struct DirectoryView: View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 132, maximum: 184), spacing: 20, alignment: .top)],
                   alignment: .leading, spacing: 24) {
             ForEach(list) { source in
-                SourceTile(model: model, source: source, kind: kind)
+                SourceTile(model: model, source: source, kind: kind) {
+                    remarking = RemarkTarget(rel: source.rel, title: source.name)
+                }
             }
         }
     }
@@ -265,13 +273,14 @@ private struct SourceTile: View {
     @ObservedObject var model: AppModel
     let source: SourceInfo
     let kind: SourceKind
+    let onRemark: () -> Void
     @State private var hovering = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let fixed = model.isFixed(source.rel)
         VStack(alignment: .leading, spacing: 8) {
-            SourceCover(name: source.name, rel: source.rel, hasCover: source.hasCover)
+            SourceCover(name: source.name, rel: source.rel, hasCover: source.hasCover, iconV: source.iconV)
                 .overlay(alignment: .topTrailing) {
                     if source.unread > 0, kind != .summit {
                         Text(source.unread > 99 ? "99+" : "\(source.unread)")
@@ -315,11 +324,17 @@ private struct SourceTile: View {
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: hovering)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(source.name)
-                    .font(.system(size: 13, weight: source.unread > 0 ? .medium : .regular))
-                    .foregroundStyle(SparkTheme.inkPrimary)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(source.name)
+                        .font(.system(size: 13, weight: source.unread > 0 ? .medium : .regular))
+                        .foregroundStyle(SparkTheme.inkPrimary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if source.hasNote {
+                        Image(systemName: "note.text").font(.system(size: 10)).foregroundStyle(SparkTheme.inkMuted)
+                            .accessibilityHidden(true)
+                    }
+                }
                 Text(DirectoryLogic.subtitle(source, kind: kind.rawValue))
                     .font(.system(size: 12))
                     .foregroundStyle(SparkTheme.inkMuted)
@@ -333,9 +348,12 @@ private struct SourceTile: View {
             Button(fixed ? "取消固定" : "固定到侧栏") {
                 if fixed { model.unpinSource(source.rel) } else { model.pinSource(source.rel) }
             }
+            Button(source.hasNote ? "改备注…" : "备注…", action: onRemark)
+                .disabled(model.state != .running)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(source.name)，\(DirectoryLogic.subtitle(source, kind: kind.rawValue))\(fixed ? "，已固定" : "")")
+        .accessibilityLabel("\(source.name)，\(DirectoryLogic.subtitle(source, kind: kind.rawValue))\(source.hasNote ? "，" + RemarkLogic.markLabel : "")\(fixed ? "，已固定" : "")")
+        .accessibilityAction(named: source.hasNote ? "改备注" : "写备注", onRemark)
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { model.openFromDirectory(source.rel, kind: kind) }
     }

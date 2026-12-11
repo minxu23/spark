@@ -224,6 +224,17 @@ def run_undo(op_id, root: str = "", now: Optional[float] = None) -> dict:
         rec = get_record(op_id)
         out = {"op_id": op_id, "status": "noop", "restored": 0, "skipped": 0, "warning": ""}
         if rec is None:
+            from core import agent_remote      # agent_op 交的执行记在另一张表里（agent-remote-ops.json）
+            arec = agent_remote.get_record(op_id)
+            if arec is not None:
+                got = agent_remote.undo(arec, root, now)
+                return dict(out, status=got["status"], restored=got["restored"], skipped=got["skipped"],
+                            warning=got["warning"])
+            agent_remote.put_record({"op_id": op_id, "at": now, "instruction": None, "log_op": "", "undone": True,
+                                     "undone_at": now,
+                                     "result": {"op_id": op_id, "action": "", "status": "noop", "changed": 0,
+                                                "skipped": 0, "warning": "撤销先到了，这次没有执行",
+                                                "duplicate": False}})
             _put_record({"op_id": op_id, "at": now, "said": "", "instruction": None, "log_op": "", "state": "done",
                          "undone": True, "undone_at": now,
                          "result": {"op_id": op_id, "action": "", "status": "noop", "changed": 0, "skipped": 0, "rule": "",

@@ -66,6 +66,7 @@ class Plan:
         self.already: list[str] = []
         self.tidy: dict[str, list[tuple[str, bool]]] = {}     # 手机按剪藏整理显示时受影响的行
         self.problems: list[str] = []
+        self.remark_ids: dict[str, str] = {}                  # 相对路径 -> 旁路文件里有备注的条目 id（写完要清掉记录）
         self.done = 0                                         # --apply 真正写了几篇
 
     @property
@@ -140,9 +141,21 @@ def _rows(root: str, src: str, plan: Plan, track_rel: str = TRACK) -> dict[str, 
     return out
 
 
+def _row_ids(root: str, src: str, track_rel: str) -> dict[str, str]:
+    """这个订阅的 文件名 -> 条目 id（找旁路文件里的备注用）。读不出来当没有。"""
+    folder = os.path.join(mt._full(root, track_rel), src)
+    try:
+        rows = core_manifest.load(folder)["entries"] if os.path.isfile(core_manifest.path(folder)) else {}
+    except core_manifest.ManifestCorrupt:
+        return {}
+    return {r["relative_path"]: eid for eid, r in rows.items()
+            if isinstance(r, dict) and isinstance(r.get("relative_path"), str)}
+
+
 def build(root: str) -> Plan:
     plan = Plan()
     manifests: dict[str, dict] = {}
+    ids: dict[str, dict[str, str]] = {}
     for rel in feed_files(root, plan):
         track, src, name = rel.split("/")[1], rel.split("/")[2], rel.split("/")[3]
         key = f"{track}/{src}"
@@ -166,6 +179,15 @@ def build(root: str) -> Plan:
             plan.failed[rel] = bad
             plan.fail_text[rel] = (text, new)
             continue
+        if key not in ids:
+            ids[key] = _row_ids(root, src, f"{SPARK}/{track}")
+        eid = ids[key].get(name)
+        if eid:   # 旧写法的备注在旁路文件里：搬进文件头和正文说明行（写完再清旁路记录）
+            from core import remarks
+            side = remarks.peek_item_note(eid, root, key)
+            if side:
+                new = remarks.with_file_note(new, side)
+                plan.remark_ids[rel] = eid
         plan.writes[rel] = (text, new)
         lines = feed_migrate.tidy_lines(new)
         if lines:
@@ -306,6 +328,9 @@ def apply(root: str, plan: Plan, cable_cache: str = "") -> None:
             plan.problems.append(f"{rel}：列计划之后被改过，这篇没改")
             continue
         _write(full, new)
+        if rel in plan.remark_ids:
+            from core import remarks
+            remarks.take_item_note(plan.remark_ids[rel], root, "/".join(rel.split("/")[1:3]))
         touched.add(rel)
         plan.done += 1
     if cable_cache and touched:

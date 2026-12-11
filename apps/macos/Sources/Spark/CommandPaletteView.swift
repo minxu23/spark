@@ -180,7 +180,7 @@ private struct PaletteRow: View {
     var body: some View {
         HStack(spacing: 10) {
             if case .source = entry.target {
-                SourceCover(name: entry.title, rel: entry.rel, hasCover: entry.hasCover, corner: 5)
+                SourceCover(name: entry.title, rel: entry.rel, hasCover: entry.hasCover, iconV: entry.iconV, corner: 5)
                     .frame(width: 24, height: 24)
             } else {
                 Image(systemName: entry.symbol.isEmpty ? "doc" : entry.symbol)

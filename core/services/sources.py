@@ -95,6 +95,21 @@ def list_sources(vault_root: Optional[str] = None) -> list[dict]:
     read = core_readlog.read_paths()
     subs = _subscriptions_by_folder(root)
     covered = covers_service.cover_rels()
+    try:
+        from core import source_icons
+        icon_v = source_icons.versions()
+    except Exception:  # noqa: BLE001  图标表读不出来不影响来源列表
+        icon_v = {}
+    try:
+        from core import remarks
+        noted = remarks.source_noted(root)
+    except Exception:  # noqa: BLE001  备注读不出来不影响来源列表
+        noted = set()
+    try:
+        from core import source_names
+        shown_names = source_names.load()
+    except Exception:  # noqa: BLE001  显示名读不出来不影响来源列表
+        shown_names = {}
     out: list[dict] = []
 
     for rel, place in core_catalog.folders(spark_root):
@@ -109,7 +124,8 @@ def list_sources(vault_root: Optional[str] = None) -> list[dict]:
         sub = subs.get(_nfc(f"{core_vault.SPARK_DIRNAME}/{rel}")) or {}
         out.append({
             "rel": rel,
-            "name": name,
+            "name": shown_names.get(_nfc(rel)) or name,   # rename_source 改的显示名；没改就是文件夹名
+            "folder": name,                               # 原文件夹名（图标字母、排查用）
             "kind": folder.kind,
             "count": core_catalog.shelf_count(folder),
             "latest": latest,
@@ -119,5 +135,9 @@ def list_sources(vault_root: Optional[str] = None) -> list[dict]:
             "year": summit_year(name, latest) if folder.kind == "summit" else None,
             "cover": _nfc(rel) in covered,
         })
+        if _nfc(rel) in icon_v:
+            out[-1]["icon_v"] = icon_v[_nfc(rel)]   # 自选图标的版本号（毫秒），每次改都变；没有自选图标不带这个键
+        if _nfc(rel) in noted:
+            out[-1]["note"] = True   # 有备注才有这个键
 
     return sorted(out, key=lambda s: s["latest"], reverse=True)

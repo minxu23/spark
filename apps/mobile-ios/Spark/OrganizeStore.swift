@@ -31,6 +31,8 @@ final class OrganizeStore {
     private(set) var foldOf: [String: OrganizeRules.Rule] = [:]
     private(set) var loaded = false
     private var building = false
+    /// 书架上的来源（rel、名字、类型、篇数）：助手提示词的来源清单、新操作校验时对照（reload 时更新）
+    private(set) var sources: [(rel: String, name: String, kind: String, count: Int)] = []
 
     init() { ops = Self.loadOps() }
 
@@ -46,6 +48,7 @@ final class OrganizeStore {
         let lib = vault.library, root = Vault.root
         let tags = TagIndex(json: vault.localText("Spark/.tags.json"))
         lastSync = vault.lastSync?.timeIntervalSince1970
+        sources = lib.shows.map { ($0.rel, $0.name, $0.kind.label, $0.episodes.count + $0.docs.count) }
         readFiles()
         tagIndex = tags
         if !building {
@@ -265,6 +268,53 @@ final class OrganizeStore {
         saveOps()
     }
 
+    // MARK: 智能助手的新操作（set_note、rename_source、edit_front、replace_text、set_icon、clear_icon）
+
+    /// 新操作校验时对照的本地数据（NFC）：来源 rel、文章路径
+    var agentKnown: AgentOps.Known {
+        AgentOps.Known(sources: Set(sources.map { $0.rel.precomposedStringWithCanonicalMapping }),
+                       paths: Set(members.map(\.rel)))
+    }
+
+    /// edit_front、replace_text 在手机上筛到的文章：剪藏、论文、信息文章（单集和演讲不改），新到旧
+    func agentMatches(_ plan: [String: Any]) -> [OrganizeMember] {
+        let w = plan["where"] as? [String: Any] ?? [:]
+        return members.filter { m in
+            ["clip", "paper", "track"].contains(m.full.type) && OrganizeRules.match(m.full, w, resolve: { self.tagIndex.resolve($0) })
+        }
+        .sorted { ($0.item.order, $0.id) > ($1.item.order, $1.id) }
+    }
+
+    /// 交给电脑时能不能带 shas（勾选哪几篇靠它）：Shared/ServerTasks.requestBody 把 shas 放进请求体才行
+    static var shasPassThrough: Bool {
+        let body = ServerTasks.requestBody(["type": "agent_op", "op_id": "000000000000", "plan": ["action": "clear_icon"], "shas": ["a": "b"]])
+        return (body?["params"] as? [String: Any])?["shas"] != nil
+    }
+
+    /// 交一条新操作给电脑：任务 agent_op，体 {op_id, plan, shas?}，排进整理的队列路径（排在前面的指令后面）。
+    /// 提交即执行；回包里 result.status 是 applied 或 noop，电脑不收（400）时任务终结失败，卡片显示「没交成」。
+    /// 手机本机不改任何东西。没配对：排不进队列，说明原因
+    @discardableResult
+    func executeAgentOp(_ plan: [String: Any], said: String, title: String, shas: [String: String]? = nil) async throws -> OrganizeOp {
+        guard let action = plan["action"] as? String, AgentOps.isAgentOp(action) else {
+            throw OrganizeRules.Failure(message: "这条不是文件类操作")
+        }
+        let opID = OrganizeRules.newID()
+        var op = OrganizeOp(id: opID, action: action, plan: OrganizeOp.json(plan), said: String(said.prefix(2000)), at: Date().timeIntervalSince1970)
+        op.name = title
+        var task: [String: Any] = ["type": "agent_op", "op_id": opID, "plan": plan]
+        if let shas, !shas.isEmpty { task["shas"] = shas }
+        op.queueID = ServerTasks.enqueue((title: "助手：\(title)", task: task), path: OrganizeOps.queuePath)
+        if op.queueID == nil { throw OrganizeRules.Failure(message: "这台手机还没跟电脑配对，要先配对才能交给 Mac") }
+        ops.append(op)
+        saveOps()
+        if ServerTasks.transport != nil { Task { await ServerTasks.drain(); self.settle() } }
+        return op
+    }
+
+    /// 这件新操作电脑回的结果（202 回包的 result）；还没回是 nil
+    func agentResult(_ op: OrganizeOp) -> [String: Any]? { op.queueID.flatMap { Self.records()[$0]?.result } }
+
     // MARK: 改名
 
     /// 改名：存待交副本，再排一件 agent_name 任务交给 Mac（不写笔记库里的 Spark/.agent.json，Mac 写好后同步带回来）
@@ -390,7 +440,7 @@ struct OrganizePreview {
         let action = plan["action"] as? String ?? ""
         let w = plan["where"] as? [String: Any] ?? [:]
         func newest(_ ms: [OrganizeMember]) -> [OrganizeMember] {
-            ms.sorted { ($0.full.date, $1.rel) > ($1.full.date, $0.rel) }
+            ms.sorted { ($0.item.order, $0.id) > ($1.item.order, $1.id) }
         }
         switch action {
         case "fold", "delete_rule":

@@ -85,6 +85,8 @@ SOURCES = frozenset({
     "organize_rules",      # core/organize_rules.py 存、删、放回折叠规则（.organize-rules.json，edit）
     "fold_digest",         # core/fold_digest.py 写折叠组综述（.fold-digests/<id>.json，edit）
     "agent_profile",       # core/agent_profile.py 改智能体的名字（.agent.json，edit）
+    "agent_edit",          # core/agent_ops/files.py 智能体改文件头、替换正文文字（edit）
+    "remark_edit",         # core/remarks.py 写备注：文件头和正文、Spark/.remarks.json（edit）
     "summit_organize",     # apps/summit/server.py 大会录像按专题整理（移动文件，new）
     "summit_rename",       # apps/summit/server.py 节目按播出日期改名（移动文件，new）
     # 保险箱（core/vault_safe；Mac 的 /read/api/vault/* 和手机的 /api/v1/tasks vault_*，core/vault_remote）：

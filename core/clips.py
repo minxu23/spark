@@ -832,7 +832,7 @@ def _clip_item(name: str, fm: dict) -> dict:
     d = stem[:8]
     # 收录那天以文件头的 clipped 为准；文件名前面的日期现在是发表那天，只在没有文件头的老文件里当收录日期用
     clipped = fm.get("clipped") or (f"{d[:4]}-{d[4:6]}-{d[6:]}" if re.fullmatch(r"\d{8}", d) else "")
-    return {"name": name, "title": fm.get("title") or stem, "source": fm.get("source") or "",
+    item = {"name": name, "title": fm.get("title") or stem, "source": fm.get("source") or "",
             "clipped": clipped, "published": fm.get("published") or "",
             "clipped_at": fm.get("clipped_at") or "", "published_at": fm.get("published_at") or "",
             "tags": _tags(fm.get("tags")), "tldr": fm.get("tldr") or "", "url": fm.get("url") or "",
@@ -840,6 +840,9 @@ def _clip_item(name: str, fm: dict) -> dict:
             "later": _later_on(fm.get("later")), "stub": str(fm.get("stub") or "").strip() == "true",
             # 付费文章（信息订阅里只收到前半篇，apps/summit/tracking）：文件头 paid: true
             "paid": str(fm.get("paid") or "").strip() == "true"}
+    if str(fm.get("note") or "").strip():
+        item["has_note"] = True   # 备注（文件头 note:）：列表行带小图标，只在有的时候才有这个键
+    return item
 
 
 def load_clips(root: str = "", rel_dir: str = CLIPS_DIR) -> list[dict]:

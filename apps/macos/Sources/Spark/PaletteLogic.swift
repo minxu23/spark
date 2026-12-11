@@ -20,6 +20,7 @@ struct PaletteEntry: Identifiable, Hashable {
     /// 来源才有：给封面用
     var rel: String = ""
     var hasCover = false
+    var iconV: Int64? = nil
 
     var id: String {
         switch target {
@@ -64,7 +65,7 @@ enum PaletteLogic {
 
     static func sourceEntry(_ s: SourceInfo) -> PaletteEntry {
         let sub = s.unread > 0 ? "\(kindTitle(s.kind)) · \(s.unread) 篇未读" : kindTitle(s.kind)
-        return PaletteEntry(title: s.name, subtitle: sub, symbol: "", target: .source(s.rel), rel: s.rel, hasCover: s.hasCover)
+        return PaletteEntry(title: s.name, subtitle: sub, symbol: "", target: .source(s.rel), rel: s.rel, hasCover: s.hasCover, iconV: s.iconV)
     }
 
     /// 匹配打分：完全相同 0，开头相同 1，词开头 2，包含 3，不匹配 nil
