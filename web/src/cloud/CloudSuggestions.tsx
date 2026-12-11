@@ -65,7 +65,7 @@ export default function CloudSuggestions({ token, onExpired }: { token: string; 
       {items.map((item) => <li key={item.id} className="cloud-list-item cloud-private-row">
         <div>
           <h4>{item.title}</h4>
-          <p className="cloud-muted">{STATUS[item.status]}{item.decision_note ? '：' + item.decision_note : ''}</p>
+          <p className="cloud-muted">{item.status === 'approved' && item.transfer_status === 'done' ? '已转公共，你的私有副本保留' : STATUS[item.status]}{item.decision_note ? '：' + item.decision_note : ''}</p>
         </div>
         {item.status === 'pending' && <button type="button" className="btn sm" disabled={busy}
           onClick={() => void run(() => withdrawSuggestion(token, item.id))}>撤回</button>}

@@ -23,7 +23,8 @@ MAX_REASON = 500
 MAX_NOTE = 200
 MAX_URL = 2048
 MAX_LIST = 100
-_PUBLIC = ("id", "kind", "title", "reason", "status", "decision_note", "created_at", "decided_at")
+_PUBLIC = ("id", "kind", "title", "reason", "status", "decision_note", "created_at", "decided_at", "transfer_status")
+RETENTION = 30 * 86400          # 私人订阅停用后保留 30 天，再清钥匙
 
 
 class Invalid(ValueError):
@@ -90,6 +91,9 @@ def create(conn: sqlite3.Connection, account_id: str, *, kind, url, title, reaso
     reason = _text(reason if reason is not None else "", MAX_REASON, "理由", False)
     if from_feed_id is not None and (not isinstance(from_feed_id, str) or not from_feed_id or len(from_feed_id) > 64):
         raise Invalid("订阅编号不对")
+    if from_feed_id is not None and conn.execute("SELECT 1 FROM private_feeds WHERE id = ? AND account_id = ?",
+                                                 (from_feed_id, account_id)).fetchone() is None:
+        raise Invalid("没有这个私人订阅")
     if public_identities and identity in public_identities:
         raise AlreadyPublic(public_identities[identity])
     stamp = _now(now)
@@ -184,7 +188,7 @@ def approve(conn: sqlite3.Connection, suggestion_id: str, admin_id: str, request
     """批准。要在调用方的写事务里调（和提交 sub_add 请求、审计放同一个事务）。探测没通过的抛 NotDecidable。"""
     if not conn.in_transaction:
         raise RuntimeError("approve 要在写事务里调")
-    row = conn.execute("SELECT status, probe_status FROM subscription_suggestions WHERE id = ?",
+    row = conn.execute("SELECT status, probe_status, from_feed_id FROM subscription_suggestions WHERE id = ?",
                        (suggestion_id,)).fetchone()
     if row is None:
         raise NotFound(suggestion_id)
@@ -194,7 +198,8 @@ def approve(conn: sqlite3.Connection, suggestion_id: str, admin_id: str, request
         raise NotDecidable("这个链接还没有探测通过，不能批准")
     stamp = _now(now)
     conn.execute("UPDATE subscription_suggestions SET status = 'approved', decided_by = ?, decided_at = ?,"
-                 " decision_note = ?, request_id = ? WHERE id = ?", (admin_id, stamp, note, request_id, suggestion_id))
+                 " decision_note = ?, request_id = ?, transfer_status = ? WHERE id = ?",
+                 (admin_id, stamp, note, request_id, "pending" if row["from_feed_id"] else "none", suggestion_id))
     audit(conn, admin_id, "suggestion.approve", suggestion_id, audit_detail, stamp)
 
 
@@ -212,3 +217,52 @@ def reject(conn: sqlite3.Connection, suggestion_id: str, admin_id: str, note: st
     conn.execute("UPDATE subscription_suggestions SET status = 'rejected', decided_by = ?, decided_at = ?,"
                  " decision_note = ? WHERE id = ?", (admin_id, stamp, note, suggestion_id))
     audit(conn, admin_id, "suggestion.reject", suggestion_id, audit_detail, stamp)
+
+
+# ---------------------------------------------------------------- 6b：批准后转公共（worker 调，不解密）
+
+def run_transfers(conn: sqlite3.Connection, now: Optional[int] = None) -> dict:
+    """处理 transfer_status 为 pending 的建议，再清过期的钥匙。可以重复调：结果不变。返回各种结果的条数。
+    - 对应的 sub_add 请求 done：停用提建议者的私人订阅（只改 enabled，文件和星标不动），记 done。
+    - sub_add 请求 failed：什么都不做，记 failed。
+    - 还在排队或执行：不动，下一轮再看。
+    - 私人订阅已不存在、账号已停用：记 done 并写明原因。
+    - done 满 30 天：私人订阅还停着就清掉里面的钥匙（config 置空），记 purged；他自己又启用了的不动。"""
+    stamp = _now(now)
+    out = {"done": 0, "failed": 0, "purged": 0}
+    rows = conn.execute(
+        "SELECT s.id, s.account_id, s.from_feed_id, r.status AS req_status FROM subscription_suggestions s"
+        " LEFT JOIN admin_requests r ON r.id = s.request_id"
+        " WHERE s.transfer_status = 'pending' AND s.status = 'approved' ORDER BY s.decided_at").fetchall()
+    for row in rows:
+        if row["req_status"] == "failed" or row["req_status"] is None:
+            _set_transfer(conn, row["id"], "failed", "公共订阅没有加成功，你的私人订阅照旧", stamp)
+            out["failed"] += 1
+        elif row["req_status"] == "done":
+            with transaction(conn):
+                feed = conn.execute("SELECT id FROM private_feeds WHERE id = ? AND account_id = ?",
+                                    (row["from_feed_id"], row["account_id"])).fetchone()
+                if feed is None:
+                    detail = "私人订阅已经不在了"
+                else:
+                    conn.execute("UPDATE private_feeds SET enabled = 0 WHERE id = ?", (feed["id"],))
+                    detail = "私人订阅已停用"
+                conn.execute("UPDATE subscription_suggestions SET transfer_status = 'done', transfer_detail = ?,"
+                             " transfer_at = ? WHERE id = ? AND transfer_status = 'pending'",
+                             (detail, stamp, row["id"]))
+            out["done"] += 1
+    due = conn.execute("SELECT id, account_id, from_feed_id FROM subscription_suggestions"
+                       " WHERE transfer_status = 'done' AND transfer_at <= ?", (stamp - RETENTION,)).fetchall()
+    for row in due:
+        with transaction(conn):
+            conn.execute("UPDATE private_feeds SET config = X'' WHERE id = ? AND account_id = ? AND enabled = 0"
+                         " AND length(config) > 0", (row["from_feed_id"], row["account_id"]))
+            conn.execute("UPDATE subscription_suggestions SET transfer_status = 'purged' WHERE id = ?", (row["id"],))
+        out["purged"] += 1
+    return out
+
+
+def _set_transfer(conn, suggestion_id: str, status: str, detail: str, stamp: int) -> None:
+    with transaction(conn):
+        conn.execute("UPDATE subscription_suggestions SET transfer_status = ?, transfer_detail = ?, transfer_at = ?"
+                     " WHERE id = ? AND transfer_status = 'pending'", (status, detail[:300], stamp, suggestion_id))

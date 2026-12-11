@@ -1,4 +1,4 @@
-// 本机云端环境的网页进程（cloud/deploy/scripts/local-dev.sh 起它）。
+// 本机云端环境的网页进程（cloud/dev/local-dev.sh 起它）。
 // 提供 dist-cloud 里的云端网页，/cloud-api 转给本机的云端接口。只听 127.0.0.1。
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';

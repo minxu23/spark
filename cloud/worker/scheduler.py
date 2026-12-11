@@ -286,6 +286,10 @@ class Worker:
                         admin_work.run_probes(self, conn)
                     except sqlite3.Error as e:
                         self.log(f"订阅建议这次没探：{type(e).__name__}")
+                    try:
+                        admin_work.run_transfers(self, conn)
+                    except sqlite3.Error as e:
+                        self.log(f"订阅建议转公共这次没做：{type(e).__name__}")
                 subs = public_subs.list_all(self.lib)
                 if only is not None:
                     subs = [s for s in subs if s.get("id") == only]

@@ -214,7 +214,7 @@ function forwardToUpstream(req, res, upstreamUrl, pathname, apiToken, cloudPath,
   req.pipe(proxyReq);
 }
 
-// localDev：本机云端环境（cloud/deploy/scripts/local-dev.sh）。只在上游是回环地址时才收 http，
+// localDev：本机云端环境（cloud/dev/local-dev.sh）。只在上游是回环地址时才收 http，
 // 并用 hostHeader 当 Host 头（接口按域名核对 Host，不认带端口的 127.0.0.1）。
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 

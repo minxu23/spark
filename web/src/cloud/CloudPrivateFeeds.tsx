@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
-import { addPrivateFeed, changePrivateFeed, isUnauthorized, listPrivateFeedItems, listPrivateFeeds, messageFor } from './api';
+import { addPrivateFeed, addSuggestion, changePrivateFeed, isUnauthorized, listPrivateFeedItems, listPrivateFeeds, messageFor } from './api';
 import type { PrivateFeed, PrivateFeedItem } from './api';
 import CloudSuggestions from './CloudSuggestions';
 
@@ -77,6 +77,23 @@ export default function CloudPrivateFeeds({ token, enabled, kind, onExpired, onO
     try {
       await addPrivateFeed(token, data);
       form.reset();
+      setVersion((current) => current + 1);
+    } catch (error) {
+      if (isUnauthorized(error)) onExpired();
+      else setError(messageFor(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const [suggested, setSuggested] = useState<string | null>(null);
+  async function suggest(id: string) {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      await addSuggestion(token, { from_feed_id: id, reason: '' });
+      setSuggested(id);
       setVersion((current) => current + 1);
     } catch (error) {
       if (isUnauthorized(error)) onExpired();
@@ -167,6 +184,8 @@ export default function CloudPrivateFeeds({ token, enabled, kind, onExpired, onO
             }}>查看已导入{kind === 'podcast' ? '单集' : '内容'}</button>
             <button type="button" className="btn sm" disabled={busy || !enabled || !item.enabled || item.status === 'running'}
               onClick={() => void change(item.id, 'check')}>立即检查</button>
+            {workbenchTools && <button type="button" className="btn sm" disabled={busy || suggested === item.id}
+              onClick={() => void suggest(item.id)}>{suggested === item.id ? '已提交建议' : '建议转公共'}</button>}
             <button type="button" className="btn sm" disabled={busy || !enabled}
               onClick={() => void change(item.id, item.enabled ? 'pause' : 'resume')}>{item.enabled ? '暂停' : '继续'}</button>
             {workbenchTools && <>

@@ -310,3 +310,179 @@ def test_后台_外来文字被转义(root):
     conn.close()
     page = _admin(root).get("/suggestions").get_data(as_text=True)
     assert "<script>alert(1)</script>" not in page and "<img src=x" not in page
+
+
+# ---------------------------------------------------------------- 6b：批准后转公共（不复制）
+
+def _key(tmp_path, monkeypatch):
+    import os
+    kf = tmp_path / "report.key"
+    kf.write_bytes(os.urandom(32))
+    monkeypatch.setenv("SPARK_CLOUD_REPORT_KEY_FILE", str(kf))
+
+
+def _feed(root, who, url=FEED, cipher=None, enabled=1):
+    """造一条私人订阅。cipher 为空时配置塞占位字节（转公共不解密，只改 enabled 和清 config）。"""
+    from cloud.private import feeds as private_feeds
+    conn = _conn(root)
+    try:
+        if cipher is not None:
+            return private_feeds.add(conn, cipher, _id(root, who), title="我的私订", host="feeds.example.com", url=url,
+                                     kind="podcast", model_key="", asr_key="")["id"]
+        fid = "feed-" + who[:1]
+        conn.execute("INSERT INTO private_feeds (id, account_id, title, host, kind, identity, config, created_at, next_at)"
+                     " VALUES (?, ?, '我的私订', 'feeds.example.com', 'podcast', ?, X'0102', 1, 1)",
+                     (fid, _id(root, who), url.encode()))
+        conn.execute("UPDATE private_feeds SET enabled = ? WHERE id = ?", (enabled, fid))
+        return fid
+    finally:
+        conn.close()
+
+
+def _approved(root, fid, req_status=None):
+    a_id, admin_id = _id(root, A), _id(root, ADMIN)
+    conn = _conn(root)
+    try:
+        sid = suggestions.create(conn, a_id, kind="podcast", url=FEED, title="某播客", from_feed_id=fid)["id"]
+        suggestions.set_probe(conn, sid, True, "ok")
+        with db.transaction(conn):
+            req = admin_requests.submit(conn, "sub_add", {"url": FEED, "kind": "podcast", "name": "某播客"},
+                                        admin_id, in_transaction=True)
+            suggestions.approve(conn, sid, admin_id, req)
+        if req_status:
+            conn.execute("UPDATE admin_requests SET status = ? WHERE id = ?", (req_status, req))
+        return sid
+    finally:
+        conn.close()
+
+
+def _feed_row(root, fid):
+    conn = _conn(root)
+    try:
+        return dict(conn.execute("SELECT enabled, config FROM private_feeds WHERE id = ?", (fid,)).fetchone())
+    finally:
+        conn.close()
+
+
+def test_转公共_没带私人订阅的建议不需要转(root):
+    sid = _make(root)
+    admin_id = _id(root, ADMIN)
+    conn = _conn(root)
+    suggestions.set_probe(conn, sid, True, "ok")
+    with db.transaction(conn):
+        req = admin_requests.submit(conn, "sub_add", {"url": FEED, "kind": "podcast", "name": "x"}, admin_id,
+                                    in_transaction=True)
+        suggestions.approve(conn, sid, admin_id, req)
+    conn.close()
+    assert _row(root, sid)["transfer_status"] == "none"
+
+
+def test_转公共_sub_add没做完不动_做完后只停用私人订阅_重跑不变(root):
+    fid = _feed(root, A)
+    sid = _approved(root, fid)
+    assert _row(root, sid)["transfer_status"] == "pending"
+    conn = _conn(root)
+    assert suggestions.run_transfers(conn) == {"done": 0, "failed": 0, "purged": 0}
+    assert _feed_row(root, fid)["enabled"] == 1                      # sub_add 还在排队：不动
+    conn.execute("UPDATE admin_requests SET status = 'done' WHERE id = ?", (_row(root, sid)["request_id"],))
+    assert suggestions.run_transfers(conn, now=1000)["done"] == 1
+    row = _row(root, sid)
+    assert row["transfer_status"] == "done" and row["transfer_at"] == 1000 and "停用" in row["transfer_detail"]
+    assert _feed_row(root, fid) == {"enabled": 0, "config": b"\x01\x02"}   # 配置一个字节没动
+    assert suggestions.run_transfers(conn, now=2000) == {"done": 0, "failed": 0, "purged": 0}   # 重跑不变
+    assert _row(root, sid)["transfer_at"] == 1000
+    conn.close()
+
+
+def test_转公共_sub_add失败_私人订阅照旧(root):
+    fid = _feed(root, A)
+    sid = _approved(root, fid, "failed")
+    conn = _conn(root)
+    assert suggestions.run_transfers(conn)["failed"] == 1
+    conn.close()
+    assert _row(root, sid)["transfer_status"] == "failed" and _feed_row(root, fid)["enabled"] == 1
+
+
+def test_转公共_私人订阅已不在_记done并写原因_不报错(root):
+    fid = _feed(root, A)
+    sid = _approved(root, fid, "done")
+    conn = _conn(root)
+    conn.execute("DELETE FROM private_feeds WHERE id = ?", (fid,))
+    assert suggestions.run_transfers(conn)["done"] == 1
+    conn.close()
+    assert "不在了" in _row(root, sid)["transfer_detail"]
+
+
+def test_转公共_满30天清钥匙_他自己又启用的不清_没满不清(root):
+    fid, fid2 = _feed(root, A), _feed(root, B, url="https://feeds.example.com/other.xml")
+    s1 = _approved(root, fid, "done")
+    conn = _conn(root)
+    suggestions.run_transfers(conn, now=1000)
+    assert suggestions.run_transfers(conn, now=1000 + suggestions.RETENTION - 1)["purged"] == 0
+    assert _feed_row(root, fid)["config"] == b"\x01\x02"
+    conn.execute("UPDATE private_feeds SET enabled = 1 WHERE id = ?", (fid,))          # 他自己又启用了
+    assert suggestions.run_transfers(conn, now=1000 + suggestions.RETENTION)["purged"] == 1
+    assert _feed_row(root, fid)["config"] == b"\x01\x02"                               # 启用着的不清
+    assert _row(root, s1)["transfer_status"] == "purged"
+    conn.close()
+    assert fid2                                                                        # 别人的订阅不受影响
+
+
+def test_转公共_满30天_停着的私人订阅清掉钥匙(root):
+    fid = _feed(root, A)
+    sid = _approved(root, fid, "done")
+    conn = _conn(root)
+    suggestions.run_transfers(conn, now=1000)
+    assert suggestions.run_transfers(conn, now=1000 + suggestions.RETENTION)["purged"] == 1
+    conn.close()
+    assert _feed_row(root, fid) == {"enabled": 0, "config": b""} and _row(root, sid)["transfer_status"] == "purged"
+
+
+def test_转公共_只改私人订阅表_私有文件和星标不碰(root):
+    fid = _feed(root, A)
+    conn = _conn(root)
+    conn.execute("INSERT INTO reading_flags (account_id, flag, scope, path, title, added_at) VALUES (?, 'starred', 'private', 'Spark/播客/a.md', 'a', 1)",
+                 (_id(root, A),))
+    conn.close()
+    sid = _approved(root, fid, "done")
+    pub = root / "accounts"
+    before = sorted(p.name for p in root.rglob("*") if p.is_file() and p.suffix == ".md")
+    conn = _conn(root)
+    suggestions.run_transfers(conn, now=1000)
+    flags = [tuple(r) for r in conn.execute("SELECT scope, path FROM reading_flags")]
+    conn.close()
+    assert flags == [("private", "Spark/播客/a.md")]
+    assert before == sorted(p.name for p in root.rglob("*") if p.is_file() and p.suffix == ".md")
+    assert pub and sid
+
+
+def test_接口_按私人订阅提建议_链接由服务端取_不是自己的_404(root, tmp_path, monkeypatch):
+    _key(tmp_path, monkeypatch)
+    from cloud.private import report_jobs
+    cipher = report_jobs.load_cipher()
+    fid = _feed(root, A, cipher=cipher)
+    c, t = _api(root)
+
+    def post(token, body):
+        return c.call("POST", "/api/v1/suggestions", token=token, body=body)
+
+    r = post(t["A"], {"from_feed_id": fid, "reason": "想让大家都能看"})
+    assert r.status_code == 201, r.get_data(as_text=True)
+    assert FEED not in r.get_data(as_text=True)
+    conn = _conn(root)
+    row = conn.execute("SELECT kind, url, title, from_feed_id FROM subscription_suggestions").fetchone()
+    conn.close()
+    assert (row["kind"], row["url"], row["title"], row["from_feed_id"]) == ("podcast", FEED, "我的私订", fid)
+    assert post(t["B"], {"from_feed_id": fid}).status_code == 404             # 别人的订阅
+    assert post(t["A"], {"from_feed_id": "nope"}).status_code == 404
+    assert post(t["A"], {**_body(), "from_feed_id": "someone-elses"}).status_code == 400   # 带了链接也要验归属
+
+
+def test_后台_批准页提示历史集数_最近处理里显示私人订阅状态(root):
+    fid = _feed(root, A)
+    sid = _approved(root, fid, "done")
+    conn = _conn(root)
+    suggestions.run_transfers(conn)
+    conn.close()
+    page = _admin(root).get("/suggestions").get_data(as_text=True)
+    assert "历史集数要等公共 worker 补处理" in page and "已停用" in page and sid

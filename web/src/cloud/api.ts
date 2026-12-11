@@ -493,13 +493,14 @@ export interface Suggestion {
   decision_note: string;
   created_at: number;
   decided_at: number | null;
+  transfer_status: 'none' | 'pending' | 'done' | 'failed' | 'purged';
 }
 
 export async function listSuggestions(token: string, signal: AbortSignal): Promise<Suggestion[]> {
   return (await (await request('/suggestions', { signal }, token)).json()).items;
 }
 
-export async function addSuggestion(token: string, body: { kind: Suggestion['kind']; url: string; title: string; reason: string }): Promise<void> {
+export async function addSuggestion(token: string, body: { kind?: Suggestion['kind']; url?: string; title?: string; reason: string; from_feed_id?: string }): Promise<void> {
   await request('/suggestions', jsonBody('POST', body), token);
 }
 

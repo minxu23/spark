@@ -13,6 +13,7 @@ from __future__ import annotations
 from flask import Blueprint, current_app, g, jsonify, request
 
 from cloud.accounts import suggestions
+from cloud.private import feeds as private_feeds
 from cloud.api.app import db
 from cloud.public import linkrules
 from cloud.public import subscriptions as public_subs
@@ -40,6 +41,24 @@ def _public_identities() -> dict:
     return out
 
 
+def _from_feed(feed_id, kind, title):
+    """从自己的私人订阅取链接、种类、名字。不是自己的、不存在的一律 404。链接在这里解密，不回给客户端。"""
+    cipher = current_app.extensions["spark_report_cipher"]
+    if cipher is None:
+        raise ApiError(503, "workbench_unavailable", "云端工作台暂未启用")
+    if not isinstance(feed_id, str) or not feed_id or len(feed_id) > 64:
+        raise ApiError(404, "not_found", "没有这个私人订阅")
+    row = db().execute("SELECT * FROM private_feeds WHERE id = ? AND account_id = ?",
+                       (feed_id, g.session.account_id)).fetchone()
+    if row is None or not len(row["config"]):
+        raise ApiError(404, "not_found", "没有这个私人订阅")
+    try:
+        url = private_feeds.config(cipher, dict(row))["url"]
+    except Exception:  # noqa: BLE001  解不开（钥匙换过、数据坏了）：不细说
+        raise ApiError(404, "not_found", "没有这个私人订阅") from None
+    return row["kind"], url, title if isinstance(title, str) and title.strip() else row["title"]
+
+
 @bp.route("/suggestions", methods=["POST"], provide_automatic_options=False)
 def create():
     data = request.get_json(silent=True)
@@ -48,10 +67,14 @@ def create():
     allowed = {"kind", "url", "title", "reason", "from_feed_id"}
     if set(data) - allowed:
         raise ApiError(400, "bad_request", "请求里有不认识的项")
+    kind, url, title = data.get("kind"), data.get("url"), data.get("title")
+    feed_id = data.get("from_feed_id")
+    if feed_id is not None and url is None:
+        kind, url, title = _from_feed(feed_id, kind, title)         # 「建议转公共」按钮：链接由服务端从私人订阅里取
     try:
         made = suggestions.create(
-            db(), g.session.account_id, kind=data.get("kind"), url=data.get("url"), title=data.get("title"),
-            reason=data.get("reason", ""), from_feed_id=data.get("from_feed_id"),
+            db(), g.session.account_id, kind=kind, url=url, title=title,
+            reason=data.get("reason", ""), from_feed_id=feed_id,
             public_identities=_public_identities())
     except suggestions.Invalid as e:
         raise ApiError(400, "bad_link" if "链接" in str(e) else "bad_request", str(e)) from None

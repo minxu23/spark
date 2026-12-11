@@ -159,6 +159,15 @@ def run_probes(worker: "Worker", conn: sqlite3.Connection, *, limit: int = 5) ->
     return done
 
 
+def run_transfers(worker: "Worker", conn: sqlite3.Connection) -> dict:
+    """批 6b：批准的建议对应的 sub_add 做完后，停用提建议者的私人订阅；停用满 30 天清钥匙。只改数据库，不读私有文件。"""
+    from cloud.accounts import suggestions
+    out = suggestions.run_transfers(conn)
+    if out["done"] or out["failed"] or out["purged"]:
+        worker.log(f"订阅建议转公共：停用 {out['done']}，失败 {out['failed']}，清钥匙 {out['purged']}")
+    return out
+
+
 def reconcile(worker: "Worker", conn: sqlite3.Connection) -> None:
     try:
         catalog.reconcile(conn, worker.settings.data_root)

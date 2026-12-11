@@ -11,7 +11,7 @@
 # 要兼容 macOS 自带的 bash 3.2。账号密码只在 temp/cloud-local/accounts.txt，不打印。
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 BASE="$ROOT/temp/cloud-local"
 DATA="$BASE/data"
 RUN="$BASE/run"
@@ -82,7 +82,7 @@ cmd_start() {
 	if [ ! -d "$DATA/db" ]; then
 		say "第一次起：建数据库并造数据"
 		SPARK_NO_BROWSER=1 "$PY" "$ROOT/bin/spark-cloud" admin init --data-root "$DATA" --domain "$DOMAIN" --apply >/dev/null
-		SPARK_NO_BROWSER=1 "$PY" "$ROOT/cloud/deploy/scripts/local-dev-seed.py" "$DATA" "$DOMAIN" "$BASE/accounts.txt"
+		SPARK_NO_BROWSER=1 "$PY" "$ROOT/cloud/dev/local-dev-seed.py" "$DATA" "$DOMAIN" "$BASE/accounts.txt"
 	fi
 	[ -f "$BASE/report.key" ] || { head -c 32 /dev/urandom >"$BASE/report.key"; chmod 600 "$BASE/report.key"; }
 
