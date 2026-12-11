@@ -556,6 +556,15 @@ cloud/deploy/scripts/gcp/release.sh --apply HEAD
 
 只想先装好、晚点再切：加 `--no-switch`。
 
+**只上线 origin/main 的最新提交**：用包装脚本 `gcp/update.sh`（先 `git fetch`，提交不在 origin/main 里就拒绝；不加 `--apply` 只预览；加了先跑 `status.sh` 再跑 `release.sh --apply`）。
+
+```bash
+cloud/deploy/scripts/gcp/update.sh             # 预览
+cloud/deploy/scripts/gcp/update.sh --apply
+```
+
+切换前先在管理后台的活动页确认「在跑的任务」是 0：切换会停 worker。
+
 **第一次升到第 2 步第 9 批（有管理后台单元的版本）**：主机上的 `spark-release` 还是旧的，它不认识 `spark-console.service`。
 
 - 用 `gcp/release.sh`：上面第 5 条会自动再切换一次。看输出里有「再跑一次切换」。

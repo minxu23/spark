@@ -28,7 +28,7 @@ SCRIPTS_DIR = DEPLOY / "scripts"
 COMMON = SCRIPTS_DIR / "common.sh"
 GCP_LIB = SCRIPTS_DIR / "gcp" / "gcp.sh"
 GCP_SCRIPTS = ["gcp/cloud-setup.sh", "gcp/release.sh", "gcp/rollback.sh", "gcp/console-tunnel.sh", "gcp/status.sh",
-               "gcp/change-domain.sh"]
+               "gcp/change-domain.sh", "gcp/update.sh"]
 DEV_SCRIPTS = GCP_SCRIPTS + ["ssh-tunnel.sh"]
 HOST_SCRIPTS = ["host-install.sh", "host-release.sh"]
 ALL_SCRIPTS = DEV_SCRIPTS + HOST_SCRIPTS
