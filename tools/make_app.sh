@@ -28,6 +28,17 @@ mkdir -p "$BUILD/Contents/MacOS" "$BUILD/Contents/Resources"
 cp "$(swift build -c release --package-path "$REPO/apps/macos" --show-bin-path)/Spark" "$BUILD/Contents/MacOS/Spark"
 cp "$REPO/assets/Spark.icns" "$BUILD/Contents/Resources/Spark.icns"
 
+# 系统「分享」菜单里的 Spark：一个沙盒里的分享扩展（apps/macos/ShareExtension），把链接交给本机服务的剪藏接口。
+# 没有 Xcode 工程，所以直接用 swiftc 编出可执行文件，再按 .appex 的样子放进 Contents/PlugIns。
+SHARE_SRC="$REPO/apps/macos/ShareExtension"
+SHARE="$BUILD/Contents/PlugIns/SparkShare.appex"
+mkdir -p "$SHARE/Contents/MacOS"
+swiftc -application-extension -parse-as-library -module-name SparkShare \
+  -target "$(uname -m)-apple-macos14.0" -O \
+  -o "$SHARE/Contents/MacOS/SparkShare" "$SHARE_SRC/ShareViewController.swift" \
+  -Xlinker -e -Xlinker _NSExtensionMain
+cp "$SHARE_SRC/Info.plist" "$SHARE/Contents/Info.plist"
+
 cat > "$BUILD/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -55,9 +66,11 @@ PLIST
 
 if SIGN_ID="$(pick_signing_identity)"; then
   echo "用 Apple Development 证书签名"
+  codesign --force --sign "$SIGN_ID" --entitlements "$SHARE_SRC/SparkShare.entitlements" "$SHARE"
   codesign --force --sign "$SIGN_ID" "$BUILD"
 else
   echo "警告：没找到 Apple Development 证书，用临时签名。重新打包后 Spark Cloud 要重新登录；如果登录时提示令牌存不进钥匙串，请打开「钥匙串访问」，删除名为 spark.cloud.token 的条目"
+  codesign --force --sign - --entitlements "$SHARE_SRC/SparkShare.entitlements" "$SHARE"
   codesign --force --sign - "$BUILD"
 fi
 

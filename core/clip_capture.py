@@ -159,7 +159,13 @@ def fetch_article(url):
     用 core/sources 的通用文章抓取（只连公网地址）；Mac 应用自己的 Clipper 抓得更全，抓到了会直接交 article 来。
     网页的正文用跟手机同一套转换（core/html_markdown.to_article）：带图片、链接、列表、表格、代码。
     images 的键是 attachments/<名>（不带文件夹），调用方用 _in_folder 换成存进哪个文件夹的写法。PDF 照旧是纯文字。"""
-    from core import html_markdown, sources
+    from core import html_markdown, sources, x_post
+    if x_post.is_x(url):
+        # X 的网页要登录、靠脚本渲染，通用抓取拿不到正文：先用公开接口取（同手机 XPost），取不到再退回网页
+        try:
+            return x_post.fetch_article(url)
+        except RuntimeError as e:
+            logging.getLogger(__name__).info('X 链接走接口失败，退回通用抓取：%s', e)
     entry = sources.fetch_generic_article_entry(url)
     article = article_from_entry(url, entry)
     html = entry.get('article_content_html')
