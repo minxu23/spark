@@ -166,7 +166,13 @@ def test_转写队列_批次进度的说法和比例(probe):
     assert probe({"op": "line", "task": T(done=True)}) == "这一批转写完了"
     assert probe({"op": "line", "task": T(done=True, stop=True)}) == "这一批已停止"
     assert probe({"op": "line", "task": T(done=True, error="识别服务连不上")}) == "这一批没成功：识别服务连不上"
-    assert probe({"op": "fraction", "task": T(cur=5, total=10)}) == 0.5
+    # current 是「正在做第几条」：第 5 条正在做，做完 4 条
+    assert probe({"op": "fraction", "task": T(cur=5, total=10)}) == 0.4
+    assert probe({"op": "fraction", "task": T(cur=2, total=4)}) == 0.25
+    # 第 1 条正在做（含只有 1 条）：还没做完任何一条，不画满，给不定进度条
+    assert probe({"op": "fraction", "task": T(cur=1, total=1)} ) is None
+    assert probe({"op": "fraction", "task": T(cur=1, total=4)}) is None
+    assert probe({"op": "fraction", "task": T(cur=4, total=4, stage="done")}) == 1
     assert probe({"op": "fraction", "task": T()}) is None
 
 

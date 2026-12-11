@@ -1,5 +1,7 @@
 import CryptoKit
+import CoreGraphics
 import Foundation
+import ImageIO
 
 /// 剪藏里同一张图只存一份。公众号图片消息的页面里，一张图的地址会出现好几次，尺寸、格式、参数各不一样
 /// （…/640?wx_fmt=jpeg&from=appmsg、…/0?wx_fmt=jpeg、&tp=webp、脚本里的 \x26amp;）；小红书的图地址前面带一段每次都变的签名。
@@ -168,6 +170,106 @@ enum ClipImages {
             }
         }
         if imagePost { md = dropRepeatedImages(md) }
+        return (md, imgs)
+    }
+
+    /// 一张图的「样子」：宽、高、缩成 64×64 的灰度字节（Clipper.look 算；读不了、太小、纯色的没有）
+    struct Look { let width: Int; let height: Int; let pixels: [UInt8] }
+    static let lookSize = 64
+    static let lookSame = 3.0          // 平均差小于这个就是同一张（实测真重复在 1 以下，不同的图在 11 以上）
+    static let lookAspectTol = 0.01    // 宽高比差 1% 以内才比
+    static let lookFlat = 2.0          // 灰度标准差小于这个的（纯色、占位图）看不出内容，不参与
+
+    /// 一张图的样子：宽、高、64×64 灰度字节。读不了、太小、纯色的返回 nil（同 core/clips.image_look）
+    static func look(_ data: Data) -> ClipImages.Look? {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+              let w = props[kCGImagePropertyPixelWidth] as? Int, let h = props[kCGImagePropertyPixelHeight] as? Int,
+              w >= 32, h >= 32 else { return nil }
+        // 解码时先缩到 256 以内，大图不占内存；再画成 64×64 灰度（CoreGraphics 高质量缩放，与电脑 Pillow 的 BOX 差不到 1）
+        let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: false,
+                                     kCGImageSourceThumbnailMaxPixelSize: lookSize * 4]
+        guard let thumb = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+        let n = lookSize
+        var px = [UInt8](repeating: 0, count: n * n)
+        let ok = px.withUnsafeMutableBytes { buf -> Bool in
+            guard let ctx = CGContext(data: buf.baseAddress, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n,
+                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+            ctx.interpolationQuality = .high
+            ctx.setFillColor(gray: 1, alpha: 1)       // 透明的地方按白底算
+            ctx.fill(CGRect(x: 0, y: 0, width: n, height: n))
+            ctx.draw(thumb, in: CGRect(x: 0, y: 0, width: n, height: n))
+            return true
+        }
+        guard ok else { return nil }
+        let mean = Double(px.reduce(0) { $0 + Int($1) }) / Double(px.count)
+        let variance = px.reduce(0.0) { $0 + (Double($1) - mean) * (Double($1) - mean) } / Double(px.count)
+        guard variance.squareRoot() >= lookFlat else { return nil }
+        return Look(width: w, height: h, pixels: px)
+    }
+
+    /// 宽高比差超过 lookAspectTol 返回 nil，否则 64×64 灰度逐像素平均差（同 core/clips.look_distance）
+    static func lookDistance(_ a: Look, _ b: Look) -> Double? {
+        let ra = Double(a.width) / Double(a.height), rb = Double(b.width) / Double(b.height)
+        guard abs(ra - rb) / max(ra, rb) <= lookAspectTol, a.pixels.count == b.pixels.count, !a.pixels.isEmpty else { return nil }
+        var sum = 0
+        for i in a.pixels.indices { sum += abs(Int(a.pixels[i]) - Int(b.pixels[i])) }
+        return Double(sum) / Double(a.pixels.count)
+    }
+
+    /// 下载以后：同一篇里看起来一样的图（公众号对同一张图重复上传，换了 id 和分辨率，地址和字节都对不上）只留分辨率最高的那张
+    /// （一样大留先出现的），正文里的引用改过去，images 里去掉别的；改完以后紧挨着的同一张图只留一行。
+    /// 只在这一篇里比；没下下来、读不了（looks 里没有）的图不动。同 core/clips.merge_lookalikes。
+    /// images、looks 的键都是正文里写的本地名（attachments/x.jpg）。
+    static func mergeLookalikes(markdown: String, images: [String: String], looks: [String: Look]) -> (markdown: String, images: [String: String]) {
+        let blocks = markdown.components(separatedBy: "\n\n")
+        func imageTarget(_ b: String) -> String? {
+            let t = b.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard t.hasPrefix("!["), t.hasSuffix(")"), !t.contains("\n"), let open = t.range(of: "](") else { return nil }
+            return String(t[open.upperBound..<t.index(before: t.endIndex)])
+        }
+        var first: [String: Int] = [:]
+        for (i, b) in blocks.enumerated() { if let t = imageTarget(b), first[t] == nil { first[t] = i } }
+        let names = looks.keys.filter { images[$0] != nil }.sorted { (first[$0] ?? Int.max, $0) < (first[$1] ?? Int.max, $1) }
+        var parent = Array(names.indices)
+        func root(_ i: Int) -> Int { var i = i; while parent[i] != i { i = parent[i] }; return i }
+        for i in names.indices { for j in names.indices where j > i {
+            if let d = lookDistance(looks[names[i]]!, looks[names[j]]!), d < lookSame {
+                let a = root(i), b = root(j)
+                if a != b { parent[max(a, b)] = min(a, b) }
+            }
+        } }
+        var groups: [Int: [Int]] = [:]
+        for i in names.indices { groups[root(i), default: []].append(i) }
+        var md = markdown, imgs = images, touched = Set<String>()
+        for members in groups.values where members.count > 1 {
+            // 分辨率最高的留下；一样大的取先出现的（members 已按出现次序排）
+            let best = members.max { a, b in
+                let la = looks[names[a]]!, lb = looks[names[b]]!
+                let pa = la.width * la.height, pb = lb.width * lb.height
+                return pa != pb ? pa < pb : a > b
+            }!
+            for i in members where i != best {
+                md = md.replacingOccurrences(of: "](\(names[i]))", with: "](\(names[best]))")
+                imgs[names[i]] = nil
+            }
+            touched.insert(names[best])
+        }
+        if !touched.isEmpty {
+            var out: [String] = []
+            var prev: String?
+            for b in md.components(separatedBy: "\n\n") {
+                let cur = imageTarget(b)
+                if let c = cur, c == prev, touched.contains(c) { continue }
+                out.append(b)
+                prev = cur
+            }
+            var tail = "", scan = md
+            while let l = scan.last, l.isWhitespace { tail = String(l) + tail; scan.removeLast() }
+            var joined = out.joined(separator: "\n\n")
+            while let l = joined.last, l.isWhitespace { joined.removeLast() }
+            md = joined + tail      // 去掉的若是最后一段，文末的换行不能跟着丢
+        }
         return (md, imgs)
     }
 

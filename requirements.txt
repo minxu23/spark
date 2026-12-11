@@ -16,3 +16,4 @@ python-pptx==1.0.2
 mistune==3.3.4         # apps/read 把 Markdown 渲染成网页
 tinycss2==1.5.1        # apps/read 导入 Typora / Obsidian 主题时解析 CSS
 cryptography==51.0.1   # core/vault_box 保险箱的 AES-256-GCM
+pillow==12.3.0         # core/clips.merge_lookalikes：剪藏里看起来一样的图按内容去重（缺了就跳过这一步）

@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Callable, Optional
 
+from . import cold_open
 from . import local_asr
 from . import session_types
 
@@ -3108,6 +3109,24 @@ def translate_original_paragraphs(paras: list[str], sub_lang: str, backend: str,
 
 def generate_speech_script(entry: dict, paragraphs: list[tuple[float, str]],
                             speakers: Optional[list[str]], speaker_mode: Optional[str],
+                            *args, **kwargs):
+    """整理稿。开头的片头预告（cold_open）不交给模型整理，用引用块原文放在最前面，正文从预告之后开始。
+    其余参数、返回值同 _generate_speech_script。"""
+    k = cold_open.detect(paragraphs)
+    if not k:
+        return _generate_speech_script(entry, paragraphs, speakers, speaker_mode, *args, **kwargs)
+    quote = cold_open.quote_block(paragraphs[:k], speakers[:k] if speakers else None)
+    text, mode = _generate_speech_script(entry, paragraphs[k:], speakers[k:] if speakers else None, speaker_mode,
+                                         *args, **kwargs)
+    if not quote:
+        return text, mode
+    if isinstance(text, dict):
+        return {lang: quote + "\n\n" + body for lang, body in text.items()}, mode
+    return quote + "\n\n" + text, mode
+
+
+def _generate_speech_script(entry: dict, paragraphs: list[tuple[float, str]],
+                            speakers: Optional[list[str]], speaker_mode: Optional[str],
                             sub_lang: str, lang_mode: str,
                             backend: str, api_key: str, model: str,
                             api_base: str = "",
@@ -5130,7 +5149,12 @@ def _mark_waiting(job: "_Job", row: dict, entry_do_summary: bool, note: str = ""
 
 def _summarize_entry(job: "_Job", entry: dict, title: str, paragraphs: list[tuple[float, str]],
                      plain_text: str) -> dict:
-    """一条的小结。节目（series）用单集格式：篇幅跟时长走、分段带时间戳；大会还是原来的格式。"""
+    """一条的小结。节目（series）用单集格式：篇幅跟时长走、分段带时间戳；大会还是原来的格式。
+    开头的片头预告（cold_open）不喂给模型：正文里本来就会再讲一遍，带着它小结会把预告当主要观点。"""
+    k = cold_open.detect(paragraphs)
+    if k:
+        paragraphs = paragraphs[k:]
+        plain_text = "\n".join(t for _, t in paragraphs)
     if job.content_type == "series":
         prompt = build_series_episode_prompt(
             role_context=job.role_context, title=title, duration=entry.get("duration"),

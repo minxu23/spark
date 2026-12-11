@@ -1263,6 +1263,110 @@ def merge_identical(markdown: str, images: dict, root: str, drop_repeats: bool =
     return md, out
 
 
+# 看起来一样的图（公众号对同一张图重复上传，给不同的 id、不同的分辨率，地址和字节都对不上）。
+# 判定：宽高比相同（差 1% 以内），缩成 64×64 灰度图后逐像素平均差小于 LOOK_SAME。
+# 实测（2026-12-11，189 篇多图剪藏）：真重复都在 1 以下，不同的图在 11 以上；同模板的幻灯片图 dHash 会误判，所以不用 dHash。
+# 手机端同一套在 Shared/ClipImages.swift（mergeLookalikes），两边的缩图方法不同（Pillow BOX 与 CoreGraphics），差不到 1，阈值留了余量。
+LOOK_SIZE = 64
+LOOK_SAME = 3.0
+LOOK_ASPECT_TOL = 0.01
+LOOK_FLAT = 2.0   # 灰度标准差小于这个的（纯色、占位图）看不出内容，不参与
+
+
+def image_look(path: str):
+    """一张图的「样子」：(宽, 高, 64×64 灰度字节)。读不了、太小、纯色返回 None。"""
+    try:
+        from PIL import Image
+    except ImportError:
+        return None
+    import warnings
+    try:
+        with warnings.catch_warnings(), Image.open(path) as im:
+            warnings.simplefilter("ignore")   # 带透明的调色板图 Pillow 会警告，不影响结果
+            w, h = im.size
+            if w < 32 or h < 32:
+                return None
+            im.draft("L", (LOOK_SIZE * 4, LOOK_SIZE * 4))   # jpeg 解码时直接缩小，省内存
+            g = im.convert("L").resize((LOOK_SIZE, LOOK_SIZE), Image.BOX)
+            px = g.tobytes()
+    except Exception:
+        return None
+    mean = sum(px) / len(px)
+    if (sum((v - mean) ** 2 for v in px) / len(px)) ** 0.5 < LOOK_FLAT:
+        return None
+    return (w, h, px)
+
+
+def look_distance(a, b):
+    """两张图的差：宽高比差超过 LOOK_ASPECT_TOL 返回 None，否则 64×64 灰度逐像素平均差。"""
+    ra, rb = a[0] / a[1], b[0] / b[1]
+    if abs(ra - rb) / max(ra, rb) > LOOK_ASPECT_TOL:
+        return None
+    return sum(abs(x - y) for x, y in zip(a[2], b[2])) / len(a[2])
+
+
+def merge_lookalikes(markdown: str, images: dict, root: str) -> tuple[str, dict]:
+    """下载以后：同一篇里看起来一样的图（见上）只留分辨率最高的那张（一样大留先出现的），
+    正文里的引用改过去，images 里去掉别的；改完以后紧挨着的同一张图只留一行。
+    只在这一篇里比，不跨文章；合并掉的文件留在 attachments/ 里不删（别的剪藏可能也用着）。没下下来、读不了的图不动。
+    同手机 ClipImages.mergeLookalikes。"""
+    blocks = markdown.split("\n\n")
+    first: dict[str, int] = {}
+    for i, b in enumerate(blocks):
+        m = _RE_IMAGE_BLOCK.fullmatch(b.strip())
+        if m:
+            first.setdefault(m.group(1), i)
+    looks = {}
+    for key in images:
+        look = image_look(os.path.join(root, *key.split("/")))
+        if look:
+            looks[key] = look
+    keys = sorted(looks, key=lambda k: (first.get(_local(k), len(blocks) + 1), k))
+    parent = list(range(len(keys)))
+
+    def root_of(i: int) -> int:
+        while parent[i] != i:
+            i = parent[i]
+        return i
+    for i in range(len(keys)):
+        for j in range(i + 1, len(keys)):
+            d = look_distance(looks[keys[i]], looks[keys[j]])
+            if d is not None and d < LOOK_SAME:
+                a, b = root_of(i), root_of(j)
+                parent[max(a, b)] = min(a, b)
+    groups: dict[int, list[int]] = {}
+    for i in range(len(keys)):
+        groups.setdefault(root_of(i), []).append(i)
+    md, out, touched = markdown, dict(images), set()
+    for members in groups.values():
+        if len(members) < 2:
+            continue
+        # 分辨率最高的留下；一样大的取先出现的（members 已按出现次序排）
+        best = max(members, key=lambda i: (looks[keys[i]][0] * looks[keys[i]][1], -i))
+        for i in members:
+            if i != best:
+                md = md.replace(f"]({_local(keys[i])})", f"]({_local(keys[best])})")
+                out.pop(keys[i], None)
+        touched.add(_local(keys[best]))
+    return _collapse_adjacent_images(md, touched), out
+
+
+def _collapse_adjacent_images(md: str, targets: set) -> str:
+    """紧挨着的两段都是 targets 里的同一张图时，去掉后一段。"""
+    if not targets:
+        return md
+    out, prev = [], None
+    for b in md.split("\n\n"):
+        m = _RE_IMAGE_BLOCK.fullmatch(b.strip())
+        cur = m.group(1) if m else None
+        if cur is not None and cur == prev and cur in targets:
+            continue
+        out.append(b)
+        prev = cur
+    res = "\n\n".join(out)
+    return res.rstrip() + md[len(md.rstrip()):]   # 去掉的若是最后一段，文末的换行不能跟着丢
+
+
 def link_identity(url: str) -> str:
     """判断「已经在剪藏里了」用的标识（同手机 ClipLink.identity，逐字一样）：小红书是笔记编号；
     别的网站按字面：http、https 当一样，主机名小写，去掉 :80、:443；# 后面去掉，但「#/」「#!」开头的留着；

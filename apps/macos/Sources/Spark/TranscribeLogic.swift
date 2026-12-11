@@ -123,9 +123,13 @@ enum TranscribeLogic {
         return "正在准备这一批"
     }
 
-    /// 0…1；不知道总数时为 nil（显示不定进度条）
+    /// 0…1；不知道总数、或者还没做完任何一条时为 nil（显示不定进度条）。
+    /// 服务端的 current 是「正在做第几条」（从 1 数），所以已经做完的是 current-1 条，
+    /// 同手机端 TaskProgress.fraction。只有 1 条时一直是不定进度条，做完由任务结束收尾。
     static func fraction(_ task: TranscribeTask?) -> Double? {
         guard let p = task?.progress, let total = p.total, total > 0, let cur = p.current else { return nil }
-        return min(max(Double(cur) / Double(total), 0), 1)
+        if p.done == true || p.stage == "done" { return 1 }
+        let finished = min(max(cur, 1), total) - 1
+        return finished > 0 ? Double(finished) / Double(total) : nil
     }
 }

@@ -904,7 +904,7 @@ def _keep_flags(old, new):
 def _process(job_id, article, root, notes, folder=clips.CLIPS_DIR, summarize=True):
     """下图片、写摘要、翻译（新剪藏和补抓共用）。改 article 的正文、图片、标题，返回摘要（没写成是 None），提示加进 notes。
     summarize=False：不写摘要（重新抓已有摘要的文章），只下图片、翻译。"""
-    # 同一张图只存一份：地址不同的几个版本先合并，下载以后字节一样的再合并（纯图片的文章重复的那行也去掉）
+    # 同一张图只存一份：地址不同的几个版本先合并，下载以后字节一样的再合并（纯图片的文章重复的那行也去掉），再把看起来一样的（换了 id、分辨率的重复上传）合并
     article['markdown'], article['images'] = clips.merge_variants(article['markdown'], article['images'], article['imagesOnly'])
     images = list(article['images'].items())
     failed = 0
@@ -914,6 +914,7 @@ def _process(job_id, article, root, notes, folder=clips.CLIPS_DIR, summarize=Tru
     if failed:
         notes.append(f'{failed} 张图片没下载，可以看原文')
     article['markdown'], article['images'] = clips.merge_identical(article['markdown'], article['images'], root, article['imagesOnly'])
+    article['markdown'], article['images'] = clips.merge_lookalikes(article['markdown'], article['images'], root)
     # 原地址记进这个文件夹的图片来源表：以后图丢了先按表重下（同信息文章，clips.ensure_images、redownload_image）
     clips.record_image_sources(root, article['images'])
 

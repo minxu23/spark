@@ -288,9 +288,15 @@ enum Clipper {
             digests[name] = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         }
         let merged = ClipImages.mergeIdentical(markdown: a.markdown, images: a.images, digests: digests, imagePost: a.imagesOnly == true)
+        // 再把看起来一样的（换了 id、分辨率的重复上传）合并（规则见 ClipImages.mergeLookalikes）
+        var looks: [String: ClipImages.Look] = [:]
+        for name in merged.images.keys {
+            if let data = try? Data(contentsOf: dir.appending(path: name)), let l = ClipImages.look(data) { looks[name] = l }
+        }
+        let same = ClipImages.mergeLookalikes(markdown: merged.markdown, images: merged.images, looks: looks)
         var out = a
-        out.markdown = merged.markdown
-        out.images = merged.images
+        out.markdown = same.markdown
+        out.images = same.images
         return out
     }
 
