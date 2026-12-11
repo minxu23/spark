@@ -574,11 +574,14 @@ def test_PUT私有文件_没登录_仍按64KB挡(world):
 
 def test_别的接口请求体上限仍是64KB_逐条核对(world):
     """对接口应用的每一条路由、每个方法：走一遍 before_request 以后，本次请求的上限是 64 KB；
-    只有 PUT /private/file 是单个文件的上限，广场剪藏的两条（登录后）各有自己的上限。"""
+    私有文件、广场剪藏和录音上传在登录后各有自己的上限。"""
+    from cloud.api import workbench
+    from cloud.private import audio
+
     app, ta = world["app"], world["ta"]
-    seen_put = False
+    seen_put = seen_audio = False
     for rule in app.url_map.iter_rules():
-        url = rule.rule.replace("<sub_id>", "p1")
+        url = rule.rule.replace("<sub_id>", "p1").replace("<feed_id>", "a" * 32).replace("<job_id>", "a" * 32)
         for m in sorted(rule.methods - {"HEAD", "OPTIONS"}):
             for tok in (ta, None):
                 headers = {"Host": DOMAIN}
@@ -591,11 +594,14 @@ def test_别的接口请求体上限仍是64KB_逐条核对(world):
                 if rule.endpoint == api_app.PRIVATE_PUT_ENDPOINT and tok:     # v0.4：三类上限里最大的（PDF）
                     assert limit == 50 * MB
                     seen_put = True
+                elif rule.endpoint == workbench.TRANSCRIBE_ENDPOINT and tok:
+                    assert limit == audio.MAX_REQUEST_BYTES == 24 * MB
+                    seen_audio = True
                 elif rule.endpoint in api_app.SQUARE_CLIP_BODY_MAX and tok:   # v0.3 第 c 批：剪藏正文 13 MB、图片 20 MB
                     assert limit == {"square_clips.create": 13 * MB, "square_clips.put_image": 20 * MB}[rule.endpoint]
                 else:
                     assert limit == api_app.MAX_BODY_BYTES == 64 * KB, (m, url, tok is not None)
-    assert seen_put
+    assert seen_put and seen_audio
 
 
 def test_别的接口真发大请求体_413(world):

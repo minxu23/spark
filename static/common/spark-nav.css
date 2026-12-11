@@ -27,18 +27,20 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 .ws-nav { display: inline-grid; grid-auto-flow: column; grid-auto-columns: 124px;
           gap: 2px; padding: 3px; margin: var(--space-5) 0 var(--space-5);
           background: var(--seg-track); border-radius: 10px; font-size: var(--text-base); max-width: 100%; }
-.ws-nav a { display: flex; align-items: center; justify-content: center; gap: 6px;
+.ws-nav :is(a, button) { display: flex; align-items: center; justify-content: center; gap: 6px;
             padding: 5px var(--space-5); border-radius: 7px; color: var(--seg-text, var(--muted)); font-weight: 500;
             white-space: nowrap; text-decoration: none; }
-.ws-nav a:hover { color: var(--text); text-decoration: none; }
-.ws-nav a[aria-current="page"] { background: var(--seg-on); color: var(--text);
+.ws-nav :is(a, button):hover { color: var(--text); text-decoration: none; }
+.ws-nav :is(a[aria-current="page"], button[aria-pressed="true"]) { background: var(--seg-on); color: var(--text);
                                   box-shadow: 0 1px 2px rgba(0,0,0,.08), 0 0 0 1px var(--seg-ring, rgba(0,0,0,.04)); }
-.ws-nav a[aria-current="page"]::before { content: ""; width: 6px; height: 6px; border-radius: 50%;
+.ws-nav :is(a[aria-current="page"], button[aria-pressed="true"])::before { content: ""; width: 6px; height: 6px; border-radius: 50%;
                                           background: var(--accent); flex: none; }
+.ws-nav button { flex: none; font: inherit; font-weight: 500; background: transparent; border: 0; cursor: pointer; }
+.ws-nav button:disabled { cursor: default; opacity: .6; }
 /* 五段一行放不下时排成三列两行，不出横向滚动 */
 @media (max-width: 680px) {
   .ws-nav { display: grid; grid-auto-flow: row; grid-template-columns: repeat(3, 1fr); }
-  .ws-nav a { padding: 5px 6px; }
+  .ws-nav :is(a, button) { padding: 5px 6px; }
 }
 
 /* 折叠区（「或者：从剪贴板粘贴多条链接」「高级」「大会总结与主题总结」……）统一用一个小箭头，

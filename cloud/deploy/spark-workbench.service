@@ -1,0 +1,97 @@
+# Spark Server 的私有工作台进程：用户的报告、会议整理、录音转写、私人订阅。不监听端口。
+# 放到 /etc/systemd/system/spark-workbench.service。
+# 为什么跟 spark-worker 分开：worker 要解析公共订阅里来路不明的网页、订阅源，不该同时握着用户的 API 密钥
+# 和所有人的私有库。解密密钥的文件 /etc/spark/report.key 属 root:spark-wb、权限 0640：只有本单元和 spark-api
+# 加了 SupplementaryGroups=spark-wb，spark-worker 读不到。限制：私有库的文件还是同一个系统用户 spark，
+# 这一版只隔离密钥，没有新建系统用户（docs/云端规格/v0.5-私有工作台.md）。
+# 密钥文件不在时本单元不起（ConditionPathExists），不算失败：工作台没启用。
+# 不取服务器自己的公共钥匙：用户的密钥来自用户提交的任务，不需要 spark-secrets。
+# 网络限制跟 spark-worker 一样：挡内网、本机和元数据服务器（链接在联网前还要过 cloud/worker/urlguard.py）。
+
+[Unit]
+Description=Spark Server workbench (private reports, meetings, transcription, feeds)
+Documentation=file:/opt/spark/app/cloud/deploy/README.md
+After=network-online.target systemd-resolved.service
+Wants=network-online.target systemd-resolved.service
+ConditionPathExists=/etc/spark/report.key
+RequiresMountsFor=/mnt/spark
+AssertPathIsMountPoint=/mnt/spark
+StartLimitIntervalSec=10min
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=spark
+Group=spark
+SupplementaryGroups=spark-wb
+WorkingDirectory=/opt/spark/app
+Environment=SPARK_CLOUD_DATA=/mnt/spark
+Environment=SPARK_CLOUD_REPORT_KEY_FILE=/etc/spark/report.key
+Environment=TZ=Europe/London
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=TMPDIR=/mnt/spark/tmp
+Environment=XDG_CACHE_HOME=/mnt/spark/tmp/.cache
+ExecStart=/opt/spark/app/venv/bin/python /opt/spark/app/bin/spark-cloud workbench
+Restart=on-failure
+RestartSec=5
+RestartPreventExitStatus=2
+KillMode=mixed
+TimeoutStopSec=2min
+UMask=0077
+
+# 加固（方案 9.2 节第 18 步）
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/mnt/spark
+PrivateTmp=yes
+ProtectHome=yes
+# 加固（另加的）
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+# 地址限制：抓订阅、下音频、调模型和转写都要连公网，所以不能 IPAddressDeny=any。
+# 第 2 步方案 8.1 第 6 条的结论就是这一段（管理员在后台填的链接由 worker 去抓）。下面只挡内网、本机和保留网段，
+# 公网的 IPv4、IPv6 都放行：公共订阅、OpenRouter 的模型接口和查用量的 https://openrouter.ai/api/v1/key
+# （第 2 步第 8 批）都走公网地址，域名经 127.0.0.53 解析。链接在联网前还要过 cloud/worker/urlguard.py。
+# 只挡这些（连接和收包都挡，按 IP 判断，域名解析成什么都一样挡；子进程 ffmpeg、yt-dlp 同样受限）：
+#   169.254.0.0/16  链路本地，含元数据服务器 169.254.169.254
+#   10.0.0.0/8 172.16.0.0/12 192.168.0.0/16  内网（默认 VPC 的子网都在 10.0.0.0/8 里）
+#   100.64.0.0/10   运营商级 NAT 网段
+#   127.0.0.0/8 ::1/128  本机（接口进程 8780、第 2 步的管理后台 8781 都听在这里）
+#   0.0.0.0/8       Linux 上连 0.0.0.0 等于连本机
+#   fc00::/7 fe80::/10  IPv6 的内网和链路本地（GCE 开了 IPv6 时元数据服务器在 fd20:ce::254）
+#   192.0.0.0/24 198.18.0.0/15 224.0.0.0/4 240.0.0.0/4 ff00::/8  保留网段和组播
+IPAddressDeny=0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.168.0.0/16 198.18.0.0/15 224.0.0.0/4 240.0.0.0/4 ::1/128 fc00::/7 fe80::/10 ff00::/8
+# 放行两个本机回环地址（放行表比拒绝表优先）：
+#   127.0.0.53/32  systemd-resolved 的本机解析地址。GCE 默认的 DNS 就是 169.254.169.254，已经挡了；
+#                  worker 改问 127.0.0.53，由 systemd-resolved（不受这里的限制）转给上游。
+#   127.0.0.2/32   预留给以后的本机转写服务，暂未启用（Spark Cloud 暂不处理需要转写的节目）。
+#                  以后启用时它听 127.0.0.2:<转写端口>。
+#                  IPAddressAllow 只认地址、不认端口：放行 127.0.0.1 就等于放行接口进程 8780 和
+#                  管理后台 8781，所以转写服务单独用 127.0.0.2。接口进程和管理后台只听 127.0.0.1，
+#                  worker 连不到。代价：听 0.0.0.0 的服务（sshd 的 22、Caddy 的 443）在 127.0.0.2 上也连得到；
+#                  host-install.sh 关掉了 systemd-resolved 的 LLMNR（5355），免得它也被连到。
+#                  以后新加的服务一律只听 127.0.0.1，不听 0.0.0.0。
+IPAddressAllow=127.0.0.53/32 127.0.0.2/32
+# worker 看到的 /etc/resolv.conf 换成 systemd-resolved 的那份（nameserver 127.0.0.53），
+# 不管主机自己的 /etc/resolv.conf 怎么写。这个文件不在（systemd-resolved 没起）时单元起不来。
+BindReadOnlyPaths=/run/systemd/resolve/stub-resolv.conf:/etc/resolv.conf
+
+[Install]
+WantedBy=multi-user.target

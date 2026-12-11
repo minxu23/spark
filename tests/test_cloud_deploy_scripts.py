@@ -888,7 +888,7 @@ def _mini_repo(tmp_path) -> tuple[pathlib.Path, str, str]:
     repo = tmp_path / "repo"
     shutil.copytree(DEPLOY, repo / "cloud" / "deploy", ignore=shutil.ignore_patterns("__pycache__"))
     for rel, body in {"bin/spark-cloud": "#!/usr/bin/env python3\n", "core/__init__.py": "",
-                      "apps/__init__.py": "", "apps/summit/__init__.py": "", "requirements.txt": "flask==3.1.3\n",
+                      "apps/__init__.py": "", "apps/summit/__init__.py": "", "apps/insight/__init__.py": "", "apps/insight/llm.py": "", "apps/insight/output_paths.py": "", "apps/insight/pipeline.py": "", "apps/insight/vault.py": "", "requirements.txt": "flask==3.1.3\n",
                       "cloud/__init__.py": "", "cloud/db/migrations/0001_accounts.sql": "-- 1\n"}.items():
         f = repo / rel
         f.parent.mkdir(parents=True, exist_ok=True)
@@ -1386,7 +1386,7 @@ def _fake_host(tmp_path):
     bindir = tmp_path / "fakebin"
     bindir.mkdir(exist_ok=True)
     log = tmp_path / "calls.log"
-    for name in ["systemctl", "systemd-analyze", "install", "runuser", "caddy", "curl"]:
+    for name in ["systemctl", "systemd-analyze", "install", "runuser", "caddy", "curl", "getent", "groupadd"]:
         p = bindir / name
         p.write_text(FAKE_LOGGER, encoding="utf-8")
         p.chmod(0o755)
@@ -1445,7 +1445,8 @@ def test_host_release_preview_switch_handles_console(tmp_path):
     assert restart_api < start_worker < caddy < enable_console < restart_console
     # 管理后台是最后一个必须起来的；发信进程排在它后面，起不来只报警告（发邮件那一批）
     assert restart_console == max(i for i, line in enumerate(lines)
-                                  if line.startswith("将执行：systemctl ") and "spark-mailer" not in line)
+                                  if line.startswith("将执行：systemctl ")
+                                  and "spark-mailer" not in line and "spark-workbench" not in line)
     enable_mailer = lines.index("将执行：systemctl enable spark-mailer.service")
     restart_mailer = lines.index("将执行：systemctl restart spark-mailer.service")
     assert restart_console < enable_mailer < restart_mailer

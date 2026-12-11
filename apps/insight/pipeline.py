@@ -249,7 +249,7 @@ class RunConfig:
     depth: str = "standard"
     backend: str = "cli"
     model: str = ""
-    api_key: str = ""
+    api_key: str = field(default="", repr=False)
     api_base: str = ""
     concurrency: int = 3
     timeout: int = 900
@@ -262,6 +262,7 @@ class RunConfig:
     max_note_chars: int = 0               # 单篇笔记最多读多少字符，0 = 不限
     # 用户点了"停止"就返回 True；每次模型调用前都会看一眼（cli 后端调用中途也能停）
     stop_flag: Optional[Callable[[], bool]] = field(default=None, repr=False, compare=False)
+    note_reader: Optional[Callable[[str], str]] = field(default=None, repr=False, compare=False)
 
 
 @dataclass
@@ -380,7 +381,7 @@ def _call(cfg: RunConfig, prompt: str, *, max_tokens: int, timeout: int,
 
 def digest_note(cfg: RunConfig, ref: NoteRef) -> str:
     """生成单篇笔记的摘要卡，命中缓存则直接返回。"""
-    text = _strip_noise(vault.read_note(cfg.vault_root, ref.path))
+    text = _strip_noise(cfg.note_reader(ref.path) if cfg.note_reader else vault.read_note(cfg.vault_root, ref.path))
     if not text:
         raise PipelineError("笔记为空")
     if cfg.max_note_chars and len(text) > cfg.max_note_chars:
@@ -414,7 +415,8 @@ def digest_note(cfg: RunConfig, ref: NoteRef) -> str:
             max_tokens=4000, timeout=cfg.timeout, stage="digest",
         )
 
-    _cache_put(key, result)
+    if cfg.use_cache:
+        _cache_put(key, result)
     return result
 
 
@@ -900,14 +902,15 @@ def estimate_calls(note_chars: list[int], depth: str = "standard", max_note_char
 # 编排
 # --------------------------------------------------------------------------
 
-def run(cfg: RunConfig, progress: ProgressFn = _noop) -> dict:
+def generate(cfg: RunConfig, progress: ProgressFn = _noop, *, note_index: Optional[dict] = None) -> dict:
+    """生成报告正文。调用方可以提供材料索引和读取器，生成不写报告文件。"""
     started = time.time()
     if not cfg.notes:
         raise PipelineError("没有勾选任何笔记")
     if len(cfg.notes) > MAX_NOTES:
         raise PipelineError(f"一次最多处理 {MAX_NOTES} 篇笔记，当前勾选 {len(cfg.notes)} 篇")
 
-    index = {n["path"]: n for n in vault.scan(cfg.vault_root)}
+    index = note_index if note_index is not None else {n["path"]: n for n in vault.scan(cfg.vault_root)}
     refs: list[NoteRef] = []
     for i, rel in enumerate(cfg.notes, 1):
         meta = index.get(rel)
@@ -931,6 +934,26 @@ def run(cfg: RunConfig, progress: ProgressFn = _noop) -> dict:
     elapsed = time.time() - started
     content, fname = assemble(cfg, refs, framework, title, subtitle, clusters, sections, elapsed)
 
+    return {
+        "filename": fname,
+        "title": title,
+        "content": content,
+        "chars": len(content),
+        "elapsed": elapsed,
+        "ok_count": len(ok),
+        "failed": [{"path": r.path, "title": r.title, "error": r.error} for r in refs if not r.digest],
+        # 设了单篇长度上限、只读了前半截的笔记：结果页要说清楚哪几篇后半部分没进分析
+        "truncated": [{"path": r.path, "title": r.title} for r in refs if r.truncated],
+        "max_note_chars": cfg.max_note_chars,
+        "clusters": [{"no": c.no, "topic": c.topic, "notes": c.note_ids} for c in clusters],
+    }
+
+
+def run(cfg: RunConfig, progress: ProgressFn = _noop) -> dict:
+    result = generate(cfg, progress)
+    title = result["title"]
+    fname = result["filename"]
+    content = result["content"]
     output_base = cfg.output_dir or os.path.join(APP_DIR, "output")
     report_topic = cfg.topic.strip() or re.split(r"[：:]|——|—", _RE_TITLE_LABEL_PREFIX.sub("", title), maxsplit=1)[0].strip() or "综合分析"
     out_dir = report_directory(output_base, report_topic)   # 迁移过：「YYYYMMDD 主题」文件夹（§5.2）
@@ -948,17 +971,4 @@ def run(cfg: RunConfig, progress: ProgressFn = _noop) -> dict:
     search_index.note_changed(out_path)   # 新报告马上搜得到
 
     progress("done", 1, 1, f"报告已生成：{os.path.basename(out_path)}")
-    return {
-        "path": out_path,
-        "filename": os.path.basename(out_path),
-        "title": title,
-        "content": content,
-        "chars": len(content),
-        "elapsed": elapsed,
-        "ok_count": len(ok),
-        "failed": [{"path": r.path, "title": r.title, "error": r.error} for r in refs if not r.digest],
-        # 设了单篇长度上限、只读了前半截的笔记：结果页要说清楚哪几篇后半部分没进分析
-        "truncated": [{"path": r.path, "title": r.title} for r in refs if r.truncated],
-        "max_note_chars": cfg.max_note_chars,
-        "clusters": [{"no": c.no, "topic": c.topic, "notes": c.note_ids} for c in clusters],
-    }
+    return {**result, "path": out_path, "filename": os.path.basename(out_path)}

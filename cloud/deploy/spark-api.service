@@ -18,8 +18,11 @@ StartLimitBurst=10
 Type=simple
 User=spark
 Group=spark
+# 私有工作台的密钥文件（root:spark-wb 0640）：接口进程要用它加密用户提交的 API 密钥。文件不在就不启用工作台
+SupplementaryGroups=spark-wb
 WorkingDirectory=/opt/spark/app
 Environment=SPARK_CLOUD_DATA=/mnt/spark
+Environment=SPARK_CLOUD_REPORT_KEY_FILE=/etc/spark/report.key
 # 行首的 -：site.env 不在也不报错。从 v0.1.1 首次升级时，旧的 spark-release 会在 caddy validate 处停下，那时 site.env 还没有；
 # 没有 - 的话接口进程一重启就起不来。没有 site.env 时 config.load 退回用 cloud.json 的 domain。
 EnvironmentFile=-/etc/spark/site.env

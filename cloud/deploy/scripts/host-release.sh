@@ -46,10 +46,10 @@ DATA="/mnt/spark"
 PY="/opt/python3.15/bin/python3.15"
 # 管理命令的包装（发布里的 cloud/deploy/spark-admin）。README 和 first-deploy.sh 向导都用它，路径只在这里定义
 ADMIN_BIN="$BASE/bin/spark-admin"
-UNITS="spark-api.service spark-worker.service spark-console.service spark-secrets.service spark-db-backup.service spark-db-backup.timer spark-mailer.service spark-mailer-secrets.service"
+UNITS="spark-api.service spark-worker.service spark-console.service spark-secrets.service spark-db-backup.service spark-db-backup.timer spark-mailer.service spark-mailer-secrets.service spark-workbench.service"
 # 后来才有的单元（管理后台：第 2 步第 9 批；发信进程：发邮件那一批）。回滚到更早的发布时，发布里没有它们：
 # 不装，停掉并 disable
-OPTIONAL_UNITS="spark-console.service spark-mailer.service spark-mailer-secrets.service"
+OPTIONAL_UNITS="spark-console.service spark-mailer.service spark-mailer-secrets.service spark-workbench.service"
 MARKER=".spark-installed"
 # 站点设置：只放一个地方（root 0644，不保密）。caddy、spark-api、spark-mailer 用 EnvironmentFile 读它；
 # /etc/spark 是 root 0700，systemd 以 root 读，不用放宽目录权限。
@@ -239,6 +239,23 @@ stop_mailer() {
 	else
 		say "发信进程的单元还没装过，不用停"
 	fi
+}
+
+# 私有工作台进程（v0.5）。单元还没装过时跳过。接口进程和工作台单元都要 spark-wb 这个组：先建组再装单元
+WORKBENCH_UNIT_FILE=/etc/systemd/system/spark-workbench.service
+stop_workbench() {
+	if [ "$APPLY" != 1 ] || [ -f "$WORKBENCH_UNIT_FILE" ]; then
+		run systemctl stop spark-workbench.service
+	else
+		say "私有工作台的单元还没装过，不用停"
+	fi
+}
+ensure_workbench_group() {
+	if [ "$APPLY" != 1 ]; then
+		say "将建系统组 spark-wb（已有就不动）：只有 spark-api 和 spark-workbench 读得到 /etc/spark/report.key"
+		return 0
+	fi
+	getent group spark-wb >/dev/null || run groupadd --system spark-wb
 }
 
 is_optional_unit() {
@@ -572,6 +589,8 @@ cmd_switch() {
 	stop_console
 	# 发信进程也写库（验证码的散列）
 	stop_mailer
+	# 私有工作台进程也写库（任务、订阅）
+	stop_workbench
 
 	if [ "$current" != "$target" ]; then
 		step "改链接"
@@ -599,12 +618,14 @@ cmd_switch() {
 	else
 		say "这个发布里没有 spark-admin（比它更早的发布）：不装，主机上已有的留着"
 	fi
-	local units_changed=0 u console=1 mailer=1 present_units=""
+	local units_changed=0 u console=1 mailer=1 workbench=1 present_units=""
+	ensure_workbench_group
 	for u in $UNITS; do
 		if [ "$APPLY" = 1 ] && [ ! -f "$src/$u" ] && is_optional_unit "$u"; then
 			say "这个发布里没有 ${u}（比这个单元更早的发布）：不装，停掉并 disable"
 			[ "$u" != spark-console.service ] || console=0
 			[ "$u" != spark-mailer.service ] || mailer=0
+			[ "$u" != spark-workbench.service ] || workbench=0
 			continue
 		fi
 		present_units="$present_units $u"
@@ -615,6 +636,9 @@ cmd_switch() {
 	fi
 	if [ "$mailer" = 0 ] && [ -f "$MAILER_UNIT_FILE" ]; then
 		run systemctl disable spark-mailer.service
+	fi
+	if [ "$workbench" = 0 ] && [ -f "$WORKBENCH_UNIT_FILE" ]; then
+		run systemctl disable spark-workbench.service
 	fi
 	if [ "$units_changed" = 1 ]; then
 		run systemctl daemon-reload
@@ -688,6 +712,17 @@ cmd_switch() {
 		if ! run systemctl restart spark-mailer.service; then
 			mailer_ok=0
 			say "警告：发信进程没起来，自助找回密码发不了验证码。看 journalctl -u spark-mailer-secrets -u spark-mailer -n 50"
+		fi
+	fi
+
+	# 私有工作台：密钥文件不在时单元不会起（ConditionPathExists），不是错误
+	if [ "$workbench" = 1 ]; then
+		run systemctl enable spark-workbench.service
+		if ! run systemctl restart spark-workbench.service; then
+			say "警告：私有工作台进程没起来。看 journalctl -u spark-workbench -n 50"
+		fi
+		if [ "$APPLY" = 1 ] && [ ! -e /etc/spark/report.key ]; then
+			say "提示：/etc/spark/report.key 不存在，私有工作台没启用。要开时照管理员说明 v0.5 建（root:spark-wb，0640）"
 		fi
 	fi
 
@@ -877,6 +912,7 @@ cmd_stop() {
 	run systemctl stop spark-api.service
 	stop_console
 	stop_mailer
+	stop_workbench
 	run sync
 	finish
 }

@@ -513,13 +513,14 @@ def _apply_rss_titles(raw_entries: list, feed_url: str) -> list:
 _CHANNEL_SUBTAB_EXCLUDE_RE =re.compile(r"/(shorts|streams|playlists|community|store|about)(/|$|\?)", re.IGNORECASE)
 
 
-def _fetch_youtube_playlist(url: str, recent: int = 0, cookies: Optional["CookieSource"] = None) -> dict:
+def _fetch_youtube_playlist(url: str, recent: int = 0, cookies: Optional["CookieSource"] = None, *,
+                            playlist_limit: int = 0) -> dict:
     """轻量拉取播放列表元数据（不解析每条视频的完整信息，速度快）。
     url 先规范化成 YouTube 自己的链接再交给 yt-dlp（见 parse_youtube_url）。
 
     recent>0 且是频道页（从新到旧排）时只翻到最新的 recent 期：大频道有上千期，
     全部翻一遍要几十秒，检查新单集用不着。返回里 capped=True 表示后面可能还有。
-    播放列表的顺序由作者定，不截。"""
+    播放列表默认按作者顺序全部列出；云端私有导入可显式限制条目数。"""
     link = _require_youtube(url)
     url = link.url
     ydl_opts = {
@@ -529,6 +530,8 @@ def _fetch_youtube_playlist(url: str, recent: int = 0, cookies: Optional["Cookie
         "skip_download": True,
         "ignoreerrors": True,
     }
+    if playlist_limit > 0:
+        ydl_opts["playlistend"] = playlist_limit
     if recent > 0 and link.channel_path:
         ydl_opts["playlistend"] = recent
     else:
@@ -1080,7 +1083,7 @@ def _extract_entry_id(url: str) -> str:
 _TRAILING_VIDEO_TAG_RE = re.compile(r"\s*\[Video\]\s*$", re.IGNORECASE)
 
 
-def fetch_agenda_order(agenda_url: str, entries: Optional[list[dict]] = None) -> dict:
+def fetch_agenda_order(agenda_url: str, entries: Optional[list[dict]] = None, *, http_get=None) -> dict:
     """抓取会议官网议程页面，尽量解析出每场议题对应的 YouTube 视频、以及它在议程里的真实顺序
     （按"天 -> 时间 -> 分会场"排序，同一时间不同分会场按分会场名做稳定排序）。
 
@@ -1100,10 +1103,10 @@ def fetch_agenda_order(agenda_url: str, entries: Optional[list[dict]] = None) ->
     返回 {"matched": {<video_id>: {"order": int, "day":, "track":, "time":, "agenda_title":,
     "agenda_speaker":}}}，order 是可以直接用于排序的整数，值本身没有业务含义。
     """
-    html_bytes = sources.http_get(agenda_url)
-    soup = BeautifulSoup(html_bytes, "lxml")
+    fetch = http_get or sources.http_get
+    soup = BeautifulSoup(fetch(agenda_url), "lxml")
     from .agenda import fetch_fnvirtual_agenda
-    dynamic = fetch_fnvirtual_agenda(soup, agenda_url, entries or [], sources.http_get)
+    dynamic = fetch_fnvirtual_agenda(soup, agenda_url, entries or [], fetch)
     if dynamic is not None:
         return dynamic
 

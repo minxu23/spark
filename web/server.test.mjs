@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
+import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
@@ -164,8 +165,172 @@ test('CSP frame-ancestors 仅对 /read/* 与 /insight/deck/* 放宽为 self', as
   assert.match(apiRes.headers['content-security-policy'], /frame-ancestors 'none'/);
 });
 
+test('云端代理保留会话与文档路径，隔离个人版令牌并拒绝跨站写请求', async (t) => {
+  t.mock.method(https, 'request', (options, onResponse) => {
+    assert.equal(options.hostname, 'spark.example.com');
+    return http.request({
+      ...options,
+      protocol: 'http:',
+      hostname: '127.0.0.1',
+      port: upstreamPort,
+    }, onResponse);
+  });
+
+  const cloudServer = createAppServer({
+    distDir: tempDist,
+    upstreamUrl: `http://127.0.0.1:${upstreamPort}`,
+    cloudUrl: 'https://spark.example.com',
+    apiToken: 'personal-token',
+  });
+  await new Promise((resolve) => cloudServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => cloudServer.close(resolve)));
+  const port = cloudServer.address().port;
+  const origin = `http://127.0.0.1:${port}`;
+  const body = JSON.stringify({ email: 'reader@example.com', password: 'example-password' });
+  receivedRequests = [];
+
+  const login = await requestRaw({
+    port, method: 'POST', reqPath: '/cloud-api/auth/login',
+    headers: { Origin: origin, 'Content-Type': 'application/json', Cookie: 'local=private' },
+    body,
+  });
+  const query = new URLSearchParams({ path: 'Spark/笔记/会议 + 1.md' });
+  const register = await requestRaw({
+    port, method: 'POST', reqPath: '/cloud-api/auth/register',
+    headers: { Origin: origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'reader@example.com', password: 'example-password', invite_code: 'test-invite' }),
+  });
+  const cursor = new URLSearchParams({ before: 'Cursor_-1' });
+  const latest = await requestRaw({
+    port, reqPath: `/cloud-api/latest?${cursor}`,
+    headers: { Authorization: 'Bearer cloud-token' },
+  });
+  const note = await requestRaw({
+    port, reqPath: `/cloud-api/public/file?${query}`,
+    headers: { Authorization: 'Bearer cloud-token' },
+  });
+  const blocked = await requestRaw({
+    port, method: 'PUT', reqPath: '/cloud-api/follows/abc12',
+    headers: { Origin: 'https://other.example' },
+  });
+  const unrelated = await requestRaw({ port, reqPath: '/cloud-api/admin/accounts' });
+  const reset = await requestRaw({ port, reqPath: '/cloud-reset?target=https://other.example' });
+
+  assert.equal(login.status, 200);
+  assert.equal(register.status, 200);
+  assert.equal(latest.status, 200);
+  assert.equal(note.status, 200);
+  assert.equal(blocked.status, 403);
+  assert.equal(unrelated.status, 404);
+  assert.equal(reset.status, 302);
+  assert.equal(reset.headers.location, 'https://spark.example.com/account/reset/');
+  assert.equal(receivedRequests.length, 4);
+  assert.equal(receivedRequests[0].url, '/api/v1/auth/login');
+  assert.equal(receivedRequests[0].headers.host, 'spark.example.com');
+  assert.equal(receivedRequests[0].headers.origin, 'https://spark.example.com');
+  assert.equal(receivedRequests[0].headers.authorization, undefined);
+  assert.equal(receivedRequests[0].headers.cookie, undefined);
+  assert.equal(receivedRequests[0].body, body);
+  assert.equal(receivedRequests[1].url, '/api/v1/auth/register');
+  assert.equal(receivedRequests[2].url, `/api/v1/latest?${cursor}`);
+  assert.equal(receivedRequests[2].headers.authorization, 'Bearer cloud-token');
+  assert.equal(receivedRequests[3].url, `/api/v1/public/file?${query}`);
+  assert.equal(receivedRequests[3].headers.authorization, 'Bearer cloud-token');
+
+  receivedRequests = [];
+  const auth = { Authorization: 'Bearer cloud-token' };
+  const trashId = '20261208-104500-0123456789abcdef';
+  const feedId = '0123456789abcdef0123456789abcdef';
+  const uploadBody = '# 私有笔记\n正文';
+  const privatePath = `/private/file?${query}`;
+  const routes = [
+    { method: 'PUT', route: '/account/nickname' },
+    { method: 'GET', route: '/square?cursor=Cursor_2' },
+    { method: 'GET', route: `/recommendations?${query}` },
+    { method: 'POST', route: '/recommend' },
+    { method: 'DELETE', route: `/recommend?${query}` },
+    { method: 'GET', route: '/private/tree' },
+    { method: 'GET', route: '/private/usage' },
+    { method: 'GET', route: '/workbench/reports' },
+    { method: 'POST', route: '/workbench/reports' },
+    { method: 'POST', route: '/workbench/meeting-topics' },
+    { method: 'GET', route: `/workbench/meeting-topics/${feedId}` },
+    { method: 'POST', route: '/workbench/transcriptions', headers: {
+      'Content-Type': 'multipart/form-data; boundary=test-recording',
+    }, body: '--test-recording--' },
+    { method: 'PUT', route: '/workbench/transcriptions' },
+    { method: 'DELETE', route: `/workbench/transcriptions/${feedId}` },
+    { method: 'POST', route: '/workbench/transcription-links' },
+    { method: 'GET', route: '/workbench/subscriptions' },
+    { method: 'GET', route: '/workbench/subscription-inbox?kind=track' },
+    { method: 'GET', route: '/workbench/subscription-library?kind=track' },
+    { method: 'POST', route: `/workbench/subscriptions/${feedId}/candidates` },
+    { method: 'GET', route: `/workbench/subscriptions/${feedId}/candidates` },
+    { method: 'GET', route: `/workbench/subscriptions/${feedId}/items` },
+    { method: 'POST', route: '/workbench/subscriptions' },
+    { method: 'PUT', route: `/workbench/subscriptions/${feedId}` },
+    { method: 'DELETE', route: `/workbench/subscriptions/${feedId}` },
+    { method: 'GET', route: '/reading/flags?flag=starred' },
+    { method: 'PUT', route: '/reading/flags' },
+    { method: 'GET', route: `/reading/jottings?${query}` },
+    { method: 'GET', route: `/reading/annotations?${query}` },
+    { method: 'PUT', route: '/reading/annotations' },
+    { method: 'POST', route: '/reading/jottings' },
+    { method: 'PUT', route: '/reading/jottings' },
+    { method: 'GET', route: privatePath },
+    { method: 'PUT', route: privatePath, headers: {
+      'If-None-Match': '*', 'Content-Type': 'application/octet-stream', 'Content-Length': Buffer.byteLength(uploadBody),
+    }, body: uploadBody },
+    { method: 'DELETE', route: privatePath, headers: { 'If-Match': '"test-sha"' } },
+    { method: 'GET', route: '/private/trash' },
+    { method: 'POST', route: `/private/trash/${trashId}/restore` },
+    { method: 'DELETE', route: `/private/trash/${trashId}` },
+  ];
+  for (const { method, route, headers, body } of routes) {
+    const result = await requestRaw({
+      port, method, reqPath: '/cloud-api' + route, headers: { ...auth, ...headers }, body,
+    });
+    assert.equal(result.status, 200, `${method} ${route}`);
+  }
+  const deniedUpload = await requestRaw({
+    port, method: 'PUT', reqPath: '/cloud-api' + privatePath,
+    headers: { ...auth, Origin: 'https://other.example' },
+  });
+  const invalidId = await requestRaw({
+    port, method: 'DELETE', reqPath: '/cloud-api/private/trash/not-a-trash-id', headers: auth,
+  });
+  const wrongMethod = await requestRaw({
+    port, method: 'DELETE', reqPath: `/cloud-api/private/trash/${trashId}/restore`, headers: auth,
+  });
+  const deniedRecording = await requestRaw({
+    port, method: 'POST', reqPath: '/cloud-api/workbench/transcriptions',
+    headers: { ...auth, Origin: 'https://other.example' },
+  });
+  const invalidFeed = await requestRaw({
+    port, method: 'PUT', reqPath: '/cloud-api/workbench/subscriptions/bad-id', headers: auth,
+  });
+  assert.equal(deniedRecording.status, 403);
+  assert.equal(invalidFeed.status, 404);
+  assert.equal(deniedUpload.status, 403);
+  assert.equal(invalidId.status, 404);
+  assert.equal(wrongMethod.status, 405);
+  assert.deepEqual(receivedRequests.map(({ method, url }) => [method, url]),
+    routes.map(({ method, route }) => [method, '/api/v1' + route]));
+  assert.ok(receivedRequests.every(({ headers }) => headers.authorization === auth.Authorization));
+  const upload = receivedRequests.find(({ method, url }) => method === 'PUT' && url.startsWith('/api/v1/private/file?'));
+  assert.equal(upload.headers['if-none-match'], '*');
+  assert.equal(upload.headers['content-type'], 'application/octet-stream');
+  assert.equal(upload.headers['content-length'], String(Buffer.byteLength(uploadBody)));
+  assert.equal(upload.body, uploadBody);
+  const remove = receivedRequests.find(({ method, url }) => method === 'DELETE' && url.startsWith('/api/v1/private/file?'));
+  assert.equal(remove.headers['if-match'], '"test-sha"');
+});
+
 test('上游不可达时返回 502 JSON', async () => {
-  const deadUpstreamPort = upstreamPort + 1000;
+  const deadUpstream = http.createServer((request) => request.socket.destroy());
+  const deadUpstreamPort = await new Promise((resolve) => {
+    deadUpstream.listen(0, '127.0.0.1', () => resolve(deadUpstream.address().port));
+  });
   const offlineServer = createAppServer({
     distDir: tempDist,
     upstreamUrl: `http://127.0.0.1:${deadUpstreamPort}`,
@@ -180,5 +345,6 @@ test('上游不可达时返回 502 JSON', async () => {
     assert.match(data.error, /无法连接到 Spark 后端服务/);
   } finally {
     await new Promise((resolve) => offlineServer.close(resolve));
+    await new Promise((resolve) => deadUpstream.close(resolve));
   }
 });

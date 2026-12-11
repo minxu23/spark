@@ -11,18 +11,18 @@
 # 站点块的内容在下面的片段 spark_site 里。文件不在就解析失败，Caddy 不起。
 #
 # 做的事：
-# - 只把 /api/v1/* 转到 127.0.0.1:8780，其余路径一律 404。分两个 handle（第 2 步第 9 批）：
-#   私有区写文件不缓冲请求体；别的 /api/v1/* 由 Caddy 收完请求体再转（request_buffers），慢慢发也占不住接口进程的线程。
+# - 只把 /api/v1/* 转到 127.0.0.1:8780，其它入口由下面的站点规则匹配：
+#   私有区写文件、剪藏和录音转写流式转发；别的 /api/v1/* 由 Caddy 收完请求体再转（request_buffers），慢慢发也占不住接口进程的线程。
 # - 管理后台（spark-console）默认不经 Caddy：站点块 spark_site 里没有任何通向它的规则（第 2 步方案 4.2 节，测试核对）。
 #   v0.3 第 d 批：/etc/spark/site.env 里写了 SPARK_CONSOLE_PUBLIC=1 时，spark-release 生成的 spark-sites.caddy
 #   在站点块里多 import 一个片段 spark_console_public（只有订阅这一块，要两步验证，方案 6a）。没写这一行：
 #   不 import，/admin/ 照旧落到兜底的 404。这个文件自己不 import 它（测试核对）。
-# - 请求体上限 64 KiB（跟 cloud/api/app.py 的 MAX_BODY_BYTES 一样，测试核对）。放大的只有三条（测试核对）：
+# - 请求体上限 64 KiB（跟 cloud/api/app.py 的 MAX_BODY_BYTES 一样，测试核对）。以下上传接口使用单独的上限：
 #   PUT /api/v1/private/file（私有区写文件）50 MiB，跟三项上限里最大的一致：cloud.json 的 private_pdf_mb 默认值 50
 #   （v0.4 第 2 批：.md 8、图片 20、PDF 50，单位 MiB；接口进程按扩展名分别限）；
 #   POST /api/v1/square/clips（剪藏推荐建草稿）13 MiB，跟 cloud/api/square_clips.py 的 CREATE_BODY_MAX 一样；
-#   PUT /api/v1/square/clips/<id>/images/<名>（剪藏传图）20 MiB，跟 IMAGE_BODY_MAX 一样（v0.3 审查后补）。
-#   见下面 request_body 那几段的注释。这三条都不在 Caddy 里缓冲请求体。
+#   PUT /api/v1/square/clips/<id>/images/<名>（剪藏传图）20 MiB，跟 IMAGE_BODY_MAX 一样（v0.3 审查后补）；
+#   POST /api/v1/workbench/transcriptions（录音转写）24 MiB，跟 cloud/private/audio.py 一致。
 # - HSTS。不回 Server 头。
 # - 访问日志不记请求头、响应头，网址里的查询串换成「?…」。
 # - 证书走 Let's Encrypt。防火墙只开 443，所以关掉 HTTP 验证，只走 TLS-ALPN 验证。
@@ -76,6 +76,10 @@
 		method PUT
 		path_regexp ^/api/v1/square/clips/[^/]+/images/[^/]+$
 	}
+	@workbench_audio {
+		method POST
+		path /api/v1/workbench/transcriptions
+	}
 	@not_private_put {
 		not {
 			method PUT
@@ -88,6 +92,10 @@
 		not {
 			method PUT
 			path_regexp ^/api/v1/square/clips/[^/]+/images/[^/]+$
+		}
+		not {
+			method POST
+			path /api/v1/workbench/transcriptions
 		}
 	}
 	request_body @not_private_put {
@@ -115,12 +123,17 @@
 		max_size 20MiB
 	}
 
+	# 录音流式转发。接口验证令牌后再接收完整文件。
+	request_body @workbench_audio {
+		max_size 24MiB
+	}
+
 	header {
 		Strict-Transport-Security "max-age=31536000"
 		-Server
 	}
 
-	# 转给接口进程的四段。匹配条件互斥（@api_other 自己就排除了放大上限的三条），跟 handle 的先后无关：
+	# 转给接口进程的匹配条件互斥（@api_other 排除了放大上限的路径），跟 handle 的先后无关：
 	# Caddy 会按路径匹配器的长短给同名指令重排，用命名匹配器、条件互斥就不怕重排。
 	@api_other {
 		path /api/v1/*
@@ -135,6 +148,10 @@
 		not {
 			method PUT
 			path_regexp ^/api/v1/square/clips/[^/]+/images/[^/]+$
+		}
+		not {
+			method POST
+			path /api/v1/workbench/transcriptions
 		}
 	}
 
@@ -156,6 +173,13 @@
 		}
 	}
 	handle @clip_image {
+		reverse_proxy 127.0.0.1:8780 {
+			header_up X-Forwarded-For {remote_host}
+			header_up Host {host}
+		}
+	}
+
+	handle @workbench_audio {
 		reverse_proxy 127.0.0.1:8780 {
 			header_up X-Forwarded-For {remote_host}
 			header_up Host {host}

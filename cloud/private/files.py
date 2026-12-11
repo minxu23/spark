@@ -96,6 +96,9 @@ _SHA = re.compile(r"[0-9a-f]{40}")
 _CHUNK = 1 << 20
 STALE_TMP_SECONDS = 3600             # tmp/ 里比这更旧的临时文件是进程被杀留下的，传大文件前清掉
 _TMP_NAME = re.compile(r"[0-9a-f]{32}\.tmp")    # _stage、stage_stream 起的名字：uuid4().hex + .tmp
+AUDIO_TMP_NAME = re.compile(r"audio-[0-9a-f]{32}\.tmp")
+STALE_AUDIO_SECONDS = 7 * 24 * 60 * 60
+
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _READ_FLAGS = os.O_RDONLY | os.O_NONBLOCK | _NOFOLLOW    # O_NONBLOCK：FIFO 不卡住
 
@@ -654,7 +657,7 @@ def sweep_stale_tmp(pv: vaults.PrivateVault, cache: AccountCache, *, now: Option
                     lock_timeout: float = vaults.LOCK_TIMEOUT) -> int:
     """在本人库锁里清掉 tmp/ 下修改时间早于 STALE_TMP_SECONDS 的临时文件，返回清了几个。
     进程被杀（SIGKILL、OOM、发布切换）时 stage_stream 的临时文件删不掉，会一直占用量。
-    只认 _TMP_NAME 这种名字的普通文件，不跟随符号链接，不进子目录。正在传的文件一直在写，修改时间是新的，不动。
+    普通写入的临时文件保留一小时，排队的转写录音保留七天。不跟随符号链接，也不进子目录。
     清过就让用量缓存失效，下次现算。"""
     _check_cache(pv, cache)
     when = time.time() if now is None else now
@@ -666,13 +669,17 @@ def sweep_stale_tmp(pv: vaults.PrivateVault, cache: AccountCache, *, now: Option
             raise _unavailable() from None
         try:
             for name in os.listdir(tmp_fd):
-                if not _TMP_NAME.fullmatch(name):
+                if AUDIO_TMP_NAME.fullmatch(name):
+                    retention = STALE_AUDIO_SECONDS
+                elif _TMP_NAME.fullmatch(name):
+                    retention = STALE_TMP_SECONDS
+                else:
                     continue
                 try:
                     st = os.stat(name, dir_fd=tmp_fd, follow_symlinks=False)
                 except FileNotFoundError:
                     continue
-                if stat.S_ISREG(st.st_mode) and st.st_mtime < when - STALE_TMP_SECONDS:
+                if stat.S_ISREG(st.st_mode) and st.st_mtime < when - retention:
                     _drop_tmp(tmp_fd, name)
                     removed += 1
             if removed:

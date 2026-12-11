@@ -35,6 +35,7 @@
 | `spark-admin` | 主机 `/opt/spark/bin/` | 管理命令的包装：在 `/` 下以 spark 用户跑 `spark-cloud admin --data-root /mnt/spark`。`spark-release switch` 装它（root 所有，0755） |
 | `spark-api.service` | 主机 `/etc/systemd/system/` | 接口进程，只听 `127.0.0.1:8780`，不往外连 |
 | `spark-worker.service` | 主机 `/etc/systemd/system/` | 处理进程。连不了元数据服务器和内网 |
+| `spark-workbench.service` | 主机 `/etc/systemd/system/` | 私有工作台进程（v0.5）。要 `/etc/spark/report.key`（`root:spark-wb` 0640），不在就不起。日志告警目前只认 worker 和 mailer，不覆盖它 |
 | `spark-console.service` | 主机 `/etc/systemd/system/` | 管理后台，只听 `127.0.0.1:8781`，不往外连，经隧道访问（第 2 步） |
 | `spark-secrets.service` | 主机 `/etc/systemd/system/` | 给处理进程取钥匙（每次起 worker 前跑一遍） |
 | `spark-mailer.service` | 主机 `/etc/systemd/system/` | 发信进程：发忘记密码的验证码邮件。地址限制跟 worker 一样，连不了元数据服务器和内网 |

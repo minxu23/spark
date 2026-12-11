@@ -727,6 +727,9 @@ def test_打包脚本带上了模板和样式表(tmp_path):
     (repo / "apps" / "summit").mkdir(parents=True)
     (repo / "apps" / "__init__.py").write_text("", encoding="utf-8")
     (repo / "apps" / "summit" / "pipeline.py").write_text("", encoding="utf-8")
+    (repo / "apps" / "insight").mkdir()
+    for name in ("__init__", "llm", "output_paths", "pipeline", "vault"):
+        (repo / "apps" / "insight" / f"{name}.py").write_text("", encoding="utf-8")
     (repo / "requirements.txt").write_text("flask\n", encoding="utf-8")
     (repo / "cloud" / "deploy").mkdir(parents=True)
     shutil.copy2(ROOT / "cloud" / "deploy" / "make-release.sh", repo / "cloud" / "deploy" / "make-release.sh")

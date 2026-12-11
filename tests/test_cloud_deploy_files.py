@@ -34,6 +34,7 @@ sys.path.insert(0, str(ROOT))
 
 from cloud import config  # noqa: E402
 from cloud.processing import policy  # noqa: E402
+from cloud.private import report_jobs  # noqa: E402
 
 DEPLOY = ROOT / "cloud" / "deploy"
 API_UNIT = DEPLOY / "spark-api.service"
@@ -98,6 +99,8 @@ HOSTNAME = re.compile(r"(?<![A-Za-z0-9@.-])((?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[
 ALLOWED_DOMAIN_SUFFIXES = (
     "python.org",              # 下载 Python 源码
     "openrouter.ai",           # 模型 API 官方地址（文档里提到）
+    "api.openai.com",          # 私有录音转写固定用的 OpenAI 官方接口（cloud/processing/seam.py）
+    "www.youtube.com",         # 会议链接引用只认 YouTube 官方的 /watch 链接（cloud/workbench/links.py）
     "googleapis.com",          # gcloud services enable、监控指标名
     "iam.gserviceaccount.com",  # 服务账号的固定后缀
     "smtp.sendgrid.net",       # 默认发信服务 SendGrid 的 SMTP 服务器（官方文档 2026-12-05 核对过）
@@ -501,7 +504,11 @@ _API_ONLY_KEYS = {("Unit", "Description"), ("Service", "ExecStart"), ("Service",
 
 
 def _unit_pairs(unit: dict) -> set:
-    return {(sec, k, v) for sec, items in unit.items() for k, v in items if (sec, k) not in _API_ONLY_KEYS}
+    # 工作台的密钥文件只给接口单元（加密用户提交的密钥）；管理后台不读它
+    wb = {("Service", "SupplementaryGroups", "spark-wb"),
+          ("Service", "Environment", "SPARK_CLOUD_REPORT_KEY_FILE=/etc/spark/report.key")}
+    return {(sec, k, v) for sec, items in unit.items() for k, v in items
+            if (sec, k) not in _API_ONLY_KEYS and (sec, k, v) not in wb}
 
 
 def test_console_unit_like_api_without_secrets():
@@ -553,7 +560,7 @@ def test_worker_unit_reads_secrets_only_via_fetch():
 
 def test_unit_env_names_match_config():
     known = {getattr(config, n) for n in dir(config) if n.startswith("ENV_")}
-    known |= {policy.ENV_OPENROUTER_KEY, policy.ENV_ASR_KEY}
+    known |= {policy.ENV_OPENROUTER_KEY, policy.ENV_ASR_KEY, report_jobs.KEY_ENV}
     for path in _files():
         for name in re.findall(r"\bSPARK_CLOUD_[A-Z_]+\b", _text(path)):
             assert name in known, f"{path.name} 里的 {name} 不在 cloud/config.py、policy.py 里"
@@ -622,11 +629,11 @@ def _handle_block(code: str, matcher: str) -> str:
 def test_caddy_only_proxies_api_v1():
     code = _caddy_code()
     proxies = re.findall(r"reverse_proxy\s+(\S+)", code)
-    assert proxies == [f"127.0.0.1:{config.DEFAULT_PORT}"] * 4
+    assert proxies == [f"127.0.0.1:{config.DEFAULT_PORT}"] * 5
     handles = re.findall(r"^\s*handle(?:\s+([^\s{]+))?\s*\{", code, re.M)
-    assert handles == ["@private_put", "@clip_create", "@clip_image", "@api_other", "@reset_page", ""], handles
-    # 四段 reverse_proxy 各在一个 handle 里；@api_other 只管 /api/v1/*；兜底那一块回 404
-    for name in ("@private_put", "@clip_create", "@clip_image", "@api_other"):
+    assert handles == ["@private_put", "@clip_create", "@clip_image", "@workbench_audio", "@api_other", "@reset_page", ""], handles
+    # 各个 reverse_proxy 在单独的 handle 里；@api_other 只管 /api/v1/*；兜底那一块回 404
+    for name in ("@private_put", "@clip_create", "@clip_image", "@workbench_audio", "@api_other"):
         assert "reverse_proxy" in _handle_block(code, name)
     other = [line.strip() for line in _matcher_body(code, "@api_other").splitlines() if line.strip()]
     assert other == ["path /api/v1/*", *NOT_BIG_LINES], other
@@ -667,21 +674,24 @@ def _matcher_body(code: str, name: str) -> str:
 PRIVATE_PUT_LINES = ["method PUT", "path /api/v1/private/file"]
 CLIP_CREATE_LINES = ["method POST", "path /api/v1/square/clips"]
 CLIP_IMAGE_LINES = ["method PUT", "path_regexp ^/api/v1/square/clips/[^/]+/images/[^/]+$"]
-# 「不是放大上限的那三条」：三个 not 块同时成立
-NOT_BIG_LINES = ["not {", *PRIVATE_PUT_LINES, "}", "not {", *CLIP_CREATE_LINES, "}", "not {", *CLIP_IMAGE_LINES, "}"]
+WORKBENCH_AUDIO_LINES = ["method POST", "path /api/v1/workbench/transcriptions"]
+NOT_BIG_LINES = ["not {", *PRIVATE_PUT_LINES, "}", "not {", *CLIP_CREATE_LINES, "}", "not {", *CLIP_IMAGE_LINES, "}",
+                 "not {", *WORKBENCH_AUDIO_LINES, "}"]
 
 
 def test_caddy_body_limit_matches_api():
     from cloud.api import app as api_app
     from cloud.api import square_clips as api_clips
-    from cloud.private import files as private_files
+    from cloud.private import audio, files as private_files
     code = _caddy_code()
     limits = _body_limits(code)
-    assert set(limits) == {"@private_put", "@clip_create", "@clip_image", "@not_private_put"}, limits
+    assert set(limits) == {"@private_put", "@clip_create", "@clip_image", "@workbench_audio", "@not_private_put"}, limits
     # 剪藏推荐的两条（v0.3 审查后补）：跟接口进程放大后的上限一样
     assert limits["@clip_create"] == api_clips.CREATE_BODY_MAX
     assert limits["@clip_image"] == api_clips.IMAGE_BODY_MAX
-    for name, want in (("@clip_create", CLIP_CREATE_LINES), ("@clip_image", CLIP_IMAGE_LINES)):
+    assert limits["@workbench_audio"] == audio.MAX_REQUEST_BYTES
+    for name, want in (("@clip_create", CLIP_CREATE_LINES), ("@clip_image", CLIP_IMAGE_LINES),
+                       ("@workbench_audio", WORKBENCH_AUDIO_LINES)):
         got = [line.strip() for line in _matcher_body(code, name).splitlines() if line.strip()]
         assert got == want, (name, got)
     # 其余路径：跟接口进程的 MAX_BODY_BYTES 一样
@@ -698,7 +708,7 @@ def test_caddy_body_limit_matches_api():
     neg = [line.strip() for line in _matcher_body(code, "@not_private_put").splitlines() if line.strip()]
     assert neg == NOT_BIG_LINES, neg
     # 不在 handle 里另设上限，也没有不带匹配器的 request_body
-    assert len(re.findall(r"^\s*request_body\b", code, re.M)) == 4
+    assert len(re.findall(r"^\s*request_body\b", code, re.M)) == 5
 
 
 def test_caddy_buffers_bodies_except_private_put():
@@ -710,7 +720,7 @@ def test_caddy_buffers_bodies_except_private_put():
     m = re.findall(r"^\s*request_buffers\s+(\d+)(KiB|MiB)\s*$", other, re.M)
     assert len(m) == 1, other
     assert int(m[0][0]) * _SIZE_UNITS[m[0][1]] == api_app.MAX_BODY_BYTES
-    for name in ("@private_put", "@clip_create", "@clip_image"):
+    for name in ("@private_put", "@clip_create", "@clip_image", "@workbench_audio"):
         assert "request_buffers" not in _handle_block(code, name)
         assert "header_up X-Forwarded-For {remote_host}" in _handle_block(code, name)
         assert "header_up Host {host}" in _handle_block(code, name)
@@ -883,7 +893,8 @@ def test_make_release_package_contents(tmp_path):
     rel = {n[len(prefix):] for n in names if n.startswith(prefix)}
     for must in ("bin/spark-cloud", "cloud/__main__.py", "cloud/api/server.py", "cloud/worker/main.py",
                  "cloud/processing/seam.py", "core/__init__.py", "apps/__init__.py", "apps/summit/pipeline.py",
-                 "requirements.txt"):
+                 "apps/insight/pipeline.py", "apps/insight/llm.py", "apps/insight/vault.py",
+                 "apps/insight/output_paths.py", "requirements.txt"):
         assert must in rel, must
     for n in rel:
         parts = n.split("/")
@@ -892,7 +903,11 @@ def test_make_release_package_contents(tmp_path):
         assert not parts[-1].startswith("test_") and parts[-1] != "conftest.py", n
         assert parts[0] in ("", "bin", "cloud", "core", "apps", "requirements.txt"), n
         if parts[0] == "apps" and len(parts) > 2:
-            assert parts[1] == "summit", n
+            assert parts[1] in {"summit", "insight"}, n
+            if parts[1] == "insight":
+                assert len(parts) == 3 and parts[-1] in {
+                    "__init__.py", "llm.py", "output_paths.py", "pipeline.py", "vault.py",
+                }, n
     # 不覆盖已有的包
     again = subprocess.run([_bash(), str(MAKE_RELEASE), "HEAD", str(tmp_path)], capture_output=True, text=True,
                            timeout=120)
@@ -1139,12 +1154,12 @@ def test_caddy_everything_else_is_still_404_and_nothing_reaches_console():
     code = _caddy_code()
     tail = code.split("\n\thandle {", 1)[1]
     assert re.match(r"\s*respond 404\s*\}", tail)
-    # reverse_proxy 仍然只有两个，都是 8780；找回密码那一段里没有
+    # reverse_proxy 都指向 8780；找回密码那一段里没有
     assert "reverse_proxy" not in _reset_handle()
-    assert re.findall(r"reverse_proxy\s+(\S+)", code) == [f"127.0.0.1:{config.DEFAULT_PORT}"] * 4
+    assert re.findall(r"reverse_proxy\s+(\S+)", code) == [f"127.0.0.1:{config.DEFAULT_PORT}"] * 5
     assert str(config.DEFAULT_CONSOLE_PORT) not in _caddy_text_without_console_snippet()
     assert not re.search(r"(?<!\d)87(8[1-9]|9\d)(?!\d)", code)
-    # @api_other 的条件：只排除放大上限的三条
+    # @api_other 的条件：只排除放大上限的路径
     other = [line.strip() for line in _matcher_body(code, "@api_other").splitlines() if line.strip()]
     assert other == ["path /api/v1/*", *NOT_BIG_LINES], other
 

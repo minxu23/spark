@@ -40,6 +40,48 @@ const PROXY_PREFIXES = [
   '/static',
 ];
 
+const CLOUD_API_PREFIX = '/cloud-api';
+const CLOUD_API_METHODS = new Map([
+  ['/health', ['GET']],
+  ['/auth/login', ['POST']],
+  ['/auth/register', ['POST']],
+  ['/auth/logout', ['POST']],
+  ['/catalog', ['GET']],
+  ['/latest', ['GET']],
+  ['/public/file', ['GET']],
+  ['/account/nickname', ['PUT']],
+  ['/square', ['GET']],
+  ['/recommend', ['POST', 'DELETE']],
+  ['/recommendations', ['GET']],
+  ['/private/tree', ['GET']],
+  ['/private/usage', ['GET']],
+  ['/private/file', ['GET', 'PUT', 'DELETE']],
+  ['/private/trash', ['GET']],
+  ['/workbench/reports', ['GET', 'POST']],
+  ['/workbench/meeting-topics', ['POST']],
+  ['/workbench/transcriptions', ['POST', 'PUT']],
+  ['/workbench/transcription-links', ['POST']],
+  ['/workbench/subscriptions', ['GET', 'POST']],
+  ['/workbench/subscription-inbox', ['GET']],
+  ['/workbench/subscription-library', ['GET']],
+  ['/reading/flags', ['GET', 'PUT']],
+  ['/reading/jottings', ['GET', 'POST', 'PUT']],
+  ['/reading/annotations', ['GET', 'PUT']],
+]);
+const TRASH_ITEM_ROUTE = /^\/private\/trash\/[0-9]{8}-[0-9]{6}-[a-f0-9]{16}(\/restore)?$/;
+
+function cloudMethods(route) {
+  if (/^\/follows\/[A-Za-z0-9_-]+$/.test(route)) return ['PUT', 'DELETE'];
+  if (/^\/workbench\/subscriptions\/[0-9a-f]{32}$/.test(route)) return ['PUT', 'DELETE'];
+  if (/^\/workbench\/subscriptions\/[0-9a-f]{32}\/items$/.test(route)) return ['GET'];
+  if (/^\/workbench\/subscriptions\/[0-9a-f]{32}\/candidates$/.test(route)) return ['GET', 'POST'];
+  if (/^\/workbench\/meeting-topics\/[0-9a-f]{32}$/.test(route)) return ['GET'];
+  if (/^\/workbench\/transcriptions\/[0-9a-f]{32}$/.test(route)) return ['DELETE'];
+  const trashItem = TRASH_ITEM_ROUTE.exec(route);
+  if (trashItem) return [trashItem[1] ? 'POST' : 'DELETE'];
+  return CLOUD_API_METHODS.get(route);
+}
+
 export function extractHostname(hostHeader = '') {
   const host = String(hostHeader).trim().toLowerCase();
   if (!host) return '';
@@ -98,7 +140,7 @@ function checkLocalRequest(req, res) {
   return true;
 }
 
-function forwardToUpstream(req, res, upstreamUrl, pathname, apiToken) {
+function forwardToUpstream(req, res, upstreamUrl, pathname, apiToken, cloudPath) {
   const isHttps = upstreamUrl.protocol === 'https:';
   const client = isHttps ? https : http;
 
@@ -110,6 +152,10 @@ function forwardToUpstream(req, res, upstreamUrl, pathname, apiToken) {
   if (apiToken) {
     headers.authorization = `Bearer ${apiToken}`;
   }
+  if (cloudPath) {
+    delete headers.cookie;
+    delete headers.referer;
+  }
   // Remove hop-by-hop headers when re-issuing request
   delete headers.connection;
 
@@ -119,7 +165,7 @@ function forwardToUpstream(req, res, upstreamUrl, pathname, apiToken) {
       hostname: upstreamUrl.hostname,
       port: upstreamUrl.port || (isHttps ? 443 : 80),
       method: req.method,
-      path: req.url,
+      path: cloudPath ?? req.url,
       headers,
     },
     (proxyRes) => {
@@ -156,8 +202,54 @@ function forwardToUpstream(req, res, upstreamUrl, pathname, apiToken) {
   req.on('aborted', () => {
     proxyReq.destroy();
   });
+  if (cloudPath) {
+    const uploading = (req.method === 'PUT' && cloudPath.startsWith('/api/v1/private/file?'))
+      || (req.method === 'POST' && cloudPath === '/api/v1/workbench/transcriptions');
+    proxyReq.setTimeout(uploading ? 330000 : 25000, () => proxyReq.destroy(new Error('Spark Cloud request timed out')));
+    res.on('close', () => {
+      if (!res.writableEnded) proxyReq.destroy();
+    });
+  }
 
   req.pipe(proxyReq);
+}
+
+export function createCloudApiHandler(baseUrl = process.env.SPARK_CLOUD_URL) {
+  const upstream = baseUrl ? new URL(baseUrl) : null;
+  if (upstream && (upstream.protocol !== 'https:' || upstream.href !== `${upstream.origin}/`)) {
+    throw new Error('SPARK_CLOUD_URL 必须是 HTTPS 服务根地址，例如 https://spark.example.com');
+  }
+
+  return (req, res) => {
+    const url = new URL(req.url || '/', 'http://127.0.0.1');
+    if (url.pathname === '/cloud-reset') {
+      if (!checkLocalRequest(req, res)) return true;
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        sendJson(res, 405, { error: '方法不支持' });
+      } else if (!upstream) {
+        sendJson(res, 503, { error: '启动 Spark Web 时请设置 SPARK_CLOUD_URL' });
+      } else {
+        res.writeHead(302, { Location: new URL('/account/reset/', upstream).href, 'Referrer-Policy': 'no-referrer' });
+        res.end();
+      }
+      return true;
+    }
+    if (url.pathname !== CLOUD_API_PREFIX && !url.pathname.startsWith(`${CLOUD_API_PREFIX}/`)) return false;
+    if (!checkLocalRequest(req, res)) return true;
+
+    const route = url.pathname.slice(CLOUD_API_PREFIX.length);
+    const methods = cloudMethods(route);
+    if (!methods) {
+      sendJson(res, 404, { error: '找不到此云端接口' });
+    } else if (!methods.includes(req.method)) {
+      sendJson(res, 405, { error: '方法不支持' });
+    } else if (!upstream) {
+      sendJson(res, 503, { error: '启动 Spark Web 时请设置 SPARK_CLOUD_URL' });
+    } else {
+      forwardToUpstream(req, res, upstream, url.pathname, '', `/api/v1${route}${url.search}`);
+    }
+    return true;
+  };
 }
 
 function serveStaticFile(res, filePath, method) {
@@ -199,8 +291,10 @@ export function createAppServer(options = {}) {
   const distDir = path.resolve(options.distDir || DEFAULT_DIST);
   const upstreamUrl = new URL(options.upstreamUrl || DEFAULT_UPSTREAM);
   const apiToken = options.apiToken ?? (process.env.SPARK_API_TOKEN || '');
+  const handleCloudApi = createCloudApiHandler(options.cloudUrl);
 
   return http.createServer((req, res) => {
+    if (handleCloudApi(req, res)) return;
     if (!checkLocalRequest(req, res)) return;
 
     const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
@@ -249,8 +343,10 @@ if (isMain) {
   const host = process.env.SPARK_WEB_HOST || '127.0.0.1';
   const port = Number(process.env.SPARK_WEB_PORT || 8761);
   const upstreamUrl = new URL(DEFAULT_UPSTREAM);
-  const server = createAppServer({ upstreamUrl: upstreamUrl.origin });
+  const cloudUrl = process.env.SPARK_CLOUD_URL;
+  const server = createAppServer({ upstreamUrl: upstreamUrl.origin, cloudUrl });
   server.listen(port, host, () => {
     console.log(`Spark Web 运行在 http://${host}:${port}（上游 API：${upstreamUrl.origin}）`);
+    if (cloudUrl) console.log(`Spark Cloud 入口 http://${host}:${port}/cloud → ${cloudUrl}`);
   });
 }

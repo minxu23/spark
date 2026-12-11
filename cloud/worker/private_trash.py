@@ -1,6 +1,6 @@
 """worker 每天一次的私有区清理（v0.4 第 3 批，docs/云端规格/v0.4-私有区上传和回收区.md 2.6 节）。
 
-cloud/worker/ 里只有这个文件导入 cloud.private（tests/test_cloud_isolation.py 管着），而且只调两件事：
+私有区的回收清理集中在这个文件，只调两件事：
 - trash.expire：清掉进回收区满 private_trash_days 天的格子，每个写一行审计 private.trash_expired（actor 是 worker）。
 - files.sweep_stale_tmp：清掉 tmp/ 里一小时以前的临时文件（进程被杀留下的）。以前只在这个账号再传大文件时清，
   孤儿临时文件会一直占用量。

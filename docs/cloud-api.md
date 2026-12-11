@@ -357,3 +357,25 @@
   `Content-Security-Policy: default-src 'none'; …; frame-ancestors 'none'; form-action 'none'; sandbox`。`Server` 只写 `Spark`。
 - **日志**：每个请求一行「方法 路径 状态 来源」，路径不带网址参数，控制字符转成 `\xNN`。不记请求体、请求头。出错只记异常的类名，不记堆栈。werkzeug 自带的访问日志关掉了。审计（谁登录了）在数据库的 `audit_log` 表里，由 `cloud/accounts` 写。
 - 第 1 步没有写内容的接口，所以不接幂等记录。以后接的时候要把 `/auth/*` 排除在外（登录返回里有令牌）。私有区的写、删靠条件（`If-Match`、`If-None-Match`）防重发，也不接幂等记录。
+
+## 私有工作台（v0.5）
+
+全部要登录。后台任务由单独的 `spark-workbench` 进程做，接口只收任务、查状态。钥匙文件 `SPARK_CLOUD_REPORT_KEY_FILE` 不在时，写入类接口回 503。细节见 `docs/云端规格/v0.5-私有工作台.md`。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET、POST | `/workbench/reports` | 报告任务列表；提交洞察、复盘（带用户的 API 密钥和同意标记） |
+| POST | `/workbench/meeting-topics` | 提交会议整理的预览；`GET …/<preview_id>` 查结果 |
+| POST、PUT | `/workbench/transcriptions` | 上传录音排队；`PUT` 的 `action` 为 `pause`、`resume`、`stop` |
+| DELETE | `/workbench/transcriptions/<job_id>` | 把未开始的录音移出队列 |
+| POST | `/workbench/transcription-links` | 提交录音链接（只收 HTTPS） |
+| GET、POST | `/workbench/subscriptions` | 私人订阅列表、新增 |
+| PUT、DELETE | `/workbench/subscriptions/<feed_id>` | 修改、删除 |
+| GET、POST | `/workbench/subscriptions/<feed_id>/candidates` | 候选集 |
+| GET | `/workbench/subscriptions/<feed_id>/items` | 条目 |
+| GET | `/workbench/subscription-inbox`、`/workbench/subscription-library` | 收件箱、库 |
+| GET、PUT | `/reading/annotations`、`/reading/flags` | 批注、已读标记 |
+| GET、POST、PUT | `/reading/jottings` | 随手记 |
+
+- 用户提交的 API 密钥由服务器加密保存，任务结束、失败或账号停用时清掉。
+- 进程重启时正在跑的任务标为失败，用户重新提交。

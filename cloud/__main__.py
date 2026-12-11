@@ -62,6 +62,8 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common(worker)
     config.add_worker_options(worker)
     worker.add_argument("--once", action="store_true", help="只跑一轮就退出")
+    wb = sub.add_parser("workbench", help="私有工作台进程：用户的报告、会议整理、录音转写和私人订阅（不监听端口）")
+    _add_common(wb)
     mailer = sub.add_parser("mailer", help="发信进程：发忘记密码的验证码邮件（不监听端口）")
     _add_common(mailer)
     mailer.add_argument("--once", action="store_true", help="只发一趟就退出")
@@ -108,6 +110,9 @@ def main(argv: Optional[Sequence[str]] = None, env=None) -> int:
         return console_server.run(cfg, console_cfg)
     if args.command == "worker":                         # 第 6 批：处理进程（cloud/worker/main.py）
         return worker_main.run(args, cfg, env, keys=keys)
+    if args.command == "workbench":                      # 私有工作台（cloud/workbench/main.py）
+        from cloud.workbench import main as workbench_main
+        return workbench_main.run(args, cfg, env)
     if args.command == "mailer":                         # 发邮件那一批：发信进程（cloud/mailer/main.py）
         return mailer_main.run(args, cfg, env, secret=keys)
     if args.command == "admin" and admin_cli.group_of(args) in admin_cli.COMMANDS:
