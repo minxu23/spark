@@ -110,10 +110,12 @@ DEFAULT_PRIVATE_PDF_MB = 50
 MAX_PRIVATE_UPLOAD_MB = 1024             # 图片、PDF 的上限只挡写错的数；调大要跟着改 Caddyfile 的 max_size
 DEFAULT_PRIVATE_MAX_ENTRIES = 50_000
 DEFAULT_PRIVATE_TRASH_DAYS = 30
+# 私有录音转写用的模型名。写在配置里，换名字不用改代码；默认值要用真密钥传一段短录音试通才算验证过。
+DEFAULT_PRIVATE_TRANSCRIBE_MODEL = "gpt-transcribe"
 MAX_PRIVATE_TRASH_DAYS = 3650             # 只挡写错的数
 MAX_PRIVATE_MAX_ENTRIES = 10_000_000     # 只挡写错的数
 PRIVATE_FILE_KEYS = ("private_quota_mb", "private_file_mb", "private_max_entries", "private_image_mb",
-                     "private_pdf_mb", "private_trash_days")
+                     "private_pdf_mb", "private_trash_days", "private_transcribe_model")
 DEFAULT_CONSOLE_PORT = 8781
 CONSOLE_FILE_KEYS = ("console_port",)
 MICROS_PER_USD = 1_000_000
@@ -148,6 +150,7 @@ ENV_PRIVATE_MAX_ENTRIES = "SPARK_CLOUD_PRIVATE_MAX_ENTRIES"
 ENV_PRIVATE_IMAGE_MB = "SPARK_CLOUD_PRIVATE_IMAGE_MB"
 ENV_PRIVATE_PDF_MB = "SPARK_CLOUD_PRIVATE_PDF_MB"
 ENV_PRIVATE_TRASH_DAYS = "SPARK_CLOUD_PRIVATE_TRASH_DAYS"
+ENV_PRIVATE_TRANSCRIBE_MODEL = "SPARK_CLOUD_PRIVATE_TRANSCRIBE_MODEL"
 ENV_CONSOLE_PORT = "SPARK_CLOUD_CONSOLE_PORT"
 # 发信进程（mailer）的 SMTP 密码。只从 mailer 自己的环境变量读（cloud/mailer/main.py），不读 cloud.json
 ENV_SMTP_PASSWORD = "SPARK_CLOUD_SMTP_PASSWORD"
@@ -359,7 +362,15 @@ class PrivateConfig:
     image_mb: int = DEFAULT_PRIVATE_IMAGE_MB
     pdf_mb: int = DEFAULT_PRIVATE_PDF_MB
     trash_days: int = DEFAULT_PRIVATE_TRASH_DAYS
+    transcribe_model: str = DEFAULT_PRIVATE_TRANSCRIBE_MODEL
     sources: dict = field(default_factory=dict, compare=False)
+
+
+def _model_name(value, where: str) -> str:
+    text = str(value).strip()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", text):
+        raise ConfigError(f"{where}：转写模型名只能是字母、数字、点、下划线和连字符，最长 64 个字符")
+    return text
 
 
 def _mb(lo: int, hi: int, what: str):
@@ -399,6 +410,8 @@ def load_private(cfg: CloudConfig, env: Optional[Mapping[str, str]] = None) -> P
                     _mb(1, MAX_PRIVATE_UPLOAD_MB, "私有区单个 PDF 的上限（MB）")),
         trash_days=pick("private_trash_days", ENV_PRIVATE_TRASH_DAYS, DEFAULT_PRIVATE_TRASH_DAYS,
                         _mb(1, MAX_PRIVATE_TRASH_DAYS, "回收区保留的天数")),
+        transcribe_model=pick("private_transcribe_model", ENV_PRIVATE_TRANSCRIBE_MODEL,
+                              DEFAULT_PRIVATE_TRANSCRIBE_MODEL, _model_name),
         sources=sources,
     )
 

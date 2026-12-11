@@ -305,8 +305,9 @@ def private_report(kind: str, title: str, materials: dict[str, str], api_key: st
         text = materials[path]
         header = clips.frontmatter(text)
         tags = header.get("tags") or []
+        folder = path.split("/")[1] if path.count("/") >= 2 else (path.split("/")[0] if "/" in path else "私有库")
         items.append({**meta, "date": meta["date"].replace("-", ""), "clipped": meta["date"],
-                      "source": path.split("/")[1], "show": path.split("/")[1],
+                      "source": folder, "show": folder,
                       "tags": [tag for tag in tags if isinstance(tag, str)] if isinstance(tags, list) else [],
                       "note": str(header.get("note") or ""), "summary": "", "body": text[:6000],
                       "excerpt": text[:1200], "mine": review.reading_notes(text), "tldr": ""})
@@ -392,6 +393,9 @@ def private_meeting(title: str, transcript: str, api_key: str, model: str,
     return f"# {title}\n\n{notes}\n"
 
 
+TRANSCRIBE_MODEL = "gpt-transcribe"   # 工作台进程启动时按配置 private_transcribe_model 覆盖
+
+
 def private_transcription(content: bytes, ext: str, mime: str, api_key: str) -> str:
     """Send one bounded recording to the fixed OpenAI transcription endpoint."""
     import http.client
@@ -399,7 +403,7 @@ def private_transcription(content: bytes, ext: str, mime: str, api_key: str) -> 
 
     # Reuse the desktop ASR multipart framing. A synthetic filename keeps the user's original name private.
     body, form_type = asr_backends._encode_multipart(
-        [("model", "gpt-transcribe")], [("file", "recording" + ext, mime, content)],
+        [("model", TRANSCRIBE_MODEL)], [("file", "recording" + ext, mime, content)],
     )
     connection = http.client.HTTPSConnection("api.openai.com", timeout=120)
     try:

@@ -79,10 +79,6 @@ def run(args, cfg: config.CloudConfig, env: Optional[Mapping[str, str]] = None, 
         signal.signal(signal.SIGTERM, on_signal)
         signal.signal(signal.SIGINT, on_signal)
     worker = scheduler.Worker(st, stop=stop, log=_log)
-    workbench_thread = None
-    if not getattr(args, "once", False):
-        from cloud.worker import workbench
-        workbench_thread = workbench.start(cfg, env, stop, _log)
     try:
         if getattr(args, "once", False):
             worker.run_once()
@@ -96,9 +92,5 @@ def run(args, cfg: config.CloudConfig, env: Optional[Mapping[str, str]] = None, 
     except FileNotFoundError as e:
         print(f"spark-cloud worker：{e}", file=sys.stderr)
         return EXIT_FAIL
-    finally:
-        if workbench_thread is not None:
-            stop.set()
-            workbench_thread.join(timeout=55)
     _log("worker 已退出")
     return EXIT_OK

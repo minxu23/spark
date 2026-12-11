@@ -1,7 +1,6 @@
 import react from '@vitejs/plugin-react';
 import type { HttpProxy, ProxyOptions } from 'vite';
 import { defineConfig } from 'vite';
-import { createCloudApiHandler } from './server.mjs';
 
 const upstream = new URL(process.env.SPARK_SERVER_URL || 'http://127.0.0.1:8760');
 
@@ -35,15 +34,7 @@ function proxyOptions(rewriteCsp = false): ProxyOptions {
 }
 
 export default defineConfig({
-  plugins: [react(), {
-    name: 'spark-cloud-proxy',
-    configureServer(server) {
-      const handleCloudApi = createCloudApiHandler();
-      server.middlewares.use((req, res, next) => {
-        if (!handleCloudApi(req, res)) next();
-      });
-    },
-  }],
+  plugins: [react()],
   server: {
     host: '127.0.0.1',
     port: 5173,

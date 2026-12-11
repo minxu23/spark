@@ -158,18 +158,52 @@ def _expire(conn, timestamp: int) -> None:
     )
 
 
-def recover(conn) -> None:
-    """Call only while holding the workbench-worker process lock."""
+def _staged_audio(rows) -> list[tuple[str, str]]:
+    staged = []
+    for row in rows:
+        try:
+            source = json.loads(row["sources"])
+        except ValueError:
+            continue
+        if isinstance(source, dict) and isinstance(source.get("audio"), str):
+            staged.append((row["account_id"], source["audio"]))
+    return staged
+
+
+def recover(conn) -> list[tuple[str, str]]:
+    """Call only while holding the workbench-worker process lock.
+    重启时正在跑的任务一律标为失败，不自动重试：转写会花用户的钱，一个让进程崩溃的录音不能每次重启都再跑一遍。
+    返回被标为失败的转写任务暂存的录音 [(账号, 文件名)]，由调用方删文件。"""
     with transaction(conn):
-        conn.execute(
-            "UPDATE private_report_jobs SET status = 'queued', updated_at = ?"
-            " WHERE status = 'running' AND kind = 'transcribe'", (now(),),
-        )
+        staged = _staged_audio(conn.execute(
+            "SELECT account_id, sources FROM private_report_jobs WHERE status = 'running' AND kind = 'transcribe'"
+        ).fetchall())
         conn.execute(
             "UPDATE private_report_jobs SET status = 'failed', credential = NULL, sources = '[]', updated_at = ?,"
-            " error = '服务重启中断了任务，请先在私有库检查结果，再决定是否重试' WHERE status = 'running'",
+            " error = CASE WHEN kind = 'transcribe' THEN '服务重启中断了转写，请重新提交'"
+            " ELSE '服务重启中断了任务，请先在私有库检查结果，再决定是否重试' END WHERE status = 'running'",
             (now(),),
         )
+    return staged
+
+
+def purge_inactive(conn) -> list[tuple[str, str]]:
+    """账号已停用时：排队中的任务标为失败并清掉密钥，订阅停用并清掉里面的密钥。
+    返回这些任务暂存的录音 [(账号, 文件名)]，由调用方删文件。"""
+    inactive = "SELECT id FROM accounts WHERE status <> 'active'"
+    with transaction(conn):
+        staged = _staged_audio(conn.execute(
+            "SELECT account_id, sources FROM private_report_jobs WHERE status = 'queued'"
+            f" AND account_id IN ({inactive})"
+        ).fetchall())
+        conn.execute(
+            "UPDATE private_report_jobs SET status = 'failed', credential = NULL, sources = '[]', updated_at = ?,"
+            f" error = '账号已停用，任务已取消' WHERE status = 'queued' AND account_id IN ({inactive})", (now(),),
+        )
+        conn.execute(
+            f"UPDATE private_feeds SET enabled = 0, config = X'' WHERE account_id IN ({inactive}) AND length(config) > 0"
+        )
+    return staged
 
 
 def claim(conn) -> dict | None:

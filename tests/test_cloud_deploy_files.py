@@ -34,6 +34,7 @@ sys.path.insert(0, str(ROOT))
 
 from cloud import config  # noqa: E402
 from cloud.processing import policy  # noqa: E402
+from cloud.private import report_jobs  # noqa: E402
 
 DEPLOY = ROOT / "cloud" / "deploy"
 API_UNIT = DEPLOY / "spark-api.service"
@@ -98,6 +99,8 @@ HOSTNAME = re.compile(r"(?<![A-Za-z0-9@.-])((?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[
 ALLOWED_DOMAIN_SUFFIXES = (
     "python.org",              # 下载 Python 源码
     "openrouter.ai",           # 模型 API 官方地址（文档里提到）
+    "api.openai.com",          # 私有录音转写固定用的 OpenAI 官方接口（cloud/processing/seam.py）
+    "www.youtube.com",         # 会议链接引用只认 YouTube 官方的 /watch 链接（cloud/workbench/links.py）
     "googleapis.com",          # gcloud services enable、监控指标名
     "iam.gserviceaccount.com",  # 服务账号的固定后缀
     "smtp.sendgrid.net",       # 默认发信服务 SendGrid 的 SMTP 服务器（官方文档 2026-12-05 核对过）
@@ -501,7 +504,11 @@ _API_ONLY_KEYS = {("Unit", "Description"), ("Service", "ExecStart"), ("Service",
 
 
 def _unit_pairs(unit: dict) -> set:
-    return {(sec, k, v) for sec, items in unit.items() for k, v in items if (sec, k) not in _API_ONLY_KEYS}
+    # 工作台的密钥文件只给接口单元（加密用户提交的密钥）；管理后台不读它
+    wb = {("Service", "SupplementaryGroups", "spark-wb"),
+          ("Service", "Environment", "SPARK_CLOUD_REPORT_KEY_FILE=/etc/spark/report.key")}
+    return {(sec, k, v) for sec, items in unit.items() for k, v in items
+            if (sec, k) not in _API_ONLY_KEYS and (sec, k, v) not in wb}
 
 
 def test_console_unit_like_api_without_secrets():
@@ -553,7 +560,7 @@ def test_worker_unit_reads_secrets_only_via_fetch():
 
 def test_unit_env_names_match_config():
     known = {getattr(config, n) for n in dir(config) if n.startswith("ENV_")}
-    known |= {policy.ENV_OPENROUTER_KEY, policy.ENV_ASR_KEY}
+    known |= {policy.ENV_OPENROUTER_KEY, policy.ENV_ASR_KEY, report_jobs.KEY_ENV}
     for path in _files():
         for name in re.findall(r"\bSPARK_CLOUD_[A-Z_]+\b", _text(path)):
             assert name in known, f"{path.name} 里的 {name} 不在 cloud/config.py、policy.py 里"

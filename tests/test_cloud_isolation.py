@@ -680,12 +680,10 @@ def test_9_private_py不读请求里的账号字段():
 
 def test_9_worker和processing不导入private():
     # 私有区后台任务只通过这两个专用入口访问私有库。
+    # 私有工作台是单独的进程（cloud/workbench/），公共 worker 里只剩每天清回收区这一个入口。
     allowed = {
         "cloud/worker/private_trash.py": {"cloud.private", "cloud.private.files",
                                           "cloud.private.trash", "cloud.private.vaults"},
-        "cloud/worker/workbench.py": {"cloud.private", "cloud.private.audio", "cloud.private.feeds",
-                                     "cloud.private.files", "cloud.private.meeting_previews",
-                                     "cloud.private.report_jobs", "cloud.private.vaults"},
     }
     for sub in ("worker", "processing"):
         files_ = _py(CLOUD / sub)

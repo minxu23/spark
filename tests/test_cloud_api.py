@@ -53,6 +53,19 @@ V03B = [("PUT", "/api/v1/account/nickname"), ("POST", "/api/v1/recommend"), ("DE
 # v0.3 第 c 批：剪藏推荐进广场（tests/test_cloud_square_clips.py）
 V03C = [("POST", "/api/v1/square/clips"), ("PUT", "/api/v1/square/clips/<draft_id>/images/<name>"),
         ("POST", "/api/v1/square/clips/<draft_id>/publish")]
+# 私有工作台和阅读列表（tests/test_cloud_workbench.py）
+WORKBENCH = [(m, f"/api/v1/{r}") for m, r in [
+    ("GET", "reading/annotations"), ("PUT", "reading/annotations"), ("GET", "reading/flags"), ("PUT", "reading/flags"),
+    ("GET", "reading/jottings"), ("POST", "reading/jottings"), ("PUT", "reading/jottings"),
+    ("POST", "workbench/meeting-topics"), ("GET", "workbench/meeting-topics/<preview_id>"),
+    ("GET", "workbench/reports"), ("POST", "workbench/reports"),
+    ("GET", "workbench/subscription-inbox"), ("GET", "workbench/subscription-library"),
+    ("GET", "workbench/subscriptions"), ("POST", "workbench/subscriptions"),
+    ("DELETE", "workbench/subscriptions/<feed_id>"), ("PUT", "workbench/subscriptions/<feed_id>"),
+    ("GET", "workbench/subscriptions/<feed_id>/candidates"), ("POST", "workbench/subscriptions/<feed_id>/candidates"),
+    ("GET", "workbench/subscriptions/<feed_id>/items"), ("POST", "workbench/transcription-links"),
+    ("POST", "workbench/transcriptions"), ("PUT", "workbench/transcriptions"),
+    ("DELETE", "workbench/transcriptions/<job_id>")]]
 
 
 @pytest.fixture(autouse=True)
@@ -145,7 +158,7 @@ def test_接口清单_只有方案5_2节列的():
     for rule in app.url_map.iter_rules():
         for m in rule.methods - {"HEAD"}:
             got.add((m, rule.rule))
-    assert got == set(OPEN + PROTECTED + STEP2_CATALOG + STEP2_PRIVATE + V03B + V03C)
+    assert got == set(OPEN + PROTECTED + STEP2_CATALOG + STEP2_PRIVATE + V03B + V03C + WORKBENCH)
 
 
 @pytest.mark.parametrize("path", ["/", "/api/v1", "/api/v1/", "/api/v1/nope", "/api/v1/health/", "/api/v1/auth",

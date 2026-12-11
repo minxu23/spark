@@ -10,7 +10,7 @@ from cloud import db
 from cloud.accounts import passwords, service, sessions
 from cloud.api.app import create_app
 from cloud.private import files, report_jobs
-from cloud.worker.workbench import run_one, run_preview_once
+from cloud.workbench.runner import run_one, run_preview_once
 
 DOMAIN = "spark.example.com"
 REPORTS = "/api/v1/workbench/reports"
@@ -264,7 +264,7 @@ def test_transcription_staging_and_cleanup(setup, monkeypatch, provider_fails):
 def test_private_feed_roundtrip(setup, monkeypatch, kind):
     from cloud.processing import seam
     from cloud.worker import urlguard
-    from cloud.worker.workbench import run_feed_once
+    from cloud.workbench.runner import run_feed_once
     from core import llm
 
     root, app, (alice, bob) = setup
@@ -492,6 +492,7 @@ def test_pause_transcription_queue_and_resume_after_restart(setup, monkeypatch):
     from cloud.private import files, vaults
     from cloud.processing import seam
     from cloud.worker import urlguard
+    from cloud.workbench import runner
 
     root, app, (alice, bob) = setup
     client = app.test_client()
@@ -555,26 +556,28 @@ def test_pause_transcription_queue_and_resume_after_restart(setup, monkeypatch):
         assert once() and submitted == [recording]
         assert not once() and submitted == [recording]
         assert action(alice, "resume").json["paused"] is False
+        # 重启时正在跑的转写不再自动重跑：标为失败，用户重新提交
         claimed = report_jobs.claim(conn)
         assert claimed["id"] == first["id"]
-        report_jobs.recover(conn)
-        assert once() and submitted == [recording, recording]
-        assert not once() and submitted == [recording, recording]
-        assert action(alice, "resume").json["paused"] is False
-        assert once() and submitted[-1] == b"test remote bytes"
+        runner.remove_staged(str(root), report_jobs.recover(conn), pytest.fail)
+        row = conn.execute("SELECT status, credential, error FROM private_report_jobs WHERE id = ?",
+                           (first["id"],)).fetchone()
+        assert row["status"] == "failed" and row["credential"] is None and "重新提交" in row["error"]
+        assert once() and submitted == [recording, b"test remote bytes"]
+        assert not once() and len(submitted) == 2
     a_jobs = {row["id"]: row for row in call(client, "GET", REPORTS, alice).json["jobs"]}
     b_jobs = {row["id"]: row for row in call(client, "GET", REPORTS, bob).json["jobs"]}
     assert set(b_jobs) == {bob_job["id"]}
-    for job_id in (first["id"], second.json["id"]):
-        job = a_jobs[job_id]
-        assert job["status"] == "done"
-        assert "续跑" in read_owned(client, alice, bob, job["path"])
+    assert a_jobs[first["id"]]["status"] == "failed"
+    assert a_jobs[second.json["id"]]["status"] == "done"
+    assert "续跑" in read_owned(client, alice, bob, a_jobs[second.json["id"]]["path"])
     assert "移出转写队列" in a_jobs[discarded["id"]]["error"]
     assert not list((root / "users").glob("*/tmp/audio-*.tmp"))
 
 
 def test_private_feed_discovers_site_feed_and_apple_podcast(monkeypatch):
-    from cloud.worker import private_feed, urlguard
+    from cloud.workbench import feed as private_feed
+    from cloud.worker import urlguard
     article = "https://journal.example.org/"
     feed = "https://journal.example.org/feed.xml"
     apple = "https://podcasts.apple.com/us/podcast/fixture/id123456"
@@ -730,8 +733,8 @@ def test_meeting_only_saves_transcript_without_provider_key_or_consent(setup, mo
 
 
 def test_manual_feed_preview_and_selected_import_are_account_scoped(setup, monkeypatch):
-    from cloud.worker import private_feed
-    from cloud.worker.workbench import run_feed_once
+    from cloud.workbench import feed as private_feed
+    from cloud.workbench.runner import run_feed_once
 
     root, app, (alice, bob) = setup
     client = app.test_client()
@@ -769,7 +772,7 @@ def test_manual_feed_preview_and_selected_import_are_account_scoped(setup, monke
 
 def test_temporary_capture_finishes_once_and_clears_processing_key(setup, monkeypatch):
     from cloud.worker import urlguard
-    from cloud.worker.workbench import run_feed_once
+    from cloud.workbench.runner import run_feed_once
     from core import llm
 
     root, app, (alice, bob) = setup
@@ -849,3 +852,50 @@ def test_private_annotations_save_reflection_without_losing_marks(setup):
     assert response.json["items"][0]["notes"] == ["原批注"]
     assert response.json["reflection"] == payload["reflection"]
     assert call(client, "PUT", endpoint, alice, json=payload).status_code == 412
+
+
+def test_复盘_根目录的笔记不崩():
+    from cloud.processing import seam
+    seen = {}
+
+    def fake(prompt, *a, **k):
+        seen["prompt"] = prompt
+        return "# 标题\n正文"
+    import core.llm as llm
+    orig = llm.complete
+    llm.complete = fake
+    try:
+        out = seam.private_report("review", "t", {"笔记.md": "# 甲\n正文", "a/b.md": "# 乙\n正文"},
+                                  "k" * 20, "m", lambda: False, options={"variant": "picked"})
+    finally:
+        llm.complete = orig
+    assert "正文" in out
+
+
+def test_订阅_http音频不排转写():
+    from cloud.workbench import runner as workbench
+    class Boom:
+        def __getattr__(self, name):
+            raise AssertionError("不该入队")
+    entry = {"id": "x", "title": "t", "audio": "http://cdn.example/a.mp3", "ext": ".mp3"}
+    assert workbench._queue_episode(Boom(), None, "a", "f", "Spark/播客/x.md", entry, "k" * 20) is None
+
+
+def test_停用账号_排队任务取消_密钥清掉_订阅停用(setup):
+    from cloud.workbench import runner
+
+    root, app, (alice, bob) = setup
+    client = app.test_client()
+    sha = add_source(client, alice, "# 笔记\n正文")
+    bob_sha = add_source(client, bob, "# 笔记\n正文")
+    assert call(client, "POST", REPORTS, alice, json=body("insight", sha)).status_code == 202
+    assert call(client, "POST", REPORTS, bob, json=body("insight", bob_sha)).status_code == 202
+    with closing(db.connect(db.db_path(str(root)))) as conn:
+        ids = [r[0] for r in conn.execute("SELECT id FROM accounts ORDER BY email").fetchall()]
+        conn.execute("UPDATE accounts SET status = 'disabled' WHERE id = ?", (ids[0],))
+        conn.commit()
+        runner.purge_inactive(conn, str(root), pytest.fail)
+        rows = {r["account_id"]: r for r in conn.execute(
+            "SELECT account_id, status, credential FROM private_report_jobs").fetchall()}
+    assert rows[ids[0]]["status"] == "failed" and rows[ids[0]]["credential"] is None
+    assert rows[ids[1]]["status"] == "queued" and rows[ids[1]]["credential"] is not None

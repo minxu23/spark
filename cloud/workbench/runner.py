@@ -7,7 +7,7 @@ import hashlib
 import json
 import os
 import re
-import threading
+import time
 import unicodedata
 from contextlib import closing
 from datetime import datetime, timezone
@@ -16,10 +16,12 @@ from core.api_v1.errors import ApiError
 from cloud import config
 from cloud.db import connect, db_path, open_db
 from cloud.private import audio, feeds, files, meeting_previews, report_jobs, vaults
-from cloud.worker import private_feed, private_links, urlguard
+from cloud.workbench import feed as private_feed, links as private_links
+from cloud.worker import urlguard
 
 MAX_NOTE_CHARS = 12_000
 POLL_SECONDS = 2
+PURGE_SECONDS = 24 * 60 * 60
 FEED_BATCH = 5
 
 
@@ -284,8 +286,8 @@ def _markdown(entry, options, model, stop):
 
 
 def _queue_episode(conn, cipher, account_id, feed_id, path, entry, key):
-    if not (key and entry["audio"] and entry["ext"]):
-        return
+    if not (key and entry["audio"].startswith("https://") and entry["ext"]):
+        return   # 私人订阅只连 HTTPS；http 音频排了队也只会失败，还占转写名额
     job_input = {"linked": True, "ext": entry["ext"], "feed_id": feed_id,
                  "output": path[:-3] + " 文字记录.md"}
     report_jobs.enqueue(conn, cipher, account_id, "transcribe", entry["title"], job_input,
@@ -390,6 +392,19 @@ def run_preview_once(conn, cipher, stop, log):
     return True
 
 
+def remove_staged(data_root, staged, log) -> None:
+    for account_id, name in staged:
+        try:
+            audio.remove(vaults.locate(data_root, account_id), name)
+        except (OSError, ValueError, ApiError) as e:
+            log(f"暂存录音清理失败（{type(e).__name__}）")
+
+
+def purge_inactive(conn, data_root, log) -> None:
+    """每天一次：已停用或被删账号的任务和订阅，把用户的密钥清掉；暂存的录音一并删。"""
+    remove_staged(data_root, report_jobs.purge_inactive(conn), log)
+
+
 def run(data_root, cipher, model, limits, stop, log) -> None:
     open_db(data_root).close()
     lock_path = os.path.join(os.path.dirname(db_path(data_root)), "private-report-worker.lock")
@@ -400,11 +415,15 @@ def run(data_root, cipher, model, limits, stop, log) -> None:
         except BlockingIOError:
             return
         with closing(connect(db_path(data_root))) as conn:
-            report_jobs.recover(conn)
+            remove_staged(data_root, report_jobs.recover(conn), log)
             feeds.recover(conn)
             meeting_previews.recover(conn)
+            next_purge = 0.0
             while not stop.is_set():
                 try:
+                    if time.monotonic() >= next_purge:
+                        next_purge = time.monotonic() + PURGE_SECONDS
+                        purge_inactive(conn, data_root, log)
                     discovered = run_preview_once(conn, cipher, stop, log)
                     if stop.is_set():
                         break
@@ -422,14 +441,13 @@ def run(data_root, cipher, model, limits, stop, log) -> None:
 
 
 def start(cfg, env, stop, log):
+    """进程入口用：读密钥文件。没有密钥文件返回 None，进程不跑。有就在当前线程里一直跑到 stop 被置位。"""
     cipher = report_jobs.load_cipher()
     if cipher is None:
         return None
     private = config.load_private(cfg, env)
     limits = files.Limits.from_mb(private.quota_mb, private.file_mb, private.max_entries,
                                   private.image_mb, private.pdf_mb, private.trash_days)
-    thread = threading.Thread(
-        name="private-workbench", target=run, args=(cfg.data_root, cipher, cfg.model, limits, stop, log), daemon=True,
-    )
-    thread.start()
-    return thread
+    _seam().TRANSCRIBE_MODEL = private.transcribe_model
+    run(cfg.data_root, cipher, cfg.model, limits, stop, log)
+    return True

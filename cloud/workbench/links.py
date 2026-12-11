@@ -7,7 +7,8 @@ from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 from core import sources
-from cloud.worker import private_feed, urlguard
+from cloud.workbench import feed as private_feed
+from cloud.worker import urlguard
 
 MAX_DOCUMENT_BYTES = 2 * 1024 * 1024
 MAX_MATERIALS = 6
