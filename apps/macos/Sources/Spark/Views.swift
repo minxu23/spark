@@ -269,6 +269,8 @@ private struct ItemList: View {
         nonmutating set { if model.readPlace.isFeedFolder { feedSort = newValue } else { clipsSort = newValue } }
     }
     @State private var clipTag: String?
+    /// 按 Delete 键要删的那篇（先确认，同阅读栏「···」里的「删除」）
+    @State private var deleting: Item?
 
     /// 剪藏：按标签筛、按选的方式排；搜索结果和别的位置原样。信息订阅里有文章的也一样（同一种列表）
     private var clipMode: Bool {
@@ -393,10 +395,24 @@ private struct ItemList: View {
                   }
                 }
                 .listStyle(.inset)
+                // Delete 键：删当前选中的这一篇（折叠行不删）。能删的范围、确认框同阅读栏的「删除」
+                .onDeleteCommand {
+                    if model.canRetitle, model.pickedFold == nil, let item = model.pickedItem { deleting = item }
+                }
             }
         }
+        .confirmationDialog(deleting.map { "删掉这篇\(Place.articleKind($0.id))？" } ?? "删掉？",
+                            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                            presenting: deleting) { item in
+            Button("移到废纸篓", role: .destructive) {
+                Task { flagTitle = "没删成"; flagError = await model.delete(item) }
+            }
+            Button("取消", role: .cancel) {}
+        } message: { _ in
+            Text("笔记库里这篇移进废纸篓，想要回来可以从废纸篓拖出来。")
+        }
         .onChange(of: model.readPlace) { clipTag = nil }
-        .alert("没改成", isPresented: Binding(get: { flagError != nil }, set: { if !$0 { flagError = nil } })) {
+        .alert(flagTitle, isPresented: Binding(get: { flagError != nil }, set: { if !$0 { flagError = nil } })) {
             Button("好", role: .cancel) {}
         } message: {
             Text(flagError ?? "")
@@ -404,8 +420,9 @@ private struct ItemList: View {
     }
 
     @State private var flagError: String?
+    @State private var flagTitle = "没改成"
     private func setFlag(_ item: Item, _ key: String, _ on: Bool) {
-        Task { flagError = await model.flag(item, key, on) }
+        Task { flagTitle = "没改成"; flagError = await model.flag(item, key, on) }
     }
 
     /// 剪藏列表上面一行：标签筛选、排序

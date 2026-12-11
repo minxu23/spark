@@ -159,22 +159,22 @@ final class DocNotes {
 
     /// 批注、读后感存上了：撤销条回到的是这之前的文件，点了会把刚写的一起丢掉，收起来
     private func dropUndo() {
-        if undo != nil { withAnimation(.easeIn(duration: 0.15)) { undo = nil } }
+        if undo != nil { withMotion(.easeIn(duration: 0.15)) { undo = nil } }
     }
 
     func offerUndo(_ label: String, _ before: String) {
         let id = UUID()
-        withAnimation(.easeOut(duration: 0.15)) { undo = (label, before, id) }
+        withMotion(.easeOut(duration: 0.15)) { undo = (label, before, id) }
         Task {
             try? await Task.sleep(for: .seconds(5))
-            if undo?.id == id { withAnimation(.easeIn(duration: 0.2)) { undo = nil } }
+            if undo?.id == id { withMotion(.easeIn(duration: 0.2)) { undo = nil } }
         }
     }
 
     func undoNow(_ vault: Vault) {
         guard let u = undo else { return }
         save(u.before, vault)
-        withAnimation(.easeIn(duration: 0.15)) { undo = nil }
+        withMotion(.easeIn(duration: 0.15)) { undo = nil }
     }
 }
 

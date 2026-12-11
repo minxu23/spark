@@ -613,7 +613,7 @@ struct ShowView: View {
                                            : [.init(color: .black, location: 0.55), .init(color: .clear, location: 1)],
                                            startPoint: .top, endPoint: .bottom)
                         }
-                    Button { withAnimation { expanded.toggle() } } label: { Text(expanded ? "收起" : "展开全文").tapTarget() }
+                    Button { withMotion { expanded.toggle() } } label: { Text(expanded ? "收起" : "展开全文").tapTarget() }
                         .font(.system(size: 14, weight: .medium)).foregroundStyle(p.accent)
                         .buttonStyle(.plain)
                 }

@@ -212,6 +212,7 @@ private struct SidebarSourceRow: View {
     let actionHelp: String
     let onAction: () -> Void
     @State private var hovering = false
+    @FocusState private var focused: Bool
 
     var body: some View {
         HStack(spacing: 8) {
@@ -220,18 +221,19 @@ private struct SidebarSourceRow: View {
             Text(show.name)
                 .lineLimit(1)
             Spacer(minLength: 4)
-            if hovering {
-                Button(action: onAction) {
-                    Image(systemName: actionSymbol)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(SparkTheme.inkSecondary)
-                        .frame(width: 18, height: 18)
-                        .background(SparkTheme.bgHover, in: RoundedRectangle(cornerRadius: 4))
-                }
-                .buttonStyle(.plain)
-                .help(actionHelp)
-                .accessibilityLabel(actionHelp)
+            // 按钮一直在，鼠标不在行上时只是看不见（opacity 0）：键盘 Tab 和 VoiceOver 都能到
+            Button(action: onAction) {
+                Image(systemName: actionSymbol)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(SparkTheme.inkSecondary)
+                    .frame(width: 18, height: 18)
+                    .background(SparkTheme.bgHover, in: RoundedRectangle(cornerRadius: 4))
             }
+            .buttonStyle(.plain)
+            .help(actionHelp)
+            .accessibilityLabel(actionHelp)
+            .opacity(hovering || focused ? 1 : 0)
+            .focused($focused)
         }
         .contentShape(Rectangle())
         .onHover { hovering = $0 }

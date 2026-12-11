@@ -288,7 +288,7 @@ struct ReviewView: View {
             HStack {
                 Text("随手翻一条").font(.system(size: 12.5, weight: .medium)).foregroundStyle(p.ink2)
                 Spacer()
-                Button { withAnimation(.easeOut(duration: 0.2)) { shuffle() } } label: {
+                Button { withMotion(.easeOut(duration: 0.2)) { shuffle() } } label: {
                     Label("换一条", systemImage: "arrow.triangle.2.circlepath").font(.system(size: 12.5)).tapTarget()
                 }
                 .buttonStyle(.borderless).foregroundStyle(p.accent)

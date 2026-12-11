@@ -41,7 +41,7 @@ struct SectionTabs<T: Hashable>: View {
                         var plain = Transaction()
                         plain.disablesAnimations = true
                         withTransaction(plain) { selection = item.value }
-                        withAnimation(.easeOut(duration: 0.18)) { barAt = item.value }
+                        withMotion(.easeOut(duration: 0.18)) { barAt = item.value }
                     } label: {
                         VStack(spacing: 7) {
                             Text(item.label)
@@ -70,7 +70,7 @@ struct SectionTabs<T: Hashable>: View {
             if barAt != now { barAt = now }
             // 选中的那一项滚到中间：切换时带动画
             if let label = items.first(where: { $0.value == now })?.label {
-                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(label, anchor: .center) }
+                withMotion(.easeOut(duration: 0.2)) { proxy.scrollTo(label, anchor: .center) }
             }
         }
         // 出现时（比如切回这一页）：不带动画直接放到中间

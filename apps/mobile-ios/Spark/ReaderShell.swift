@@ -252,7 +252,7 @@ struct ReaderShell: View {
                 guard let i else { return }
                 reading.jumped = true
                 if i == Self.jumpRelated {
-                    withAnimation { proxy.scrollTo(RelatedSection.anchor, anchor: .top) }
+                    withMotion { proxy.scrollTo(RelatedSection.anchor, anchor: .top) }
                     jump = nil
                     return
                 }
@@ -278,7 +278,7 @@ struct ReaderShell: View {
                 }
                 // 能做笔记的稿子里连着的几段在同一个文本框里：先滚到那一行，再让文本框自己滚到里面的那一段
                 let row = MarkdownView.rowStart(i, blocks, grouped: edit?.mark != nil)
-                withAnimation { proxy.scrollTo(row, anchor: .top) }
+                withMotion { proxy.scrollTo(row, anchor: .top) }
                 if row != i {
                     Task { try? await Task.sleep(for: .milliseconds(450)); NotificationCenter.default.post(name: MarkableText.scrollToBlock, object: i) }
                 }

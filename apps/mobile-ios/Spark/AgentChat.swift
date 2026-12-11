@@ -309,7 +309,7 @@ struct AgentChatView: View {
             .listStyle(.plain)
             .pageStyle()
             .onChange(of: chat.messages.count) { _, _ in
-                if let last = chat.messages.last { withAnimation { proxy.scrollTo(last.id, anchor: .top) } }
+                if let last = chat.messages.last { withMotion { proxy.scrollTo(last.id, anchor: .top) } }
             }
         }
         .navigationTitle(store.agentName)

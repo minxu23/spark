@@ -88,8 +88,8 @@ struct ChatView: View {
                 .padding(.horizontal, 20).padding(.vertical, 14)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .onChange(of: turns.count) { withAnimation { proxy.scrollTo(turns.last?.id, anchor: .top) } }
-            .onChange(of: asking) { withAnimation { proxy.scrollTo("status", anchor: .bottom) } }
+            .onChange(of: turns.count) { withMotion { proxy.scrollTo(turns.last?.id, anchor: .top) } }
+            .onChange(of: asking) { withMotion { proxy.scrollTo("status", anchor: .bottom) } }
         }
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom) { inputBar }

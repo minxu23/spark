@@ -961,7 +961,7 @@ struct ClipShelf: View {
                 .accessibilityAddTraits(processor.statusSticky ? .isButton : [])
                 .accessibilityHint(processor.statusSticky ? "关掉这条提示" : "")
                 .listRowBackground(Color.clear).listRowSeparator(.hidden)
-                .animation(.default, value: s)
+                .animation(.motion(), value: s)
             }
 
             if metas.isEmpty {
