@@ -43,7 +43,7 @@ export default function CloudSuggestions({ token, onExpired }: { token: string; 
 
   return <section className="cloud-panel" aria-labelledby="suggest-heading">
     <h3 id="suggest-heading">建议加入公共订阅</h3>
-    <p className="cloud-muted">管理员批准后，这个播客或信息源会变成公共订阅，所有人都能关注。带个人令牌或账号密码的链接不能提交。</p>
+    <p className="cloud-muted">管理员批准后，这个播客或信息源会变成公共订阅，所有人都能关注。带个人令牌或账号密码的链接不能提交。链接被拦下但你确定它是公开的，请联系管理员。</p>
     <form onSubmit={(event) => void submit(event)} className="cloud-form">
       <label htmlFor="suggest-kind">种类</label>
       <select id="suggest-kind" name="kind" defaultValue="podcast">

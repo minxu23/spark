@@ -2,7 +2,7 @@
 
 - 用户对一个播客或信息源提建议（create）；自己能看（list_for_account）、能撤回还没处理的（withdraw）。
 - worker 联网探链接（pending_probes、set_probe）；探过且通过，管理员才能批准（approve）。
-  管理后台进程不联网，所以探的事在 worker 里做（cloud/worker/suggestion_probe.py）。
+  管理后台进程不联网，所以探的事在 worker 里做（cloud/worker/requests.py 的 run_probes）。
 - approve 只改建议的状态，并记下对应的 sub_add 请求 id；是否已经上线看那条请求。
 - 账号由调用方传进来（接口里取自令牌）。这里不查账号状态。
 """
