@@ -140,12 +140,12 @@ function checkLocalRequest(req, res) {
   return true;
 }
 
-function forwardToUpstream(req, res, upstreamUrl, pathname, apiToken, cloudPath) {
+function forwardToUpstream(req, res, upstreamUrl, pathname, apiToken, cloudPath, hostHeader) {
   const isHttps = upstreamUrl.protocol === 'https:';
   const client = isHttps ? https : http;
 
   const headers = { ...req.headers };
-  headers.host = upstreamUrl.host;
+  headers.host = hostHeader || upstreamUrl.host;
   if (headers.origin !== undefined) {
     headers.origin = upstreamUrl.origin;
   }
@@ -214,11 +214,21 @@ function forwardToUpstream(req, res, upstreamUrl, pathname, apiToken, cloudPath)
   req.pipe(proxyReq);
 }
 
-export function createCloudApiHandler(baseUrl = process.env.SPARK_CLOUD_URL) {
+// localDev：本机云端环境（cloud/deploy/scripts/local-dev.sh）。只在上游是回环地址时才收 http，
+// 并用 hostHeader 当 Host 头（接口按域名核对 Host，不认带端口的 127.0.0.1）。
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+export function createCloudApiHandler(baseUrl = process.env.SPARK_CLOUD_URL, options = {}) {
   const upstream = baseUrl ? new URL(baseUrl) : null;
-  if (upstream && (upstream.protocol !== 'https:' || upstream.href !== `${upstream.origin}/`)) {
+  const localDev = Boolean(options.localDev) && upstream !== null && LOOPBACK_HOSTS.has(upstream.hostname);
+  if (options.localDev && upstream && !localDev) {
+    throw new Error('本机云端环境的上游必须是 127.0.0.1、localhost 或 [::1]');
+  }
+  const okProtocol = localDev ? ['http:', 'https:'].includes(upstream?.protocol) : upstream?.protocol === 'https:';
+  if (upstream && (!okProtocol || upstream.href !== `${upstream.origin}/`)) {
     throw new Error('SPARK_CLOUD_URL 必须是 HTTPS 服务根地址，例如 https://spark.example.com');
   }
+  const hostHeader = localDev ? options.hostHeader : undefined;
 
   return (req, res) => {
     const url = new URL(req.url || '/', 'http://127.0.0.1');
@@ -246,7 +256,7 @@ export function createCloudApiHandler(baseUrl = process.env.SPARK_CLOUD_URL) {
     } else if (!upstream) {
       sendJson(res, 503, { error: '启动 Spark Web 时请设置 SPARK_CLOUD_URL' });
     } else {
-      forwardToUpstream(req, res, upstream, url.pathname, '', `/api/v1${route}${url.search}`);
+      forwardToUpstream(req, res, upstream, url.pathname, '', `/api/v1${route}${url.search}`, hostHeader);
     }
     return true;
   };
@@ -291,7 +301,7 @@ export function createAppServer(options = {}) {
   const distDir = path.resolve(options.distDir || DEFAULT_DIST);
   const upstreamUrl = new URL(options.upstreamUrl || DEFAULT_UPSTREAM);
   const apiToken = options.apiToken ?? (process.env.SPARK_API_TOKEN || '');
-  const handleCloudApi = createCloudApiHandler(options.cloudUrl);
+  const handleCloudApi = createCloudApiHandler(options.cloudUrl, { localDev: options.cloudLocalDev, hostHeader: options.cloudHostHeader });
 
   return http.createServer((req, res) => {
     if (handleCloudApi(req, res)) return;

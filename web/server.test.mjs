@@ -5,7 +5,7 @@ import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { createAppServer } from './server.mjs';
+import { createAppServer, createCloudApiHandler } from './server.mjs';
 
 let tempDist;
 let upstreamServer;
@@ -347,4 +347,27 @@ test('上游不可达时返回 502 JSON', async () => {
     await new Promise((resolve) => offlineServer.close(resolve));
     await new Promise((resolve) => deadUpstream.close(resolve));
   }
+});
+
+test('本机云端环境：只在上游是回环地址时收 http，并改写 Host 头；平时仍只收 https', async (t) => {
+  assert.throws(() => createCloudApiHandler('http://127.0.0.1:1'), /HTTPS/);
+  assert.throws(() => createCloudApiHandler('http://127.0.0.1:1', { localDev: false }), /HTTPS/);
+  assert.throws(() => createCloudApiHandler('http://example.com', { localDev: true }), /127\.0\.0\.1/);
+  const seen = [];
+  const api = http.createServer((req, res) => {
+    seen.push({ host: req.headers.host, url: req.url });
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end('{}');
+  });
+  await new Promise((resolve) => api.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => api.close(resolve)));
+  const web = createAppServer({
+    distDir: tempDist, cloudUrl: `http://127.0.0.1:${api.address().port}`,
+    cloudLocalDev: true, cloudHostHeader: 'spark-local.test',
+  });
+  await new Promise((resolve) => web.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => web.close(resolve)));
+  const res = await requestRaw({ port: web.address().port, reqPath: '/cloud-api/catalog' });
+  assert.equal(res.status, 200);
+  assert.deepEqual(seen, [{ host: 'spark-local.test', url: '/api/v1/catalog' }]);
 });
