@@ -72,3 +72,14 @@ def test_接口失败_退回通用抓取(monkeypatch):
     monkeypatch.setattr(sources, "fetch_generic_article_entry", lambda url: (called.append(url), {"title": "T", "article_text": "正文"})[1])
     a = clip_capture.fetch_article("https://x.com/i/status/43")
     assert called == ["https://x.com/i/status/43"] and a["markdown"] == "正文"
+
+
+def test_接口结构不对_也退回通用抓取(monkeypatch):
+    from core import sources
+    bad = {"tweet": {"text": "", "author": {"name": "x"}, "article": {"title": "t", "media_entities": ["不是字典"],
+           "content": {"blocks": [{"type": "unstyled", "text": "正文"}], "entityMap": []}}}}
+    monkeypatch.setattr(sources, "http_get", lambda url, **k: json.dumps(bad))
+    called = []
+    monkeypatch.setattr(sources, "fetch_generic_article_entry", lambda url: (called.append(url), {"title": "T", "article_text": "正文"})[1])
+    a = clip_capture.fetch_article("https://x.com/i/status/44")
+    assert called == ["https://x.com/i/status/44"] and a["markdown"] == "正文"

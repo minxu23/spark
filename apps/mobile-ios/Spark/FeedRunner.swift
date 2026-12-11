@@ -318,13 +318,11 @@ struct EpisodeItem: Sendable {
         note += "，请以视频原声及 [原始文字记录](../\(transcriptPath)) 为准"
         var lines = ["# \(title)", "", "- 所属节目：\((folder as NSString).lastPathComponent)", "- 链接：\(url)",
                      "- 时长：约 \(EpisodeRunner.duration(duration))"] + timeLines + (SpeakerLabels.headerLine(speakers).map { [$0] } ?? [])
-            + ["- 说明：\(note)", ""]
-        if !short {
-            lines += ["## 单集小结", ""]
-            if !summary.tldr.isEmpty { lines += ["**\(summary.tldr)**", ""] }
-            lines += [EpisodeRunner.linkTimes(summary.body, url: url), ""]
-        }
-        lines += ["## 演讲稿", "", speech.text.trimmingCharacters(in: .whitespacesAndNewlines), ""]
+            + ["- 说明：\(note)"]
+        // 单集小结只在笔记里（电脑 pipeline._point_files_to_note）：整理稿里不放小结，开头留一行指向笔记的链接。
+        // 以前这里也写一份小结，同步回来前手机上的整理稿页签上半截是小结（2026-12-11）
+        if !short { lines.append("- 单集笔记：[打开笔记](<../\(notePath)>)") }
+        lines += ["", "## 演讲稿", "", speech.text.trimmingCharacters(in: .whitespacesAndNewlines), ""]
         return lines.joined(separator: "\n")
     }
 

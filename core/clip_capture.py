@@ -164,7 +164,7 @@ def fetch_article(url):
         # X 的网页要登录、靠脚本渲染，通用抓取拿不到正文：先用公开接口取（同手机 XPost），取不到再退回网页
         try:
             return x_post.fetch_article(url)
-        except RuntimeError as e:
+        except Exception as e:   # 接口返回的结构不对（缺字段、类型变了）也退回网页，不让它冒到上层
             logging.getLogger(__name__).info('X 链接走接口失败，退回通用抓取：%s', e)
     entry = sources.fetch_generic_article_entry(url)
     article = article_from_entry(url, entry)
