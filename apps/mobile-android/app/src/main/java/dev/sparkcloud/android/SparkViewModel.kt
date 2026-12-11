@@ -12,7 +12,9 @@ import kotlinx.coroutines.launch
 import org.json.JSONException
 import java.io.IOException
 
-internal enum class Screen(val label: String) { LATEST("最新"), CATALOG("订阅"), WORKBENCH("工作台") }
+internal enum class Screen(val label: String) {
+    LATEST("我的最新"), CATALOG("订阅"), SAVED("收藏"), MINE("我的"), WORKBENCH("工作台"),
+}
 
 internal sealed interface NoteContent {
     data object Loading : NoteContent
@@ -21,7 +23,13 @@ internal sealed interface NoteContent {
     data class Failure(val message: String) : NoteContent
 }
 
-internal data class Reader(val entry: Entry, val edition: Edition, val content: NoteContent)
+internal data class Reader(
+    val entry: Entry,
+    val edition: Edition,
+    val content: NoteContent,
+    val flags: ReadingFlags? = null,
+    val flagError: String? = null,
+)
 internal data class SparkUi(
     val account: Account? = null,
     val screen: Screen = Screen.LATEST,
@@ -32,6 +40,9 @@ internal data class SparkUi(
     val busy: Boolean = false,
     val message: String? = null,
     val reader: Reader? = null,
+    val listFlag: ReadingFlag = ReadingFlag.STARRED,
+    val savedNotes: List<SavedNote>? = null,
+    val savedUnavailable: Boolean = false,
     val workbench: WorkbenchState = WorkbenchState(),
 )
 
@@ -78,12 +89,31 @@ internal class SparkViewModel : ViewModel() {
 
     fun refresh() {
         val token = session?.token ?: return
+        if (state.value.screen == Screen.MINE) return
         action {
             when (state.value.screen) {
                 Screen.LATEST -> loadLatest(token)
                 Screen.CATALOG -> loadCatalog(token)
+                Screen.SAVED -> loadSavedNotes(token)
                 Screen.WORKBENCH -> loadWorkbench(token)
+                Screen.MINE -> Unit
             }
+        }
+    }
+
+    fun selectReadingList(flag: ReadingFlag) {
+        if (state.value.busy || state.value.listFlag == flag) return
+        mutableState.update { it.copy(listFlag = flag, savedNotes = null, savedUnavailable = false) }
+        refresh()
+    }
+
+    fun openSavedNote(note: SavedNote) = open(note.toEntry(state.value.entries))
+
+    private suspend fun loadSavedNotes(token: String) {
+        val flag = state.value.listFlag
+        val notes = api.savedNotes(token, flag)
+        if (session?.token == token) {
+            mutableState.update { it.copy(savedNotes = notes, savedUnavailable = notes == null) }
         }
     }
 
@@ -121,6 +151,31 @@ internal class SparkViewModel : ViewModel() {
 
     fun clearMeetingPreview() = updateWork { it.copy(preview = null) }
 
+    suspend fun pollWorkbenchJobs() {
+        val token = session?.token ?: return
+        if (state.value.busy || state.value.screen != Screen.WORKBENCH) return
+        try {
+            val current = workApi.reports(token)
+            if (session?.token == token && !state.value.busy) {
+                updateWork { it.copy(reports = current) }
+            }
+        } catch (_: IOException) {
+            // Keep the visible task status. A manual refresh can report the connection error.
+        }
+    }
+
+    fun saveWorkSettings(provider: WorkProvider, key: String?, removeKey: Boolean, model: String?) = withWorkbench { token ->
+        val settings = workApi.saveSettings(token, provider, key, removeKey, model)
+        updateWork { it.copy(reports = it.reports?.copy(settings = settings), notice = "设置已保存。") }
+    }
+
+    fun generateReport(draft: MaterialReport) = withWorkbench { token ->
+        val job = workApi.report(token, draft)
+        updateWork { current ->
+            current.copy(reports = current.reports?.let { it.copy(jobs = listOf(job) + it.jobs) }, notice = "报告已加入队列。")
+        }
+    }
+
     fun loadMeetingSources() = withWorkbench { token ->
         val files = workApi.vault(token)
         updateWork { it.copy(vault = files) }
@@ -135,15 +190,18 @@ internal class SparkViewModel : ViewModel() {
         addJob(workApi.transcribeLink(token, title, url, key, consent))
     }
 
-    fun transcribeAudio(context: Context, title: String, file: AudioPick, key: String, consent: Boolean) =
-        withWorkbench { token ->
-            val limit = state.value.workbench.reports?.audioMax ?: DEFAULT_AUDIO_LIMIT
+    fun transcribeAudio(context: Context, title: String, recordings: List<AudioPick>, key: String,
+                        consent: Boolean, onAccepted: (AudioPick) -> Unit) = withWorkbench { token ->
+        val limit = state.value.workbench.reports?.audioMax ?: DEFAULT_AUDIO_LIMIT
+        for (file in recordings) {
             val documentTitle = title.ifBlank { file.name.substringBeforeLast('.').take(100).ifBlank { "录音" } }
             val job = withAudioFile(context, file, limit) { temp ->
                 workApi.transcribeFile(token, documentTitle, file.name, temp, key, consent)
             }
             addJob(job)
+            onAccepted(file)
         }
+    }
 
     fun queue(action: QueueAction) = withWorkbench { token ->
         val queue = workApi.transcriptionQueue(token, action)
@@ -188,6 +246,31 @@ internal class SparkViewModel : ViewModel() {
 
     fun closeFeedDetails() = updateWork { it.copy(feedDetails = null) }
 
+    fun checkSubscriptions(kind: FeedKind) = withWorkbench { token ->
+        for (feed in state.value.workbench.feeds.orEmpty()) {
+            if (feed.kind == kind && feed.enabled && feed.mode != FeedMode.ONCE && feed.status != WorkStatus.RUNNING) {
+                workApi.changeFeed(token, feed.id, FeedAction.CHECK)
+            }
+        }
+        updateWork { it.copy(notice = "已安排检查订阅，请稍后刷新。") }
+    }
+
+    fun importInbox(kind: FeedKind, items: List<InboxItem>) = withWorkbench { token ->
+        var count = 0
+        for ((feedId, group) in items.groupBy(InboxItem::feedId)) {
+            val ids = group.map { it.candidate.id }.toSet()
+            count += workApi.importFeed(token, feedId, ids.toList())
+            updateWork { current ->
+                val workspace = current.feedWorkspace?.takeIf { it.kind == kind } ?: return@updateWork current
+                current.copy(feedWorkspace = workspace.copy(pending = workspace.pending.map { item ->
+                    if (item.feedId == feedId && item.candidate.id in ids) {
+                        item.copy(candidate = item.candidate.copy(requested = true))
+                    } else item
+                }), notice = "已加入导入队列 $count 条。")
+            }
+        }
+    }
+
     fun importCandidates(feed: PrivateFeed, ids: List<String>) = withWorkbench { token ->
         val count = workApi.importFeed(token, feed.id, ids)
         updateWork { current ->
@@ -213,14 +296,17 @@ internal class SparkViewModel : ViewModel() {
         if (session?.token != token) return
         updateWork { it.copy(reports = reports) }
         when (state.value.workbench.panel) {
-            WorkPanel.MEETING, WorkPanel.TRANSCRIPTION -> Unit
-            WorkPanel.VAULT -> {
+            WorkPanel.MEETING, WorkPanel.TRANSCRIPTION, WorkPanel.SETTINGS -> Unit
+            WorkPanel.VAULT, WorkPanel.INSIGHT, WorkPanel.REVIEW -> {
                 val notes = workApi.vault(token)
                 updateWork { it.copy(vault = notes) }
             }
-            WorkPanel.FEEDS -> {
+            WorkPanel.PODCAST, WorkPanel.TRACK -> {
                 val feeds = workApi.feeds(token)
                 updateWork { it.copy(feeds = feeds) }
+                val kind = if (state.value.workbench.panel == WorkPanel.PODCAST) FeedKind.PODCAST else FeedKind.TRACK
+                val workspace = workApi.feedWorkspace(token, kind)
+                updateWork { it.copy(feedWorkspace = workspace) }
                 val selected = feeds.firstOrNull { it.id == state.value.workbench.feedDetails?.id }
                 if (selected == null) closeFeedDetails() else loadFeedDetails(token, selected)
             }
@@ -264,7 +350,52 @@ internal class SparkViewModel : ViewModel() {
             if (session === currentSession) {
                 val updatedEntry = if (content is NoteContent.Markdown) entry.withLinkedEditions(content.value) else entry
                 mutableState.update { it.copy(reader = Reader(updatedEntry, edition, content)) }
+                if (content is NoteContent.Markdown && entry.path.endsWith(".md", ignoreCase = true)) {
+                    loadReaderFlags(currentSession, entry)
+                }
             }
+        }
+    }
+
+    private suspend fun loadReaderFlags(current: Session, entry: Entry) {
+        try {
+            val flags = api.readingFlags(current.token, entry)
+            if (session === current) updateReaderFlags(entry, flags)
+        } catch (error: IOException) {
+            if (session !== current) return
+            if (error is CloudError && error.status == 401) resetSession("登录已过期，请重新登录。")
+            else updateReaderFlags(entry, null, message(error))
+        } catch (_: JSONException) {
+            if (session === current) updateReaderFlags(entry, null, "无法读取收藏状态。")
+        }
+    }
+
+    fun toggleReadingFlag(flag: ReadingFlag) {
+        val current = session ?: return
+        val reader = state.value.reader ?: return
+        val flags = reader.flags ?: return
+        val entry = reader.entry
+        action {
+            val updated = api.setReadingFlag(current.token, entry, flag, !flags[flag])
+            if (session === current) {
+                updateReaderFlags(entry, updated)
+                if (!updated[flag]) {
+                    mutableState.update { ui ->
+                        if (ui.listFlag != flag) ui else ui.copy(
+                            savedNotes = ui.savedNotes?.filterNot { it.scope == entry.scope && it.path == entry.path },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun updateReaderFlags(entry: Entry, flags: ReadingFlags?, error: String? = null) {
+        mutableState.update { ui ->
+            val reader = ui.reader
+            if (reader?.entry?.scope == entry.scope && reader.entry.path == entry.path) {
+                ui.copy(reader = reader.copy(flags = flags, flagError = error))
+            } else ui
         }
     }
 

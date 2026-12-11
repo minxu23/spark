@@ -12,7 +12,8 @@ internal const val DEFAULT_AUDIO_LIMIT = 24_000_000L
 internal val DEFAULT_AUDIO_FORMATS = listOf(".flac", ".mp3", ".mp4", ".mpeg", ".mpga", ".m4a", ".ogg", ".wav", ".webm")
 
 internal enum class WorkPanel(val label: String) {
-    MEETING("会议整理"), TRANSCRIPTION("转写"), FEEDS("私人订阅"), VAULT("私有库"),
+    MEETING("会议整理"), PODCAST("播客订阅"), TRACK("信息订阅"), TRANSCRIPTION("转写队列"),
+    INSIGHT("洞察分析"), REVIEW("定期复盘"), VAULT("私有库"), SETTINGS("系统设置"),
 }
 internal enum class FeedKind(val id: String, val label: String) {
     PODCAST("podcast", "播客"), TRACK("track", "信息订阅"),
@@ -30,6 +31,25 @@ internal enum class WorkStatus(val id: String, val label: String) {
 internal data class WorkJob(val id: String, val title: String, val kind: String, val status: WorkStatus, val path: String?, val error: String?)
 internal data class TranscriptionQueue(val paused: Boolean, val stopped: Boolean, val limit: Int)
 internal enum class QueueAction(val id: String) { PAUSE("pause"), RESUME("resume"), STOP("stop") }
+internal enum class WorkProvider(val id: String, val label: String) {
+    OPENROUTER("openrouter", "OpenRouter"), OPENAI("openai", "OpenAI"),
+}
+internal data class WorkProviderSettings(val configured: Boolean, val model: String)
+internal enum class ReportKind(val id: String, val label: String) {
+    INSIGHT("insight", "洞察分析"), REVIEW("review", "定期复盘"),
+}
+internal enum class ReviewType(val id: String, val label: String) {
+    READING("reading", "阅读复盘"), TOPIC("topic", "主题来龙去脉"), CLAIMS("claims", "观点检验"),
+    CLIPS("clips", "剪藏复盘"), PICKED("picked", "剪藏综合小结"), DISCUSS("discuss", "讨论"),
+}
+internal enum class ReportDepth(val id: String, val label: String) {
+    BRIEF("brief", "简洁"), STANDARD("standard", "标准"), DEEP("deep", "深入"),
+}
+internal data class MaterialReport(
+    val kind: ReportKind, val title: String, val notes: List<VaultNote>, val variant: ReviewType,
+    val depth: ReportDepth, val focus: String, val model: String, val key: String, val consent: Boolean,
+)
+internal data class WorkModelOption(val id: String, val name: String)
 internal data class WorkReports(
     val enabled: Boolean,
     val jobs: List<WorkJob>,
@@ -38,6 +58,9 @@ internal data class WorkReports(
     val maxLinks: Int,
     val canPreview: Boolean,
     val queue: TranscriptionQueue?,
+    val settings: Map<WorkProvider, WorkProviderSettings>? = null,
+    val maxSources: Int = 12,
+    val openRouterModels: List<WorkModelOption> = emptyList(),
 )
 internal data class VaultNote(val path: String, val sha: String) {
     val title: String get() = path.substringAfterLast('/').substringBeforeLast('.')
@@ -70,6 +93,7 @@ internal data class MeetingDraft(
     val subtitles: Subtitles,
     val key: String,
     val consent: Boolean,
+    val model: String = "",
 )
 internal data class PrivateFeed(
     val id: String, val title: String, val host: String, val kind: FeedKind, val mode: FeedMode,
@@ -81,6 +105,9 @@ internal data class FeedDraft(
 )
 internal data class FeedNote(val path: String, val title: String, val date: String)
 internal data class FeedCandidate(val id: String, val title: String, val date: String, val requested: Boolean)
+internal data class InboxItem(val feedId: String, val feed: String, val candidate: FeedCandidate, val enabled: Boolean)
+internal data class ImportedFeedNote(val feed: String, val note: FeedNote)
+internal data class FeedWorkspace(val kind: FeedKind, val pending: List<InboxItem>, val notes: List<ImportedFeedNote>)
 internal enum class FeedAction(val id: String) { CHECK("check"), PAUSE("pause"), RESUME("resume"), REMOVE("remove"), MODE("mode") }
 
 internal class WorkbenchApi(private val cloud: CloudApi) {
@@ -93,7 +120,30 @@ internal class WorkbenchApi(private val cloud: CloudApi) {
             if (formats == null) DEFAULT_AUDIO_FORMATS else List(formats.length()) { formats.getString(it) },
             data.optInt("max_links", 6), data.optInt("meeting_preview") > 0,
             data.optJSONObject("transcription_queue")?.let(::queue),
+            data.optJSONObject("settings")?.let(::providerSettings),
+            data.optInt("max_sources", 12),
+            data.optJSONArray("openrouter_models")?.mapObjects {
+                WorkModelOption(it.getString("v"), it.getString("t"))
+            }.orEmpty(),
         )
+    }
+
+    suspend fun saveSettings(token: String, provider: WorkProvider, key: String?,
+                             removeKey: Boolean, model: String?): Map<WorkProvider, WorkProviderSettings> {
+        val body = JSONObject().put("provider", provider.id)
+        if (removeKey) body.put("key", JSONObject.NULL) else if (!key.isNullOrBlank()) body.put("key", key.trim())
+        if (model != null) body.put("model", model.trim())
+        return providerSettings(cloud.json("workbench/settings", token, "PUT", body))
+    }
+
+    suspend fun report(token: String, draft: MaterialReport): WorkJob {
+        val sources = JSONArray()
+        draft.notes.forEach { note -> sources.put(JSONObject().put("path", note.path).put("sha", note.sha)) }
+        val options = JSONObject().put("variant", draft.variant.id).put("depth", draft.depth.id)
+            .put("focus", draft.focus.trim()).put("model", draft.model.trim())
+        val body = JSONObject().put("kind", draft.kind.id).put("title", draft.title.trim()).put("sources", sources)
+            .put("api_key", draft.key.trim()).put("consent", draft.consent).put("report_options", options)
+        return job(cloud.json("workbench/reports", token, "POST", body))
     }
 
     suspend fun vault(token: String): List<VaultNote> =
@@ -124,7 +174,7 @@ internal class WorkbenchApi(private val cloud: CloudApi) {
             .put("meeting_options", JSONObject()
                 .put("outputs", JSONArray(draft.outputs.map(MeetingOutput::id)))
                 .put("summary_length", draft.length.id).put("speech_language", draft.language.id)
-                .put("subtitle", draft.subtitles.id))
+                .put("subtitle", draft.subtitles.id).put("model", draft.model.trim()))
         when (val source = draft.material) {
             is MeetingMaterial.Pasted -> body.put("transcript", source.text.trim())
             is MeetingMaterial.Links -> body.put("link_text", source.text.trim())
@@ -158,6 +208,19 @@ internal class WorkbenchApi(private val cloud: CloudApi) {
 
     suspend fun feeds(token: String): List<PrivateFeed> =
         cloud.json("workbench/subscriptions", token).getJSONArray("items").mapObjects(::feed)
+
+    suspend fun feedWorkspace(token: String, kind: FeedKind): FeedWorkspace {
+        val query = mapOf("kind" to kind.id)
+        val pending = cloud.json("workbench/subscription-inbox", token, query = query).getJSONArray("items").mapObjects {
+            InboxItem(it.getString("feed_id"), it.getString("feed_title"),
+                FeedCandidate(it.getString("item_id"), it.getString("title"), it.optString("published"),
+                    it.optInt("requested") != 0), it.optInt("enabled") != 0)
+        }
+        val notes = cloud.json("workbench/subscription-library", token, query = query).getJSONArray("items").mapObjects {
+            ImportedFeedNote(it.getString("feed_title"), FeedNote(it.getString("path"), it.getString("title"), it.optString("published")))
+        }.filter { validVaultPath(it.note.path) }
+        return FeedWorkspace(kind, pending, notes)
+    }
 
     suspend fun addFeed(token: String, draft: FeedDraft): PrivateFeed = feed(
         cloud.json("workbench/subscriptions", token, "POST", JSONObject()
@@ -197,6 +260,11 @@ private val idPattern = Regex("[a-f0-9]{32}")
 private fun safeId(id: String): String {
     if (!idPattern.matches(id)) throw CloudError(0, "Spark Cloud 返回了无效的任务编号。")
     return id
+}
+
+private fun providerSettings(data: JSONObject) = WorkProvider.entries.associateWith { provider ->
+    val item = data.optJSONObject(provider.id)
+    WorkProviderSettings(item?.optBoolean("configured") ?: false, item?.optString("model").orEmpty())
 }
 
 private fun job(item: JSONObject) = WorkJob(

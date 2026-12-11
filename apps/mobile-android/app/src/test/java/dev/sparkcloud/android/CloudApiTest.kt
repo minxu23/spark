@@ -96,5 +96,71 @@ class CloudApiTest {
         assertEquals(entry, entry.withLinkedEditions("[整理稿](<../../别的节目/speech/存档稿.md>)"))
     }
 
+    @Test
+    fun readingFlagsUseServerListsAndKeepPublicAndPrivatePathsDistinct() = runBlocking {
+        MockWebServer().use { server ->
+            val reply = """{"starred":true,"later":false}"""
+            server.enqueue(json(reply))
+            server.enqueue(json("""{"starred":true,"later":true}"""))
+            server.enqueue(json("""{"entries":[{"scope":"public","path":"$path","title":"一期节目"},{"scope":"private","path":"$path","title":"私人副本"}]}"""))
+            val api = CloudApi(server.url("/"))
+            assertTrue(api.readingFlags("token", entry)!![ReadingFlag.STARRED])
+            val get = server.takeRequest()
+            assertEquals("/api/v1/reading/flags", get.requestUrl!!.encodedPath)
+            assertEquals(path, get.requestUrl!!.queryParameter("path"))
+
+            assertTrue(api.setReadingFlag("token", entry.copy(scope = "private"), ReadingFlag.LATER, true).later)
+            val update = server.takeRequest()
+            val data = JSONObject(update.body.readUtf8())
+            assertEquals("PUT", update.method)
+            assertEquals("private", data.getString("scope"))
+            assertEquals(path, data.getString("path"))
+            assertEquals("later", data.getString("flag"))
+            assertTrue(data.getBoolean("enabled"))
+
+            val saved = api.savedNotes("token", ReadingFlag.LATER)!!
+            assertEquals("later", server.takeRequest().requestUrl!!.queryParameter("flag"))
+            assertEquals(listOf("public", "private"), saved.map(SavedNote::scope))
+            assertEquals(entry, saved.first().toEntry(listOf(entry)))
+            assertTrue(saved.last().toEntry(listOf(entry)).isPodcast)
+            assertEquals("private", saved.last().toEntry(listOf(entry)).scope)
+        }
+    }
+
+    @Test
+    fun oldServerDoesNotTurnMissingReadingCapabilityIntoAnEmptyList() = runBlocking {
+        MockWebServer().use { server ->
+            repeat(2) { server.enqueue(MockResponse().setResponseCode(404)) }
+            val api = CloudApi(server.url("/"))
+            assertNull(api.readingFlags("token", entry))
+            assertNull(api.savedNotes("token", ReadingFlag.STARRED))
+        }
+    }
+
+    @Test
+    fun readerStripsUnicodeHeadersAndKeepsRealMarkdown() {
+        val article = "# 正文\n\n---\n\n正文分隔线"
+        val header = "\uFEFF---\r\n节目: 某播客\r\n播出: 2026-12-10\r\n话题:\r\n  - 测试\r\n---\r\n"
+        assertEquals(article, markdownBody(header + article))
+        assertEquals(article, markdownBody("---\ntitle: Test\n---\n" + article))
+        val withRules = "---\n节目: Foo\n这句正文不能删。\n---\n$article"
+        assertEquals(withRules, markdownBody(withRules))
+    }
+
+    @Test
+    fun readerSuppressesOnlyTheRepeatedTitleAndGeneratedPublicPodcastLinks() {
+        val article = "# 一期节目\n\n## 正文标题\n\n一段文字。"
+        val links = "[整理稿](<../speech/这一期.md>) · [完整文字记录](<../transcripts/这一期.md>)"
+        val source = "[原链接](https://example.test/episode)"
+        val full = "$article\n\n---\n$links · $source\n"
+
+        assertEquals("## 正文标题\n\n一段文字。\n\n---\n\n$source", readerMarkdown(full, entry))
+        assertEquals("## 正文标题\n\n一段文字。", readerMarkdown("$article\n\n---\n$links", entry))
+        assertTrue(readerMarkdown(full, entry.copy(scope = "private")).contains(links))
+        assertEquals("# 与页面不同的标题\n\n正文", readerMarkdown("# 与页面不同的标题\n\n正文", entry))
+        val normal = "$article\n\n---\n[延伸阅读](https://example.test/article)"
+        assertTrue(readerMarkdown(normal, entry).endsWith("[延伸阅读](https://example.test/article)"))
+    }
+
     private fun json(body: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(body)
 }

@@ -188,6 +188,30 @@ internal class CloudApi(private val base: HttpUrl = SERVER.toHttpUrl()) {
         return null
     }
 
+    suspend fun readingFlags(token: String, entry: Entry): ReadingFlags? = try {
+        json("reading/flags", token, query = mapOf("scope" to entry.scope, "path" to entry.path)).toFlags()
+    } catch (error: CloudError) {
+        if (error.status != 404) throw error
+        null
+    }
+
+    suspend fun savedNotes(token: String, flag: ReadingFlag): List<SavedNote>? = try {
+        json("reading/flags", token, query = mapOf("flag" to flag.wireName))
+            .getJSONArray("entries").mapObjects {
+                SavedNote(it.getString("scope"), it.getString("path"), it.optString("title"))
+            }.filter { it.scope in setOf("public", "private") && validVaultPath(it.path) &&
+                it.path.endsWith(".md", ignoreCase = true) }
+    } catch (error: CloudError) {
+        if (error.status != 404) throw error
+        null
+    }
+
+    suspend fun setReadingFlag(token: String, entry: Entry, flag: ReadingFlag, enabled: Boolean): ReadingFlags {
+        val body = JSONObject().put("scope", entry.scope).put("path", entry.path)
+            .put("title", entry.title.take(200)).put("flag", flag.wireName).put("enabled", enabled)
+        return json("reading/flags", token, "PUT", body).toFlags()
+    }
+
     suspend fun json(
         path: String, token: String? = null, method: String = "GET",
         body: JSONObject? = null, query: Map<String, String> = emptyMap(),
@@ -201,6 +225,7 @@ internal class CloudApi(private val base: HttpUrl = SERVER.toHttpUrl()) {
     private suspend fun request(
         path: String, token: String?, method: String = "GET", body: JSONObject? = null,
         query: Map<String, String> = emptyMap(), segment: String? = null, upload: RequestBody? = null,
+        ifMatch: String? = null,
     ): String = withContext(Dispatchers.IO) {
         val url = base.newBuilder().addPathSegments("api/v1/$path").apply {
             segment?.let(::addPathSegment)
@@ -214,6 +239,7 @@ internal class CloudApi(private val base: HttpUrl = SERVER.toHttpUrl()) {
         }
         val request = Request.Builder().url(url).method(method, payload).apply {
             token?.let { header("Authorization", "Bearer $it") }
+            ifMatch?.let { header("If-Match", "\"$it\"") }
         }.build()
         val call = client.newCall(request)
         if (upload != null) call.timeout().timeout(330, TimeUnit.SECONDS)
@@ -249,3 +275,5 @@ internal class CloudApi(private val base: HttpUrl = SERVER.toHttpUrl()) {
 internal fun JSONObject.stringOrNull(key: String): String? = (opt(key) as? String)?.takeIf(String::isNotEmpty)
 internal inline fun <T> JSONArray.mapObjects(transform: (JSONObject) -> T): List<T> =
     List(length()) { transform(getJSONObject(it)) }
+
+private fun JSONObject.toFlags() = ReadingFlags(getBoolean("starred"), getBoolean("later"))

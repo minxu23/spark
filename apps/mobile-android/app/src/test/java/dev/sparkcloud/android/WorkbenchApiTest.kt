@@ -157,6 +157,41 @@ class WorkbenchApiTest {
         assertNull(privateMarkdownPath(from, "附件.pdf"))
     }
 
+    @Test
+    fun accountSettingsAndReportUseServerModelChoicesWithoutEchoingAStoredKey() = runBlocking {
+        MockWebServer().use { server ->
+            val settings = """{"openrouter":{"configured":true,"model":"provider/default"},"openai":{"configured":true,"model":""}}"""
+            server.reply("""{"enabled":true,"jobs":[],"settings":$settings,"openrouter_models":[{"v":"provider/other","t":"Other"}]}""")
+            server.reply(settings)
+            server.reply(settings)
+            server.reply(job("review"), 202)
+            val api = WorkbenchApi(CloudApi(server.url("/")))
+            val state = api.reports(token)
+            assertEquals("provider/other", state.openRouterModels.single().id)
+            assertTrue(state.settings!!.getValue(WorkProvider.OPENAI).configured)
+            assertEquals("/api/v1/workbench/reports", server.takeRequest().path)
+            api.saveSettings(token, WorkProvider.OPENROUTER, null, false, "provider/default")
+            val settingsRequest = server.takeRequest()
+            assertEquals("/api/v1/workbench/settings", settingsRequest.path)
+            val saved = JSONObject(settingsRequest.body.readUtf8())
+            assertEquals("provider/default", saved.getString("model"))
+            assertFalse(saved.has("key"))
+            api.saveSettings(token, WorkProvider.OPENAI, null, true, null)
+            val removed = JSONObject(server.takeRequest().body.readUtf8())
+            assertTrue(removed.has("key") && removed.isNull("key"))
+            assertFalse(removed.has("model"))
+
+            val note = VaultNote("Spark/笔记/材料.md", "a".repeat(40))
+            api.report(token, MaterialReport(ReportKind.REVIEW, "复盘", listOf(note), ReviewType.READING,
+                ReportDepth.STANDARD, "", "provider/other", "", true))
+            val submitted = JSONObject(server.takeRequest().body.readUtf8())
+            assertEquals(note.path, submitted.getJSONArray("sources").getJSONObject(0).getString("path"))
+            assertEquals("provider/other", submitted.getJSONObject("report_options").getString("model"))
+            assertEquals("", submitted.getString("api_key"))
+            assertTrue(submitted.getBoolean("consent"))
+        }
+    }
+
     private fun job(kind: String, path: String? = null) = JSONObject().put("id", id).put("title", "测试任务")
         .put("kind", kind).put("status", if (path == null) "queued" else "done").put("path", path).toString()
 

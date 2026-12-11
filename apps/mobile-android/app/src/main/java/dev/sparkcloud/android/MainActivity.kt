@@ -4,6 +4,7 @@ package dev.sparkcloud.android
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
 import android.text.Spanned
@@ -14,6 +15,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
@@ -35,20 +38,28 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.List
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -59,20 +70,21 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.noties.markwon.AbstractMarkwonPlugin
 import io.noties.markwon.Markwon
 import io.noties.markwon.MarkwonConfiguration
+import io.noties.markwon.core.MarkwonTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -83,7 +95,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            MaterialTheme(colorScheme = sparkColors) {
+            SparkTheme {
                 val ui by viewModel.state.collectAsStateWithLifecycle()
                 SparkApp(ui, viewModel)
             }
@@ -91,17 +103,11 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private val sparkColors = lightColorScheme(
-    primary = Color(0xFF225843),
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFD8EADF),
-    onPrimaryContainer = Color(0xFF163D2D),
-    background = Color(0xFFF7F9F4),
-    onBackground = Color(0xFF18241C),
-    surface = Color(0xFFF7F9F4),
-    onSurface = Color(0xFF18241C),
-    surfaceVariant = Color(0xFFE6EDE6),
-    onSurfaceVariant = Color(0xFF46554B),
+private val bottomTabs = listOf(
+    Screen.LATEST to Icons.Outlined.Home,
+    Screen.CATALOG to Icons.AutoMirrored.Outlined.List,
+    Screen.SAVED to Icons.Outlined.Star,
+    Screen.MINE to Icons.Outlined.Person,
 )
 
 @Composable
@@ -113,41 +119,63 @@ private fun SparkApp(ui: SparkUi, model: SparkViewModel) {
     val latestList = rememberLazyListState()
     val catalogList = rememberLazyListState()
     val reader = ui.reader
-    BackHandler(enabled = reader != null) { model.closeReader() }
+    val inWorkbench = ui.screen == Screen.WORKBENCH
+    val goBack: () -> Unit = {
+        if (reader != null) model.closeReader() else model.navigate(Screen.MINE)
+    }
+    BackHandler(enabled = reader != null || inWorkbench, onBack = goBack)
     Scaffold(
         topBar = {
-            if (reader != null) {
+            Column {
                 TopAppBar(
-                    title = { Text(reader.entry.subscriptionName.ifBlank { "笔记" }, maxLines = 1) },
-                    navigationIcon = { TextButton(onClick = model::closeReader) { Text("返回") } },
-                )
-            } else {
-                TopAppBar(
-                    title = { Text("Spark", fontFamily = FontFamily.Serif, fontWeight = FontWeight.Bold) },
-                    actions = {
-                        TextButton(onClick = model::refresh, enabled = !ui.busy) { Text("刷新") }
-                        TextButton(onClick = model::signOut, enabled = !ui.busy) { Text("退出") }
+                    title = {
+                        Text(
+                            reader?.entry?.subscriptionName?.ifBlank { "笔记" } ?: ui.screen.label,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     },
+                    navigationIcon = {
+                        if (reader != null || inWorkbench) {
+                            IconButton(onClick = goBack) {
+                                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回",
+                                    tint = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                    },
+                    actions = {
+                        if (reader == null && ui.screen != Screen.MINE) {
+                            TextButton(onClick = model::refresh, enabled = !ui.busy) { Text("刷新") }
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
                 )
+                HorizontalDivider()
             }
         },
         bottomBar = {
-            if (reader == null) {
-                NavigationBar {
-                    for (screen in Screen.entries) {
-                        NavigationBarItem(
-                            selected = ui.screen == screen,
-                            enabled = !ui.busy,
-                            onClick = { model.navigate(screen) },
-                            icon = {
-                                Text(when (screen) {
-                                    Screen.LATEST -> "◉"
-                                    Screen.CATALOG -> "▤"
-                                    Screen.WORKBENCH -> "▦"
-                                })
-                            },
-                            label = { Text(screen.label) },
-                        )
+            if (reader == null && !inWorkbench) {
+                val colors = MaterialTheme.colorScheme
+                Column {
+                    HorizontalDivider()
+                    NavigationBar(containerColor = colors.surface, tonalElevation = 0.dp) {
+                        for ((screen, icon) in bottomTabs) {
+                            NavigationBarItem(
+                                selected = ui.screen == screen,
+                                enabled = !ui.busy,
+                                onClick = { model.navigate(screen) },
+                                icon = { Icon(icon, contentDescription = null) },
+                                label = { Text(screen.label, maxLines = 1) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = colors.primary,
+                                    selectedTextColor = colors.primary,
+                                    indicatorColor = colors.secondaryContainer,
+                                    unselectedIconColor = colors.onSurfaceVariant,
+                                    unselectedTextColor = colors.onSurfaceVariant,
+                                ),
+                            )
+                        }
                     }
                 }
             }
@@ -155,19 +183,19 @@ private fun SparkApp(ui: SparkUi, model: SparkViewModel) {
     ) { insets ->
         Column(Modifier.fillMaxSize().padding(insets)) {
             if (reader != null) {
-                ReadingScreen(reader, select = { model.open(reader.entry, it) }, openPrivate = { model.open(it) })
+                Notice(ui.message)
+                ReadingScreen(reader, ui.busy, model::toggleReadingFlag,
+                    select = { model.open(reader.entry, it) }, openPrivate = { model.open(it) })
             } else {
-                Text(
-                    ui.account.nickname ?: ui.account.email,
-                    modifier = Modifier.padding(horizontal = 20.dp),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (ui.screen != Screen.WORKBENCH) CategoryPicker(ui.category, model::choose)
+                if (ui.screen == Screen.LATEST || ui.screen == Screen.CATALOG) {
+                    CategoryPicker(ui.category, model::choose)
+                }
                 if (ui.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 Notice(ui.message)
                 when (ui.screen) {
                     Screen.CATALOG -> Catalog(ui, catalogList, model::follow)
+                    Screen.SAVED -> SavedNotes(ui, model::selectReadingList, model::openSavedNote)
+                    Screen.MINE -> Mine(ui.account, ui.busy, { model.navigate(Screen.WORKBENCH) }, model::signOut)
                     Screen.WORKBENCH -> WorkbenchScreen(ui.workbench, ui.busy, model)
                     Screen.LATEST -> Latest(ui, latestList, { model.open(it) }, model::more) {
                         model.navigate(Screen.CATALOG)
@@ -182,6 +210,8 @@ private fun SparkApp(ui: SparkUi, model: SparkViewModel) {
 private fun Login(ui: SparkUi, signIn: (String, String) -> Unit) {
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var resetError by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
     Scaffold { insets ->
         Column(
             Modifier.fillMaxSize().padding(insets).imePadding().verticalScroll(rememberScrollState())
@@ -211,7 +241,64 @@ private fun Login(ui: SparkUi, signIn: (String, String) -> Unit) {
                 enabled = email.isNotBlank() && password.isNotEmpty() && !ui.busy,
                 modifier = Modifier.fillMaxWidth(),
             ) { Text(if (ui.busy) "正在登录…" else "登录") }
+            TextButton(onClick = {
+                resetError = null
+                try {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$SERVER/account/reset"))
+                        .addCategory(Intent.CATEGORY_BROWSABLE))
+                } catch (_: ActivityNotFoundException) {
+                    resetError = "未找到浏览器。请在浏览器打开 $SERVER/account/reset"
+                }
+            }) { Text("找回密码") }
+            Notice(resetError)
             Notice(ui.message)
+        }
+    }
+}
+
+@Composable
+private fun Mine(account: Account, busy: Boolean, openWorkbench: () -> Unit, signOut: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(account.nickname ?: account.email, style = MaterialTheme.typography.titleLarge)
+        if (account.nickname != null) {
+            Text(account.email, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        FilledTonalButton(onClick = openWorkbench, modifier = Modifier.fillMaxWidth(), enabled = !busy) {
+            Text("工作台")
+        }
+        TextButton(onClick = signOut, enabled = !busy) { Text("退出登录") }
+    }
+}
+
+@Composable
+private fun SavedNotes(ui: SparkUi, select: (ReadingFlag) -> Unit, open: (SavedNote) -> Unit) {
+    val notes = ui.savedNotes
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.padding(horizontal = 20.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (flag in ReadingFlag.entries) {
+                SparkChip(flag.label, ui.listFlag == flag, { select(flag) }, enabled = !ui.busy)
+            }
+        }
+        when {
+            ui.savedUnavailable -> Empty("当前服务器暂未开放云端收藏。")
+            notes == null -> Unit
+            notes.isEmpty() && !ui.busy -> Empty("这里还没有笔记。")
+            else -> LazyColumn(contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp)) {
+                items(notes, key = { it.scope + ":" + it.path }) { note ->
+                    Column(
+                        Modifier.fillMaxWidth().clickable(enabled = !ui.busy, role = Role.Button) { open(note) }
+                            .padding(vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(note.title.ifBlank { note.path.substringAfterLast('/') },
+                            style = MaterialTheme.typography.titleMedium)
+                        Text(if (note.scope == "private") "私有库" else "公共内容",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    HorizontalDivider()
+                }
+            }
         }
     }
 }
@@ -223,8 +310,7 @@ private fun CategoryPicker(selected: Category, choose: (Category) -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         items(Category.entries) { category ->
-            FilterChip(selected = selected == category, onClick = { choose(category) },
-                label = { Text(category.label) })
+            SparkChip(category.label, selected == category, { choose(category) })
         }
     }
 }
@@ -232,29 +318,28 @@ private fun CategoryPicker(selected: Category, choose: (Category) -> Unit) {
 @Composable
 private fun Catalog(ui: SparkUi, listState: LazyListState, follow: (Subscription) -> Unit) {
     val visible = ui.subscriptions.filter { ui.category == Category.ALL || ui.category == it.category }
-    LazyColumn(state = listState, contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+    LazyColumn(state = listState, contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp)) {
         if (visible.isEmpty() && !ui.busy && ui.message == null) {
             item { Empty("这个分类暂时没有订阅。") }
         }
         items(visible, key = Subscription::id) { subscription ->
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
-                Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(subscription.name, style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            if (subscription.removed) "${subscription.category.label} · 已移除" else subscription.category.label,
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                        if (subscription.description.isNotBlank()) {
-                            Text(subscription.description, style = MaterialTheme.typography.bodyMedium)
-                        }
+            Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(subscription.name, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        if (subscription.removed) "${subscription.category.label} · 已移除" else subscription.category.label,
+                        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (subscription.description.isNotBlank()) {
+                        Text(subscription.description, style = MaterialTheme.typography.bodyMedium)
                     }
-                    TextButton(
-                        enabled = !ui.busy && (!subscription.removed || subscription.following),
-                        onClick = { follow(subscription) },
-                    ) { Text(if (subscription.following) "取消关注" else "关注") }
                 }
+                TextButton(
+                    enabled = !ui.busy && (!subscription.removed || subscription.following),
+                    onClick = { follow(subscription) },
+                ) { Text(if (subscription.following) "取消关注" else "关注") }
             }
+            HorizontalDivider()
         }
     }
 }
@@ -268,7 +353,7 @@ private fun Latest(
     browse: () -> Unit,
 ) {
     val visible = ui.entries.filter { ui.category == Category.ALL || ui.category == Category.of(it.kind) }
-    LazyColumn(state = listState, contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+    LazyColumn(state = listState, contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp)) {
         if (visible.isEmpty() && !ui.busy && ui.message == null) {
             item {
                 Empty(if (ui.entries.isEmpty()) "关注有笔记的订阅后，内容会出现在这里。" else "已加载的内容里没有这个分类。")
@@ -276,24 +361,24 @@ private fun Latest(
             }
         }
         items(visible, key = Entry::path) { entry ->
-            Card(
-                onClick = { open(entry) },
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+            Column(
+                Modifier.fillMaxWidth().clickable(role = Role.Button) { open(entry) }.padding(vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val metadata = listOf(Category.of(entry.kind).label, entry.subscriptionName, entry.date)
-                        .filter(String::isNotBlank).joinToString(" · ")
-                    Text(metadata, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                    Text(entry.title, style = MaterialTheme.typography.titleLarge)
-                }
+                Text(entry.title, style = MaterialTheme.typography.titleMedium)
+                val metadata = listOf(Category.of(entry.kind).label, entry.subscriptionName, entry.date)
+                    .filter(String::isNotBlank).joinToString(" · ")
+                Text(metadata, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            HorizontalDivider()
         }
         if (ui.nextBefore != null) item { TextButton(onClick = more, enabled = !ui.busy) { Text("加载更多") } }
     }
 }
 
 @Composable
-private fun ReadingScreen(reader: Reader, select: (Edition) -> Unit, openPrivate: (Entry) -> Unit) {
+private fun ReadingScreen(reader: Reader, busy: Boolean, toggleFlag: (ReadingFlag) -> Unit,
+                          select: (Edition) -> Unit, openPrivate: (Entry) -> Unit) {
     Column(Modifier.fillMaxSize()) {
         if (reader.entry.isPodcast) {
             LazyRow(
@@ -301,23 +386,31 @@ private fun ReadingScreen(reader: Reader, select: (Edition) -> Unit, openPrivate
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(Edition.entries) { edition ->
-                    FilterChip(selected = reader.edition == edition, onClick = { select(edition) },
-                        label = { Text(edition.label) })
+                    SparkChip(edition.label, reader.edition == edition, { select(edition) })
                 }
             }
         }
         key(reader.entry.path, reader.edition) {
             Column(
-                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                Modifier.align(Alignment.CenterHorizontally).widthIn(max = 720.dp).fillMaxSize()
+                    .verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(reader.entry.title, style = MaterialTheme.typography.headlineSmall)
+                reader.flags?.let { flags ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (flag in ReadingFlag.entries) {
+                            SparkChip(flag.label, flags[flag], { toggleFlag(flag) }, enabled = !busy)
+                        }
+                    }
+                }
+                Notice(reader.flagError)
                 when (val content = reader.content) {
                     NoteContent.Loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
                     NoteContent.Missing -> Empty(
                         if (reader.entry.isPodcast) "这一期暂时没有${reader.edition.label}。" else "这个文件暂时无法读取。",
                     )
-                    is NoteContent.Markdown -> MarkdownNote(content.value) { href ->
+                    is NoteContent.Markdown -> MarkdownNote(content.value, reader.entry) { href ->
                         if (reader.entry.scope == "private") {
                             privateMarkdownPath(reader.entry.path, href)?.let { path ->
                                 openPrivate(privateEntry(path, path.substringAfterLast('/').substringBeforeLast('.')))
@@ -334,16 +427,24 @@ private fun ReadingScreen(reader: Reader, select: (Edition) -> Unit, openPrivate
     }
 }
 
-private val headerBlock = Regex("""^\uFEFF?---[ \t]*\r?\n[A-Za-z_][\w-]*:[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)""")
-
 @Composable
-private fun MarkdownNote(raw: String, onRelativeLink: (String) -> Unit) {
+private fun MarkdownNote(raw: String, entry: Entry, onRelativeLink: (String) -> Unit) {
     val context = LocalContext.current
     val color = MaterialTheme.colorScheme.onSurface.toArgb()
     val linkColor = MaterialTheme.colorScheme.primary.toArgb()
+    val ruleColor = MaterialTheme.colorScheme.outlineVariant.toArgb()
     val relativeLink by rememberUpdatedState(onRelativeLink)
-    val markwon = remember(context) {
+    val markwon = remember(context, linkColor, ruleColor) {
         Markwon.builder(context).usePlugin(object : AbstractMarkwonPlugin() {
+            override fun configureTheme(builder: MarkwonTheme.Builder) {
+                builder.linkColor(linkColor)
+                    .headingTypeface(Typeface.DEFAULT_BOLD)
+                    .headingTextSizeMultipliers(floatArrayOf(1.18f, 1.12f, 1.06f, 1f, 1f, 1f))
+                    .headingBreakHeight(0)
+                    .thematicBreakColor(ruleColor)
+                    .blockQuoteColor(ruleColor)
+            }
+
             override fun configureConfiguration(builder: MarkwonConfiguration.Builder) {
                 builder.linkResolver { view, href ->
                     val url = Uri.parse(href)
@@ -360,14 +461,14 @@ private fun MarkdownNote(raw: String, onRelativeLink: (String) -> Unit) {
             }
         }).build()
     }
-    val markdown by produceState<Spanned?>(null, raw, markwon) {
-        value = withContext(Dispatchers.Default) { markwon.toMarkdown(raw.replaceFirst(headerBlock, "")) }
+    val markdown by produceState<Spanned?>(null, raw, entry, markwon) {
+        value = withContext(Dispatchers.Default) { markwon.toMarkdown(readerMarkdown(raw, entry)) }
     }
     Box(Modifier.fillMaxWidth()) {
         val parsed = markdown
         if (parsed == null) LinearProgressIndicator(Modifier.fillMaxWidth()) else {
             AndroidView(
-                factory = { TextView(it).apply { textSize = 17f; setLineSpacing(3f, 1.19f) } },
+                factory = { TextView(it).apply { textSize = 17f; setLineSpacing(0f, 1.32f) } },
                 update = {
                     it.setTextColor(color)
                     it.setLinkTextColor(linkColor)

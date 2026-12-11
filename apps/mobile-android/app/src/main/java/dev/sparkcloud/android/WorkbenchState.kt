@@ -17,6 +17,7 @@ internal data class WorkbenchState(
     val preview: MeetingPreview? = null,
     val feeds: List<PrivateFeed>? = null,
     val feedDetails: FeedDetails? = null,
+    val feedWorkspace: FeedWorkspace? = null,
     val notice: String? = null,
 )
 
