@@ -483,3 +483,26 @@ export async function readAnnotations(token: string, path: string, signal: Abort
 export async function saveReflection(token: string, path: string, sha: string, reflection: string): Promise<PrivateAnnotations> {
   return (await request('/reading/annotations', jsonBody('PUT', { path, sha, reflection }), token)).json();
 }
+
+export interface Suggestion {
+  id: string;
+  kind: 'podcast' | 'track';
+  title: string;
+  reason: string;
+  status: 'pending' | 'approved' | 'rejected' | 'withdrawn';
+  decision_note: string;
+  created_at: number;
+  decided_at: number | null;
+}
+
+export async function listSuggestions(token: string, signal: AbortSignal): Promise<Suggestion[]> {
+  return (await (await request('/suggestions', { signal }, token)).json()).items;
+}
+
+export async function addSuggestion(token: string, body: { kind: Suggestion['kind']; url: string; title: string; reason: string }): Promise<void> {
+  await request('/suggestions', jsonBody('POST', body), token);
+}
+
+export async function withdrawSuggestion(token: string, id: string): Promise<void> {
+  await request('/suggestions/' + encodeURIComponent(id), { method: 'DELETE' }, token);
+}

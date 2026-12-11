@@ -282,6 +282,10 @@ class Worker:
                         admin_work.run_pending(self, conn)
                     except sqlite3.Error as e:   # 库被占太久：请求留到下次，这一轮照常检查订阅
                         self.log(f"管理请求这次没执行：{type(e).__name__}")
+                    try:
+                        admin_work.run_probes(self, conn)
+                    except sqlite3.Error as e:
+                        self.log(f"订阅建议这次没探：{type(e).__name__}")
                 subs = public_subs.list_all(self.lib)
                 if only is not None:
                     subs = [s for s in subs if s.get("id") == only]
@@ -344,12 +348,13 @@ class Worker:
             return 0
         try:
             self.beat(conn, "heartbeat")
-            if not admin_requests.open_count(conn) or self.should_stop():
+            from cloud.accounts import suggestions
+            if (not admin_requests.open_count(conn) and not suggestions.pending_probes(conn, 1)) or self.should_stop():
                 return 0
             library.ensure(self.lib)
             with processing_lock(self.lib):
                 self.meter.begin_round()
-                return len(admin_work.run_pending(self, conn))
+                return len(admin_work.run_pending(self, conn)) + admin_work.run_probes(self, conn)
         except Busy:
             return 0
         except Exception as e:  # noqa: BLE001  等待期间出的错不该让常驻的 worker 退出

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { addPrivateFeed, changePrivateFeed, isUnauthorized, listPrivateFeedItems, listPrivateFeeds, messageFor } from './api';
 import type { PrivateFeed, PrivateFeedItem } from './api';
+import CloudSuggestions from './CloudSuggestions';
 
 const STATUS = { queued: '已排队', running: '正在检查', done: '已检查', failed: '检查失败' };
 
@@ -197,5 +198,6 @@ export default function CloudPrivateFeeds({ token, enabled, kind, onExpired, onO
         </div>;
       })}
     </section>}
+    {workbenchTools && <CloudSuggestions token={token} onExpired={onExpired} />}
   </section>;
 }

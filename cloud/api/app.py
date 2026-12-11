@@ -191,6 +191,8 @@ def create_app(data_root: str, domain: str, *, aliases=(), source_limiter: guard
     if {square_clips.CREATE_ENDPOINT: square_clips.CREATE_BODY_MAX,
             square_clips.IMAGE_ENDPOINT: square_clips.IMAGE_BODY_MAX} != SQUARE_CLIP_BODY_MAX:
         raise RuntimeError("广场剪藏的 endpoint 名或请求体上限对不上")
+    from cloud.api import suggestions
+    app.register_blueprint(suggestions.bp, url_prefix=PREFIX)            # v0.6 批 6a：/suggestions
     from cloud.api import private, reading, workbench
     from cloud.private import audio, report_jobs
     app.extensions["spark_report_cipher"] = report_jobs.load_cipher()

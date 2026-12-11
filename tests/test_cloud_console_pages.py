@@ -54,7 +54,9 @@ PAGES = {("invites_list", "GET"), ("invites_create", "POST"), ("invites_created"
          ("spend_page", "GET"), ("spend_budget", "POST"),   # 第 8 批（tests/test_cloud_spend.py）
          ("square_list", "GET"), ("square_hide", "POST"), ("square_unhide", "POST"),   # v0.3 第 b 批（tests/test_cloud_recommend.py）
          ("recommend_hide", "POST"), ("recommend_unhide", "POST"),
-         ("subscriptions_description", "POST")}   # v0.3 第 d 批（tests/test_cloud_console_public.py）
+         ("subscriptions_description", "POST"),
+         ("suggestions_list", "GET"), ("suggestions_approve", "POST"),   # v0.6 批 6a（tests/test_cloud_suggestions.py）
+         ("suggestions_reject", "POST"), ("suggestions_reprobe", "POST")}   # v0.3 第 d 批（tests/test_cloud_console_public.py）
 BASE = {("index", "GET"), ("logout", "POST"), ("login_form", "GET"), ("login_submit", "POST"), ("stylesheet", "GET")}
 
 
@@ -276,6 +278,9 @@ def _valid_forms(root):
         "square_unhide": {"path": "Spark/播客/播客甲/x.md"},
         "recommend_hide": {"rec_id": "a" * 32},
         "recommend_unhide": {"rec_id": "a" * 32},
+        "suggestions_approve": {"id": "a" * 32},
+        "suggestions_reject": {"id": "a" * 32, "note": "不合适"},
+        "suggestions_reprobe": {"id": "a" * 32},
         "logout": {},
     }
 
@@ -828,7 +833,8 @@ def test_每个管理动作都有一条审计_actor是管理员的账号id(app, 
                 "subscriptions_remove": "admin_request.submit", "subscriptions_check": "admin_request.submit",
                 "subscriptions_auto_check": "admin_request.submit", "subscriptions_default": "catalog.set_default",
                 "subscriptions_description": "catalog.set_description", "spend_budget": "budget.set"}
-    own = {"square_hide", "square_unhide", "recommend_hide", "recommend_unhide"}   # 审计在 tests/test_cloud_recommend.py 里核对
+    own = {"square_hide", "square_unhide", "recommend_hide", "recommend_unhide",   # 审计在 tests/test_cloud_recommend.py 里核对
+           "suggestions_approve", "suggestions_reject", "suggestions_reprobe"}   # 审计在 tests/test_cloud_suggestions.py 里核对
     assert set(expected) == {e for e, m in PAGES if m == "POST"} - own
     for endpoint, action in expected.items():
         since = _last_audit_id(root)

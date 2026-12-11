@@ -53,6 +53,9 @@ V03B = [("PUT", "/api/v1/account/nickname"), ("POST", "/api/v1/recommend"), ("DE
 # v0.3 第 c 批：剪藏推荐进广场（tests/test_cloud_square_clips.py）
 V03C = [("POST", "/api/v1/square/clips"), ("PUT", "/api/v1/square/clips/<draft_id>/images/<name>"),
         ("POST", "/api/v1/square/clips/<draft_id>/publish")]
+# v0.6 批 6a：订阅建议（tests/test_cloud_suggestions.py）
+V06A = [("POST", "/api/v1/suggestions"), ("GET", "/api/v1/suggestions"),
+        ("DELETE", "/api/v1/suggestions/<suggestion_id>")]
 # 私有工作台和阅读列表（tests/test_cloud_workbench.py）
 WORKBENCH = [(m, f"/api/v1/{r}") for m, r in [
     ("GET", "reading/annotations"), ("PUT", "reading/annotations"), ("GET", "reading/flags"), ("PUT", "reading/flags"),
@@ -158,7 +161,7 @@ def test_接口清单_只有方案5_2节列的():
     for rule in app.url_map.iter_rules():
         for m in rule.methods - {"HEAD"}:
             got.add((m, rule.rule))
-    assert got == set(OPEN + PROTECTED + STEP2_CATALOG + STEP2_PRIVATE + V03B + V03C + WORKBENCH)
+    assert got == set(OPEN + PROTECTED + STEP2_CATALOG + STEP2_PRIVATE + V03B + V03C + V06A + WORKBENCH)
 
 
 @pytest.mark.parametrize("path", ["/", "/api/v1", "/api/v1/", "/api/v1/nope", "/api/v1/health/", "/api/v1/auth",

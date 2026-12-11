@@ -129,6 +129,36 @@ def execute(worker: "Worker", conn: sqlite3.Connection, req: dict) -> tuple[bool
         return False, _scrub(f"执行出错：{type(e).__name__}: {e}", _secrets(worker))
 
 
+def run_probes(worker: "Worker", conn: sqlite3.Connection, *, limit: int = 5) -> int:
+    """探订阅建议的链接（v0.6 批 6a）：只发列表请求，不碰模型，不写订阅。结果写回建议行，后台据此决定能不能批准。
+    链接先过 urlguard（不许落在本机、内网）。返回这次探了几条。"""
+    from cloud.accounts import suggestions
+    from cloud.public import linkrules
+    done = 0
+    for row in suggestions.pending_probes(conn, limit):
+        ok, detail = False, ""
+        try:
+            url = urlguard.check(row["url"])
+            wanted = linkrules.link_identity(url)
+            if any(linkrules.link_identity(it["url"]) == wanted for it in public_subs.list_all(worker.lib)
+                   if isinstance(it.get("url"), str)):
+                detail = "这个链接已经是公共订阅了"
+            else:
+                got = _seam().discover(url)
+                count = int(got.get("count") or 0)
+                if count > 0:
+                    ok, detail = True, f"{got.get('name') or '（没有名字）'}，{got.get('source_type') or 'unknown'}，读到 {count} 条"
+                else:
+                    detail = "没有读到任何条目"
+        except urlguard.BlockedURL as e:
+            detail = f"链接被拒，没有联网：{e}"
+        except Exception as e:  # noqa: BLE001  一条探测出错不影响别的
+            detail = _scrub(f"探测出错：{type(e).__name__}", _secrets(worker))
+        suggestions.set_probe(conn, row["id"], ok, detail)
+        done += 1
+    return done
+
+
 def reconcile(worker: "Worker", conn: sqlite3.Connection) -> None:
     try:
         catalog.reconcile(conn, worker.settings.data_root)

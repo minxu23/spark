@@ -55,7 +55,10 @@ PROTECTED = {("index", "GET"), ("logout", "POST"),
              ("spend_page", "GET"), ("spend_budget", "POST"),
              # Spark Cloud v0.3 第 b 批：广场、推荐（tests/test_cloud_recommend.py 另有带数据的检查）
              ("square_list", "GET"), ("square_hide", "POST"), ("square_unhide", "POST"),
-             ("recommend_hide", "POST"), ("recommend_unhide", "POST")}
+             ("recommend_hide", "POST"), ("recommend_unhide", "POST"),
+             # v0.6 批 6a：订阅建议（只有隧道里的 admin；tests/test_cloud_suggestions.py）
+             ("suggestions_list", "GET"), ("suggestions_approve", "POST"),
+             ("suggestions_reject", "POST"), ("suggestions_reprobe", "POST")}
 
 
 @pytest.fixture(autouse=True)

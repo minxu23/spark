@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block title %}订阅建议 · Spark Cloud 管理后台{% endblock %}
+{% block main %}
+<h1>订阅建议</h1>
+{% include "_messages.html" %}
+<p class="note">批准前请确认链接不含个人令牌（路径里的令牌系统查不出来）。批准会排一条「新增公共订阅」的请求，上线结果在「公共订阅」页。</p>
+<h2>等着处理</h2>
+<table class="grid">
+  <tr><th>提交人</th><th>名字</th><th>种类</th><th>链接</th><th>理由</th><th>提交时间</th><th>探测</th><th></th></tr>
+  {% for it in items %}
+  <tr>
+    <td>{{ it.nickname or "（没设昵称）" }}<br><span class="note">{{ it.email }}</span></td>
+    <td>{{ it.title }}</td>
+    <td>{{ "播客" if it.kind == "podcast" else "信息" }}</td>
+    <td>{{ it.url }}</td>
+    <td>{{ it.reason }}</td>
+    <td>{{ it.created_at | when }}</td>
+    <td>
+      {% if it.probe_status == "ok" %}通过：{{ it.probe_detail }}
+      {% elif it.probe_status == "failed" %}没通过：{{ it.probe_detail }}
+      {% else %}等 worker 探测{% endif %}
+      {% if it.probe_status != "pending" %}
+      <form method="post" action="{{ root }}/suggestions/reprobe" class="inline">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ it.id }}">
+        <button type="submit">再探一次</button>
+      </form>
+      {% endif %}
+    </td>
+    <td>
+      <form method="post" action="{{ root }}/suggestions/approve" class="inline">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ it.id }}">
+        <button type="submit"{% if it.probe_status != "ok" %} disabled{% endif %}>批准</button>
+      </form>
+      <form method="post" action="{{ root }}/suggestions/reject" class="inline">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ it.id }}">
+        <input type="text" name="note" maxlength="200" placeholder="处理意见（必填）" required>
+        <button type="submit">拒绝</button>
+      </form>
+    </td>
+  </tr>
+  {% else %}
+  <tr><td colspan="8" class="note">没有等着处理的建议</td></tr>
+  {% endfor %}
+</table>
+<h2>最近处理过的</h2>
+<table class="grid">
+  <tr><th>提交人</th><th>名字</th><th>结果</th><th>处理意见</th><th>处理时间</th></tr>
+  {% for it in decided %}
+  <tr>
+    <td>{{ it.nickname or it.email }}</td>
+    <td>{{ it.title }}</td>
+    <td>{{ "已批准" if it.status == "approved" else "已拒绝" }}</td>
+    <td>{{ it.decision_note }}</td>
+    <td>{{ it.decided_at | when }}</td>
+  </tr>
+  {% else %}
+  <tr><td colspan="5" class="note">还没有处理过的建议</td></tr>
+  {% endfor %}
+</table>
+{% endblock %}
