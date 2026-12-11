@@ -628,7 +628,7 @@ def test_重写摘要_手机和电脑一字不差(tmp_path):
 import Foundation
 enum RX { static func re(_ p: String) -> NSRegularExpression { try! NSRegularExpression(pattern: p) } }
 enum Clips {
-    struct Summary { var tldr: String; var tags: [String]; var body: String; var title = "" }
+    struct Summary { var tldr: String; var tags: [String]; var body: String; var title = ""; var model = "" }
     static func yaml(_ s: String) -> String {
         let data = (try? JSONSerialization.data(withJSONObject: s, options: [.fragmentsAllowed, .withoutEscapingSlashes])) ?? Data("\"\"".utf8)
         return String(decoding: data, as: UTF8.self)

@@ -466,3 +466,104 @@ def test_重写摘要定档不算译文和读后感_剪藏和信息文章都是�
     for f in (clip, feed):
         text = f.read_text()
         assert '## 摘要' in text and text.endswith(f'[阅读原文](https://example.com/a)\n\n{REFLECTION}\n'), '读后感原样留着'
+
+
+# ---- 每篇记下摘要、译文各是哪个模型写的（文件头 summary_model、translate_model；顺手改的需求第 5 条）
+
+def _model_named(prompts, summary_model='m-sum', translate_model='m-tr'):
+    """假模型：像 _ask() 那样带 reset_model / used_model，摘要和翻译各记一个模型名。"""
+    state = {'m': ''}
+    inner = _fake_model(prompts)
+
+    def ask(prompt, max_tokens=4000, timeout=600, images=None):
+        state['m'] = translate_model if prompt.startswith('把下面编号的英文段落') else summary_model
+        return inner(prompt, max_tokens, timeout, images)
+    ask.reset_model = lambda: state.update(m='')
+    ask.used_model = lambda: state['m']
+    return ask
+
+
+ENGLISH = '\n\n'.join(f'English paragraph number {i} about memory stores and attention layers.' for i in range(4))
+
+
+def test_ask_记下真正出结果的模型(monkeypatch):
+    """逐条的模型空内容、换总结模型成功：记的是总结模型；高质量失败退回逐条：记逐条的；没调用过是空。"""
+    from core import llm as core_llm, llm_config, settings as core_settings
+    monkeypatch.setattr(llm_config, 'resolve', lambda *a, **k: {'backend': 'api', 'api_key': 'k', 'model': 'small', 'api_base': ''})
+    vals = {'ai.quality_models.api': 'best', 'ai.overall_models.api': 'big'}
+    monkeypatch.setattr(core_settings, 'get', lambda key, *a: vals.get(key))
+
+    def complete(prompt, backend, model='', **kw):
+        if model in ('best', 'small'):
+            raise core_llm.LLMError('模型返回了空内容（可能是……）')
+        return 'TLDR: 好'
+    monkeypatch.setattr(core_llm, 'complete', complete)
+    ask = clip_capture._ask()
+    assert ask.used_model() == ''
+    ask('题')
+    assert ask.used_model() == 'big'
+    ask.reset_model()
+    assert ask.used_model() == ''
+    ask.quality('题')
+    assert ask.used_model() == 'big'
+    vals['ai.quality_models.api'] = 'best'
+    monkeypatch.setattr(core_llm, 'complete', lambda prompt, backend, model='', **kw: (_ for _ in ()).throw(RuntimeError('x')) if model == 'best' else 'TLDR: 好')
+    ask = clip_capture._ask()
+    ask.quality('题')
+    assert ask.used_model() == 'small'
+
+
+def test_新剪藏文件头写摘要和翻译的模型(capture, monkeypatch):
+    monkeypatch.setattr(clip_capture, '_ask', lambda: _model_named([]))
+    job = wait(clip_capture.start(payload(markdown=ENGLISH)))
+    text = (capture / job['path']).read_text()
+    head = text.split('\n---\n')[0]
+    assert 'summary_model: "m-sum"' in head and 'translate_model: "m-tr"' in head, head
+    assert head.index('tldr:') < head.index('summary_model:') < head.index('translate_model:')
+
+
+def test_中文文章只记摘要的模型(capture, monkeypatch):
+    monkeypatch.setattr(clip_capture, '_ask', lambda: _model_named([]))
+    job = wait(clip_capture.start(payload(markdown='中文正文。' * 40)))
+    head = (capture / job['path']).read_text().split('\n---\n')[0]
+    assert 'summary_model: "m-sum"' in head and 'translate_model' not in head
+
+
+def test_没配模型不写模型行(capture):
+    job = wait(clip_capture.start(payload(markdown=ENGLISH)))
+    assert 'summary_model' not in (capture / job['path']).read_text()
+
+
+def test_补摘要补翻译_写模型_重写摘要只换摘要的模型(capture, monkeypatch):
+    monkeypatch.setattr(clip_capture, '_ask', lambda: _model_named([]))
+    f = _saved_clip(capture, ENGLISH)
+    wait(clip_capture.start_fill({'paths': ['Spark/剪藏/20261109_旧.md']}))
+    head = f.read_text().split('\n---\n')[0]
+    assert 'summary_model: "m-sum"' in head and 'translate_model: "m-tr"' in head
+    monkeypatch.setattr(clip_capture, '_ask', lambda: _model_named([], summary_model='m-new'))
+    wait(clip_capture.start_fill({'paths': ['Spark/剪藏/20261109_旧.md'], 'mode': 'resummarize'}))
+    head = f.read_text().split('\n---\n')[0]
+    assert head.count('summary_model:') == 1 and 'summary_model: "m-new"' in head
+    assert head.count('translate_model:') == 1 and 'translate_model: "m-tr"' in head, '没有要译的段落：译文的记录不动'
+
+
+def test_只补翻译_不动摘要的模型(capture, monkeypatch):
+    monkeypatch.setattr(clip_capture, '_ask', lambda: _model_named([], translate_model='m-tr2'))
+    f = _saved_clip(capture, ENGLISH, summary='## 摘要\n\n已有\n\n')
+    f.write_text(f.read_text().replace('clipped: 2026-11-09\n', 'clipped: 2026-11-09\nsummary_model: "old"\n'), encoding='utf-8')
+    wait(clip_capture.start_fill({'paths': ['Spark/剪藏/20261109_旧.md']}))
+    head = f.read_text().split('\n---\n')[0]
+    assert 'summary_model: "old"' in head and 'translate_model: "m-tr2"' in head
+
+
+def test_with_summary和with_translate_model_只换自己那行():
+    from core import clip_compose
+    text = ('---\ntitle: "T"\ntags: ["a"]\ntldr: "旧"\nsummary_model: "old"\ntranslate_model: "t1"\n---\n\n# T\n\n## 摘要\n\n旧\n\n## 正文\n\nb\n')
+    new = clip_compose.with_summary(text, {'tldr': '新', 'tags': ['b'], 'body': '', 'model': 'new'})
+    assert new.count('summary_model:') == 1 and 'summary_model: "new"' in new and 'translate_model: "t1"' in new
+    new = clip_compose.with_translate_model(new, 't2')
+    assert new.count('translate_model:') == 1 and 'translate_model: "t2"' in new and 'summary_model: "new"' in new
+    assert clip_compose.with_translate_model(text, '') == text
+    assert clip_compose.with_translate_model('没有文件头', 'x') == '没有文件头'
+    # 摘要没带模型（旧调用方）：旧的 summary_model 行也去掉，不留下跟新摘要对不上的记录
+    assert 'summary_model' not in clip_compose.with_summary(text, {'tldr': '新', 'tags': ['b'], 'body': ''})

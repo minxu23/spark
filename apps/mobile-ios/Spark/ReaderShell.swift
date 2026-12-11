@@ -970,7 +970,9 @@ struct ReaderShell: View {
             // 译的时候可能存进了追问、划了线：在手机上最新的那份上换正文。正文本身变了就不写（同电脑 clip_capture._fill_one）
             guard let latest = vault.localText(path) else { note = "没翻译成：手机上没有这篇的文件了"; return }
             guard Self.translatable(latest, paper: paper) == body else { note = "翻译时正文被改过，译文没写进去，再点一次"; return }
-            save(ClipTranslate.replacingBody(latest, r.text, paper: paper), tab: t)
+            var saved = ClipTranslate.replacingBody(latest, r.text, paper: paper)
+            if r.text != body { saved = ClipTranslate.withTranslateModel(saved, config.model) }   // 这次真译了才记模型
+            save(saved, tab: t)
             note = r.missed > 0 ? "有 \(r.missed) 段没译成，可以再点一次" : nil
         } catch {
             note = "没翻译成：\(error.localizedDescription)"
@@ -999,11 +1001,15 @@ struct ReaderShell: View {
             let first = Clips.lacksSummary(text)
             let quality = first ? nil : QualityModel.pick(quality: LLM.Config.storedQuality(config.provider), base: config.model)
             let isPaper = PathRules.clipFolderOf(path) == PathRules.paperFolder
-            let s = try await QualityModel.run(base: config.model, quality: quality) { m in
+            var usedModel = config.model   // 真正写出摘要的模型（高质量失败退回逐条的，记逐条的）
+            var s = try await QualityModel.run(base: config.model, quality: quality) { m in
                 var c = config
                 c.model = m
-                return try await Clips.summarize(article, existingTags: used, config: c, paper: isPaper, rewrite: !first)
+                let out = try await Clips.summarize(article, existingTags: used, config: c, paper: isPaper, rewrite: !first)
+                usedModel = m
+                return out
             }
+            s.model = usedModel
             // 写摘要的时候可能存进了追问、划了线：摘要换在手机上最新的那份上（只换「## 摘要」一节和文件头的 tags、tldr）
             guard let latest = vault.localText(path) else { note = "摘要没写成：手机上没有这篇的文件了"; return }
             guard let saved = DocEdit.withSummary(latest, s) else { note = "摘要没写成：文件里的「## 摘要」后面找不到整行的「## 正文」"; return }

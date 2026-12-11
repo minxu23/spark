@@ -116,7 +116,8 @@ enum Clips {
         DocTime.day(published(a) ?? .at(clipped))
     }
 
-    struct Summary { var tldr: String; var tags: [String]; var body: String; var title = ""; var published = ""; var authors: [String] = [] }
+    struct Summary { var tldr: String; var tags: [String]; var body: String; var title = ""; var published = ""; var authors: [String] = []
+        var model = "" }   // 写这段摘要的模型（文件头 summary_model；同电脑 clip_compose.render）
 
     /// clipped：收录的那一刻
     static func render(_ a: Clipper.Article, note: String, summary: Summary?, clipped: Date) -> String {
@@ -131,7 +132,9 @@ enum Clips {
         if let s = summary {
             fm.append("tags: [" + s.tags.map(yaml).joined(separator: ", ") + "]")
             fm.append("tldr: \(yaml(s.tldr))")
+            if !s.model.isEmpty { fm.append("summary_model: \(yaml(s.model))") }
         }
+        if let m = a.translateModel, !m.isEmpty { fm.append("translate_model: \(yaml(m))") }
         if !note.isEmpty { fm.append("note: \(yaml(note))") }
         // X 贴文的视频（只存链接）：直链和时长写进文件头，阅读时「下载视频」要用（同电脑 clip_compose.render）
         if let v = a.videoURL, !v.isEmpty {
@@ -668,8 +671,11 @@ final class ClipProcessor {
             let shots = a.imagesOnly == true && dir != nil ? Self.shots(a, dir: dir!) : []
             var why = ""
             for _ in 0..<(skip == nil ? 2 : 0) where summary == nil {     // 模型偶尔不按格式写或者超时，再试一次
-                do { summary = try await Clips.summarize(a, images: shots, existingTags: used, config: config, paper: folder == PathRules.paperFolder,
-                                                          askMeta: folder == PathRules.paperFolder) }
+                do {
+                    summary = try await Clips.summarize(a, images: shots, existingTags: used, config: config, paper: folder == PathRules.paperFolder,
+                                                        askMeta: folder == PathRules.paperFolder)
+                    summary?.model = config.model   // 记下是哪个模型写的（文件头 summary_model）
+                }
                 catch { why = error.localizedDescription }
             }
             if summary == nil && skip == nil { notes.append("《\(a.title)》的摘要没写成（\(why)），正文已经存了，打开文章点「更多」里的「重写摘要」再试") }
@@ -688,6 +694,7 @@ final class ClipProcessor {
                         Task { @MainActor in ClipProcessor.shared.setStatus("正在翻译：\(name)（\(n)/\(total)）") }
                     }
                     a.markdown = r.text
+                    a.translateModel = config.model
                     if r.missed > 0 { notes.append("《\(a.title)》有 \(r.missed) 段没译成，打开文章点「更多」里的「翻译成中文」补上") }
                 } catch {
                     notes.append("《\(a.title)》没翻译：\(error.localizedDescription)")

@@ -215,9 +215,10 @@ enum DocEdit {
     static func withSummary(_ text: String, _ s: Clips.Summary) -> String? {
         var lines = text.components(separatedBy: "\n")
         if lines.first == "---", let end = lines.dropFirst().firstIndex(of: "---") {
-            var head = Array(lines[1..<end]).filter { !$0.hasPrefix("tags:") && !$0.hasPrefix("tldr:") }
+            var head = Array(lines[1..<end]).filter { !$0.hasPrefix("tags:") && !$0.hasPrefix("tldr:") && !$0.hasPrefix("summary_model:") }
             head.append("tags: [" + s.tags.map(Clips.yaml).joined(separator: ", ") + "]")
             head.append("tldr: \(Clips.yaml(s.tldr))")
+            if !s.model.isEmpty { head.append("summary_model: \(Clips.yaml(s.model))") }
             lines.replaceSubrange(1..<end, with: head)
         }
         var out = lines.joined(separator: "\n")

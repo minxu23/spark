@@ -526,6 +526,7 @@ def _refetch_run(job_id, rel, article, root, force=False, force_shorter=False):
                     _update(job_id, done=True, error=CARRIED_ERROR, phase='没覆盖')
                     return
                 summary = summary if clip_compose.lacks_summary(latest) else None
+                new = clip_compose.with_translate_model(new, article.get('translateModel') or '')
             else:
                 fm = clips.frontmatter(latest)
                 clipped = doctime.parse(fm.get('clipped_at')) or doctime.parse(fm.get('clipped')) or doctime.now()
@@ -693,25 +694,31 @@ def _fill_one(job_id, rel, mode, root, ask, label):
         _update(job_id, phase=f'{label}正在写摘要')
         used = _used_tags(root, clips.article_folder(rel))
         # 重写摘要：剪藏和信息文章按正文长短定的档位提一档（简短→标准，标准→详细）；补缺的摘要照抓取时的档
+        _reset_model(ask)
         summary = clip_compose.summarize(clip_compose.article_of(text, paper), used, ask,
                                          paper=clips.clip_folder(rel) == clips.PAPERS_DIR,
                                          # 文件里还没有摘要（没写成过）：点「重写摘要」等于第一次写，按补摘要走：
                                          # 用逐条的模型、不提档（有摘要才是真正的重写）
                                          rewrite=mode == 'resummarize' and not clip_compose.lacks_summary(text))
+        summary['model'] = _used_model(ask)
     body = translated = None
+    translate_model = ''
     # 论文不自动翻译（点「翻译成中文」才译）：重写摘要时不顺带补翻译
     if not (paper and mode == 'resummarize') and clip_compose.wants_translation(text, paper=paper):
         body = clip_compose.body_of(text, paper)
 
         def progress(n, total):
             _update(job_id, phase=f'{label}正在翻译（{n}/{total}）')
+        _reset_model(ask)
         translated, missed = clip_compose.translate(body, ask, progress)   # 只译没译的段落
+        translate_model = _used_model(ask)   # 没有要译的段落时没调模型，是空串：不改原来的记录
     with clips.DOC_LOCK:   # 重读到写回之间不让别的写（手机交来的存、存进本文、阅读页的划线）插进来
         latest = _read(full)
         note = ''
         if translated is not None:
             if clip_compose.body_of(latest, paper) == body:
                 latest = clip_compose.replacing_body(latest, translated, paper)
+                latest = clip_compose.with_translate_model(latest, translate_model)
                 note = f'有 {missed} 段没译成' if missed else ''
             else:
                 note = '翻译时正文被改过，译文没写进去，再补一次'
@@ -797,9 +804,13 @@ def _ask():
     # 高质量摘要（点「重写摘要」）用的模型：高质量设置 → 总结模型 → 逐条用的
     quality = (core_settings.get(f"ai.quality_models.{cfg['backend']}") or '').strip() or strong
 
+    state = {'model': ''}   # 最近一次调用成功的模型（换总结模型重试、高质量退回逐条时是真正出结果的那个）
+
     def call(model, prompt, max_tokens, timeout, images):
-        return core_llm.complete(prompt, cfg['backend'], api_key=cfg['api_key'], model=model,
-                                 api_base=cfg['api_base'], max_tokens=max_tokens, timeout=timeout, images=images)
+        out = core_llm.complete(prompt, cfg['backend'], api_key=cfg['api_key'], model=model,
+                                api_base=cfg['api_base'], max_tokens=max_tokens, timeout=timeout, images=images)
+        state['model'] = model
+        return out
 
     def ask(prompt, max_tokens=4000, timeout=600, images=None):
         try:
@@ -819,7 +830,20 @@ def _ask():
                 logging.getLogger(__name__).warning('高质量摘要模型 %s 调用失败（%s），改用逐条的模型', quality, type(e).__name__)
                 return ask(prompt, max_tokens, timeout, images)
         ask.quality = quality_ask
+    ask.reset_model = lambda: state.update(model='')
+    ask.used_model = lambda: state['model']
     return ask
+
+
+def _reset_model(ask):
+    f = getattr(ask, 'reset_model', None)
+    if f:
+        f()
+
+
+def _used_model(ask):
+    f = getattr(ask, 'used_model', None)
+    return f() if f else ''
 
 
 def _shots(article, root):
@@ -922,8 +946,10 @@ def _process(job_id, article, root, notes, folder=clips.CLIPS_DIR, summarize=Tru
             why = ''
             for _ in range(2 if summarize else 0):   # 模型偶尔不按格式写或者超时，再试一次
                 try:
+                    _reset_model(ask)
                     summary = clip_compose.summarize(article, used, ask, images=shots, paper=folder == clips.PAPERS_DIR,
                                                           ask_meta=folder == clips.PAPERS_DIR)
+                    summary['model'] = _used_model(ask)   # 记下是哪个模型写的（文件头 summary_model）
                     break
                 except Exception as e:  # noqa: BLE001
                     why = str(e)
@@ -945,7 +971,9 @@ def _process(job_id, article, root, notes, folder=clips.CLIPS_DIR, summarize=Tru
                 def progress(n, total):
                     _update(job_id, phase=f'正在翻译（{n}/{total}）')
                 try:
+                    _reset_model(ask)
                     article['markdown'], missed = clip_compose.translate(article['markdown'], ask, progress)
+                    article['translateModel'] = _used_model(ask)
                     if missed:
                         notes.append(f'有 {missed} 段没译成')
                 except Exception as e:  # noqa: BLE001

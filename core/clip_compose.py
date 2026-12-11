@@ -74,6 +74,11 @@ def render(article: dict, note: str, summary: Optional[dict], clipped: doctime.W
         if "tags" in summary:
             fm.append("tags: [" + ", ".join(yaml(t) for t in summary["tags"]) + "]")
         fm.append(f"tldr: {yaml(summary['tldr'])}")
+    # 摘要、译文各是哪个模型写的（实际调用成功的那个）：之后按文章比较各模型。老文章没有这两行，按「未记录」
+    if summary and summary.get("model"):
+        fm.append(f"summary_model: {yaml(summary['model'])}")
+    if article.get("translateModel"):
+        fm.append(f"translate_model: {yaml(article['translateModel'])}")
     if note:
         fm.append(f"note: {yaml(note)}")
     # X 贴文的视频（只存链接）：直链和时长写进文件头，阅读时「下载视频」要用（同手机 Clips.render）
@@ -928,9 +933,11 @@ def with_summary(text: str, s: dict) -> str:
     lines = text.split("\n")
     if lines and lines[0] == "---" and "---" in lines[1:]:
         end = lines.index("---", 1)
-        head = [ln for ln in lines[1:end] if not ln.startswith(("tags:", "tldr:"))]
+        head = [ln for ln in lines[1:end] if not ln.startswith(("tags:", "tldr:", "summary_model:"))]
         head.append("tags: [" + ", ".join(yaml(t) for t in s["tags"]) + "]")
         head.append(f"tldr: {yaml(s['tldr'])}")
+        if s.get("model"):
+            head.append(f"summary_model: {yaml(s['model'])}")
         lines[1:end] = head
     out = "\n".join(lines)
     section = f"## 摘要\n\n{s['tldr']}\n\n" + (s["body"] + "\n\n" if s["body"] else "")
@@ -950,6 +957,18 @@ def with_summary(text: str, s: dict) -> str:
             raise SummaryError("文件里的「## 摘要」后面找不到整行的「## 正文」，摘要没写进去")
         return out
     return out[:b.start()] + section + out[b.start():]
+
+
+def with_translate_model(text: str, model: str) -> str:
+    """文件头写（或换掉）translate_model 一行。model 为空、没有文件头：不动。"""
+    lines = text.split("\n")
+    if not model or not lines or lines[0] != "---" or "---" not in lines[1:]:
+        return text
+    end = lines.index("---", 1)
+    head = [ln for ln in lines[1:end] if not ln.startswith("translate_model:")]
+    head.append(f"translate_model: {yaml(model)}")
+    lines[1:end] = head
+    return "\n".join(lines)
 
 
 def replacing_body(text: str, body: str, paper: bool = False) -> str:

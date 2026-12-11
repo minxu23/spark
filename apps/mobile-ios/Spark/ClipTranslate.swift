@@ -161,6 +161,16 @@ enum ClipTranslate {
         return (body, items.filter { !$0.plain && $0.translated == nil }.count)
     }
 
+    /// 文件头写（或换掉）translate_model 一行；model 为空、没有文件头：不动（同电脑 clip_compose.with_translate_model）
+    static func withTranslateModel(_ text: String, _ model: String) -> String {
+        var lines = text.components(separatedBy: "\n")
+        guard !model.isEmpty, lines.first == "---", let end = lines.dropFirst().firstIndex(of: "---") else { return text }
+        var head = Array(lines[1..<end]).filter { !$0.hasPrefix("translate_model:") }
+        head.append("translate_model: \(Clips.yaml(model))")
+        lines.replaceSubrange(1..<end, with: head)
+        return lines.joined(separator: "\n")
+    }
+
     /// 已存的一篇：换掉「## 正文」到「[阅读原文]」之间。没有原文链接（上传的 PDF）的论文到「## 追问」为止，追问一节留着
     /// （同电脑 clip_compose.replacing_body）
     /// paper：论文（PathRules.isPaper，调用方按路径传）；剪藏不看「## 追问」

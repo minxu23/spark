@@ -26,6 +26,7 @@ enum Clipper {
         var videoURL: String? = nil
         var videoSeconds: Int? = nil
         var videoGIF: Bool? = nil
+        var translateModel: String? = nil   // 译文是哪个模型写的（文件头 translate_model）
         var publishedAt: String? = nil  // 知道发表时刻时：ISO 8601 带时差（DocTime.iso）；只知道哪天的只有 published
         // 论文才有（Paper.headLines 写进文件头）：作者、arXiv 编号（不带版本号）、PDF 原件（attachments/<hash>.pdf）
         var authors: [String]? = nil

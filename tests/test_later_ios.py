@@ -292,7 +292,7 @@ def test_改文件头的函数在假文件头上留着_later_行(tmp_path):
 import Foundation
 enum RX { static func re(_ p: String) -> NSRegularExpression { try! NSRegularExpression(pattern: p) } }
 enum Clips {
-    struct Summary { var tldr: String; var tags: [String]; var body: String; var title = "" }
+    struct Summary { var tldr: String; var tags: [String]; var body: String; var title = ""; var model = "" }
     static func yaml(_ s: String) -> String {
         let data = (try? JSONSerialization.data(withJSONObject: s, options: [.fragmentsAllowed, .withoutEscapingSlashes])) ?? Data("\"\"".utf8)
         return String(decoding: data, as: UTF8.self)

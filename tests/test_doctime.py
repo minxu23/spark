@@ -379,7 +379,7 @@ import Foundation
 enum Clipper { struct Article { var url: String; var title: String; var source: String; var published: String; var markdown: String
     var images: [String: String] = [:]; var titleGuessed: Bool? = nil; var imagesOnly: Bool? = nil; var publishedAt: String? = nil
     var authors: [String]? = nil; var arxiv: String? = nil; var pdf: String? = nil
-    var videoURL: String? = nil; var videoSeconds: Int? = nil; var videoGIF: Bool? = nil } }
+    var videoURL: String? = nil; var videoSeconds: Int? = nil; var videoGIF: Bool? = nil; var translateModel: String? = nil } }
 enum Clips {
 %s
 }
@@ -389,8 +389,8 @@ for c in cases {
     let a = Clipper.Article(url: c["url"] as! String, title: c["title"] as! String, source: c["source"] as! String,
                             published: c["published"] as! String, markdown: c["markdown"] as! String, publishedAt: c["publishedAt"] as? String,
                             authors: c["authors"] as? [String], arxiv: c["arxiv"] as? String, pdf: c["pdf"] as? String,
-                            videoURL: c["videoUrl"] as? String, videoSeconds: c["videoSeconds"] as? Int, videoGIF: c["videoGif"] as? Bool)
-    let s = (c["summary"] as? [String: Any]).map { Clips.Summary(tldr: $0["tldr"] as! String, tags: $0["tags"] as! [String], body: $0["body"] as! String) }
+                            videoURL: c["videoUrl"] as? String, videoSeconds: c["videoSeconds"] as? Int, videoGIF: c["videoGif"] as? Bool, translateModel: c["translateModel"] as? String)
+    let s = (c["summary"] as? [String: Any]).map { Clips.Summary(tldr: $0["tldr"] as! String, tags: $0["tags"] as! [String], body: $0["body"] as! String, model: $0["model"] as? String ?? "") }
     let clipped = Date(timeIntervalSince1970: c["clipped"] as! Double)
     out.append(["file": Clips.fileName(title: a.title, day: Clips.nameDay(a, clipped: clipped)),
                 "text": Clips.render(a, note: c["note"] as! String, summary: s, clipped: clipped)])
@@ -428,12 +428,15 @@ def test_swift_clip_render_matches_python(tmp_path, zone):
                 # X 贴文的视频（只存链接）：直链、时长、动图；时长为 0 不写
                 {"videoUrl": "https://video.twimg.com/amplify_video/1/vid/a.mp4?tag=29", "videoSeconds": 1078},
                 {"videoUrl": "https://video.twimg.com/tweet_video/b.mp4", "videoGif": True},
-                {"videoUrl": "https://video.twimg.com/v/c.mp4", "videoSeconds": 0}]
+                {"videoUrl": "https://video.twimg.com/v/c.mp4", "videoSeconds": 0},
+                # 摘要、译文各是哪个模型写的（summary_model、translate_model）：没有摘要时不写摘要的模型
+                {"summary": {"tldr": "t", "tags": ["x"], "body": "- x", "model": "deepseek/deepseek-v4-pro"}, "translateModel": "qwen/q\"3"},
+                {"translateModel": "m-tr", "note": "n"}, {"summary": {"tldr": "t", "tags": [], "body": "", "model": ""}, "translateModel": ""}]
     cases = [dict(base, **v) for v in variants]
     got = json.loads(subprocess.run([str(exe)], input=json.dumps(cases), capture_output=True, text=True, timeout=60,
                                     env={**os.environ, "TZ": "Asia/Shanghai"}).stdout)
     for c, g in zip(cases, got):
-        a = {k: c[k] for k in ("url", "title", "source", "published", "markdown", "authors", "arxiv", "pdf", "videoUrl", "videoSeconds", "videoGif") if k in c}
+        a = {k: c[k] for k in ("url", "title", "source", "published", "markdown", "authors", "arxiv", "pdf", "videoUrl", "videoSeconds", "videoGif", "translateModel") if k in c}
         if c["publishedAt"] is not None:
             a["publishedAt"] = c["publishedAt"]
         clipped = datetime.fromtimestamp(c["clipped"], timezone.utc)
