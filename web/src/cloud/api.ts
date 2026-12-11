@@ -236,7 +236,22 @@ export interface TranscriptionQueue {
   stopped?: boolean;
 }
 
+export type WorkbenchProvider = 'openrouter' | 'openai';
+export type WorkbenchSettings = Record<WorkbenchProvider, { configured: boolean; model: string }>;
+
+export async function saveWorkbenchSettings(token: string, provider: WorkbenchProvider,
+  changes: { key?: string | null; model?: string }): Promise<WorkbenchSettings> {
+  return (await request('/workbench/settings', jsonBody('PUT', { provider, ...changes }), token)).json();
+}
+
+export interface WorkbenchModelOption {
+  v: string;
+  t: string;
+}
+
 export interface ReportListing {
+  openrouter_models?: WorkbenchModelOption[];
+  settings?: WorkbenchSettings;
   enabled: boolean;
   jobs: ReportJob[];
   max_sources: number;
@@ -307,7 +322,7 @@ export async function submitReport(token: string, report: {
   transcript?: string;
   link_text?: string;
   links?: string[];
-  meeting_options?: { outputs: MeetingOutput[]; summary_length: string; speech_language: string; subtitle: string };
+  meeting_options?: { outputs: MeetingOutput[]; summary_length: string; speech_language: string; subtitle: string; model?: string };
   report_options?: { variant: string; focus: string; depth: string; model: string; days: number; months: number };
   consent: boolean;
 }): Promise<ReportJob> {
