@@ -156,6 +156,10 @@ export async function setFollowing(token: string, id: string, following: boolean
   }, token);
 }
 
+export function getPublicFile(token: string, path: string, signal: AbortSignal): Promise<Response> {
+  return request('/public/file' + pathQuery(path), { signal }, token);
+}
+
 export async function getNote(token: string, path: string, signal: AbortSignal): Promise<string> {
   const response = await request('/public/file' + pathQuery(path), { signal }, token);
   return response.text();

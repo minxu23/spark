@@ -2,9 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { getCatalog, getLatest, getNote, isUnauthorized, messageFor, register, setFollowing, signIn, signOut } from './api';
+import { getCatalog, getLatest, getNote, getPublicFile, isUnauthorized, messageFor, register, setFollowing, signIn, signOut } from './api';
 import type { CloudEntry, CloudSession, CloudSubscription } from './api';
-import { episodeVersions, markdownBody, subscriptionKind, subscriptionKinds, subscriptionLabel } from './reading';
+import { episodeVersions, markdownBody, noteImagePath, subscriptionKind, subscriptionKinds, subscriptionLabel } from './reading';
 import type { SubscriptionKind } from './reading';
 import { NicknameForm, Recommendations, Square } from './CloudCommunity';
 import CloudMine from './CloudMine';
@@ -124,6 +124,40 @@ function Note({ item, token, nickname, backLabel, onExpired, onBack, onEditNickn
   );
 }
 
+const IMAGE_TYPE = /^image\/(?:png|jpeg|gif|webp)$/iu;
+
+function PublicImage({ token, path, alt, onExpired }: {
+  token: string; path: string; alt: string; onExpired: () => void;
+}) {
+  const [url, setUrl] = useState('');
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let objectUrl = '';
+    const controller = new AbortController();
+    void getPublicFile(token, path, controller.signal).then(async (response) => {
+      const blob = await response.blob();
+      if (controller.signal.aborted) return;
+      if (!IMAGE_TYPE.test(blob.type)) {
+        setError('无法预览图片。');
+        return;
+      }
+      objectUrl = URL.createObjectURL(blob);
+      setUrl(objectUrl);
+    }).catch((error: unknown) => {
+      if (controller.signal.aborted) return;
+      if (isUnauthorized(error)) onExpired();
+      else setError('无法读取图片。');
+    });
+    return () => {
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [onExpired, path, token]);
+
+  if (error) return <span className="cloud-muted">{alt ? `${alt} · ${error}` : error}</span>;
+  return url ? <img src={url} alt={alt} /> : <span className="cloud-muted">{alt || '正在读取图片…'}</span>;
+}
+
 function NoteBody({ path, token, onExpired }: { path: string; token: string; onExpired: () => void }) {
   const [content, setContent] = useState<string | null>(null);
   const [error, setError] = useState('');
@@ -142,7 +176,13 @@ function NoteBody({ path, token, onExpired }: { path: string; token: string; onE
 
   if (error) return <p className="error-banner" role="alert">{error}</p>;
   if (content === null) return <p role="status">正在读取笔记…</p>;
-  return <article className="cloud-note"><Markdown remarkPlugins={[remarkGfm]} skipHtml>{markdownBody(content)}</Markdown></article>;
+  return <article className="cloud-note"><Markdown remarkPlugins={[remarkGfm]} skipHtml components={{
+    img({ src, alt }) {
+      const image = typeof src === 'string' ? noteImagePath(path, src, 'Spark') : null;
+      return image ? <PublicImage key={image} token={token} path={image} alt={alt ?? ''} onExpired={onExpired} /> :
+        <span className="cloud-muted">{alt || '外部图片'}</span>;
+    },
+  }}>{markdownBody(content)}</Markdown></article>;
 }
 
 function Workspace({ session, onEnd }: { session: CloudSession; onEnd: (notice?: string) => void }) {
@@ -155,6 +195,7 @@ function Workspace({ session, onEnd }: { session: CloudSession; onEnd: (notice?:
   const [nextBefore, setNextBefore] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const moreRequest = useRef<AbortController | null>(null);
+  const fetched = useRef<{ catalog: number | null; latest: number | null }>({ catalog: null, latest: null });
   const [selected, setSelected] = useState<CloudEntry | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -179,19 +220,22 @@ function Workspace({ session, onEnd }: { session: CloudSession; onEnd: (notice?:
 
     async function load() {
       try {
-        if (tab === 'catalog') {
-          const subscriptions = await getCatalog(token, controller.signal);
-          if (!controller.signal.aborted) setCatalog(subscriptions);
-        } else {
-          const [subscriptions, page] = await Promise.all([
-            getCatalog(token, controller.signal),
-            getLatest(token, controller.signal),
-          ]);
-          if (!controller.signal.aborted) {
-            setCatalog(subscriptions);
-            setLatest(page.items);
-            setNextBefore(page.next_before);
-          }
+        // Reuse what this refresh round already fetched, so switching tabs does not ask the server again.
+        const needCatalog = fetched.current.catalog !== refresh;
+        const needLatest = tab === 'latest' && fetched.current.latest !== refresh;
+        const [subscriptions, page] = await Promise.all([
+          needCatalog ? getCatalog(token, controller.signal) : null,
+          needLatest ? getLatest(token, controller.signal) : null,
+        ]);
+        if (controller.signal.aborted) return;
+        if (subscriptions) {
+          setCatalog(subscriptions);
+          fetched.current.catalog = refresh;
+        }
+        if (page) {
+          setLatest(page.items);
+          setNextBefore(page.next_before);
+          fetched.current.latest = refresh;
         }
       } catch (error) {
         if (!controller.signal.aborted) reportError(error);

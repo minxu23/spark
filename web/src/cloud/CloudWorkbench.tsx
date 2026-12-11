@@ -16,6 +16,18 @@ const MODES = {
   meeting: '会议整理', podcast: '播客订阅', track: '信息订阅', transcribe: '转写队列',
   insight: '洞察分析', review: '定期复盘', reading: '批注随记', cleanup: '数据清理', settings: '系统设置',
 };
+// One sentence per sub-page: what it is for and what to do first.
+const PURPOSE: Record<keyof typeof MODES, string> = {
+  meeting: '把会议链接或文字稿整理成纪要和大会总结。先贴会议链接，或选一份已有的文字记录。',
+  podcast: '订阅播客，新单集自动转写并写小结，存进「我的」。先填播客链接和订阅名称。',
+  track: '订阅网站或 RSS，新文章自动整理进「我的」。先填网站链接和订阅名称。',
+  transcribe: '上传录音，转成文字记录并存进「我的」。先选录音文件，每个最多 24 MB。',
+  insight: '选几篇笔记，让模型写一份洞察分析。先在下面勾选材料。',
+  review: '按时间或专题回看自己的笔记，生成复盘。先选复盘范围，再勾选材料。',
+  reading: '给私有笔记写批注和读后感。先在列表里选一篇笔记。',
+  cleanup: '查看占用空间，清理文件和回收区。先看下面的文件列表。',
+  settings: '查看工作台状态、设置默认模型、重设密码。',
+};
 const GROUPS = [
   ['采集与处理', ['meeting', 'podcast', 'track', 'transcribe']],
   ['思考与整理', ['insight', 'review', 'reading']],
@@ -309,6 +321,7 @@ export default function CloudWorkbench({ token, onExpired, onBack }: {
           </section>)}
         </nav>}
         <div className="cloud-workbench-content">
+          <p className="cloud-muted cloud-workbench-purpose">{PURPOSE[mode]}</p>
           {listing && !listing.enabled && <p className="empty-box">这台服务器尚未启用云端工作台。</p>}
           {isSubscription && <FeedTool key={mode} kind={mode} token={token} onExpired={onExpired}
             enabled={Boolean(listing?.enabled)} onOpenNote={(path, title) => setOpened({ path, title })} />}
@@ -325,7 +338,7 @@ export default function CloudWorkbench({ token, onExpired, onBack }: {
             <label htmlFor="workbench-default-model">本次会话默认的 OpenRouter 模型</label>
             <input id="workbench-default-model" value={defaultModel} maxLength={160}
               onChange={(event) => setDefaultModel(event.target.value)} placeholder="留空使用服务器默认模型" />
-            <p className="cloud-muted">应用到洞察和复盘。模型密钥在提交任务时填写。</p>
+            <p className="cloud-muted">应用到洞察和复盘。云端不保存模型密钥：每次提交任务时在表单里填一次，只用于这次任务，任务结束后清除。</p>
             <a href="/cloud-reset">重设账号密码</a>
           </section>}
           {(isReport || isMeeting) && listing?.enabled && <form key={mode} className="cloud-panel cloud-form" onSubmit={launch}>
@@ -515,7 +528,11 @@ export default function CloudWorkbench({ token, onExpired, onBack }: {
             </fieldset>}
             {requiresModel && <>
               <label htmlFor="report-api-key">本次使用的 OpenRouter API 密钥</label>
-              <input id="report-api-key" name="api_key" type="password" autoComplete="off" required disabled={busy || pending} />
+              <input id="report-api-key" name="api_key" type="password" autoComplete="off" required disabled={busy || pending}
+                aria-describedby="report-api-key-note" />
+              <p id="report-api-key-note" className="cloud-muted">
+                云端不保存这把密钥：只用于这次任务，任务结束后清除。每次提交都要填写，其他设置页没有同一把钥匙的另一个入口。
+              </p>
               <label className="cloud-report-consent">
                 <input type="checkbox" name="consent" required disabled={busy || pending} />
                 我同意本次将所选材料交给 OpenRouter，结果保存在我的私有库。

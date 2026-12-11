@@ -10,7 +10,7 @@ import {
 import type { PrivateFile, PrivateUsage, TrashListing } from './api';
 import CloudReadingFlags from './CloudReadingFlags';
 import CloudJottingEditor from './CloudJottingEditor';
-import { markdownBody } from './reading';
+import { markdownBody, noteImagePath, trashTitle } from './reading';
 
 const PRIVATE_ROOT = 'Spark';
 const TOP_FOLDERS = ['会议', '播客', '信息', '剪藏', '论文', '笔记', '报告'];
@@ -65,14 +65,7 @@ function PrivateImage({ token, path, alt, onExpired }: {
 }
 
 function relativeImage(notePath: string, src: string): string | null {
-  if (!src || /^[\w+.-]+:|^\/|\\/u.test(src)) return null;
-  try {
-    const base = new URL(notePath.split('/').map(encodeURIComponent).join('/'), 'https://spark.invalid/');
-    const path = decodeURIComponent(new URL(src, base).pathname.slice(1));
-    return path.startsWith(PRIVATE_ROOT + '/') && IMAGE_EXTENSION.test(path) ? path : null;
-  } catch {
-    return null;
-  }
+  return noteImagePath(notePath, src, PRIVATE_ROOT);
 }
 
 export function PrivateReader({ path, token, onExpired, onOpenNote }: {
@@ -319,7 +312,7 @@ export default function CloudMine({ token, onExpired, tool, onOpenWorkbench }: {
       {trash && (trash.items.length > 0 ? <ul className="cloud-list">
         {trash.items.map((item) => <li key={item.id} className="cloud-list-item cloud-private-row">
           <div>
-            <h2>{item.name}</h2>
+            <h2>{trashTitle(item)}</h2>
             <p className="cloud-muted">{item.path ?? '原位置不可用'}</p>
             <span className="cloud-muted">
               {sizeLabel(item.size)} · {new Date(item.expires_at * 1000).toLocaleDateString('zh-CN')} 到期

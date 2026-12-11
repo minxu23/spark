@@ -53,8 +53,54 @@ export function episodeVersions(primary: string, raw: unknown) {
 }
 
 
+const IMAGE_FILE = /\.(?:png|jpe?g|gif|webp)$/iu;
+
+/** Resolve an image address written in a note to a path inside the library, or null for external or unsafe ones. */
+export function noteImagePath(notePath: string, src: string, root?: string): string | null {
+  if (!src || /^[\w+.-]+:|^\/|\\/u.test(src)) return null;
+  try {
+    const base = new URL(notePath.split('/').map(encodeURIComponent).join('/'), 'https://spark.invalid/');
+    const path = decodeURIComponent(new URL(src, base).pathname.slice(1));
+    if (root && !path.startsWith(root + '/')) return null;
+    return IMAGE_FILE.test(path) ? path : null;
+  } catch {
+    return null;
+  }
+}
+
+// Header lines such as "- 发布时间：2026年11月19日，21:12（UTC+8）" are written in the zone of the machine that made the note.
+const TIME_LINE = /^(- (?:发布时间|发表时间|收录时间|修改时间)：)(\d{4})年(\d{2})月(\d{2})日，(\d{1,2}):(\d{2})（UTC([+-])(\d{1,2})(?::(\d{2}))?）[ \t]*$/gmu;
+
+function zoneLabel(offsetMinutes: number): string {
+  const sign = offsetMinutes < 0 ? '-' : '+';
+  const abs = Math.abs(offsetMinutes);
+  const minutes = abs % 60;
+  return `UTC${sign}${Math.floor(abs / 60)}${minutes ? ':' + String(minutes).padStart(2, '0') : ''}`;
+}
+
+/** Show the time lines in the reader's own time zone. */
+export function localizeTimes(content: string): string {
+  return content.replace(TIME_LINE, (whole, label: string, year: string, month: string, day: string,
+    hour: string, minute: string, sign: string, zoneHour: string, zoneMinute?: string) => {
+    const offset = (sign === '-' ? -1 : 1) * (Number(zoneHour) * 60 + Number(zoneMinute ?? 0));
+    const instant = Date.UTC(Number(year), Number(month) - 1, Number(day), Number(hour), Number(minute)) - offset * 60000;
+    if (!Number.isFinite(instant)) return whole;
+    const local = new Date(instant);
+    if (Number.isNaN(local.getTime())) return whole;
+    const pad = (value: number) => String(value).padStart(2, '0');
+    return `${label}${local.getFullYear()}年${pad(local.getMonth() + 1)}月${pad(local.getDate())}日，` +
+      `${pad(local.getHours())}:${pad(local.getMinutes())}（${zoneLabel(-local.getTimezoneOffset())}）`;
+  });
+}
+
 export function markdownBody(content: string): string {
   // Spark reports and notes use a leading YAML block with named fields.
   const metadata = /^\uFEFF?---[ \t]*\r?\n[A-Za-z_][\w-]*:[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/.exec(content);
-  return metadata ? content.slice(metadata[0].length) : content;
+  return localizeTimes(metadata ? content.slice(metadata[0].length) : content);
+}
+
+/** Folder name plus file name, so files with the same name can be told apart. */
+export function trashTitle(item: { path: string | null; name: string }): string {
+  const parts = (item.path ?? '').split('/').filter(Boolean);
+  return parts.length >= 2 ? `${parts[parts.length - 2]} / ${item.name}` : item.name;
 }
