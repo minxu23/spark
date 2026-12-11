@@ -1678,12 +1678,13 @@ def subtitle_coverage_problem(paragraphs: list, duration) -> str:
 
 _TAG_RE = re.compile(r"<[^>]+>")
 _TIME_LINE_RE = re.compile(
-    r"(\d{2}):(\d{2}):(\d{2})\.(\d{3})\s*-->\s*(\d{2}):(\d{2}):(\d{2})\.(\d{3})"
+    r"\s*(?:(\d{2,}):)?(\d{2}):(\d{2})\.(\d{3})"
+    r"\s*-->\s*(?:\d{2,}:)?\d{2}:\d{2}\.\d{3}(?=\s|$)"
 )
 
 
 def _vtt_time_to_seconds(h, m, s, ms) -> float:
-    return int(h) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000.0
+    return int(h or 0) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000.0
 
 
 def _parse_vtt_cues(path: str) -> list[tuple[float, list[str]]]:
@@ -1696,9 +1697,9 @@ def _parse_vtt_cues(path: str) -> list[tuple[float, list[str]]]:
         i += 1
     while i < n:
         line = lines[i]
-        m = _TIME_LINE_RE.search(line)
+        m = _TIME_LINE_RE.match(line)
         if m:
-            start = _vtt_time_to_seconds(*m.group(1, 2, 3, 4))
+            start = _vtt_time_to_seconds(*m.groups())
             i += 1
             text_lines = []
             # 只有真正的空行（0 个字符）才是 VTT 里两个 cue 之间的分隔符；

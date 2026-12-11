@@ -43,6 +43,23 @@ def test_删掉模型在无人讲话处念出的上下文():
     assert local_asr.drop_context_echo(cues, []) == (cues, 0)
 
 
+def test_VTT短时间戳和跨小时的段落(tmp_path):
+    path = tmp_path / "captions.vtt"
+    path.write_text(
+        "WEBVTT\n\n"
+        "00:05.125 --> 00:08.000\nFirst line.\n\n"
+        "59:59.750 --> 01:00:00.250 align:start\nHour boundary.\n\n"
+        "01:00:07.500 --> 01:00:08.000\nLast line.\n",
+        encoding="utf-8",
+    )
+
+    assert pipeline.vtt_to_paragraphs(path) == [
+        (5.125, "First line."),
+        (3599.75, "Hour boundary."),
+        (3607.5, "Last line."),
+    ]
+
+
 def test_VTT读写往返_能被字幕整理直接读(tmp_path):
     cues = _cues("hello there", "general kenobi")
     path = str(tmp_path / "x.vtt")
