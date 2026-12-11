@@ -46,6 +46,16 @@ def name_day(article: dict, clipped: doctime.When) -> date:
     return doctime.day(published_of(article) or clipped)
 
 
+def video_url_ok(url: str) -> bool:
+    """视频直链：https，主机是 X 的视频域名（video.twimg.com），路径是 .mp4。别的不收。"""
+    from urllib.parse import urlsplit
+    try:
+        u = urlsplit(url)
+    except ValueError:
+        return False
+    return u.scheme == "https" and (u.hostname or "").lower() == "video.twimg.com" and u.path.lower().endswith(".mp4") and len(url) <= 2000
+
+
 def render(article: dict, note: str, summary: Optional[dict], clipped: doctime.When) -> str:
     """clipped：收录的那一刻（带时区）；旧调用传日期的只写日期。
     只有电脑写信息文章时用到的两处（手机不写，剪藏不受影响）：article 带 bodyUrl（原文页只是封面或跳转页，正文取自另一页，
@@ -66,6 +76,13 @@ def render(article: dict, note: str, summary: Optional[dict], clipped: doctime.W
         fm.append(f"tldr: {yaml(summary['tldr'])}")
     if note:
         fm.append(f"note: {yaml(note)}")
+    # X 贴文的视频（只存链接）：直链和时长写进文件头，阅读时「下载视频」要用（同手机 Clips.render）
+    if article.get("videoUrl"):
+        fm.append(f"video_url: {yaml(article['videoUrl'])}")
+        if article.get("videoSeconds"):
+            fm.append(f"video_seconds: {int(article['videoSeconds'])}")
+        if article.get("videoGif"):
+            fm.append("video_gif: true")
     if article.get("paid"):
         fm.append("paid: true")   # 信息订阅里的付费文章：订阅源里只有前半篇（apps/summit/tracking）
     fm += paper_head_lines(article.get("authors") or [], article.get("arxiv") or "", article.get("pdf") or "")

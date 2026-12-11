@@ -133,6 +133,12 @@ enum Clips {
             fm.append("tldr: \(yaml(s.tldr))")
         }
         if !note.isEmpty { fm.append("note: \(yaml(note))") }
+        // X 贴文的视频（只存链接）：直链和时长写进文件头，阅读时「下载视频」要用（同电脑 clip_compose.render）
+        if let v = a.videoURL, !v.isEmpty {
+            fm.append("video_url: \(yaml(v))")
+            if let s = a.videoSeconds, s > 0 { fm.append("video_seconds: \(s)") }
+            if a.videoGIF == true { fm.append("video_gif: true") }
+        }
         fm += Paper.headLines(authors: a.authors ?? [], arxiv: a.arxiv ?? "", pdf: a.pdf ?? "")   // 论文才有（同电脑 clip_compose.render）
         fm.append("---")
         var lines = fm + ["", "# \(a.title)", "", "- 来源：\(a.source)"]

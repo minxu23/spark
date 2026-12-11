@@ -54,9 +54,41 @@ enum XPost {
             let remote = m["type"] as? String == "photo" ? m["url"] as? String : m["thumbnail_url"] as? String
             if let md = image(remote) { parts.append(md) }
         }
+        // 视频只存链接：推文链接加一条直链（直链会过期，主要靠推文链接）；封面图上面已经当图片存了
+        let video = ((t["media"] as? [String: Any])?["videos"] as? [[String: Any]])?.first
+        let direct = video.flatMap(bestMP4)
+        let seconds = video.flatMap { ($0["duration"] as? Double) ?? ($0["duration"] as? Int).map(Double.init) }.map { Int($0.rounded()) }
+        let gif = video?["type"] as? String == "gif"
+        if video != nil {
+            parts.append(videoLine(tweet: url.absoluteString, direct: direct, seconds: seconds, gif: gif))
+        }
         guard !parts.isEmpty else { throw SparkError("这条推文没有内容") }
-        return Clipper.Article(url: url.absoluteString, title: guessTitle(text), source: author, published: date,
-                               markdown: parts.joined(separator: "\n\n"), images: images, titleGuessed: true, publishedAt: at)
+        var a = Clipper.Article(url: url.absoluteString, title: guessTitle(text), source: author, published: date,
+                                markdown: parts.joined(separator: "\n\n"), images: images, titleGuessed: true, publishedAt: at)
+        if let direct {
+            a.videoURL = direct
+            a.videoSeconds = seconds
+            a.videoGIF = gif ? true : nil
+        }
+        return a
+    }
+
+    /// 接口给的几个 mp4 里码率最高的直链；没有 formats 就用顶层的 url（只要它是 mp4）。m3u8、webm 不要
+    static func bestMP4(_ v: [String: Any]) -> String? {
+        func rate(_ f: [String: Any]) -> Double { (f["bitrate"] as? Double) ?? (f["bitrate"] as? Int).map(Double.init) ?? 0 }
+        let mp4s = ((v["formats"] as? [[String: Any]]) ?? []).filter { ($0["container"] as? String) == "mp4" && ($0["url"] as? String) != nil }
+        if let best = mp4s.max(by: { rate($0) < rate($1) })?["url"] as? String { return best }
+        if let u = v["url"] as? String, URL(string: u)?.path.hasSuffix(".mp4") == true { return u }
+        return nil
+    }
+
+    /// 正文里的视频一行：「视频（时长）：在 X 上看」，有直链的再加一个「直链」。电脑那边没有这一行的渲染，正文由手机、Mac 的抓取写好后交给服务端
+    static func videoLine(tweet: String, direct: String?, seconds: Int?, gif: Bool) -> String {
+        var head = gif ? "动图" : "视频"
+        if let s = seconds, s > 0, !gif { head += "（\(s / 60):\(String(format: "%02d", s % 60))）" }
+        var line = "\(head)：[在 X 上看](\(tweet))"
+        if let direct { line += "　[直链（会过期）](\(direct))" }
+        return line
     }
 
     /// X 长文的段落（Draft.js 的 blocks）→ Markdown

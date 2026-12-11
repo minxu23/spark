@@ -57,6 +57,15 @@ def parse(raw, folder=clips.CLIPS_DIR):
         'titleGuessed': a.get('titleGuessed') is True,
         'imagesOnly': a.get('imagesOnly') is True,
     }
+    # X 贴文的视频（只存链接）：直链必须是 https 的 mp4，时长 0 到 12 小时；不合格的当没有，不挡住剪藏
+    video = a.get('videoUrl')
+    if isinstance(video, str) and clip_compose.video_url_ok(video):
+        article['videoUrl'] = video
+        seconds = a.get('videoSeconds')
+        if isinstance(seconds, int) and not isinstance(seconds, bool) and 0 < seconds <= 12 * 3600:
+            article['videoSeconds'] = seconds
+        if a.get('videoGif') is True:
+            article['videoGif'] = True
     if not re.match(r'^https?://\S+$', article['url']):
         raise remote_tasks.TaskError('剪藏的链接不对')
     if article['published'] and not re.fullmatch(r'\d{4}-\d{2}-\d{2}', article['published']):

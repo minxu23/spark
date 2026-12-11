@@ -87,6 +87,11 @@ final class ClipComposer: ObservableObject {
                 if a.titleGuessed == true { article["titleGuessed"] = true }
                 if a.imagesOnly == true { article["imagesOnly"] = true }
                 if let at = a.publishedAt, !at.isEmpty { article["publishedAt"] = at }   // 发表的时刻（只知道哪天时没有）
+                if let v = a.videoURL, !v.isEmpty {   // X 贴文的视频直链、时长（只存链接，不下载）
+                    article["videoUrl"] = v
+                    if let s = a.videoSeconds { article["videoSeconds"] = s }
+                    if a.videoGIF == true { article["videoGif"] = true }
+                }
                 var payload: [String: Any] = ["article": article, "note": note]
                 if later { payload["later"] = true }
                 try await post(payload)

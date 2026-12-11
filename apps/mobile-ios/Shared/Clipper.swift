@@ -22,6 +22,10 @@ enum Clipper {
         var images: [String: String] // attachments/xxx.jpg -> 原图地址
         var titleGuessed: Bool? = nil   // 页面上没有真标题，是从正文猜的，写摘要时让模型起一个
         var imagesOnly: Bool? = nil     // 纯图片的文章（小绿书、小红书）：写摘要时把图给模型看
+        // X 贴文带视频时：只存链接，不下载。videoURL 是最高码率 mp4 的直链（会过期），videoSeconds 是时长，videoGIF 是动图
+        var videoURL: String? = nil
+        var videoSeconds: Int? = nil
+        var videoGIF: Bool? = nil
         var publishedAt: String? = nil  // 知道发表时刻时：ISO 8601 带时差（DocTime.iso）；只知道哪天的只有 published
         // 论文才有（Paper.headLines 写进文件头）：作者、arXiv 编号（不带版本号）、PDF 原件（attachments/<hash>.pdf）
         var authors: [String]? = nil

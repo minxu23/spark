@@ -64,6 +64,11 @@ enum ArticleLogin {
         if a.titleGuessed == true { article["titleGuessed"] = true }
         if a.imagesOnly == true { article["imagesOnly"] = true }
         if let at = a.publishedAt, !at.isEmpty { article["publishedAt"] = at }
+        if let v = a.videoURL, !v.isEmpty {
+            article["videoUrl"] = v
+            if let s = a.videoSeconds { article["videoSeconds"] = s }
+            if a.videoGIF == true { article["videoGif"] = true }
+        }
         return article
     }
 }
