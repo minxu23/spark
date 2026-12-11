@@ -439,7 +439,12 @@ def test_recording_provider_request_uses_fixed_endpoint(monkeypatch):
     assert seam.private_transcription(b"RIFF", ".wav", "audio/wav", "fixture-recording-key") == "fixture provider transcription"
 
 
-def test_linked_meeting_uses_imported_text_and_stores_sources_separately(setup, monkeypatch):
+@pytest.mark.parametrize("timing", [
+    "00:00:01.000 --> 00:00:05.000",
+    "00:01.000 --> 00:05.000",
+    "59:59.500 --> 01:00:00.500 align:start",
+])
+def test_linked_meeting_uses_imported_text_and_stores_sources_separately(setup, monkeypatch, timing):
     from cloud.worker import urlguard
     from core import llm
 
@@ -456,7 +461,7 @@ def test_linked_meeting_uses_imported_text_and_stores_sources_separately(setup, 
                     b"<p>Alice agreed to deploy the revised documentation by Friday.</p>"
                     b"</article></body></html>"), url
         assert url == captions
-        return b"WEBVTT\n\n00:00:01.000 --> 00:00:05.000\nBob will review the test results.\n\n", url
+        return f"WEBVTT\n\n{timing}\nBob will review the test results.\n\n".encode(), url
 
     def generate(prompt, provider, **config):
         assert "Alice agreed to deploy" in prompt and "Bob will review" in prompt
