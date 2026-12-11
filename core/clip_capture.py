@@ -86,7 +86,7 @@ def parse(raw, folder=clips.CLIPS_DIR):
     return article, _text(raw, 'note', 2000).strip()
 
 
-_BUSY = {'clip': '已有一篇剪藏正在处理，请等它做完', 'track': '已有一篇信息文章正在翻译，请等它做完',
+_BUSY = {'clip': '已有一篇剪藏正在处理，请等它做完', 'video': '已有一个视频正在下载，请等它做完', 'track': '已有一篇信息文章正在翻译，请等它做完',
          'paper': '已有一篇论文正在处理，请等它做完'}
 
 

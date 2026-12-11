@@ -335,3 +335,18 @@ print(String(data: try! JSONSerialization.data(withJSONObject: out), encoding: .
         for name, got in zip(["retitled", "star on", "star off", "pinned on", "pinned off", "note", "retagged", "withSummary"], results):
             assert an.later_value(got) == want, f"{name} 把 later 行改了：{got!r}"
             assert got.count("later:") == 1, f"{name}：later 行不是一行：{got!r}"
+
+
+# ---- 手机「下载视频」标记（第 4 条第 b 批）：DocEdit.videoState / videoPending 的源码检查，和电脑 clip_video.state 同一套状态名
+def test_phone_video_marker_static():
+    src = open(os.path.join(ROOT, "Spark", "DocEdits.swift"), encoding="utf-8").read()
+    assert 'static func videoState(_ text: String) -> String' in src
+    assert 'hasPrefix("video_url:")' in src and 'hasPrefix("video_file:")' in src and '"video_pending: true"' in src
+    assert 'setting(text, "video_pending", on ? "true" : nil)' in src
+    shell = open(os.path.join(ROOT, "Spark", "ReaderShell.swift"), encoding="utf-8").read()
+    assert 'videoState == "pending" ? "取消下载视频" : "下载视频"' in shell
+    from core import clip_video
+    t = "---\nvideo_url: https://video.twimg.com/a.mp4\n---\n\n正文"
+    assert clip_video.state(t) == "link"
+    assert clip_video.state(t.replace("---\n\n", "video_pending: true\n---\n\n", 1)) == "pending"
+    assert clip_video.state(t.replace("---\n\n", "video_file: video/1.mp4\n---\n\n", 1)) == "have"

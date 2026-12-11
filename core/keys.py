@@ -22,6 +22,8 @@ ENV_VARS = {
     # 语音识别 API（见 apps/summit/asr_backends.py）
     "asr_server": "SPARK_ASR_SERVER_API_KEY",
     "asr": "SPARK_ASR_API_KEY",
+    # 本机 yt-dlp 下载服务（services/yt-dlp，视频下载的备用方式）
+    "ytdlp": "SPARK_YTDLP_API_KEY",
 }
 
 

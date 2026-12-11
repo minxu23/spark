@@ -65,6 +65,21 @@ enum DocEdit {
         setting(text, key, on ? "true" : nil)
     }
 
+    /// 文章里的视频（只存了链接的推文，电脑 clip_video.state 同一套）："" 没有视频、link 只有链接、pending 点了待下载、have 已下载
+    static func videoState(_ text: String) -> String {
+        let lines = text.components(separatedBy: "\n")
+        guard lines.first == "---", let end = lines.dropFirst().firstIndex(of: "---") else { return "" }
+        let head = lines[1..<end]
+        guard head.contains(where: { $0.hasPrefix("video_url:") }) else { return "" }
+        if head.contains(where: { $0.hasPrefix("video_file:") }) { return "have" }
+        return head.contains(where: { $0.trimmingCharacters(in: .whitespaces) == "video_pending: true" }) ? "pending" : "link"
+    }
+
+    /// 标上或取消「待下载」：手机只记一个标记，视频由电脑下载（下好后电脑去掉这一行、写上 video_file）
+    static func videoPending(_ text: String, _ on: Bool) -> String {
+        setting(text, "video_pending", on ? "true" : nil)
+    }
+
     /// 改文件头里的一项：value 为 nil 就去掉
     static func setting(_ text: String, _ key: String, _ value: String?) -> String {
         let lines = text.components(separatedBy: "\n")

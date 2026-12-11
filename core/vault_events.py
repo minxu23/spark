@@ -61,6 +61,7 @@ SOURCES = frozenset({
     "clip_stub",           # 正文没抓到，存了占位
     "clip_refetch",        # 补抓正文
     "clip_fill",           # 补摘要、补翻译
+    "clip_video",          # core/clip_video.py 下载文章里的视频（文件头记下本地文件）
     # 其他
     "paper_save",          # core/papers.py 存论文
     "track_translate",     # core/track_translate.py 补译信息文章

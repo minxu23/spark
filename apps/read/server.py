@@ -56,6 +56,7 @@ from core import atomic
 from core import catalog as core_catalog
 from core import clip_capture
 from core import clip_compose
+from core import clip_video
 from core import papers as core_papers
 from core import related as core_related
 from core import related_store as core_related_store
@@ -2005,15 +2006,15 @@ _CLIP_TEXT_CACHE: dict[str, tuple[tuple, tuple]] = {}   # 文件路径 → ((修
 _CLIP_TEXT_CACHE_LOCK = threading.Lock()
 
 
-def _clip_text_flags(full: str, rel: str, paper: bool) -> tuple[bool, str, bool, bool, bool, bool]:
-    """一篇文章要整篇读才知道的几项：(占位剪藏, 缺补, 星标, 置顶, 旧写法, 能重写摘要)。缺补是 clip_capture.fill_parts 的
+def _clip_text_flags(full: str, rel: str, paper: bool) -> tuple[bool, str, bool, bool, bool, bool, str]:
+    """一篇文章要整篇读才知道的几项：(占位剪藏, 缺补, 星标, 置顶, 旧写法, 能重写摘要, 视频)。视频是 clip_video.state 的结果（不核对文件在不在，那一步在 _clip_json 做）。缺补是 clip_capture.fill_parts 的
     ""、"summary"、"translate"、"both"（正文太短、只是订阅源预告的不算缺摘要）。旧写法：信息文章没有文件头（加不了置顶、不能重写摘要）。按文件修改时间缓存，上千篇的订阅不用每次整篇读。
     旧写法的信息文章（「## 小结」「## 原文」）没有摘要一节：缺补只看有没有英文没译。
     能重写摘要：不是旧写法、不是占位剪藏，正文也不是太短或订阅源预告（clip_compose.summary_skip，同「重写摘要」任务的拦法）。"""
     try:
         st = os.stat(full)
     except OSError:
-        return (False, "", False, False, False, False)
+        return (False, "", False, False, False, False, "")
     key = (st.st_mtime_ns, st.st_size, paper)
     with _CLIP_TEXT_CACHE_LOCK:
         hit = _CLIP_TEXT_CACHE.get(full)
@@ -2032,7 +2033,7 @@ def _clip_text_flags(full: str, rel: str, paper: bool) -> tuple[bool, str, bool,
     stub = core_notes.is_stub(text)
     resummarize = bool(text) and not legacy and not stub and not clip_capture._summary_skip(rel, text)
     flags = (stub, fill, _front_flag(text, "starred"), _front_flag(text, "pinned"),
-             legacy and not text.startswith("---\n"), resummarize)
+             legacy and not text.startswith("---\n"), resummarize, clip_video.state(text))
     with _CLIP_TEXT_CACHE_LOCK:
         _CLIP_TEXT_CACHE[full] = (key, flags)
     return flags
@@ -2044,7 +2045,7 @@ def _clip_json(c: dict, name: str, read: set[str], show: str = "", clip_urls: se
     feed = name not in CLIP_NAMES
     full = os.path.join(_root(), *name.split("/"), c["name"])
     rel = f"{core_vault.SPARK_DIRNAME}/{name}/{c['name']}"
-    stub, fill, starred, pinned, legacy, resummarize = _clip_text_flags(full, rel, name == PAPERS_NAME)
+    stub, fill, starred, pinned, legacy, resummarize, video = _clip_text_flags(full, rel, name == PAPERS_NAME)
     needs = bool(fill)
     # needs：缺摘要或者英文没译完，Mac App 上能一键补；fill：缺的是哪样（summary、translate、both），菜单项按它起名；
     # stub：占位剪藏（正文还没抓到，能补抓）
@@ -2058,6 +2059,12 @@ def _clip_json(c: dict, name: str, read: set[str], show: str = "", clip_urls: se
                 resummarize=resummarize)
     if fill:
         item["fill"] = fill
+    if video:
+        # 视频：link 只有链接（菜单给「下载视频」）、pending 手机上点了待下载、have 已下载（文件不在了退回 link）
+        vf = clip_video.info(clip_capture._read(full))["file"] if video == "have" else ""
+        if video == "have" and not os.path.isfile(os.path.join(os.path.dirname(full), *vf.split("/"))):
+            video = "link"
+        item["video"] = video
     if legacy:
         item["legacy"] = True   # 旧写法（没有文件头）：不能置顶、不能重写摘要，Mac App 不给这两项
     if feed and c.get("paid"):
@@ -3690,6 +3697,23 @@ def api_fill_clips():
         return jsonify(clip_capture.start_fill(data)), 202
     except remote_tasks.TaskError as e:
         return jsonify(error=str(e)), 400
+
+
+@app.route("/api/clips/video", methods=["POST"])
+def api_download_clip_video():
+    """下载文章里存了链接的视频：{path: 阅读页的路径或笔记库里的, confirm?: true}。超过 100MB 先回 {needs_confirm, size, seconds}
+    （HTTP 200，不开任务），带 confirm 再来才下。进度用 /api/clips/<id> 查（core/clip_video）。"""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify(error="要下载的文章不对"), 400
+    p = data.get("path")
+    if isinstance(p, str) and not core_clips.is_article_path(p):
+        data = dict(data, path=f"{core_vault.SPARK_DIRNAME}/{p}")
+    try:
+        r = clip_video.start(data)
+    except remote_tasks.TaskError as e:
+        return jsonify(error=str(e)), 400
+    return jsonify(r), 200 if r.get("needs_confirm") else 202
 
 
 @app.route("/api/clips/refetch", methods=["POST"])

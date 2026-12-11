@@ -124,6 +124,21 @@ final class ArticleMenuLogicTests: XCTestCase {
         XCTAssertFalse(ArticleMenuLogic.showsResummarize(legacy: nil, resummarize: false))  // 短文、订阅预告
         XCTAssertFalse(ArticleMenuLogic.showsResummarize(legacy: true, resummarize: nil))   // 旧写法
     }
+
+    func testVideoTitle() {
+        XCTAssertEqual(ArticleMenuLogic.videoTitle(video: "link"), "下载视频")
+        XCTAssertEqual(ArticleMenuLogic.videoTitle(video: "pending"), "下载视频")
+        XCTAssertNil(ArticleMenuLogic.videoTitle(video: "have"))   // 已下载
+        XCTAssertNil(ArticleMenuLogic.videoTitle(video: nil))      // 没有视频、旧服务
+    }
+
+    func testVideoDownloadTexts() {
+        XCTAssertEqual(VideoDownload.sizeText(150 * 1_048_576), "约 150 MB")
+        XCTAssertEqual(VideoDownload.sizeText(1_288_490_189), "约 1.2 GB")
+        XCTAssertEqual(VideoDownload.sizeText(0), "大小不明")
+        XCTAssertEqual(VideoDownload.durationText(1078), "17:58")
+        XCTAssertEqual(VideoDownload.durationText(3723), "1:02:03")
+    }
 }
 
 final class CoverImageTests: XCTestCase {

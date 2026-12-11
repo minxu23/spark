@@ -469,6 +469,19 @@ def _run_clip_fill(rel, lib, mp):
     assert clip_capture.status(job_id)["phase"] == "补好了"
 
 
+def _run_clip_video(rel, lib, mp):
+    import os
+    from core import clip_capture, clip_video, sources
+    full = os.path.join(lib, *rel.split("/"))
+    text = open(full, encoding="utf-8").read()
+    text = text.replace("\n---\n", "\nurl: https://x.com/a/status/123\nvideo_url: https://video.twimg.com/v/1.mp4\n---\n", 1)
+    open(full, "w", encoding="utf-8").write(text)
+    mp.setattr(sources, "http_download", lambda url, dest, mx, timeout=60, **kw: open(dest, "wb").write(b"\0\0\0\x18ftypmp42" + b"\0" * 20))
+    job_id = clip_capture._new_job("下载", kind="video")
+    clip_video._run(job_id, rel, "https://video.twimg.com/v/1.mp4", "123", 1000)
+    assert clip_capture.status(job_id)["phase"] == "视频已下载", clip_capture.status(job_id)
+
+
 def _run_paper_save(env, lib, mp):
     from core import clip_capture, papers
     mp.setattr(papers, "find_existing", lambda root, **k: None)
@@ -774,6 +787,7 @@ DRIVERS = {
     "clip_stub": _run_clip_stub,
     "clip_refetch": _run_clip_refetch,
     "clip_fill": _run_clip_fill,
+    "clip_video": _run_clip_video,
     "paper_save": _run_paper_save,
     "track_translate": _run_track_translate,
     "cleanup": _run_cleanup,
@@ -802,7 +816,7 @@ DRIVERS = {
 }
 
 
-PREPARE = {"clip_refetch": _prepare_stub, "clip_fill": _prepare_clip,   # 驱动前先在记录之外做的准备
+PREPARE = {"clip_refetch": _prepare_stub, "clip_fill": _prepare_clip, "clip_video": _prepare_clip,   # 驱动前先在记录之外做的准备
            "remote_delete": _prepare_review, "review_followup": _prepare_review,
            "remote_images": _prepare_article, "reader_edit": _prepare_article, "reader_excerpt": _prepare_article,
            "reader_delete": _prepare_article, "paper_ask_save": _prepare_paper,
@@ -815,6 +829,7 @@ EXPECT = {
     "clip_save": ["new"], "clip_stub": ["new"], "paper_save": ["new"], "legacy": ["new"],
     "clip_refetch": ["new"],         # 占位第一次补上正文（C7b 修正：内容是新的）
     "clip_fill": ["edit"],           # C7b：补摘要、翻译
+    "clip_video": ["edit"],          # 下载视频：只改文件头和正文里那一行
     "track_translate": ["edit"],     # C7b：补译文
     "cleanup": ["edit"],             # C7b：只动图片和 .cleanup.json
     "remote_save": ["new"],          # 按实际写的：这次是新的一篇

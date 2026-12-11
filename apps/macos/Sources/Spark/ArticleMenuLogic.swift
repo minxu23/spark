@@ -13,6 +13,11 @@ enum ArticleMenuLogic {
         }
     }
 
+    /// 「下载视频」那一项：只存了链接（link）或手机上点了待下载（pending）才放；已下载（have）和没有视频的不放
+    static func videoTitle(video: String?) -> String? {
+        video == "link" || video == "pending" ? "下载视频" : nil
+    }
+
     /// 「更多」里放不放「重写摘要」：旧写法不放；服务说不能（false）不放；旧服务没有这个字段照旧放（同手机）
     static func showsResummarize(legacy: Bool?, resummarize: Bool?) -> Bool {
         legacy != true && resummarize != false

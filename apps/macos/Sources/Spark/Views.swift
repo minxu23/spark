@@ -128,6 +128,12 @@ struct RootView: View {
                         secondaryButton: .cancel(Text("好")))
                 : Alert(title: Text("没重新抓成"), message: Text(p.message), dismissButton: .cancel(Text("好")))
         }
+        .alert(item: $model.videoConfirm) { c in
+            Alert(title: Text("视频比较大"),
+                  message: Text("这个视频\(c.sizeText)\(c.seconds > 0 ? "，时长 \(VideoDownload.durationText(c.seconds))" : "")，会存进笔记库。要下载吗？"),
+                  primaryButton: .default(Text("下载")) { model.downloadVideo(c.item, confirmed: true) },
+                  secondaryButton: .cancel(Text("不下载")))
+        }
         .sheet(item: $model.loginSite) { site in
             ArticleLoginSheet(site: site, model: model)
         }
@@ -689,6 +695,10 @@ private struct ReaderPane: View {
                                     // 很短的文章、订阅源预告不写摘要（服务给 resummarize: false），不放这一项
                                     if ArticleMenuLogic.showsResummarize(legacy: item.legacy, resummarize: item.resummarize) {
                                         Button("重写摘要") { model.fill([item.id], mode: "resummarize") }.disabled(model.filling)
+                                    }
+                                    // 存了视频链接、还没下载的推文：下载到文章旁边的 video 文件夹（超过 100 MB 先问）
+                                    if let title = ArticleMenuLogic.videoTitle(video: item.video) {
+                                        Button(title) { model.downloadVideo(item) }.disabled(model.filling)
                                     }
                                     // 订阅里的文章有原文链接：在这台 Mac 上抓原文页（带登录过的网站的 Cookie）换掉正文。旧写法的不放
                                     if item.legacy != true, item.origin != nil {

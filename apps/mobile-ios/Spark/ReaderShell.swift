@@ -36,6 +36,7 @@ struct ReaderShell: View {
     @State private var stub = false
     @State private var refetching = false
     @State private var starNote: String?
+    @State private var videoMark: Bool?   // 刚点过「下载视频」：文件是异步存的，先按这个显示菜单名
     @State private var discardPhone = false   // 放弃手机上这一版：确认之后才做
     @State private var resendPhone = false    // 重新交给电脑：确认之后才做
     @State private var resending = false
@@ -617,7 +618,7 @@ struct ReaderShell: View {
     /// 「更多」里除了删除还有没有别的
     private var hasMoreItems: Bool {
         showLater || features.rename || (current != nil && !isMath) || (features.resummarize && canResummarize) || (features.translate && canTranslate) || features.followUp
-            || features.paperAsk || input.pdfURL != nil || canShare
+            || !videoState.isEmpty && videoState != "have" || features.paperAsk || input.pdfURL != nil || canShare
     }
 
     /// 分享：有文件或处理记录里的文字就能分享
@@ -678,6 +679,9 @@ struct ReaderShell: View {
             if features.resummarize && canResummarize {
                 Button(summarizing ? "正在写摘要…" : (lacksSummary ? "写摘要" : "重写摘要"), systemImage: "text.badge.star") { Task { await resummarize() } }
                     .disabled(summarizing || jobs.config == nil)
+            }
+            if videoState == "link" || videoState == "pending" {
+                Button(videoState == "pending" ? "取消下载视频" : "下载视频", systemImage: videoState == "pending" ? "xmark.circle" : "arrow.down.circle") { toggleVideo() }
             }
             if features.translate && canTranslate {
                 Button(translating ? "正在翻译…" : "翻译成中文", systemImage: "character.book.closed") { Task { await translate() } }
@@ -913,6 +917,21 @@ struct ReaderShell: View {
         if bilingual { return Markdown.untranslated(rawBlocks) > 0 }
         // 论文末尾存进来的追问不算正文；剪藏照旧（只有论文认「## 追问」）
         return ClipTranslate.needed(PathRules.isPaper(path) ? PaperRead.beforeFollowUp(body) : body)
+    }
+
+    /// 文章里存了视频链接：link / pending / have / ""（DocEdit.videoState）。手机只标「待下载」，视频由电脑下
+    private var videoState: String {
+        guard let path, let text = vault.localText(path) else { return "" }
+        let s = DocEdit.videoState(text)
+        guard let m = videoMark, s == "link" || s == "pending" else { return s }
+        return m ? "pending" : "link"
+    }
+
+    private func toggleVideo() {
+        guard let path, let text = vault.localText(path) else { return }
+        let new = DocEdit.videoPending(text, videoState != "pending")
+        if new != text { save(new, tab: tab) }
+        videoMark = videoState != "pending"
     }
 
     /// 文件里还没有摘要：菜单叫「写摘要」（读不到文件按有摘要算）

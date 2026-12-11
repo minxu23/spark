@@ -65,6 +65,8 @@ struct Item: Codable, Identifiable, Hashable {
     var fill: String?
     /// 能不能重写摘要（服务端 _clip_text_flags）：很短的文章、订阅源预告不写摘要，为 false；旧服务没有这个字段
     var resummarize: Bool?
+    /// 文章里的视频（服务端 core/clip_video.state）：link 只存了链接（菜单给「下载视频」）、pending 手机上点了待下载、have 已下载；没有视频没有这个字段
+    var video: String?
     /// 星标（能做笔记的都能加：一期节目记在小结上）、置顶（只有剪藏）：文件头 starred / pinned，跟手机同一份
     var starred: Bool?
     var pinned: Bool?
@@ -1169,6 +1171,49 @@ final class AppModel: ObservableObject {
             let note = c.warning.isEmpty ? "" : "\n" + c.warning
             clipNotice = ClipNotice(title: "存进剪藏了", message: "《\(c.title)》在「剪藏」里，摘要和翻译在后台写。" + note,
                                     path: c.savedPath)
+        }
+    }
+
+    struct VideoConfirm: Identifiable {
+        let id = UUID()
+        let item: Item
+        let size: Int
+        let seconds: Int
+        /// 「约 150 MB」「约 1.2 GB」
+        var sizeText: String { VideoDownload.sizeText(size) }
+    }
+    @Published var videoConfirm: VideoConfirm?
+
+    /// 下载文章里存了链接的视频（/read/api/clips/video，core/clip_video.py）。超过 100 MB 服务先回 needs_confirm：弹窗问，
+    /// 点「下载」再带 confirm 来一次。进度用补摘要那一套（filling、fillStatus）
+    func downloadVideo(_ item: Item, confirmed: Bool = false) {
+        guard !filling, item.video == "link" || item.video == "pending" else { return }
+        filling = true
+        fillStatus = "正在查视频大小"
+        Task {
+            defer { filling = false }
+            var req = URLRequest(url: URL(string: "read/api/clips/video", relativeTo: SparkServer.baseURL)!)
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            var body: [String: Any] = ["path": item.id]
+            if confirmed { body["confirm"] = true }
+            req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+            guard var job = await post(req) else { fillStatus = "连不上 Spark 服务"; return }
+            if job["needs_confirm"] as? Bool == true {
+                fillStatus = nil
+                videoConfirm = VideoConfirm(item: item, size: job["size"] as? Int ?? 0, seconds: job["seconds"] as? Int ?? 0)
+                return
+            }
+            if let error = job["error"] as? String, job["id"] == nil { fillStatus = error; return }
+            while job["done"] as? Bool != true, let id = job["id"] as? String {
+                fillStatus = job["phase"] as? String
+                try? await Task.sleep(for: .seconds(1))
+                guard let next = await post(URLRequest(url: URL(string: "read/api/clips/" + id, relativeTo: SparkServer.baseURL)!)) else { break }
+                job = next
+            }
+            fillStatus = (job["error"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "视频已下载"
+            if let id = picked, id == item.id { reader.webView.reload() }
+            loadList()
         }
     }
 

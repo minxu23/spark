@@ -150,7 +150,7 @@ def _private_address_warning(host: str, ip) -> None:
         print(f"⚠️ {message}", file=sys.stderr)
 
 
-def _check_fetchable(url: str) -> list:
+def _check_fetchable(url: str, refuse_private: bool = False) -> list:
     """要抓的链接很多不是用户亲手填的（feed 里的文章链接、robots.txt 里声明的
     sitemap），只放行公网上的 http/https：file:// 会把本机文件读进笔记、发给模型；
     本机回环和链路本地地址（云主机元数据之类）也不该被一条 feed 条目支使去访问。
@@ -181,6 +181,8 @@ def _check_fetchable(url: str) -> list:
         if private is None and not all(a.is_global for a in (embedded or [ip])):
             private = ip
     if private is not None:
+        if refuse_private:   # 下载文件这一路：内网地址直接拒绝，不只提醒
+            raise urllib.error.URLError(f"不访问内网地址：{host}")
         _private_address_warning(host, private)
     return [(info[0], info[4]) for info in infos]
 
@@ -340,6 +342,55 @@ def _http_get(url: str, timeout: int = 20, max_bytes: int = MAX_DOWNLOAD_BYTES, 
         # 解压后的大小也要卡上限：50MB 的全零压缩包能展开成几十 GB。
         data = _gunzip_capped(data, max_bytes)
     return data
+
+
+def http_probe_size(url: str, timeout: int = 15, public_only: bool = False) -> Optional[int]:
+    """文件总大小（字节）：发 Range: bytes=0-0，看 Content-Range 的总长。HEAD 在 video.twimg.com 上不给长度。
+    取不到（链接过期、服务端不认 Range、网络出错）返回 None；不读正文。"""
+    try:
+        addrs = _check_fetchable(url, refuse_private=public_only)
+        req = urllib.request.Request(url, headers={"User-Agent": user_agent_for(url), "Range": "bytes=0-0"})
+        req._spark_auto_ua = True
+        _pin(req, url, addrs)
+        with _opener.open(req, timeout=timeout) as resp:
+            m = re.search(r"/(\d+)\s*$", resp.headers.get("Content-Range", ""))
+            if m:
+                return int(m.group(1))
+            length = resp.headers.get("Content-Length", "")
+            return int(length) if resp.status == 200 and length.isdigit() else None
+    except (urllib.error.URLError, OSError, http.client.HTTPException, ValueError):
+        return None
+
+
+def http_download(url: str, dest: str, max_bytes: int, timeout: int = 60, total_timeout: int = 1800) -> int:
+    """把一个公网链接流式写进 dest（调用方给 .partial 路径）。超过 max_bytes 就停并抛 URLError，已写的内容由调用方删。
+    timeout 只管单次读；total_timeout 管整个下载（慢速服务一点一点给也要停）。
+    内网地址拒绝；dest 必须是新文件：已有同名的（包括符号链接）不跟随、不覆盖，抛 URLError。
+    返回写了多少字节。网络层失败都包成 URLError，同 _http_get。"""
+    addrs = _check_fetchable(url, refuse_private=True)
+    req = urllib.request.Request(url, headers={"User-Agent": user_agent_for(url)})
+    req._spark_auto_ua = True
+    _pin(req, url, addrs)
+    total = 0
+    deadline = time.monotonic() + total_timeout
+    try:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        with _opener.open(req, timeout=timeout) as resp, os.fdopen(os.open(dest, flags, 0o644), "wb") as out:
+            while True:
+                chunk = resp.read(256 * 1024)
+                if not chunk:
+                    break
+                if time.monotonic() > deadline:
+                    raise urllib.error.URLError(f"下载超过 {total_timeout // 60} 分钟，停了")
+                total += len(chunk)
+                if total > max_bytes:
+                    raise urllib.error.URLError(f"超过 {max_bytes // (1024 * 1024)} MB，不下载")
+                out.write(chunk)
+    except urllib.error.URLError:
+        raise
+    except (OSError, http.client.HTTPException, ValueError) as e:
+        raise urllib.error.URLError(f"{type(e).__name__}: {e}") from e
+    return total
 
 
 def _gunzip_capped(data: bytes, max_bytes: int) -> bytes:
