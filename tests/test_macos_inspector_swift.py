@@ -151,3 +151,36 @@ def test_检视栏_收集脚本只读页面(probe):
     assert "article.doc" in js and "data-spark-mark" not in js  # 用 dataset.sparkMark 写标记
     for bad in ("innerHTML", "remove(", "fetch(", "localStorage"):
         assert bad not in js, bad
+
+
+def test_阅读设置_自定义字体_名字为空时不写偏好_有效名字才一起写():
+    """read-prefs.js 的 load() 会把「font=custom 但字体名为空」退回宋体。
+    所以 Mac 选「其他」时空名字只显示输入框，不写 font；回车时名字有效才一次写 font 和 customFont。"""
+    src = open(os.path.join(MAC_SRC, "Views.swift"), encoding="utf-8").read()
+    assert "customOpen" in src
+    # 选「其他」且字体名为空：只置 customOpen，不调 set
+    assert "isEmpty { customOpen = true }" in src
+    # 回车写入：用 cleanFamilies 判断有效（它按中英文逗号切），font 和 customFont 在同一次 set 里
+    assert "cleanFamilies(" in src and "font: (window.SparkRead.cleanFamilies(" in src and ", customFont: (" in src
+    if not shutil.which("node"):
+        pytest.skip("没有 node")
+    js = os.path.join(ROOT, "static", "common", "read-prefs.js")
+    prog = r"""
+const fs = require('fs'); const store = {};
+global.localStorage = { getItem: k => store[k] ?? null, setItem: (k, v) => { store[k] = v; } };
+global.window = {}; global.document = { documentElement: { dataset: {}, style: { setProperty() {}, removeProperty() {} } },
+  createElement: () => ({ getContext: () => null }), addEventListener() {} };
+eval(fs.readFileSync(process.argv[1], 'utf8'));
+const r = window.SparkRead;
+const out = {};
+r.save({ ...r.DEFAULTS, font: 'custom', customFont: '' }); out.empty = r.load().font;
+r.save({ ...r.DEFAULTS, font: 'custom', customFont: '霞鹜文楷，Source Han Serif SC' }); out.zh = r.load().font;
+out.clean = r.cleanFamilies('霞鹜文楷，Source Han Serif SC');
+console.log(JSON.stringify(out));
+"""
+    res = subprocess.run(["node", "-e", prog, js], capture_output=True, text=True, timeout=30)
+    assert res.returncode == 0, res.stderr
+    out = json.loads(res.stdout.strip().splitlines()[-1])
+    assert out["empty"] == "serif"           # 这就是不能只写 font:'custom' 的原因
+    assert out["zh"] == "custom"
+    assert out["clean"] == '"霞鹜文楷", "Source Han Serif SC"'

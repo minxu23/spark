@@ -815,7 +815,8 @@ private struct ReadPrefs: View {
         var width: String
         var size: Int?
         var themes: [[String]]
-        var fonts: [[String]]
+        var fonts: [[String]]          // [key, 名字, 分组]
+        var customFont: String
         var widths: [[String]]
         var sizes: [Int]
         var lineGap: String
@@ -826,12 +827,14 @@ private struct ReadPrefs: View {
 
     let pane: WebPane
     @State private var prefs: Prefs?
+    @State private var customDraft: String?
+    @State private var customOpen = false
 
     var body: some View {
         Form {
             if let prefs {
                 picker("配色", prefs.theme, prefs.themes, "theme")
-                picker("字体", prefs.font, prefs.fonts, "font")
+                fontPicker(prefs)
                 picker("栏宽", prefs.width, prefs.widths, "width")
                 Stepper("字号 \(prefs.sizes[prefs.size ?? 2])",
                         onIncrement: { setSize(1) }, onDecrement: { setSize(-1) })
@@ -849,6 +852,45 @@ private struct ReadPrefs: View {
         }
     }
 
+    /// 和网页设置页同一份字体表：按分组列出，只列本机装了的；当前选中的始终在列表里。
+    /// 最后一项「已安装的其他字体」在下面填字体名。
+    /// 字体名为空时，read-prefs.js 的 load() 会把 font:'custom' 退回宋体，所以空的时候只在这里
+    /// 记「选了其他」（customOpen）显示输入框；填了有效的名字才一次写 font 和 customFont。
+    private func fontPicker(_ prefs: Prefs) -> some View {
+        let groups = prefs.fonts.reduce(into: [(String, [[String]])]()) { acc, f in
+            if let i = acc.firstIndex(where: { $0.0 == f[2] }) { acc[i].1.append(f) } else { acc.append((f[2], [f])) }
+        }
+        let showCustom = customOpen || prefs.font == "custom"
+        return Group {
+            Picker("字体", selection: Binding(
+                get: { showCustom ? "custom" : prefs.font },
+                set: { key in
+                    if key != "custom" { customOpen = false; customDraft = nil; set("font: '\(key)'") }
+                    else if prefs.customFont.trimmingCharacters(in: .whitespaces).isEmpty { customOpen = true }
+                    else { customOpen = true; set("font: 'custom'") }
+                })) {
+                ForEach(groups, id: \.0) { group in
+                    Section(group.0) { ForEach(group.1, id: \.self) { Text($0[1]).tag($0[0]) } }
+                }
+                Section("其他") { Text("已安装的其他字体").tag("custom") }
+            }
+            if showCustom {
+                TextField("字体名，逗号分开", text: Binding(get: { customDraft ?? prefs.customFont }, set: { customDraft = $0 }))
+                    .onSubmit { setCustomFont() }
+                    .help("填本机已安装的字体名，中英文逗号都行，按回车生效，例如 LXGW WenKai, Source Han Serif SC")
+            }
+        }
+    }
+
+    /// 回车：名字清理后为空就什么都不写；否则 font 和 customFont 一起写。
+    private func setCustomFont() {
+        guard let draft = customDraft,
+              let json = (try? JSONSerialization.data(withJSONObject: [draft])).flatMap({ String(data: $0, encoding: .utf8) })
+        else { return }
+        set("font: (window.SparkRead.cleanFamilies(\(json)[0]) ? 'custom' : window.SparkRead.load().font), customFont: (window.SparkRead.cleanFamilies(\(json)[0]) ? \(json)[0] : window.SparkRead.load().customFont)")
+        customDraft = nil
+    }
+
     private func setSize(_ step: Int) {
         guard let prefs else { return }
         let at = min(max((prefs.size ?? 2) + step, 0), prefs.sizes.count - 1)
@@ -864,7 +906,7 @@ private struct ReadPrefs: View {
         let script = """
             (() => { const r = window.SparkRead; const p = r.load();
               return JSON.stringify({ theme: p.theme, font: p.font, width: p.width, size: p.size, themes: r.THEMES.map(t => t.slice(0, 2)),
-                fonts: r.CORE.map(k => [k, r.FONTS.find(f => f.key === k).label]), widths: r.WIDTHS.map(w => w.slice(0, 2)), sizes: r.SIZES,
+                customFont: p.customFont || '', fonts: r.FONTS.filter(f => f.key === p.font || !f.probe || f.probe.some(n => r.installed(n) !== false)).map(f => [f.key, f.label, f.group]), widths: r.WIDTHS.map(w => w.slice(0, 2)), sizes: r.SIZES,
                 lineGap: p.lineGap, paraGap: p.paraGap, lineGaps: r.LINE_GAPS.map(g => g.slice(0, 2)), paraGaps: r.PARA_GAPS.map(g => g.slice(0, 2)) }); })()
             """
         pane.webView.evaluateJavaScript(script) { result, _ in
