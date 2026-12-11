@@ -67,6 +67,9 @@ def change(conn, account_id, item_id, action, title=None, run_mode=None):
             return None
         if row["run_mode"] == "once" and row["status"] == "done" and not row["enabled"] and action != "rename":
             return row
+        if action in ("resume", "check", "mode") and not conn.execute(
+                "SELECT length(config) FROM private_feeds WHERE id = ?", (item_id,)).fetchone()[0]:
+            raise ValueError("这个私人订阅的钥匙已清除，不能再启用。请移除后重新添加")   # 转公共或账号停用后清过
         if action == "rename":
             conn.execute("UPDATE private_feeds SET title = ? WHERE id = ?", (title, item_id))
         elif action == "mode":

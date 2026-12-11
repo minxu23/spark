@@ -486,3 +486,18 @@ def test_后台_批准页提示历史集数_最近处理里显示私人订阅状
     conn.close()
     page = _admin(root).get("/suggestions").get_data(as_text=True)
     assert "历史集数要等公共 worker 补处理" in page and "已停用" in page and sid
+
+
+def test_钥匙清掉的私人订阅_不能继续_检查_改方式_改名和移除仍可以(root):
+    from cloud.private import feeds as private_feeds
+    fid = _feed(root, A)
+    conn = _conn(root)
+    conn.execute("UPDATE private_feeds SET enabled = 0, config = X'' WHERE id = ?", (fid,))
+    aid = _id(root, A)
+    for action in ("resume", "check"):
+        with pytest.raises(ValueError, match="钥匙已清除"):
+            private_feeds.change(conn, aid, fid, action)
+    assert _feed_row(root, fid)["enabled"] == 0
+    assert private_feeds.change(conn, aid, fid, "rename", title="新名")["title"] == "新名"
+    assert private_feeds.remove(conn, aid, fid)
+    conn.close()
