@@ -22,6 +22,12 @@ def test_设置里选了就用设置的():
     assert (c["backend"], c["model"]) == ("api", "claude-sonnet-5-5")
 
 
+def test_后端留空_模型带厂商前缀_走_openrouter():
+    settings.save({"ai": {"agent_backend": "", "agent_model": "anthropic/claude-sonnet-5.5"}})
+    c = tag_organize.agent_config()
+    assert (c["backend"], c["model"]) == ("openrouter", "anthropic/claude-sonnet-5.5")
+
+
 def test_没有_openrouter_key_退回全局(monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "")
     monkeypatch.setattr("core.keys.read_key_file", lambda p: "")

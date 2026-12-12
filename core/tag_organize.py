@@ -1570,6 +1570,8 @@ def agent_config() -> Optional[dict]:
     backend, model = s["agent_backend"], s["agent_model"]
     tries = []
     if backend or model:
+        if not backend and "/" in model:
+            backend = "openrouter"   # 带「厂商/」前缀的名字只有 OpenRouter 认；后端留空时不要落到 Anthropic API
         tries.append({"backend": backend or s["backend"] or "api", "model": model or None})
     else:
         tries.append({"backend": settings.AGENT_DEFAULT_BACKEND, "model": settings.AGENT_DEFAULT_MODEL})
