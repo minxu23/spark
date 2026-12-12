@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { addSuggestion, isUnauthorized, listSuggestions, messageFor, withdrawSuggestion } from './api';
 import type { Suggestion } from './api';
+import { startRefresh } from './refresh';
 
 const STATUS: Record<Suggestion['status'], string> = {
   pending: '等管理员处理', approved: '已批准，稍后会出现在公共订阅里', rejected: '已拒绝', withdrawn: '已撤回',
@@ -21,6 +22,9 @@ export default function CloudSuggestions({ token, onExpired }: { token: string; 
     });
     return () => controller.abort();
   }, [token, onExpired, reload]);
+
+  // 管理员在后台处理后，用户不用重新进页面就能看到结果。
+  useEffect(() => startRefresh(() => setReload((n) => n + 1), 30_000), []);
 
   const run = useCallback(async (action: () => Promise<void>) => {
     setBusy(true);

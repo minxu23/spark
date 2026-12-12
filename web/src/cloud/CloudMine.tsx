@@ -287,7 +287,7 @@ export default function CloudMine({ token, onExpired, tool, onOpenWorkbench }: {
         }}>刷新</button>
       </div>}
     </div>
-    {!tool && onOpenWorkbench && <CloudMergeOffers token={token} onExpired={onExpired} />}
+    {!tool && onOpenWorkbench && <CloudMergeOffers token={token} onExpired={onExpired} refreshKey={revision} />}
     <div className="cloud-options cloud-kind-filter" role="group" aria-label={onOpenWorkbench ? '我的页面' : '私有区'}>
       <button type="button" className="btn sm" aria-pressed={!showTrash} disabled={busy}
         onClick={() => chooseView(false)}>私有文件</button>

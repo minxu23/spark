@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { answerMergeOffer, isUnauthorized, listMergeOffers, messageFor } from './api';
 import type { MergeOffer } from './api';
+import { startRefresh } from './refresh';
 
 /** 合并询问（v0.6 批 6c）：别人把你私订的源建议成了公共订阅。没有询问时什么都不显示。 */
-export default function CloudMergeOffers({ token, onExpired }: { token: string; onExpired: () => void }) {
+export default function CloudMergeOffers({ token, onExpired, refreshKey = 0 }: { token: string; onExpired: () => void; refreshKey?: number }) {
   const [items, setItems] = useState<MergeOffer[]>([]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -16,7 +17,10 @@ export default function CloudMergeOffers({ token, onExpired }: { token: string; 
       if (isUnauthorized(e)) onExpired(); else setError(messageFor(e));
     });
     return () => controller.abort();
-  }, [token, onExpired, reload]);
+  }, [token, onExpired, reload, refreshKey]);
+
+  // 页面上点「刷新」时（refreshKey 变）重取；开着页面时每分钟也重取一次。
+  useEffect(() => startRefresh(() => setReload((n) => n + 1), 60_000), []);
 
   const answer = useCallback(async (id: string, accept: boolean) => {
     setBusy(true);

@@ -8,7 +8,7 @@
     "build": "tsc --noEmit && vite build",
     "build:cloud": "tsc --noEmit && vite build --config vite.cloud.config.ts",
     "typecheck": "tsc --noEmit",
-    "test": "node --test server.test.mjs",
+    "test": "node --test server.test.mjs src/cloud/refresh.test.mjs",
     "start": "node server.mjs"
   },
   "dependencies": {
