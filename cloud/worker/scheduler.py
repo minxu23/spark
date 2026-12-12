@@ -283,6 +283,7 @@ class Worker:
                 if only is None:
                     self.purge_square_drafts(conn)
                     self.clean_private(conn)
+                    self.close_accounts(conn)
                 if only is None:
                     try:
                         admin_work.run_pending(self, conn)
@@ -325,6 +326,18 @@ class Worker:
         if n:
             self.log(f"清掉 {n} 个过期的广场草稿")
         return n
+
+    def close_accounts(self, conn) -> dict:
+        """到期的注销账号：删私有库、删个人数据、账号改成墓碑（cloud/accounts/closing.py）。出错只记日志，不挡这一轮。"""
+        from cloud.accounts import closing
+        try:
+            out = closing.run_due(conn, self.settings.data_root, lib=self.lib, log=self.log)
+        except Exception as e:  # noqa: BLE001  清除失败留到下一轮
+            self.log(f"账号清除出错：{type(e).__name__}")
+            return {"closed": 0, "failed": 0}
+        if out["closed"] or out["failed"]:
+            self.log(f"账号清除：完成 {out['closed']} 个，留到下一轮 {out['failed']} 个")
+        return out
 
     def clean_private(self, conn, *, today: Optional[str] = None, now: Optional[float] = None) -> Optional[dict]:
         """一天（UTC）一次：清私有区过期的回收区格子和过时的临时文件。今天做过返回 None。出错只记日志，不挡这一轮。"""

@@ -233,7 +233,8 @@ def credential(cipher, job: dict) -> str:
 
 def account_active(conn, account_id: str) -> bool:
     return conn.execute(
-        "SELECT 1 FROM accounts WHERE id = ? AND status = 'active' AND role IN ('user', 'editor')", (account_id,),
+        "SELECT 1 FROM accounts WHERE id = ? AND status = 'active' AND role IN ('user', 'editor')"
+        " AND purging_at IS NULL", (account_id,),   # 清除开始后不再往私有库写（v0.7 批 7c）
     ).fetchone() is not None
 
 

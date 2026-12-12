@@ -62,7 +62,9 @@ V06A = [("POST", "/api/v1/suggestions"), ("GET", "/api/v1/suggestions"),
 V07A = [("GET", "/api/v1/public-notes"), ("POST", "/api/v1/public-notes"), ("GET", "/api/v1/public-notes/mine"),
         ("PUT", "/api/v1/public-notes/<note_id>"), ("DELETE", "/api/v1/public-notes/<note_id>"),
         ("GET", "/api/v1/account/social"), ("PUT", "/api/v1/account/social"),
-        ("GET", "/api/v1/account/export")]
+        ("GET", "/api/v1/account/export"),
+        # v0.7 批 7c：账号注销（tests/test_cloud_closing.py）
+        ("GET", "/api/v1/account"), ("POST", "/api/v1/account/closing"), ("POST", "/api/v1/account/closing/cancel")]
 # 私有工作台和阅读列表（tests/test_cloud_workbench.py）
 WORKBENCH = [(m, f"/api/v1/{r}") for m, r in [
     ("GET", "reading/annotations"), ("PUT", "reading/annotations"), ("GET", "reading/flags"), ("PUT", "reading/flags"),

@@ -125,7 +125,8 @@ def claim(conn):
 def active(conn, feed_id):
     return conn.execute(
         "SELECT 1 FROM private_feeds f JOIN accounts a ON a.id = f.account_id"
-        " WHERE f.id = ? AND f.enabled = 1 AND a.status = 'active' AND a.role IN ('user', 'editor')",
+        " WHERE f.id = ? AND f.enabled = 1 AND a.status = 'active' AND a.role IN ('user', 'editor')"
+        " AND a.purging_at IS NULL",
         (feed_id,),
     ).fetchone() is not None
 

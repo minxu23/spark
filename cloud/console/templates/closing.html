@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}注销 · Spark Cloud 管理后台{% endblock %}
+{% block main %}
+<h1>账号注销</h1>
+{% include "_messages.html" %}
+<p class="note">发起后等待 {{ days }} 天，期间本人可以登录、导出数据、取消。到期后私有库整个删除，邮箱和昵称释放；已发布到广场的剪藏留下，不带署名。清除不能撤销（备份只留 14 天）。已停用的账号请先启用，让他导出再注销。</p>
+<h2>注销中的账号</h2>
+<table class="grid">
+  <tr><th>邮箱</th><th>发起人</th><th>发起时间</th><th>清除日期</th><th>剩余天数</th><th></th></tr>
+  {% for r in rows %}
+  <tr>
+    <td>{{ r.email }}</td><td>{{ "本人" if r.by == "self" else "管理员" }}</td><td>{{ r.closing_at | when }}</td>
+    <td>{{ r.purge_at | when }}</td><td>{{ r.days_left }}</td>
+    <td>{% if r.purging_at %}清除中{% else %}
+      <form method="post" action="{{ root }}/closing/cancel" class="inline">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ r.id }}">
+        <button type="submit">取消</button></form>{% endif %}</td>
+  </tr>
+  {% else %}
+  <tr><td colspan="6" class="note">没有注销中的账号</td></tr>
+  {% endfor %}
+</table>
+<h2>发起注销</h2>
+<form method="post" action="{{ root }}/closing/request">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="email" name="email" maxlength="200" placeholder="账号邮箱" required>
+  <label><input type="checkbox" name="confirm" value="yes"> 我确认要注销这个账号</label>
+  <button type="submit">发起注销</button>
+</form>
+{% endblock %}

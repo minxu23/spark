@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+import time
 
 from flask import Flask, current_app, g, jsonify, request
 from werkzeug.exceptions import HTTPException
@@ -41,6 +42,9 @@ API_COMPAT_VERSION = 1
 MAX_BODY_BYTES = 64 * 1024
 
 # 不登录也能用的接口（endpoint 名）。别的全要令牌。
+# 注销中的账号能用的接口（v0.7 批 7c）：账号信息、导出、取消注销、退出、会话信息。其余一律 403 account_closing
+CLOSING_ALLOWED = frozenset({"closing.get_account", "export.download", "closing.cancel_closing",
+                             "auth.logout", "auth.session"})
 PUBLIC_ENDPOINTS = frozenset({"health", "auth.register", "auth.login", "auth.forgot_password",
                               "auth.reset_password"})
 # 请求体上限放大到私有区单个文件上限的唯一一条（cloud/api/private.PUT_ENDPOINT）
@@ -129,6 +133,13 @@ def create_app(data_root: str, domain: str, *, aliases=(), source_limiter: guard
         if session is None:
             return error_response(401, "unauthorized", "需要有效的令牌", {"WWW-Authenticate": "Bearer"})
         g.session = session
+        if request.endpoint not in CLOSING_ALLOWED:
+            from cloud.accounts import closing       # v0.7 批 7c：注销中的账号只能用白名单里的接口（新接口默认拒绝）
+            row = db().execute("SELECT closing_at FROM accounts WHERE id = ?", (session.account_id,)).fetchone()
+            if row is not None and row["closing_at"] is not None:
+                day = time.strftime("%Y-%m-%d", time.gmtime(int(row["closing_at"]) + closing.CLOSING_DAYS * closing.DAY))
+                return error_response(403, "account_closing",
+                                      f"账号将于 {day} 清除，可以导出数据或取消注销")
         if request.endpoint == PRIVATE_PUT_ENDPOINT:      # 只有明确列出的接口在登录后放大请求体上限
             request.max_content_length = app.extensions["spark_private_limits"].max_upload_bytes
         elif request.endpoint == workbench.TRANSCRIBE_ENDPOINT:
@@ -200,6 +211,8 @@ def create_app(data_root: str, domain: str, *, aliases=(), source_limiter: guard
     app.register_blueprint(fetch.bp, url_prefix=PREFIX)                  # v0.6 批 6d：/fetch/claim、/fetch/<id>/result、/fetch/<id>/fail
     from cloud.api import public_notes
     app.register_blueprint(public_notes.bp, url_prefix=PREFIX)           # v0.7 批 7a：/public-notes、/account/social
+    from cloud.api import closing as closing_api
+    app.register_blueprint(closing_api.bp, url_prefix=PREFIX)            # v0.7 批 7c：/account、/account/closing
     from cloud.api import export as export_api
     app.register_blueprint(export_api.bp, url_prefix=PREFIX)             # v0.7 批 7b：/account/export
     from cloud.api import private, reading, workbench

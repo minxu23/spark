@@ -58,6 +58,7 @@ from cloud.console import jobs as jobs_pages
 from cloud.console import spend as spend_pages
 from cloud.console import square as square_pages
 from cloud.console import fetch as fetch_pages
+from cloud.console import closing as closing_pages
 from cloud.console import suggestions as suggestions_pages
 from cloud.console import subscriptions as subscriptions_pages
 from cloud.public import admin_requests
@@ -421,7 +422,7 @@ def create_app(data_root: str, *, limiter: SourceLimiter | None = None, gate: Au
         ("/logout", "logout", logout, ["POST"]),
         ("/static/console.css", "stylesheet", stylesheet, ["GET"]),
     ]
-    for module in (invites_pages, accounts_pages, subscriptions_pages, jobs_pages, spend_pages, square_pages, suggestions_pages, fetch_pages):
+    for module in (invites_pages, accounts_pages, subscriptions_pages, jobs_pages, spend_pages, square_pages, suggestions_pages, fetch_pages, closing_pages):
         rules += module.ROUTES
     for rule, endpoint, view, methods in rules:
         app.add_url_rule(rule, endpoint, view, methods=methods, provide_automatic_options=False)

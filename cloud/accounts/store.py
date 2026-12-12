@@ -103,7 +103,7 @@ def set_status(conn: sqlite3.Connection, email: str, status: str, actor: str = A
     t = _now(now)
     with transaction(conn):
         row = get_row(conn, email)
-        if row is None:
+        if row is None or row["closed_at"] is not None:      # 已清除的账号（墓碑）不能再改状态
             raise AccountNotFound(email)
         if status == "disabled":
             conn.execute("UPDATE accounts SET status = 'disabled', disabled_at = ?, auth_epoch = auth_epoch + 1"

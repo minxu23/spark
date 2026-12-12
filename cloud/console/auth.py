@@ -77,9 +77,9 @@ def login(conn: sqlite3.Connection, email: str, password: str, source: str = "",
     row = store.get_row(conn, email)
     _verify_or_fail(row, password)
     with transaction(conn):
-        cur = conn.execute("SELECT password_hash, status, role FROM accounts WHERE id = ?", (row["id"],)).fetchone()
+        cur = conn.execute("SELECT password_hash, status, role, closing_at FROM accounts WHERE id = ?", (row["id"],)).fetchone()
         if (cur is None or cur["password_hash"] != row["password_hash"] or cur["status"] != "active"
-                or cur["role"] not in CONSOLE_ROLES):
+                or cur["role"] not in CONSOLE_ROLES or cur["closing_at"] is not None):   # 注销中的管理员不能登后台（v0.7 批 7c）
             raise LoginFailed()                            # 核对之后密码被换了、账号被停用或降级了
         issued = sessions.issue(conn, row["id"], DEVICE_NAME, now=t, in_transaction=True, kind="console")
         audit(conn, row["id"], "console.login", row["id"], f"session={issued.session_id}", at=t)
@@ -167,12 +167,12 @@ def login_public(conn: sqlite3.Connection, email: str, password: str, code: str,
                 fail = "totp_key"
             else:
                 step = totp.match_step(secret, code, now=t)
-                cur = conn.execute("SELECT password_hash, status, role FROM accounts WHERE id = ?",
+                cur = conn.execute("SELECT password_hash, status, role, closing_at FROM accounts WHERE id = ?",
                                    (row["id"],)).fetchone()
                 if step is None:
                     fail = "totp"
                 elif (cur is None or cur["password_hash"] != row["password_hash"] or cur["status"] != "active"
-                        or cur["role"] not in CONSOLE_ROLES):
+                        or cur["role"] not in CONSOLE_ROLES or cur["closing_at"] is not None):
                     fail = "password"
                 elif not totp.claim_step(conn, row["id"], stored, step):
                     fail = "totp_replay"

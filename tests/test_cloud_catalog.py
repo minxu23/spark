@@ -130,9 +130,9 @@ def test_迁移_从0002带数据升到0003_一行不少_旧会话仍有效(data_
             elif t == "jobs":                             # 迁移 0004 在末尾加了 cost_micros、asr_cost_micros
                 assert [r[:-2] for r in after] == rows
                 assert [r[-2:] for r in after] == [(0, 0)] * len(rows)
-            elif t == "accounts":                         # 迁移 0006 在末尾加了 nickname、nickname_key、totp_secret_enc、totp_last_step；0018 加了 count_highlights（默认 1）
-                assert [r[:-5] for r in after] == rows
-                assert [r[-5:] for r in after] == [(None, None, None, None, 1)] * len(rows)
+            elif t == "accounts":                         # 迁移 0006 在末尾加了 nickname、nickname_key、totp_secret_enc、totp_last_step；0018 加了 count_highlights（默认 1）；0020 加了 closing_at、closing_by、purging_at、closed_at
+                assert [r[:-9] for r in after] == rows
+                assert [r[-9:] for r in after] == [(None, None, None, None, 1, None, None, None, None)] * len(rows)
             else:
                 assert after == rows, t
         for tok in tokens:
