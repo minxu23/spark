@@ -480,6 +480,110 @@
   $("syncStop").addEventListener("click", () => refreshSync("POST", "/api/sync/stop"));
   $("taskCheck").addEventListener("click", () => refreshSync("POST", "/api/sync/tasks"));
 
+  // ---------------------------------------------------------------- 公共服务器（core/public_link.py）
+  // 表单在这里生成，插在「设备入口」前面。密码只在这个框里：不进 /api/settings，连上以后存本机钥匙串。
+  (function publicServer() {
+    const anchor = $("device");
+    if (!anchor) return;
+    const sec = node("section", { id: "publicServer", "aria-labelledby": "h-public" });
+    const f = (label, input) => {
+      const w = node("div", { className: "field" });
+      w.append(node("label", { for: input.id }, label), input);
+      return w;
+    };
+    const url = node("input", { type: "text", id: "psUrl", placeholder: "https://example.com", autocomplete: "off" });
+    const email = node("input", { type: "text", id: "psEmail", autocomplete: "off" });
+    const pw = node("input", { type: "password", id: "psPw", autocomplete: "new-password" });
+    const pwHint = node("div", { className: "hint err hidden", id: "psPwHint" }, "密码只能用英文字母、数字和英文标点，不能有中文或全角字符。");
+    const count = node("input", { type: "checkbox", id: "psCount", checked: true });
+    const countLabel = node("label", {}, "");
+    countLabel.append(count, " 把我的划线计入别人看到的「N 人划过」");
+    const connect = node("button", { type: "button", className: "plain", id: "psConnect" }, "连接");
+    const disconnect = node("button", { type: "button", className: "plain", id: "psDisconnect", hidden: true }, "断开");
+    const syncNow = node("button", { type: "button", className: "plain", id: "psSync", hidden: true }, "立即同步");
+    const status = node("span", { className: "hint", id: "psStatus", role: "status", "aria-live": "polite" });
+    const prompts = node("div", { id: "psPrompts" });
+    const row = node("div", { className: "sync-row" });
+    row.append(connect, disconnect, syncNow, status);
+    sec.append(node("h2", { id: "h-public" }, "公共服务器"),
+      node("p", { className: "desc" }, "连上公共服务器后，每 30 分钟把你关注的公共订阅下载进笔记库。你改过或做过笔记的文件不会被覆盖：" +
+        "改过的先放进废纸篓，有划线、批注、读后感的另存成「文件名.云端新版.md」。不填就和现在一样，什么都不做。"),
+      f("服务器地址", url), f("邮箱", email), f("密码", pw), pwHint, countLabel, row, prompts);
+    anchor.parentNode.insertBefore(sec, anchor);
+
+    const asciiOnly = (s) => /^[\x20-\x7e]*$/.test(s);
+    pw.addEventListener("input", () => pwHint.classList.toggle("hidden", asciiOnly(pw.value)));
+    const say = (t, bad) => { status.textContent = t; status.className = bad ? "hint err" : "hint"; };
+    let timer = null;
+    function show(s) {
+      const on = !!s.configured;
+      connect.textContent = on ? "重新连接" : "连接";
+      disconnect.hidden = !on;
+      syncNow.hidden = !on;
+      syncNow.disabled = !!s.running;
+      if (on) {
+        if (document.activeElement !== url) url.value = s.url || "";
+        if (document.activeElement !== email) email.value = s.email || "";
+        count.checked = !!s.count_highlights;
+      }
+      const bits = [];
+      if (!on) bits.push("没有连接");
+      else if (s.running) bits.push("同步中：" + (s.phase || ""));
+      else if (s.halt === "closing") bits.push("账号在注销中，已停止同步");
+      else if (s.halt === "login_failed") bits.push("登录失败，已停止同步。请重新连接");
+      else if (s.last_at) {
+        const c = s.summary || {};
+        bits.push(`上次同步 ${s.last_at}：新增 ${c.new || 0}，更新 ${c.updated || 0}，云端新版 ${c.newer || 0}`);
+      } else bits.push("已连接，还没有同步过");
+      if (on && s.last_error) bits.push("提示：" + s.last_error);
+      (s.notes || []).forEach((n) => bits.push(n));
+      if (on && s.newer_count) bits.push(`有 ${s.newer_count} 篇有云端新版（在原文件旁边，文件名带「.云端新版」）`);
+      say(bits.join("\n"), !!(on && (s.halt || (s.last_ok === false && s.last_error))));
+      status.style.whiteSpace = "pre-line";
+      prompts.replaceChildren(...(s.pending_merges || []).map((m) => {
+        const box = node("div", { className: "field" });
+        box.append(node("div", {}, `你订阅的「${m.personal_name || m.name}」和公共服务器上的「${m.name}」是同一个节目。` +
+          "接受：公共内容下载进你现有的文件夹，已有的单集不重复，你自己的这个订阅暂停抓取（不删）。不接受：照常各管各的。"));
+        const a = node("button", { type: "button", className: "plain" }, "接受");
+        const r = node("button", { type: "button", className: "plain" }, "不接受");
+        const answer = (accept) => post("/api/public-link/merge", { sub_id: m.sub_id, accept });
+        a.addEventListener("click", () => answer(true));
+        r.addEventListener("click", () => answer(false));
+        box.append(a, " ", r);
+        return box;
+      }));
+      clearTimeout(timer);
+      if (on) timer = setTimeout(refresh, s.running ? 2000 : 15000);
+    }
+    async function refresh() {
+      try { show(await (await fetch("/api/public-link")).json()); } catch (e) { say("读取状态失败：" + e.message, true); }
+    }
+    async function post(path, body) {
+      try {
+        const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+        const d = await r.json();
+        if (!r.ok) { say(d.error || "没有成功", true); return null; }
+        show(d);
+        return d;
+      } catch (e) { say("请求失败：" + e.message, true); return null; }
+    }
+    connect.addEventListener("click", async () => {
+      if (!asciiOnly(pw.value)) { pw.value = ""; pwHint.classList.remove("hidden"); return; }   // 非英文字符：整段清空，不转半角
+      say("正在登录…");
+      const typed = pw.value;
+      pw.value = "";               // 不管成败都清空；失败了重新输入
+      await post("/api/public-link/connect", { url: url.value.trim(), email: email.value.trim(), password: typed });
+    });
+    disconnect.addEventListener("click", async () => {
+      if (!confirm("断开公共服务器？已下载的文件会保留成普通文件，不再更新；钥匙串里的密码会删掉。")) return;
+      await post("/api/public-link/disconnect");
+      url.value = ""; email.value = ""; pw.value = "";
+    });
+    syncNow.addEventListener("click", () => post("/api/public-link/sync"));
+    count.addEventListener("change", () => post("/api/public-link/count", { enabled: count.checked }));
+    refresh();
+  })();
+
   // ---------------------------------------------------------------- 数据线同步到手机
   const TRANSPORT_TEXT = { wired: "数据线", localNetwork: "同一 Wi-Fi", simulator: "模拟器（开发用）" };
   let cableTimer = null;

@@ -145,6 +145,13 @@ def builtin() -> dict:
         "device_entry": {
             "enabled": False,
         },
+        # 公共服务器（core/public_link.py，v0.8）：地址和邮箱；密码只存本机钥匙串，不写进本文件。
+        # url 空 = 没连，行为跟没有这个功能一样。count_highlights：把我的划线计入别人看到的「N 人划过」
+        "public_server": {
+            "url": "",
+            "email": "",
+            "count_highlights": True,
+        },
     }
 
 
@@ -270,6 +277,39 @@ def _clean_git_url(value, field: str, errors: dict) -> str:
     return v
 
 
+_LOCAL_HOSTS = ("127.0.0.1", "localhost", "[::1]")
+_PUBLIC_EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9.\-]{1,200}$")
+
+
+def _clean_public_url(value, field: str, errors: dict) -> str:
+    """公共服务器地址：只许 https://主机[:端口]；本机（127.0.0.1、localhost）测试可以用 http。
+    不带账号密码、路径、参数。返回去掉末尾斜杠的地址。"""
+    v = _clean_text(value, field, errors, MAX_PATH_LEN)
+    if not v:
+        return v
+    m = re.match(r"^(https?)://([^/?#@\s]+)/?$", v, re.I)
+    if not m:
+        errors[field] = "请填 https:// 开头的服务器地址，只要主机名（可带端口），不要带账号、路径或参数"
+        return ""
+    scheme, host = m.group(1).lower(), m.group(2).lower()
+    bare = host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+    if scheme == "http" and bare not in _LOCAL_HOSTS:
+        errors[field] = "公共服务器必须用 https（只有本机 127.0.0.1、localhost 测试可以用 http）"
+        return ""
+    if not re.match(r"^[a-z0-9.\-]+(:\d{1,5})?$|^\[::1\](:\d{1,5})?$", host):
+        errors[field] = "服务器地址里的主机名不合规"
+        return ""
+    return f"{scheme}://{host}"
+
+
+def _clean_public_email(value, field: str, errors: dict) -> str:
+    v = _clean_text(value, field, errors, 300)
+    if v and not _PUBLIC_EMAIL_RE.match(v):
+        errors[field] = "邮箱格式不对（只支持英文字母、数字和 . _ % + - ）"
+        return ""
+    return v
+
+
 def _clean_lang(value, field: str, errors: dict) -> str:
     v = _clean_text(value, field, errors, 40)
     if v and not _LANG_RE.match(v):
@@ -316,7 +356,7 @@ def _normalize(data: dict, errors: dict) -> dict:
     if not isinstance(data, dict):
         errors["settings"] = "应该是一个对象"
         return out
-    _check_keys(data, ("version", "storage", "ai", "youtube", "asr", "sync", "device_entry"), "", errors)
+    _check_keys(data, ("version", "storage", "ai", "youtube", "asr", "sync", "device_entry", "public_server"), "", errors)
 
     storage = data.get("storage") or {}
     if not isinstance(storage, dict):
@@ -416,6 +456,17 @@ def _normalize(data: dict, errors: dict) -> dict:
         de = {}
     _check_keys(de, out["device_entry"].keys(), "device_entry.", errors)
     out["device_entry"]["enabled"] = _clean_bool(de.get("enabled"), "device_entry.enabled", errors)
+
+    ps = data.get("public_server") or {}
+    if not isinstance(ps, dict):
+        errors["public_server"] = "应该是一个对象"
+        ps = {}
+    _check_keys(ps, out["public_server"].keys(), "public_server.", errors)
+    out["public_server"]["url"] = _clean_public_url(ps.get("url"), "public_server.url", errors)
+    out["public_server"]["email"] = _clean_public_email(ps.get("email"), "public_server.email", errors)
+    ch = ps.get("count_highlights")
+    # 没写 = 默认开（不能走 _clean_bool：它把没写当成 False，别处的部分保存会把这项悄悄关掉）
+    out["public_server"]["count_highlights"] = True if ch in (None, "") else _clean_bool(ch, "public_server.count_highlights", errors)
     return out
 
 

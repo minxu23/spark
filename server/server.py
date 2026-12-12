@@ -68,6 +68,7 @@ def run(cfg: server_config.ServerConfig, built: Built) -> None:
     from core import github_sync
     from core import jobs as core_jobs
     from core import model_catalog
+    from core import public_link
     from core import related_store
     from core import remote_tasks
     from core import search_index
@@ -92,6 +93,8 @@ def run(cfg: server_config.ServerConfig, built: Built) -> None:
     # 手机上添加的任务：设置里开了才会去 GitHub 看，没开就空转
     # 手机任务直接调服务函数（core/services/direct，决定 6）
     remote_tasks.start(services_direct.DIRECT)
+    # 公共服务器：设置里填了地址和邮箱才起线程，没填什么都不做（core/public_link）
+    public_link.start()
     # 插件的后台服务（数据线同步：只在 Mac 上，见 server/plugins）
     server_plugins.start_all(built.loaded)
     # 定期清理：按设置每周或每月一次，只清确定没人用的图片（关了就空转）

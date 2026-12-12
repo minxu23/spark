@@ -13,6 +13,7 @@ from core import cable_sync
 from core import cleanup
 from core import clip_capture
 from core import github_sync
+from core import public_link
 from core import jobs as core_jobs
 from core import model_catalog
 from core import paths as core_paths
@@ -178,6 +179,51 @@ def api_activity():
     # 跟工具用的是同一个 SPARK_HOME；没有这个字段说明服务还是老代码，迁移工具不动手
     return jsonify({"jobs": jobs, "syncing": bool(syncs), "syncs": syncs, "phone": phone,
                     "phone_tasks": bool(cable.get("tasks_running")), "spark_home": core_paths.spark_home()})
+
+
+@hub.route("/api/public-link", methods=["GET"])
+def api_public_link():
+    """公共服务器（core/public_link.py）：连接状态、上次同步结果、待确认的同一节目。没连时只有 configured=False。"""
+    return jsonify(public_link.status())
+
+
+@hub.route("/api/public-link/connect", methods=["POST"])
+def api_public_link_connect():
+    """{url, email, password}：登录成功才存钥匙串和设置。密码不经过 /api/settings，也不写日志。"""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "请求格式不对"}), 400
+    out, code = public_link.connect(str(data.get("url") or ""), str(data.get("email") or ""), str(data.get("password") or ""))
+    return jsonify(out), code
+
+
+@hub.route("/api/public-link/disconnect", methods=["POST"])
+def api_public_link_disconnect():
+    return jsonify(public_link.disconnect())
+
+
+@hub.route("/api/public-link/sync", methods=["POST"])
+def api_public_link_sync():
+    if not public_link.trigger():
+        return jsonify({"error": "还没有连接公共服务器"}), 400
+    return jsonify(public_link.status())
+
+
+@hub.route("/api/public-link/count", methods=["POST"])
+def api_public_link_count():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get("enabled"), bool):
+        return jsonify({"error": "要写 enabled: true 或 false"}), 400
+    return jsonify(public_link.set_counting(data["enabled"]))
+
+
+@hub.route("/api/public-link/merge", methods=["POST"])
+def api_public_link_merge():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get("accept"), bool) or not isinstance(data.get("sub_id"), str):
+        return jsonify({"error": "要写 sub_id 和 accept"}), 400
+    out, code = public_link.answer_merge(data["sub_id"], data["accept"])
+    return jsonify(out), code
 
 
 @hub.route("/api/sync/stop", methods=["POST"])
