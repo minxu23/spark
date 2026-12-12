@@ -66,6 +66,10 @@ LOGGED_IN_PUBLIC = {
     ("square.get_recommendations", "GET"), ("square.get_square", "GET"),
     # v0.3 第 c 批：剪藏推荐进广场（草稿按 id + 本人账号查，B 动不了 A 的草稿见 tests/test_cloud_square_clips.py）
     ("square_clips.create", "POST"), ("square_clips.put_image", "PUT"), ("square_clips.publish", "POST"),
+    # v0.7 批 7a：公共文章的笔记（账号只取自令牌；B 改不了 A 的笔记见 tests/test_cloud_public_notes.py）
+    ("public_notes.get_notes", "GET"), ("public_notes.post_note", "POST"), ("public_notes.mine", "GET"),
+    ("public_notes.put_note", "PUT"), ("public_notes.delete_note", "DELETE"),
+    ("public_notes.get_social", "GET"), ("public_notes.put_social", "PUT"),
 }
 LOGGED_IN_PRIVATE = {
     ("private.tree", "GET"), ("private.get_file", "GET"), ("private.put_file", "PUT"),

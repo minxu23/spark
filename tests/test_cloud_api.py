@@ -58,6 +58,10 @@ V06A = [("POST", "/api/v1/suggestions"), ("GET", "/api/v1/suggestions"),
         ("DELETE", "/api/v1/suggestions/<suggestion_id>"),
         ("GET", "/api/v1/merge-offers"), ("POST", "/api/v1/merge-offers/<offer_id>"),
         ("POST", "/api/v1/fetch/claim"), ("PUT", "/api/v1/fetch/<task_id>/result"), ("POST", "/api/v1/fetch/<task_id>/fail")]
+# v0.7 批 7a：公共文章的笔记和「N 人划过」（tests/test_cloud_public_notes.py）
+V07A = [("GET", "/api/v1/public-notes"), ("POST", "/api/v1/public-notes"), ("GET", "/api/v1/public-notes/mine"),
+        ("PUT", "/api/v1/public-notes/<note_id>"), ("DELETE", "/api/v1/public-notes/<note_id>"),
+        ("GET", "/api/v1/account/social"), ("PUT", "/api/v1/account/social")]
 # 私有工作台和阅读列表（tests/test_cloud_workbench.py）
 WORKBENCH = [(m, f"/api/v1/{r}") for m, r in [
     ("GET", "reading/annotations"), ("PUT", "reading/annotations"), ("GET", "reading/flags"), ("PUT", "reading/flags"),
@@ -163,7 +167,7 @@ def test_接口清单_只有方案5_2节列的():
     for rule in app.url_map.iter_rules():
         for m in rule.methods - {"HEAD"}:
             got.add((m, rule.rule))
-    assert got == set(OPEN + PROTECTED + STEP2_CATALOG + STEP2_PRIVATE + V03B + V03C + V06A + WORKBENCH)
+    assert got == set(OPEN + PROTECTED + STEP2_CATALOG + STEP2_PRIVATE + V03B + V03C + V06A + V07A + WORKBENCH)
 
 
 @pytest.mark.parametrize("path", ["/", "/api/v1", "/api/v1/", "/api/v1/nope", "/api/v1/health/", "/api/v1/auth",

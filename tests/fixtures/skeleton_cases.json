@@ -1,0 +1,163 @@
+[
+ {
+  "name": "中文加粗和链接",
+  "md": "# 标题\n\n这是**第一段**，含[链接文字](https://example.com/a?b=1)和![图](a.png)。\n",
+  "queries": [
+   {
+    "quote": "第一段，含链接文字和",
+    "before": "",
+    "start": 4,
+    "end": 13,
+    "snippet": "第一段**，含链接文字和"
+   }
+  ],
+  "skeleton": "标题这是第一段含链接文字和"
+ },
+ {
+  "name": "英文标点和大小写",
+  "md": "Hello, World! This is a TEST.\n\nSecond paragraph here.\n",
+  "queries": [
+   {
+    "quote": "this is a test",
+    "before": "",
+    "start": 10,
+    "end": 21,
+    "snippet": "This is a TEST"
+   }
+  ],
+  "skeleton": "helloworldthisisatestsecondparagraphhere"
+ },
+ {
+  "name": "文件头不进正文",
+  "md": "---\ntitle: 不要这个\ntags: [a]\n---\n正文才算。\n",
+  "queries": [
+   {
+    "quote": "正文才算",
+    "before": "",
+    "start": 0,
+    "end": 4,
+    "snippet": "正文才算"
+   }
+  ],
+  "skeleton": "正文才算"
+ },
+ {
+  "name": "围栏代码块保留代码，去掉围栏行和语言名",
+  "md": "前文\n\n```python\nprint('hi')\n```\n\n后文\n",
+  "queries": [
+   {
+    "quote": "print('hi')",
+    "before": "",
+    "start": 2,
+    "end": 9,
+    "snippet": "print('hi"
+   }
+  ],
+  "skeleton": "前文printhi后文"
+ },
+ {
+  "name": "脚注标记和定义",
+  "md": "一句话[^1]。\n\n[^1]: 脚注内容不要\n",
+  "queries": [
+   {
+    "quote": "一句话",
+    "before": "",
+    "start": 0,
+    "end": 3,
+    "snippet": "一句话"
+   }
+  ],
+  "skeleton": "一句话"
+ },
+ {
+  "name": "引用式链接和定义",
+  "md": "看[这个][ref]吧。\n\n[ref]: http://x.y/z\n",
+  "queries": [
+   {
+    "quote": "看这个吧",
+    "before": "",
+    "start": 0,
+    "end": 4,
+    "snippet": "看这个吧"
+   }
+  ],
+  "skeleton": "看这个吧"
+ },
+ {
+  "name": "Obsidian 双链和提示框",
+  "md": "> [!note] 提示\n> 提示内容\n\n见 [[页面|别名]] 和 [[另一页]]。\n",
+  "queries": [
+   {
+    "quote": "提示内容",
+    "before": "",
+    "start": 2,
+    "end": 6,
+    "snippet": "提示内容"
+   },
+   {
+    "quote": "见别名和另一页",
+    "before": "",
+    "start": 6,
+    "end": 13,
+    "snippet": "见 别名 和 另一页"
+   }
+  ],
+  "skeleton": "提示提示内容见别名和另一页"
+ },
+ {
+  "name": "HTML 实体和标签",
+  "md": "A &amp; B <span class=\"x\">里面</span> &lt;c&gt;\n",
+  "queries": [
+   {
+    "quote": "A & B 里面 <c>",
+    "before": "",
+    "start": 0,
+    "end": 5,
+    "snippet": "A & B 里面 <c"
+   }
+  ],
+  "skeleton": "ab里面c"
+ },
+ {
+  "name": "有序列表的序号不算正文",
+  "md": "1. 第一项\n2. 第二项\n",
+  "queries": [
+   {
+    "quote": "第一项第二项",
+    "before": "",
+    "start": 0,
+    "end": 6,
+    "snippet": "第一项 第二项"
+   }
+  ],
+  "skeleton": "第一项第二项"
+ },
+ {
+  "name": "重复句靠前文区分",
+  "md": "同样的话。中间不同。同样的话。\n",
+  "queries": [
+   {
+    "quote": "同样的话",
+    "before": "中间不同。",
+    "start": 8,
+    "end": 12,
+    "snippet": "同样的话"
+   }
+  ],
+  "skeleton": "同样的话中间不同同样的话"
+ },
+ {
+  "name": "全角半角数字",
+  "md": "价格１２３元，编号 ABC。\n",
+  "queries": [
+   {
+    "quote": "价格123元",
+    "before": "",
+    "start": 0,
+    "end": 6,
+    "snippet": "价格１２３元"
+   }
+  ],
+  "skeleton": "价格123元编号abc"
+ }
+]
