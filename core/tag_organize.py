@@ -1562,12 +1562,34 @@ def build_prompt(history: list[dict], plans: list[dict], lib: dict, today: str) 
     return re.sub("|".join(re.escape(k) for k in fill), lambda m: fill[m.group(0)], PROMPT)
 
 
+def agent_config() -> Optional[dict]:
+    """智能体用的模型：设置里的「智能体后端、模型」；都没设时用内置默认档位（settings.AGENT_DEFAULT_*，
+    要有 OpenRouter key），没有 key 就退回全局设置的模型。没配好返回 None。"""
+    from core import llm_config, settings
+    s = settings.load()["ai"]
+    backend, model = s["agent_backend"], s["agent_model"]
+    tries = []
+    if backend or model:
+        tries.append({"backend": backend or s["backend"] or "api", "model": model or None})
+    else:
+        tries.append({"backend": settings.AGENT_DEFAULT_BACKEND, "model": settings.AGENT_DEFAULT_MODEL})
+    tries.append({})   # 退回：全局设置
+    for t in tries:
+        data = {k: v for k, v in t.items() if v}
+        if "model" not in data and data.get("backend"):
+            data["model"] = settings.model_for(data["backend"])
+        try:
+            return llm_config.resolve(data, default_backend="api")
+        except llm_config.ConfigError:
+            continue
+    return None
+
+
 def default_ask() -> Optional[Ask]:
     """设置里的模型（core/llm_config）。是本地 Ollama 时按 core/llm_gate 占闸门，有别的任务在用就不问、报忙。没配好返回 None。"""
     from core import llm as core_llm, llm_config, llm_gate
-    try:
-        cfg = llm_config.resolve({}, default_backend="api")
-    except llm_config.ConfigError:
+    cfg = agent_config()
+    if cfg is None:
         return None
 
     def ask(prompt, max_tokens=4000, timeout=180):

@@ -32,6 +32,11 @@
           .concat(d.backends.map((b) => [b.key, b.label])) },
       { key: "ai.summary_length", label: "单条小结篇幅（会议整理 / 播客订阅 / 信息订阅）", type: "select",
         options: [["", "默认（标准）"]].concat(d.summary_lengths.map((v) => [v, LENGTH_TEXT[v] || v])) },
+      { key: "ai.agent_backend", label: "Spark 智能体用的后端", type: "select",
+        options: [["", "默认（OpenRouter；没有 OpenRouter key 时用上面的默认后端）"]]
+          .concat(d.backends.map((b) => [b.key, b.label])) },
+      { key: "ai.agent_model", label: "Spark 智能体用的模型", placeholder: "google/gemini-3.8-flash",
+        hint: "默认是 Gemini 3.8 Flash（比 Haiku 稳，比 Sonnet 便宜）。后端选 OpenRouter 时，可选下面预置的备选。留空用默认。" },
       { key: "ai.speech_lang_mode", label: "演讲稿语言", type: "select",
         options: [["", "默认（中英文对照）"]].concat(d.speech_lang_modes.map((v) => [v, SPEECH_TEXT[v] || v])) },
       { key: "ai.lang_prefs", label: "优先选的字幕语言",
@@ -336,7 +341,7 @@
       let dl = document.getElementById(dlId);
       if (!dl) { dl = node("datalist", { id: dlId }); document.body.append(dl); }
       dl.replaceChildren(...opts.map((m) => node("option", { value: m.v }, m.t.replace(/^\S+ — /, ""))));
-      for (const key of [`ai.models.${b}`, `ai.overall_models.${b}`, `ai.quality_models.${b}`]) {
+      for (const key of [`ai.models.${b}`, `ai.overall_models.${b}`, `ai.quality_models.${b}`].concat(b === "openrouter" ? ["ai.agent_model"] : [])) {
         const input = document.getElementById(idOf(key));
         if (input) input.setAttribute("list", dlId);
       }

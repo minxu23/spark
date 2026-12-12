@@ -35,6 +35,10 @@ SETTINGS_ENV = "SPARK_SETTINGS_FILE"
 DEFAULT_PATH = os.path.expanduser("~/.spark/settings.json")
 
 BACKENDS = ("api", "openrouter", "openai_compatible", "cli", "ollama")
+# Spark 智能体的默认档位：Haiku 与 Sonnet 之间。2026-12-12 用「改图标」请求实测，
+# Gemini 3.8 Flash 3/3 出卡片；GPT-6.1 Terra 3/3 回的 JSON 解析不出来；Kimi K2.6 2/3
+AGENT_DEFAULT_BACKEND = "openrouter"
+AGENT_DEFAULT_MODEL = "google/gemini-3.8-flash"
 BACKEND_LABELS = {
     "api": "Anthropic API",
     "openrouter": "OpenRouter",
@@ -108,6 +112,9 @@ def builtin() -> dict:
             # 高质量摘要用的模型（文章点「重写摘要」写的详细摘要）：先用这个，空的用总结模型，再空用逐条的
             "quality_models": {b: "" for b in BACKENDS},
             "summary_length": "",
+            # Spark 智能体用的模型（后端 + 模型名）：都空 = 内置默认（见 AGENT_DEFAULT_*）
+            "agent_backend": "",
+            "agent_model": "",
             "speech_lang_mode": "",
             "lang_prefs": "",
             "max_transcript_chars": None,
@@ -354,6 +361,8 @@ def _normalize(data: dict, errors: dict) -> dict:
     if legacy and not o["overall_models"][o["backend"] or "api"]:
         o["overall_models"][o["backend"] or "api"] = legacy
     o["summary_length"] = _clean_choice(ai.get("summary_length"), SUMMARY_LENGTHS, "ai.summary_length", errors)
+    o["agent_backend"] = _clean_choice(ai.get("agent_backend"), BACKENDS, "ai.agent_backend", errors)
+    o["agent_model"] = _clean_text(ai.get("agent_model"), "ai.agent_model", errors)
     o["speech_lang_mode"] = _clean_choice(ai.get("speech_lang_mode"), SPEECH_LANG_MODES,
                                           "ai.speech_lang_mode", errors)
     o["lang_prefs"] = _clean_lang(ai.get("lang_prefs"), "ai.lang_prefs", errors)
@@ -673,6 +682,8 @@ def describe() -> dict:
     builtin_ai = {
         "ai.backend": "（按 app：Summit / Podcast / 信息用 Anthropic API，笔记洞察用本机 claude CLI）",
         "ai.summary_length": "medium",
+        "ai.agent_backend": f"（默认：{AGENT_DEFAULT_BACKEND}，没有 OpenRouter key 时用上面的默认后端）",
+        "ai.agent_model": AGENT_DEFAULT_MODEL,
         "ai.speech_lang_mode": "bilingual",
         "ai.lang_prefs": "en",
         "ai.max_transcript_chars": "（按 app：Summit 系 120000，笔记洞察 100000）",
@@ -778,6 +789,8 @@ def app_defaults(app_backend: str, output_modules: tuple[str, ...], output_fallb
         "overall_models": dict(ai["overall_models"]),
         "quality_models": dict(ai["quality_models"]),
         "summary_length": ai["summary_length"] or "medium",
+        "agent_backend": ai["agent_backend"],
+        "agent_model": ai["agent_model"],
         "speech_lang_mode": ai["speech_lang_mode"] or "bilingual",
         "lang_prefs": ai["lang_prefs"] or "en",
         "max_transcript_chars": ai["max_transcript_chars"],
@@ -790,6 +803,8 @@ def app_defaults(app_backend: str, output_modules: tuple[str, ...], output_fallb
             "overall_models": {b: bool(v) for b, v in ai["overall_models"].items()},
             "quality_models": {b: bool(v) for b, v in ai["quality_models"].items()},
             "summary_length": bool(ai["summary_length"]),
+            "agent_backend": bool(ai["agent_backend"]),
+            "agent_model": bool(ai["agent_model"]),
             "speech_lang_mode": bool(ai["speech_lang_mode"]),
             "lang_prefs": bool(ai["lang_prefs"]),
             "max_transcript_chars": ai["max_transcript_chars"] is not None,
