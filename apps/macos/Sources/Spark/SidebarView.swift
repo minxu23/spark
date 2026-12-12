@@ -181,6 +181,7 @@ private struct CloudSectionHeader: View {
                     }
                     Text("服务器：\(a.host)")
                     Divider()
+                    if a.loggedIn { FetchHelpToggle() }
                     Button("更换服务器…") { cloud.confirmChange = true }
                     Button("退出登录") { cloud.logout() }.disabled(!a.loggedIn)
                 } label: {

@@ -69,6 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         makeStatusItem()
         model.start()
+        FetchWorker.shared.start()
     }
 
     // 关掉窗口后服务继续跑，任务不会被打断；从 Dock 或菜单栏再打开

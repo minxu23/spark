@@ -99,13 +99,14 @@ def test_静态_令牌只经CloudTokenStore_Mac界面代码不碰钥匙串_不�
             continue
         t = p.read_text(encoding="utf-8")
         assert "CloudTokenStore" not in t and "CloudCache" not in t, p.name
-        if p.name not in ("Model.swift", "Views.swift", "SidebarView.swift", "SparkApp.swift", "CommandPaletteView.swift"):
+        # FetchWorker.swift：「帮公共订阅补取」的后台循环和传输，经 CloudSession.authed 取令牌，自己不碰令牌
+        if p.name not in ("Model.swift", "Views.swift", "SidebarView.swift", "SparkApp.swift", "CommandPaletteView.swift", "FetchWorker.swift"):
             assert not re.search(r"\bCloud(Store|Session|Model|Reader)", t), p.name
 
 
 def test_静态_CloudSession只在云端界面里用_AppModel启动时不建会话():
     for p in MAC.glob("*.swift"):
-        if p.is_symlink() or p.name in ("CloudView.swift", "CloudModel.swift", "CloudPrivate.swift"):
+        if p.is_symlink() or p.name in ("CloudView.swift", "CloudModel.swift", "CloudPrivate.swift", "FetchWorker.swift"):
             continue
         assert "CloudSession.shared" not in p.read_text(encoding="utf-8"), p.name
     model = (MAC / "Model.swift").read_text(encoding="utf-8")
