@@ -22,6 +22,7 @@ from cloud.worker import urlguard
 MAX_NOTE_CHARS = 12_000
 POLL_SECONDS = 2
 PURGE_SECONDS = 24 * 60 * 60
+MERGE_SECONDS = 60
 FEED_BATCH = 5
 
 
@@ -405,6 +406,20 @@ def purge_inactive(conn, data_root, log) -> None:
     remove_staged(data_root, report_jobs.purge_inactive(conn), log)
 
 
+def run_merge_offers(conn, data_root, cipher, log) -> None:
+    """批 6c：给已上线的订阅建议找私订同一个源的人写询问；做完同意了的；处理过期。读公共订阅列表，不碰任何私有文件。"""
+    from cloud.accounts import merge_offers
+    from cloud.public import subscriptions as public_subs
+    from cloud.public.library import locate
+    try:
+        items = public_subs.list_all(locate(data_root))
+    except public_subs.StoreCorrupt:
+        return
+    out = merge_offers.run(conn, cipher, items)
+    if any(out.values()):
+        log(f"合并询问：新写 {out['offers']}，做完 {out['applied']}，过期 {out['expired']}，清钥匙 {out['purged']}")
+
+
 def run(data_root, cipher, model, limits, stop, log) -> None:
     open_db(data_root).close()
     lock_path = os.path.join(os.path.dirname(db_path(data_root)), "private-report-worker.lock")
@@ -419,8 +434,12 @@ def run(data_root, cipher, model, limits, stop, log) -> None:
             feeds.recover(conn)
             meeting_previews.recover(conn)
             next_purge = 0.0
+            next_merge = 0.0
             while not stop.is_set():
                 try:
+                    if time.monotonic() >= next_merge:
+                        next_merge = time.monotonic() + MERGE_SECONDS
+                        run_merge_offers(conn, data_root, cipher, log)
                     if time.monotonic() >= next_purge:
                         next_purge = time.monotonic() + PURGE_SECONDS
                         purge_inactive(conn, data_root, log)

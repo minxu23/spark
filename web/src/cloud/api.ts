@@ -507,3 +507,20 @@ export async function addSuggestion(token: string, body: { kind?: Suggestion['ki
 export async function withdrawSuggestion(token: string, id: string): Promise<void> {
   await request('/suggestions/' + encodeURIComponent(id), { method: 'DELETE' }, token);
 }
+
+export interface MergeOffer {
+  id: string;
+  title: string;
+  status: 'asked';
+  detail: string;
+  created_at: number;
+  expires_at: number;
+}
+
+export async function listMergeOffers(token: string, signal: AbortSignal): Promise<MergeOffer[]> {
+  return (await (await request('/merge-offers', { signal }, token)).json()).items;
+}
+
+export async function answerMergeOffer(token: string, id: string, accept: boolean): Promise<void> {
+  await request('/merge-offers/' + encodeURIComponent(id), jsonBody('POST', { accept }), token);
+}

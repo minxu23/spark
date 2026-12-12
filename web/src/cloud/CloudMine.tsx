@@ -8,6 +8,7 @@ import {
   messageFor, trashPrivateFile, uploadPrivateFile,
 } from './api';
 import type { PrivateFile, PrivateUsage, TrashListing } from './api';
+import CloudMergeOffers from './CloudMergeOffers';
 import CloudReadingFlags from './CloudReadingFlags';
 import CloudJottingEditor from './CloudJottingEditor';
 import { markdownBody, noteImagePath, trashTitle } from './reading';
@@ -286,6 +287,7 @@ export default function CloudMine({ token, onExpired, tool, onOpenWorkbench }: {
         }}>刷新</button>
       </div>}
     </div>
+    {!tool && onOpenWorkbench && <CloudMergeOffers token={token} onExpired={onExpired} />}
     <div className="cloud-options cloud-kind-filter" role="group" aria-label={onOpenWorkbench ? '我的页面' : '私有区'}>
       <button type="button" className="btn sm" aria-pressed={!showTrash} disabled={busy}
         onClick={() => chooseView(false)}>私有文件</button>

@@ -3,6 +3,9 @@
 - POST   /suggestions        {kind, url, title, reason?, from_feed_id?} → 201 {id, status}
 - GET    /suggestions        我提过的，含状态和处理意见（不含链接和别人的）
 - DELETE /suggestions/<id>   撤回自己还在处理的；已处理的 409；别人的、不存在的 404
+- GET    /merge-offers       我的合并询问（v0.6 批 6c，只列还在等我回答的；别人的看不到）
+- POST   /merge-offers/<id>  {accept: true|false}：同意就停用我的私人订阅、改关注公共订阅，不复制任何文件；
+                             别人的、不存在的 404；已回答或已过期 409
 
 已经在公共目录里的链接回 409 already_public，带该订阅的 id，客户端可以直接去关注。
 带个人令牌、账号密码的链接回 400 bad_link。每人最多同时 10 条在处理，超出 409 too_many。
@@ -12,7 +15,7 @@ from __future__ import annotations
 
 from flask import Blueprint, current_app, g, jsonify, request
 
-from cloud.accounts import suggestions
+from cloud.accounts import merge_offers, suggestions
 from cloud.private import feeds as private_feeds
 from cloud.api.app import db
 from cloud.public import linkrules
@@ -106,3 +109,23 @@ def withdraw(suggestion_id):
     except suggestions.NotDecidable as e:
         raise ApiError(409, "already_decided", str(e)) from None
     return jsonify({"ok": True})
+
+
+@bp.route("/merge-offers", methods=["GET"], provide_automatic_options=False)
+def list_merge_offers():
+    return jsonify({"items": merge_offers.list_for_account(db(), g.session.account_id)})
+
+
+@bp.route("/merge-offers/<offer_id>", methods=["POST"], provide_automatic_options=False)
+def answer_merge_offer(offer_id: str):
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or not isinstance(body.get("accept"), bool):
+        raise ApiError(400, "bad_request", "要写 accept: true 或 false")
+    if len(offer_id) > 64:
+        raise ApiError(404, "not_found", "没有这条询问")
+    try:
+        return jsonify(merge_offers.answer(db(), g.session.account_id, offer_id, body["accept"]))
+    except merge_offers.NotFound:
+        raise ApiError(404, "not_found", "没有这条询问") from None
+    except merge_offers.NotAsked:
+        raise ApiError(409, "already_answered", "这条询问已经回答过或已过期") from None

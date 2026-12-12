@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { addPrivateFeed, addSuggestion, changePrivateFeed, isUnauthorized, listPrivateFeedItems, listPrivateFeeds, messageFor } from './api';
 import type { PrivateFeed, PrivateFeedItem } from './api';
+import CloudMergeOffers from './CloudMergeOffers';
 import CloudSuggestions from './CloudSuggestions';
 
 const STATUS = { queued: '已排队', running: '正在检查', done: '已检查', failed: '检查失败' };
@@ -126,6 +127,7 @@ export default function CloudPrivateFeeds({ token, enabled, kind, onExpired, onO
     .toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
   return <section aria-label={label + '订阅'}>
     <h2>{label}订阅</h2>
+    {workbenchTools && <CloudMergeOffers token={token} onExpired={onExpired} />}
     {error && <p className="error-banner" role="alert">{error}</p>}
     {enabled && <form className="cloud-panel cloud-form" onSubmit={add}>
       {workbenchTools ? <>
