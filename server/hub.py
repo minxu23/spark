@@ -13,7 +13,7 @@ from core import cable_sync
 from core import cleanup
 from core import clip_capture
 from core import github_sync
-from core import public_link
+from core import public_link, public_share
 from core import jobs as core_jobs
 from core import model_catalog
 from core import paths as core_paths
@@ -245,6 +245,38 @@ def api_public_link_suggest():
 @hub.route("/api/public-link/suggestions/<suggestion_id>", methods=["DELETE"])
 def api_public_link_withdraw(suggestion_id):
     out, code = public_link.withdraw_suggestion(suggestion_id)
+    return jsonify(out), code
+
+
+@hub.route("/api/public-share/notes", methods=["GET"])
+def api_public_share_notes():
+    """阅读页「公开我的笔记」：?path= 这篇文章里每条批注、读后感的状态。只读本地。"""
+    out, code = public_share.notes_view(request.args.get("path", ""))
+    return jsonify(out), code
+
+
+@hub.route("/api/public-share/notes", methods=["POST"])
+def api_public_share_note_act():
+    """{path, key, action: publish|update|withdraw}：用户点按钮才会走到这里，没有自动公开。"""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "请求格式不对"}), 400
+    out, code = public_share.act_note(str(data.get("path") or ""), data.get("key"), data.get("action"))
+    return jsonify(out), code
+
+
+@hub.route("/api/public-share/clip", methods=["GET"])
+def api_public_share_clip():
+    out, code = public_share.clip_view(request.args.get("path", ""))
+    return jsonify(out), code
+
+
+@hub.route("/api/public-share/clip", methods=["POST"])
+def api_public_share_clip_post():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "请求格式不对"}), 400
+    out, code = public_share.share_clip(str(data.get("path") or ""))
     return jsonify(out), code
 
 

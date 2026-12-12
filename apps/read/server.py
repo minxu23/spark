@@ -1696,11 +1696,11 @@ def _file_page(path: str, rel: str):
         article = _article(path, body).replace("<article ", f'<article data-pane="{start}" ', 1)
         return _page(title or os.path.basename(path)[:-3], _crumbs(rel),
                      back + _stub_note(path) + bar + article + pdf + _paper_ask(path) + _related_section(path, rel),
-                     wide=wide, actions=actions, toc=_toc_entries(heads), scripts=("later.js", "paper-read.js", "related.js"),
+                     wide=wide, actions=actions, toc=_toc_entries(heads), scripts=("later.js", "paper-read.js", "related.js", "public-share.js"),
                      styles=styles)
     return _page(title or os.path.basename(path)[:-3], _crumbs(rel),
                  back + _stub_note(path) + _article(path, body) + _related_section(path, rel), wide=wide, actions=actions,
-                 toc=_toc_entries(heads), scripts=("later.js", "related.js"), styles=styles)
+                 toc=_toc_entries(heads), scripts=("later.js", "related.js", "public-share.js"), styles=styles)
 
 
 # ---------------------------------------------------------------- 相关推荐（core/related.py）

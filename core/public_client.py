@@ -317,6 +317,10 @@ class PublicClient:
         return self._json(self._ok(self._authed("PUT", f"/public-notes/{urllib.parse.quote(note_id, safe='')}",
                                                 json_body=body)))
 
+    def delete_note(self, note_id: str) -> None:
+        """DELETE /public-notes/<id> → 204。"""
+        self._ok(self._authed("DELETE", f"/public-notes/{urllib.parse.quote(note_id, safe='')}"), 204)
+
     def clip_create(self, markdown: str, note: str = "", images: Optional[list[dict]] = None) -> dict:
         """广场剪藏第 1 步：POST /square/clips {markdown, note, images:[{name, sha256, size}]} → {id, path, need, existing}。
         markdown 要先去掉划线、批注、读后感（core.annotations.strip_notes）。"""

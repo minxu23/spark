@@ -569,3 +569,15 @@ article.doc[data-pane="text"] .paper-pane:not([data-pane="text"]) { display: non
 .paper-ask .actions button.primary { border: 0; background: var(--accent); color: var(--paper); }
 .paper-ask .actions button:disabled { opacity: .55; cursor: default; }
 .paper-pdf[hidden], article.doc[hidden] { display: none; }
+
+/* 阅读页底部「公开到公共服务器」（public-share.js） */
+.public-share { margin: 2.5rem auto 1rem; max-width: var(--measure, 42rem); padding-top: 1rem; border-top: 1px solid var(--rule, #ddd); }
+.public-share h2 { font-size: 1rem; margin: 0 0 .4rem; }
+.public-share .ps-warn { font-size: .85rem; opacity: .8; margin: 0 0 .8rem; }
+.public-share .ps-row { padding: .6rem 0; border-top: 1px solid var(--rule, #ddd); }
+.public-share .ps-head { font-size: .85rem; opacity: .75; }
+.public-share .ps-quote { margin: .3rem 0; padding-left: .7rem; border-left: 3px solid var(--rule, #ccc); font-size: .9rem; }
+.public-share .ps-text { white-space: pre-wrap; }
+.public-share .ps-actions { margin-top: .4rem; display: flex; gap: .5rem; }
+.public-share .ps-msg { min-height: 1.2em; font-size: .85rem; }
+.public-share .ps-msg.bad { color: #b3261e; }

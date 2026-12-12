@@ -128,7 +128,7 @@ _WAKE = threading.Event()
 
 def _fresh_state(cfg: Optional[Config]) -> dict:
     return {"version": 1, "server": cfg.url if cfg else "", "email": cfg.email if cfg else "", "files": {}, "hl": {},
-            "social": None, "merge": {}, "paused": [], "halt": "", "last": {}, "notes": []}
+            "social": None, "merge": {}, "paused": [], "shared": {}, "clips": {}, "halt": "", "last": {}, "notes": []}
 
 
 def load_state(cfg: Optional[Config] = None) -> dict:
@@ -601,6 +601,7 @@ def _keep_answers(st: dict, cfg: Config) -> None:
         if cur and cur.get("status") == "pending" and v.get("status") in ("accepted", "declined"):
             cur["status"] = v["status"]
     st["paused"] = sorted(set(st["paused"]) | set(disk["paused"]))
+    st["shared"], st["clips"] = disk["shared"], disk["clips"]       # 用户在阅读页公开、撤回的记录：同步一轮不覆盖
 
 def _client_for(cfg: Config) -> PublicClient:
     key = (cfg.url, cfg.email)
