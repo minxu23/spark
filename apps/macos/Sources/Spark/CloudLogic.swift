@@ -324,7 +324,7 @@ enum CloudLogic {
     // MARK: 文案
 
     static func emptyLatest(noFollows: Bool) -> String {
-        noFollows ? "还没有关注的订阅。到「管理关注」里打开几个。" : "这里还没有内容"
+        noFollows ? "还没有关注的订阅。到「订阅目录」里打开几个。" : "这里还没有内容"
     }
 
     static let keychainLockedHelp = "钥匙串这次读不了（可能没有授权，或者刚解锁）。可以点「再试一次」；也可以直接在上面输入邮箱和密码登录，只是这次登录不存进钥匙串，退出 App 后要重新登录。想以后不再弹框：打开「钥匙串访问」，删除名为 spark.cloud.token 的条目。"

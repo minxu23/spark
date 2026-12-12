@@ -74,7 +74,11 @@ def test_没有upload_types当作只收md_没有trash不显示回收区():
     # 入口只在取到用量后显示；回收区按钮只在有 trashDays 时显示
     for v in (IOS, MAC_VIEW):
         part = v[v.index("CloudMinePart" if v is IOS else "private struct CloudMineList"):]
-        assert "if let caps = mine.caps {" in part and "if caps.trashDays != nil {" in part
+        if v is IOS:
+            assert "if let caps = mine.caps {" in part and "if caps.trashDays != nil {" in part
+        else:
+            # Mac：用量没到也先画「上传…」「回收区」按钮（M2），显示规则抽在 CloudMineRules.toolbar
+            assert "CloudMineRules.toolbar(caps: mine.caps)" in part and "if bar.trash {" in part and "if bar.upload {" in part
 
 
 def test_彻底删除只在确认框里_写明不能恢复_回收区写明自动清除天数():

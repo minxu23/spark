@@ -224,10 +224,10 @@ def test_静态_登录卡片_钥匙串提示_通知_忘记密码():
     assert "ProgressView()" in gate and ".disabled(" in gate
 
 
-def test_静态_节标题菜单_管理关注_账号_更换服务器先确认_退出登录():
+def test_静态_节标题菜单_订阅目录_账号_更换服务器先确认_退出登录():
     side = (MAC / "SidebarView.swift").read_text(encoding="utf-8")
     h = _block(side, "private struct CloudSectionHeader")
-    for need in ["管理关注…", "账号：", "更换服务器…", "退出登录", "ellipsis", "cloud.confirmChange = true", "cloud.logout()", "有效期到", "服务器："]:
+    for need in ["订阅目录…", "账号：", "更换服务器…", "退出登录", "ellipsis", "cloud.confirmChange = true", "cloud.logout()", "有效期到", "服务器："]:
         assert need in h, need
     assert "CloudSession" not in side
     d = _block(_text("CloudView.swift"), "struct CloudDialogs")

@@ -921,6 +921,27 @@ final class CloudMine {
         }
     }
 
+    /// 新建一条随手记。成功返回 nil（列表会刷新），失败返回给人看的一句话
+    func saveJotting(title: String, body: String, generation: Int) async -> String? {
+        guard generation == CloudSession.shared.generation else { return "账号已经变了，请重新打开" }
+        if let p = CloudMineRules.jottingProblem(title: title, body: body) { return p }
+        sync()
+        let g = gen
+        do {
+            _ = try await CloudSession.shared.authed { try CloudRequest.jottingCreate($0, title: title, body: body, token: $1) }
+            guard g == CloudSession.shared.generation else { return nil }
+            treeVersion += 1
+            await loadCaps()
+            return nil
+        } catch is CancellationError {
+            return "已取消"
+        } catch CloudError.api(404, _, _, _) {
+            return "这台服务器还不支持随手记"
+        } catch {
+            return cloudMessage(error)
+        }
+    }
+
     /// 进「我的」时取用量：有没有回收区、能传哪些类型
     func loadCaps() async {
         sync()

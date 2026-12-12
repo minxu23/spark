@@ -193,4 +193,36 @@ extension CloudMineTests {
         let caps = CloudMineCaps(uploadTypes: [".md": 8 * mb, ".png": 20 * mb, ".jpg": 20 * mb, ".pdf": 50 * mb])
         XCTAssertEqual(CloudMineRules.typesSummary(caps), "能传：.md（8 MB 以内）；.jpg、.png（20 MB 以内）；.pdf（50 MB 以内）。同名的文件不覆盖。")
     }
+
+    // MARK: M2 先画按钮、M4 随手记
+
+    func testToolbarShownBeforeCapsArrive() {
+        XCTAssertTrue(CloudMineRules.toolbar(caps: nil).upload)
+        XCTAssertTrue(CloudMineRules.toolbar(caps: nil).trash)
+    }
+
+    func testToolbarTrashFollowsServer() {
+        XCTAssertTrue(CloudMineRules.toolbar(caps: CloudMineCaps(uploadTypes: [".md": 1], trashDays: 30)).trash)
+        XCTAssertFalse(CloudMineRules.toolbar(caps: .legacy()).trash)
+        XCTAssertTrue(CloudMineRules.toolbar(caps: .legacy()).upload)
+    }
+
+    func testJottingProblem() {
+        XCTAssertNotNil(CloudMineRules.jottingProblem(title: " ", body: "\n"))
+        XCTAssertNil(CloudMineRules.jottingProblem(title: "", body: "一句话"))
+        XCTAssertNil(CloudMineRules.jottingProblem(title: "标题", body: ""))
+        XCTAssertNotNil(CloudMineRules.jottingProblem(title: String(repeating: "字", count: 201), body: "x"))
+        XCTAssertNotNil(CloudMineRules.jottingProblem(title: "t", body: String(repeating: "a", count: 70_000)))
+    }
+
+    func testJottingRequest() throws {
+        let ep = CloudEndpoint(host: "cloud.example.com", port: nil)
+        let spec = try CloudRequest.jottingCreate(ep, title: "标题", body: "正文", token: "tok")
+        XCTAssertEqual(spec.method, "POST")
+        XCTAssertTrue(spec.url.path.hasSuffix("/reading/jottings"))
+        XCTAssertEqual(spec.headers["Authorization"], "Bearer tok")
+        let obj = try JSONSerialization.jsonObject(with: spec.body ?? Data()) as? [String: String]
+        XCTAssertEqual(obj, ["title": "标题", "body": "正文"])
+        XCTAssertThrowsError(try CloudRequest.jottingCreate(ep, title: "", body: "", token: "tok"))
+    }
 }

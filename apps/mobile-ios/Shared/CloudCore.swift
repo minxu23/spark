@@ -877,6 +877,24 @@ struct CloudTrashList: Equatable {
 
 /// 上传、回收区的本地检查。只有纯逻辑，不联网
 enum CloudMineRules {
+    /// 「我的」顶部两个按钮：用量还没取到（caps 为 nil）时先都画出来；取到后回收区按服务器有没有
+    static func toolbar(caps: CloudMineCaps?) -> (upload: Bool, trash: Bool) {
+        guard let caps else { return (true, true) }
+        return (true, caps.trashDays != nil)
+    }
+
+    /// 随手记：标题最多 200 字，标题和正文至少写一样，整个请求不超过 64 KB（同网页端）
+    static let jottingTitleMax = 200, jottingRequestMax = 64 * 1024
+
+    static func jottingProblem(title: String, body: String) -> String? {
+        let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let b = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.isEmpty && b.isEmpty { return "标题和正文至少写一样" }
+        if title.unicodeScalars.count > jottingTitleMax { return "标题最多 200 个字" }
+        let size = (try? JSONSerialization.data(withJSONObject: ["title": title, "body": body]).count) ?? Int.max
+        return size > jottingRequestMax ? "随手记太长，请缩短后再保存" : nil
+    }
+
     /// 私有库的七个顶层目录（cloud/private/vaults.py PRIVATE_TOP_DIRS）。只能传到这下面
     static let topDirs = ["会议", "播客", "信息", "剪藏", "论文", "笔记", "报告"]
     static let root = "Spark"
@@ -999,6 +1017,12 @@ extension CloudRequest {
         spec.headers["If-None-Match"] = "*"
         spec.timeout = uploadTimeout
         return spec
+    }
+
+    /// 新建一条随手记（POST /reading/jottings）。存进 Spark/笔记/，文件名由服务器定
+    static func jottingCreate(_ ep: CloudEndpoint, title: String, body: String, token: String) throws -> CloudRequestSpec {
+        guard CloudMineRules.jottingProblem(title: title, body: body) == nil else { throw BuildError.badName }
+        return try make(ep, method: "POST", path: "/reading/jottings", token: token, json: ["title": title, "body": body])
     }
 
     static func privateTrash(_ ep: CloudEndpoint, token: String) throws -> CloudRequestSpec {

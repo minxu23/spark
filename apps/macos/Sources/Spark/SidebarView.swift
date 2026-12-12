@@ -146,7 +146,7 @@ struct SidebarView: View {
     }
 }
 
-/// 「云端」节标题：名字，右边「···」菜单（管理关注、账号、更换服务器、退出登录）。没填服务器地址时没有菜单
+/// 「云端」节标题：名字，右边「···」菜单（订阅目录、账号、更换服务器、退出登录）。没填服务器地址时没有菜单
 private struct CloudSectionHeader: View {
     @ObservedObject var cloud: CloudModel
 
@@ -157,9 +157,20 @@ private struct CloudSectionHeader: View {
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(SparkTheme.inkMuted)
             Spacer(minLength: 0)
+            if a.hasEndpoint && a.loggedIn {
+                // 新用户找关注入口：菜单旁放一个直接的按钮，打开同一个订阅目录
+                Button { cloud.showFollows = true } label: {
+                    Image(systemName: "plus.circle")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(SparkTheme.inkMuted)
+                }
+                .buttonStyle(.borderless)
+                .help("订阅目录：选要关注的订阅")
+                .accessibilityLabel("订阅目录")
+            }
             if a.hasEndpoint {
                 Menu {
-                    Button("管理关注…") { cloud.showFollows = true }.disabled(!a.loggedIn)
+                    Button("订阅目录…") { cloud.showFollows = true }.disabled(!a.loggedIn)
                     Divider()
                     if a.loggedIn {
                         Text("账号：\(a.email)")

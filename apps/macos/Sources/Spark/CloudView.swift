@@ -59,7 +59,7 @@ struct CloudDialogs: ViewModifier {
     }
 }
 
-/// 「管理关注」：开关拨失败会拨回并提示；下架的订阅只能关
+/// 「订阅目录」：开关拨失败会拨回并提示；下架的订阅只能关
 struct CloudFollowSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var store = CloudStore.shared
@@ -67,7 +67,7 @@ struct CloudFollowSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("管理关注").font(.headline)
+                Text("订阅目录").font(.headline)
                 Spacer()
                 Button("完成") { dismiss() }.keyboardShortcut(.defaultAction)
             }
@@ -487,23 +487,27 @@ private struct CloudMineList: View {
     @State private var error: String?
     @State private var uploadFolder: CloudUploadTarget?
     @State private var showTrash = false
+    @State private var showJotting = false
     @State private var trashing: String?     // 等用户确认、要移到回收区的文件
     @State private var trashingGen = 0        // 点「移到回收区…」时的账号
 
     var body: some View {
         VStack(spacing: 0) {
             // 入口按 GET /private/usage 显示：upload_types 决定能传哪些类型，有 trash 才有回收区
-            if let caps = mine.caps {
-                HStack(spacing: 14) {
+            // 用量没到也先画按钮：上传表单和回收区自己处理没有用量的情况
+            let bar = CloudMineRules.toolbar(caps: mine.caps)
+            HStack(spacing: 14) {
+                if bar.upload {
                     Button { uploadFolder = CloudUploadTarget(folder: nil) } label: { Label("上传…", systemImage: "square.and.arrow.up") }
-                    if caps.trashDays != nil {
-                        Button { showTrash = true } label: { Label("回收区", systemImage: "trash") }
-                    }
-                    Spacer()
+                    Button { showJotting = true } label: { Label("写随手记…", systemImage: "square.and.pencil") }
                 }
-                .buttonStyle(.borderless).padding(.horizontal, 12).padding(.vertical, 6)
-                Divider()
+                if bar.trash {
+                    Button { showTrash = true } label: { Label("回收区", systemImage: "trash") }
+                }
+                Spacer()
             }
+            .buttonStyle(.borderless).padding(.horizontal, 12).padding(.vertical, 6)
+            Divider()
             if let error { Text(error).font(.caption).foregroundStyle(Color.red).padding(12).frame(maxWidth: .infinity, alignment: .leading) }
             if let notice = mine.notice { Text(notice).font(.caption).foregroundStyle(Color.red).padding(.horizontal, 12).padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading) }
             if let d = mine.deleting { Text("正在移到回收区：" + (d as NSString).lastPathComponent).font(.caption).foregroundStyle(SparkTheme.inkSecondary).padding(.horizontal, 12).padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading) }
@@ -535,6 +539,7 @@ private struct CloudMineList: View {
         }
         .sheet(item: $uploadFolder) { CloudUploadSheet(folders: CloudMineRules.folders(fromFiles: paths), start: $0.folder) }
         .sheet(isPresented: $showTrash) { CloudTrashSheet() }
+        .sheet(isPresented: $showJotting) { CloudJottingSheet() }
         .confirmationDialog(trashing.map { "把「\(($0 as NSString).lastPathComponent)」移到回收区？" } ?? "",
                             isPresented: Binding(get: { trashing != nil }, set: { if !$0 { trashing = nil } }),
                             titleVisibility: .visible, presenting: trashing) { path in
@@ -613,6 +618,48 @@ private struct CloudUploadSheet: View {
         }
         .interactiveDismissDisabled(mine.uploading)
         .onAppear { if folder.isEmpty { folder = start.flatMap { folders.contains($0) ? $0 : nil } ?? CloudMineUI.defaultFolder(folders) } }
+    }
+}
+
+/// 写一条随手记：标题加正文，存进「我的」的 Spark/笔记/。只新建
+private struct CloudJottingSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var mine = CloudMine.shared
+    @State private var title = ""
+    @State private var text = ""
+    @State private var busy = false
+    @State private var error: String?
+    @State private var openedGen = CloudSession.shared.generation
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("写随手记").font(.headline)
+            TextField("标题（可不写）", text: $title).textFieldStyle(.roundedBorder)
+            TextEditor(text: $text)
+                .font(.body).frame(minHeight: 180)
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(SparkTheme.inkMuted.opacity(0.3)))
+            if let error { Text(error).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+            HStack {
+                if busy { ProgressView().controlSize(.small) }
+                Spacer()
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy)
+                Button("保存", action: save).keyboardShortcut(.defaultAction)
+                    .disabled(busy || CloudMineRules.jottingProblem(title: title, body: text) != nil)
+            }
+        }
+        .padding(20)
+        .frame(width: 460)
+        .interactiveDismissDisabled(busy)
+    }
+
+    private func save() {
+        guard !busy else { return }
+        busy = true; error = nil
+        Task {
+            let e = await mine.saveJotting(title: title, body: text, generation: openedGen)
+            busy = false
+            if let e { error = e } else { dismiss() }
+        }
     }
 }
 
