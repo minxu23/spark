@@ -64,7 +64,9 @@ V07A = [("GET", "/api/v1/public-notes"), ("POST", "/api/v1/public-notes"), ("GET
         ("GET", "/api/v1/account/social"), ("PUT", "/api/v1/account/social"),
         ("GET", "/api/v1/account/export"),
         # v0.7 批 7c：账号注销（tests/test_cloud_closing.py）
-        ("GET", "/api/v1/account"), ("POST", "/api/v1/account/closing"), ("POST", "/api/v1/account/closing/cancel")]
+        ("GET", "/api/v1/account"), ("POST", "/api/v1/account/closing"), ("POST", "/api/v1/account/closing/cancel"),
+        # v0.8 批 8a：个人版连接（tests/test_cloud_personal_sync.py）
+        ("GET", "/api/v1/follows/tree"), ("PUT", "/api/v1/public-notes/highlights")]
 # 私有工作台和阅读列表（tests/test_cloud_workbench.py）
 WORKBENCH = [(m, f"/api/v1/{r}") for m, r in [
     ("GET", "reading/annotations"), ("PUT", "reading/annotations"), ("GET", "reading/flags"), ("PUT", "reading/flags"),

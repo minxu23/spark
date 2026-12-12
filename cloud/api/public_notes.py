@@ -105,6 +105,18 @@ def mine():
         raise _error(e) from None
 
 
+@bp.route("/public-notes/highlights", methods=["PUT"], provide_automatic_options=False)
+def put_highlights():
+    """个人版连接（v0.8 8a）：整篇替换这个账号在这篇文章上的划线。只动划线，不动批注和读后感。"""
+    data = _json()
+    path, sha, md = _document(data.get("path"))
+    _write_slot()
+    try:
+        return jsonify(notes.replace_highlights(db(), g.session.account_id, path, sha, md, data.get("highlights")))
+    except notes.NoteError as e:
+        raise _error(e) from None
+
+
 @bp.route("/public-notes/<note_id>", methods=["PUT"], provide_automatic_options=False)
 def put_note(note_id: str):
     data = _json()

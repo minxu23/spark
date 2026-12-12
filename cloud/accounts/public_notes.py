@@ -144,6 +144,69 @@ def create(conn: sqlite3.Connection, account_id: str, path: str, sha: str, md: s
     return _mine_dict(_row(conn, account_id, note_id))
 
 
+def replace_highlights(conn: sqlite3.Connection, account_id: str, path: str, sha: str, md: str, items,
+                       now: Optional[int] = None) -> dict:
+    """个人版连接（v0.8 8a）：用这份划线整篇替换这个账号在这篇文章上的划线。只动 kind=highlight 的行。
+    返回 {"kept", "added", "removed", "skipped": [{"index", "code"}]}。定位不了的条目进 skipped，不让整个请求失败。"""
+    if not isinstance(items, list):
+        raise _bad("bad_request", "highlights 要是列表")
+    if len(items) > PER_DOC_MAX:
+        raise NoteError(400, "too_many_notes", f"一篇最多 {PER_DOC_MAX} 条划线")
+    t = _now(now)
+    s, _ = skeleton_of(path, sha, md)
+    wanted: dict[tuple[int, int], tuple[str, str]] = {}
+    skipped = []
+    for i, it in enumerate(items):
+        if not isinstance(it, dict):
+            skipped.append({"index": i, "code": "bad_request"})
+            continue
+        try:
+            q = _quote(it.get("quote"))
+            before = it.get("before") if isinstance(it.get("before"), str) else ""
+            start, end = sk.locate(s.text, q, before)
+        except NoteError as e:
+            skipped.append({"index": i, "code": e.code})
+            continue
+        except sk.TooShort:
+            skipped.append({"index": i, "code": "quote_too_short"})
+            continue
+        except sk.NotFound:
+            skipped.append({"index": i, "code": "quote_not_found"})
+            continue
+        except sk.Ambiguous:
+            skipped.append({"index": i, "code": "ambiguous_quote"})
+            continue
+        wanted.setdefault((start, end), (q, sk.fold(before)[-BEFORE_KEEP:]))
+    kept = added = removed = 0
+    with transaction(conn):
+        have = {(r["start"], r["end"]): r["id"] for r in conn.execute(
+            "SELECT id, start, \"end\" FROM public_notes WHERE account_id = ? AND path = ? AND kind = 'highlight'",
+            (account_id, path))}
+        others = conn.execute("SELECT COUNT(*) FROM public_notes WHERE account_id = ? AND path = ? AND kind = 'note'",
+                              (account_id, path)).fetchone()[0]
+        if len(wanted) + others > PER_DOC_MAX:
+            raise NoteError(409, "too_many_notes", f"这篇文章上的划线和批注已经超过 {PER_DOC_MAX} 条")
+        for span, note_id in have.items():
+            if span in wanted:
+                kept += 1
+            else:
+                conn.execute("DELETE FROM public_notes WHERE id = ? AND account_id = ? AND path = ? AND kind = 'highlight'",
+                             (note_id, account_id, path))
+                removed += 1
+        fresh = [span for span in wanted if span not in have]
+        if fresh:
+            _check_total(conn, account_id)
+            if conn.execute("SELECT COUNT(*) FROM public_notes WHERE account_id = ?", (account_id,)).fetchone()[0] + len(fresh) > PER_ACCOUNT_MAX:
+                raise NoteError(409, "too_many_notes", "笔记太多了，先删一些")
+        for span in fresh:
+            q, keep = wanted[span]
+            conn.execute("INSERT INTO public_notes (id, account_id, path, kind, quote, before, start, \"end\", doc_sha,"
+                         " text, created_at, updated_at) VALUES (?, ?, ?, 'highlight', ?, ?, ?, ?, ?, '', ?, ?)",
+                         (new_id(), account_id, path, q, keep, span[0], span[1], sha, t, t))
+            added += 1
+    return {"kept": kept, "added": added, "removed": removed, "skipped": skipped}
+
+
 def _check_total(conn: sqlite3.Connection, account_id: str) -> None:
     if conn.execute("SELECT COUNT(*) FROM public_notes WHERE account_id = ?", (account_id,)).fetchone()[0] >= PER_ACCOUNT_MAX:
         raise NoteError(409, "too_many_notes", "笔记太多了，先删一些")

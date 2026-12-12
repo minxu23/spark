@@ -211,6 +211,8 @@ def create_app(data_root: str, domain: str, *, aliases=(), source_limiter: guard
     app.register_blueprint(fetch.bp, url_prefix=PREFIX)                  # v0.6 批 6d：/fetch/claim、/fetch/<id>/result、/fetch/<id>/fail
     from cloud.api import public_notes
     app.register_blueprint(public_notes.bp, url_prefix=PREFIX)           # v0.7 批 7a：/public-notes、/account/social
+    from cloud.api import personal_sync
+    app.register_blueprint(personal_sync.bp, url_prefix=PREFIX)          # v0.8 批 8a：/follows/tree
     from cloud.api import closing as closing_api
     app.register_blueprint(closing_api.bp, url_prefix=PREFIX)            # v0.7 批 7c：/account、/account/closing
     from cloud.api import export as export_api

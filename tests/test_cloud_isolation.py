@@ -70,6 +70,7 @@ LOGGED_IN_PUBLIC = {
     ("public_notes.get_notes", "GET"), ("public_notes.post_note", "POST"), ("public_notes.mine", "GET"),
     ("public_notes.put_note", "PUT"), ("public_notes.delete_note", "DELETE"),
     ("public_notes.get_social", "GET"), ("public_notes.put_social", "PUT"),
+    ("personal_sync.follows_tree", "GET"), ("public_notes.put_highlights", "PUT"),   # v0.8 批 8a：账号只取自令牌
     ("closing.get_account", "GET"), ("closing.request_closing", "POST"), ("closing.cancel_closing", "POST"),
     ("export.download", "GET"),            # v0.7 批 7b：导出只取令牌账号自己的数据（见 tests/test_cloud_export.py）
 }
