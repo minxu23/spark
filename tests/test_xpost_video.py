@@ -75,12 +75,13 @@ def swift_out():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def test_swift_视频取最高码率mp4直链_不要m3u8和webm(swift_out):
+def test_swift_视频取不超100MB的最高码率mp4直链_不要m3u8和webm(swift_out):
     v = swift_out[0]
-    assert v["video"] == V + "790x426/b.mp4?tag=29"
+    # 17:58 的视频：832 kbps 估约 112 MB 超了，256 kbps 约 34 MB → 取 a（没有 size 时用 码率÷8×时长 估）
+    assert v["video"] == V + "500x270/a.mp4?tag=29"
     assert v["seconds"] == 1078
     assert v["gif"] is None
-    assert f"视频（17:58）：[在 X 上看](https://x.com/u/status/123)　[直链（会过期）]({V}790x426/b.mp4?tag=29)" in v["md"]
+    assert f"视频（17:58）：[在 X 上看](https://x.com/u/status/123)　[直链（会过期）]({V}500x270/a.mp4?tag=29)" in v["md"]
 
 
 def test_swift_动图和没有mp4和没有视频(swift_out):

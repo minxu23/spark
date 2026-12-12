@@ -76,7 +76,7 @@ enum XPost {
     /// 视频直链最大 100 MB：不超的里取码率最高的（电脑 clip_video.CONFIRM_BYTES）
     static let maxDirectBytes = 100 * 1024 * 1024
 
-    /// 接口给的几个 mp4 里码率最高且 size 不超 100 MB 的直链（size 没给的算不超；都超就取 size 最小的，下载时再确认）；
+    /// 接口给的几个 mp4 里码率最高且体积不超 100 MB 的直链（体积：有 size 用 size，没有就用 码率÷8×时长 估；两样都缺算不超；都超就取 size 最小的，下载时再确认）；
     /// 没有 formats 就用顶层的 url（只要它是 mp4）。m3u8、webm 不要（电脑 clip_video.best_mp4 同一规则）
     static func bestMP4(_ v: [String: Any]) -> String? {
         func num(_ x: Any?) -> Double? {
@@ -84,10 +84,17 @@ enum XPost {
             return nil
         }
         func rate(_ f: [String: Any]) -> Double { num(f["bitrate"]) ?? 0 }
+        let seconds = num(v["duration"])
+        // 体积：有 size 用 size；没有就用 码率÷8×时长 估（FxTwitter 实测 formats 没有 size）；两样都缺算 nil（不超）
+        func size(_ f: [String: Any]) -> Double? {
+            if let s = num(f["size"]) { return s }
+            if let s = seconds, s > 0, rate(f) > 0 { return rate(f) / 8 * s }
+            return nil
+        }
         let mp4s = ((v["formats"] as? [[String: Any]]) ?? []).filter { ($0["container"] as? String) == "mp4" && ($0["url"] as? String) != nil }
-        let fits = mp4s.filter { (num($0["size"]) ?? 0) <= Double(maxDirectBytes) }
+        let fits = mp4s.filter { (size($0) ?? 0) <= Double(maxDirectBytes) }
         if let best = fits.max(by: { rate($0) < rate($1) })?["url"] as? String { return best }
-        if let small = mp4s.min(by: { (num($0["size"]) ?? 0) < (num($1["size"]) ?? 0) })?["url"] as? String { return small }
+        if let small = mp4s.min(by: { (size($0) ?? 0) < (size($1) ?? 0) })?["url"] as? String { return small }
         if let u = v["url"] as? String, URL(string: u)?.path.hasSuffix(".mp4") == true { return u }
         return nil
     }

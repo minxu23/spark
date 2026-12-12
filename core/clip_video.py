@@ -36,20 +36,30 @@ def tweet_id(url: str) -> str:
 
 
 def best_mp4(video: dict) -> str:
-    """接口给的几个 mp4 里：码率最高且 size 不超 100 MB 的直链（size 没给的算不超）；都超就取 size 最小的
-    （下载时再弹确认）。没有 formats 用顶层 url（要是 .mp4）。同手机 XPost.bestMP4。"""
+    """接口给的几个 mp4 里：码率最高且体积不超 100 MB 的直链；都超就取体积最小的（下载时再弹确认）。
+    体积：有 size 用 size；没有就用 码率÷8×时长 估（FxTwitter 实测 formats 只给 bitrate、container、codec，没有 size，12-12）；
+    两样都缺算不超。没有 formats 用顶层 url（要是 .mp4）。同手机 XPost.bestMP4。"""
     def num(v):
         return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
     def rate(f):
         return num(f.get("bitrate")) or 0
+    seconds = num(video.get("duration"))
+
+    def size(f):
+        s = num(f.get("size"))
+        if s is not None:
+            return s
+        if seconds and seconds > 0 and rate(f) > 0:
+            return rate(f) / 8 * seconds
+        return None
     mp4s = [f for f in video.get("formats") or [] if isinstance(f, dict) and f.get("container") == "mp4"
             and isinstance(f.get("url"), str) and clip_compose.video_url_ok(f["url"])]
     if mp4s:
-        fits = [f for f in mp4s if num(f.get("size")) is None or num(f.get("size")) <= CONFIRM_BYTES]
+        fits = [f for f in mp4s if size(f) is None or size(f) <= CONFIRM_BYTES]
         if fits:
             return max(fits, key=rate)["url"]
-        return min(mp4s, key=lambda f: num(f.get("size")) or 0)["url"]
+        return min(mp4s, key=lambda f: size(f) or 0)["url"]
     u = video.get("url")
     return u if isinstance(u, str) and clip_compose.video_url_ok(u) else ""
 

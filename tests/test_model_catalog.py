@@ -60,9 +60,10 @@ class FetchAndCacheTests(unittest.TestCase):
         self.assertEqual(cat["source"], {"api": "live", "openrouter": "live"})
         self.assertEqual([o["v"] for o in cat["openrouter"]],
                          ["~anthropic/claude-sonnet-latest", "anthropic/claude-sonnet-6",
-                          "deepseek/deepseek-v4.1-flash", "qwen/qwen3.8-flash", "z-ai/glm-5.3-flash", "openai/gpt-6-luna",
+                          "deepseek/deepseek-v4.1-flash", "qwen/qwen3.8-flash", "z-ai/glm-5.3-flash", "openai/gpt-6-luna", "google/gemini-3.1-flash-lite",
                           "z-ai/glm-5.4", "openai/gpt-6.1-terra", "openai/gpt-6.2-sol",
                           "qwen/qwen4-max", "deepseek/deepseek-v4-pro",
+                          "google/gemini-3.8-flash", "moonshotai/kimi-k2.6",
                           "~openai/gpt-luna-latest", "~openai/gpt-sol-latest"])
 
     def test_拉不到时保留缓存里的旧数据_没缓存用内置(self):
@@ -157,11 +158,13 @@ class 备选的属性和价格(unittest.TestCase):
         for mid, _, _ in mc.OPENROUTER_CHEAP_PICKS + mc.OPENROUTER_STRONG_PICKS:
             self.assertEqual(opts[mid]["vision"], mid != "deepseek/deepseek-v4-pro", mid)
 
-    def test_价格写在说明里_2026_12_10_的公开价(self):
+    def test_价格写在说明里_OpenRouter_公开价(self):
         want = {"deepseek/deepseek-v4.1-flash": "0.12 / 0.48", "qwen/qwen3.8-flash": "0.11 / 0.38",
                 "z-ai/glm-5.3-flash": "0.105 / 0.34", "openai/gpt-6-luna": "0.10 / 0.50",
                 "z-ai/glm-5.4": "1.40 / 4.40", "openai/gpt-6.1-terra": "1.00 / 5.00", "openai/gpt-6.2-sol": "2.00 / 10.00",
-                "qwen/qwen4-max": "1.43 / 4.28", "deepseek/deepseek-v4-pro": "0.89 / 1.51"}
+                "qwen/qwen4-max": "1.43 / 4.28", "deepseek/deepseek-v4-pro": "0.89 / 1.51",
+                "google/gemini-3.1-flash-lite": "0.25 / 1.50", "google/gemini-3.8-flash": "0.825 / 4.125",
+                "moonshotai/kimi-k2.6": "0.65 / 3.41"}
         opts = self._picks()
         for mid, price in want.items():
             self.assertIn(f"${price}", opts[mid]["t"], mid)

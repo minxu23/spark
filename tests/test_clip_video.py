@@ -104,6 +104,21 @@ def test_best_mp4_码率最高且size不超100MB():
     assert clip_video.best_mp4(v)                                         # size 不是数字：当没给
 
 
+def test_best_mp4_真实数据没有size_用码率乘时长估():
+    """FxTwitter 实测（12-12）：formats 只有 bitrate、container、codec、url，没有 size；视频有 duration。"""
+    def f(rate, name):
+        return {"container": "mp4", "codec": "h264", "bitrate": rate, "url": f"https://video.twimg.com/{name}.mp4"}
+    fm = [{"container": "m3u8", "url": "https://video.twimg.com/p.m3u8"}, f(256000, "a"), f(832000, "b"), f(2176000, "c"), f(10368000, "d")]
+    # 2 分 9 秒的 1080p：10.368 Mbps×129 s≈167 MB 超了；2.176 Mbps≈35 MB 不超 → 取 c
+    assert clip_video.best_mp4({"duration": 129.4, "formats": fm}).endswith("/c.mp4")
+    # 56 分钟的 360p：832 kbps≈351 MB 超，256 kbps≈108 MB 也超 → 都超取最小的 a
+    assert clip_video.best_mp4({"duration": 3381.6, "formats": fm[:3]}).endswith("/a.mp4")
+    # 10 秒短视频：最高码率也只有约 13 MB → 取 d
+    assert clip_video.best_mp4({"duration": 10, "formats": fm}).endswith("/d.mp4")
+    # 没有 duration：估不了，算不超，取码率最高
+    assert clip_video.best_mp4({"formats": fm}).endswith("/d.mp4")
+
+
 def test_video_link_没有直链_info和state_菜单照样出(lib):
     text = TEXT.replace(f"video_url: {URL}\n", "video_link: true\n").replace(f"　[直链（会过期）]({URL})", "")
     v = clip_video.info(text)

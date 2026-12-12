@@ -62,13 +62,14 @@ OPENROUTER_LATEST = {
     "fable": "~anthropic/claude-fable-latest", "haiku": "~anthropic/claude-haiku-latest",
 }
 
-# 手选的高性价比备选（2026-12-10 按 OpenRouter 公开价格挑的）：中文摘要够用、比 Sonnet 便宜一个数量级、都能看图。
+# 手选的高性价比备选（2026-12-10 按 OpenRouter 公开价格挑的；12-12 补 Gemini、Kimi，价格取自 OpenRouter 公开的 /api/v1/models）：中文摘要够用、比 Sonnet 便宜一个数量级、都能看图。
 # id、每百万 token 输入/输出美元价；手机 LLM.swift 的 openrouter 列表写同样几个 id（tests/test_model_catalog.py 核对）。
 OPENROUTER_CHEAP_PICKS = [
     ("deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "0.12 / 0.48"),
     ("qwen/qwen3.8-flash", "Qwen3.8 Flash", "0.11 / 0.38"),
     ("z-ai/glm-5.3-flash", "GLM-5.3 Flash", "0.105 / 0.34"),
     ("openai/gpt-6-luna", "GPT-6 Luna", "0.10 / 0.50"),
+    ("google/gemini-3.1-flash-lite", "Gemini 3.1 Flash Lite", "0.25 / 1.50"),
 ]
 # 再高一档（质量优先，价格是 Sonnet 的一半以下到相当）：不算省钱档
 OPENROUTER_STRONG_PICKS = [
@@ -77,6 +78,8 @@ OPENROUTER_STRONG_PICKS = [
     ("openai/gpt-6.2-sol", "GPT-6.2 Sol", "2.00 / 10.00"),
     ("qwen/qwen4-max", "Qwen4 Max", "1.43 / 4.28"),
     ("deepseek/deepseek-v4-pro", "DeepSeek V4 Pro（只有文字）", "0.89 / 1.51"),
+    ("google/gemini-3.8-flash", "Gemini 3.8 Flash", "0.825 / 4.125"),
+    ("moonshotai/kimi-k2.6", "Kimi K2.6", "0.65 / 3.41"),
 ]
 OPENROUTER_PICKS = [
     {"v": mid, "t": f"{mid} — {name}，省钱，能看图，每百万字输入/输出 ${price}", "cheap": True, "vision": True}
