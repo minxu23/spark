@@ -367,6 +367,28 @@ def test_手机交来折叠_用手机的id_同一个op只执行一次_撤销(v1,
     assert submit(v1, "organize_undo", {"op_id": "111111111111"}).get_json()["result"]["status"] == "duplicate"
 
 
+def test_手机交来合并_只改别名表_重复是noop_撤销还原(v1, lib):
+    from core import tags
+    plan = {"action": "merge", "src": ["志愿者"], "dst": "社区"}
+    before = dict(tags.load(lib)["aliases"])
+    got = submit(v1, "organize_plan", {"op_id": "555555555555", "plan": plan, "said": "合并"}).get_json()
+    assert got["result"]["status"] == "applied" and got["result"]["action"] == "merge", got
+    assert tags.load(lib)["aliases"].get("志愿者") == "社区"
+    again = submit(v1, "organize_plan", {"op_id": "555555555555", "plan": plan}).get_json()["result"]
+    assert again["duplicate"]
+    same = submit(v1, "organize_plan", {"op_id": "666666666666", "plan": plan}).get_json()["result"]
+    assert same["status"] == "noop", "别名已经设好：按成功算"
+    assert submit(v1, "organize_undo", {"op_id": "666666666666"}).get_json()["result"]["status"] == "noop"
+    assert tags.load(lib)["aliases"].get("志愿者") == "社区", "noop 的撤销不动别名"
+    undo = submit(v1, "organize_undo", {"op_id": "555555555555"}).get_json()["result"]
+    assert undo["status"] == "undone" and dict(tags.load(lib)["aliases"]) == before
+
+
+def test_手机交来合并_src等于dst_不对(v1, lib):
+    r = submit(v1, "organize_plan", {"op_id": "888888888888", "plan": {"action": "merge", "src": ["同名"], "dst": "同名"}})
+    assert r.status_code == 400, r.get_json()
+
+
 def test_手机交来删规则_已经没了按成功算(v1, lib):
     r = rules.add("组", WHERE, lib, NOW)
     got = submit(v1, "organize_plan", {"op_id": "333333333333", "plan": {"action": "delete_rule", "rule": r["id"]}}).get_json()
@@ -397,7 +419,6 @@ def test_撤销先到_之后交来的plan不执行(v1, lib):
 
 @pytest.mark.parametrize("params, why", [
     ({"op_id": "nothex", "plan": {"action": "fold", "name": "x", "where": WHERE, "id": "aaaaaaaaaaaa"}}, "op_id"),
-    ({"op_id": "777777777777", "plan": {"action": "merge", "src": ["a"], "dst": "b"}}, "只收"),
     ({"op_id": "777777777777", "plan": {"action": "query", "where": WHERE}}, "只收"),
     ({"op_id": "777777777777", "plan": {"action": "fold", "name": "x", "where": WHERE}}, "规则 id"),
     ({"op_id": "777777777777", "plan": {"action": "fold", "name": "x", "where": {"has_tag": "y"}, "id": "aaaaaaaaaaaa"}}, "只能用"),

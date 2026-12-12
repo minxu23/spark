@@ -389,8 +389,8 @@ def test_合并卡片_走加标签去标签的同一条路():
         assert bad not in chat[chat.index("static let template"):chat.index("static let listMax")]
 
 
-def test_电脑端仍只收四种_合并靠拆步骤():
-    """手机交 organize_plan 只能是这四种；合并拆出的步骤只用其中的 add_tag、remove_tag。"""
+def test_电脑端也收合并_手机暂时仍拆步骤():
+    """电脑端 organize_plan 现在收 merge（只改别名表）；手机还在拆成 add_tag、remove_tag，要改手机另做。"""
     from core import organize_remote
-    assert "merge" not in organize_remote.PLAN_ACTIONS and {"add_tag", "remove_tag"} <= set(organize_remote.PLAN_ACTIONS)
+    assert {"merge", "add_tag", "remove_tag"} <= set(organize_remote.PLAN_ACTIONS)
     pytest.importorskip("core.tag_organize")

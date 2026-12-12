@@ -5,10 +5,11 @@
 organize_plan {op_id, plan, said, paths?}：
 - op_id 是手机给的 12 位十六进制。同一个 op_id 只执行一次：执行过的（不管成没成）记在设置目录的
   organize-remote-ops.json（留最近 KEEP 条），再交来原样回上次的结果（duplicate: true）。
-- plan 先过 core/tag_organize.validate_plan，只收 fold、delete_rule、add_tag、remove_tag。fold 带手机给的规则 id
+- plan 先过 core/tag_organize.validate_plan，只收 fold、delete_rule、add_tag、remove_tag、merge。fold 带手机给的规则 id
   （plan.id，12 位十六进制），存规则时用这个 id。
 - 执行跟 Mac 上点「执行」一样：core/tag_organize.apply_instruction，进操作记录（tag-organize-log.json），能撤销。
 - add_tag、remove_tag：paths 给了只认这些（仍然命中、仍然要改的）；没给就是按现在的笔记库筛出来、要改的全部（同预览里全勾上）。
+- merge {src, dst}：只改别名表（.tags.json），跟 Mac 上点「执行」一样；不看 paths，撤销还原别名。
 - 已经是这样了（同样条件的 fold 已经有了、要删的规则已经没了、要加减的标签都已经是这样）：按成功算（status: noop），不改东西。
 organize_undo {op_id}：按 op_id 找到那次执行，用 core/tag_organize.undo_op 精确撤回（加标签只去掉当时真加上的）。
 找不到、noop 的、已经撤过的、操作记录里已经没有了：都按成功算。undo 先到（那次的 plan 还没交来）：记一笔「已撤销」，
@@ -30,7 +31,7 @@ from core import jobs, tag_chats
 
 OPS_NAME = "organize-remote-ops.json"
 KEEP = 2000
-PLAN_ACTIONS = ("fold", "delete_rule", "add_tag", "remove_tag")
+PLAN_ACTIONS = ("fold", "delete_rule", "add_tag", "remove_tag", "merge")
 SAID_CHARS = 500
 JOB_KIND = "organize"
 PROGRESS_KEYS = ("type", "state", "text", "done", "error", "result")
@@ -154,6 +155,14 @@ def _execute(instr: dict, rule_id: Optional[str], want: Optional[list], op_id: s
         if instr["action"] == "delete_rule" and not any(r["id"] == instr["rule"] for r in organize_rules.load(root)):
             base["warning"] = "这条规则已经不在了"
             return base, ""
+        if instr["action"] == "merge":
+            from core import tags
+            lib = tag_organize._library(root)
+            a = lib["index"]["aliases"]
+            dst = tags.resolve(instr["dst"], a)
+            if all(tags.resolve(x, a) == dst for x in instr["src"]):
+                base["warning"] = "这几个标签已经并在一起了"
+                return base, ""
         if instr["action"] in ("add_tag", "remove_tag") and want is None:
             lib = tag_organize._library(root)
             want = [it["path"] for it in tag_organize.preview(instr, lib)["items"]]
