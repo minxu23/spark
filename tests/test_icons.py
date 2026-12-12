@@ -103,8 +103,6 @@ def test_区分词_徽记_按名字挑(lib):
     assert e.year_of("All-In Summit 2026") == "2026" and e.year_of("Lex Fridman") == ""
     assert e.family("All-In Davos 2026") == e.family("All-In Liquidity Summit 2026") == "all-in"
     assert e.family("AI Ascent 2026") == "ascent" and e.family("Mistral - AI Now Summit 2026") == "mistral"
-    assert e.pick_emblem("All-In Davos 2026") == "peaks" and e.pick_emblem("All-In Liquidity Summit 2026") == "drop"
-    assert e.pick_emblem("2026 OCP Global Summit") == "globe" and e.pick_emblem("Agentic AI Summit 2026") == "nodes"
     svg = icons.candidates("播客/Lex Fridman")[0]["svg"]
     assert ">Lex<" in svg and ">Fridman<" in svg    # 保持原来的大小写，不全大写
     assert "<text" in icons.candidates("播客/硅谷101")[0]["svg"]    # 汉字名也放字
@@ -319,7 +317,7 @@ def test_撤销clear_icon_之后又设了新图标_跳过说明(lib):
     assert source_icons.get(rel)["candidate"] == "c2"
 
 
-def test_一批会议_徽记加区分词各不相同_同主办方同色相():
+def test_一批会议_区分词各不相同_同主办方同色相_图标里没有图形():
     from core.agent_ops import icon_emblems as e
     names = ["YC Startup School 2026", "2026 OCP Global Summit", "2026 Frontier and Pioneer Symposium",
              "All-In Summit 2026", "All-In Davos 2026", "2026 OCP APAC Summit - Future Technologies Symposium",
@@ -327,8 +325,10 @@ def test_一批会议_徽记加区分词各不相同_同主办方同色相():
              "Mistral - AI Now Summit 2026", "Dreamforce 2026 Main Stage", "All-In Liquidity Summit 2026",
              "AI Now Summit 2026 \u2014 Vision Track", "AI Infra Summit 2026", "AI Ascent 2026",
              "Agentic AI Summit 2026"]
-    keys = [(e.pick_emblem(n), tuple(e.label_words(n))) for n in names]
+    keys = [tuple(e.label_words(n)) for n in names]
     assert len(set(keys)) == len(names), keys
-    assert len({e.pick_emblem(n) for n in names}) >= 12
     assert e._hue(e.family("All-In Davos 2026")) == e._hue(e.family("All-In Summit 2026"))
     assert e._hue(e.family("All-In Davos 2026")) != e._hue(e.family("2026 OCP Global Summit"))
+    for k in range(3):    # 只有底色、斜分和字，没有圆和图形
+        d = e.design(k, "All-In Davos 2026", lambda t, s, w: s)
+        assert {sh[0] for sh in d["items"]} <= {"rect", "poly", "text"}
