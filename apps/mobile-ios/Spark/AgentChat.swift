@@ -7,7 +7,7 @@ import SwiftUI
 
 struct AgentRoute: Hashable {}
 
-/// 手机用的提示词（电脑 core/tag_organize.PROMPT 的精简版：去掉 merge、相近标签，条件和规则写法不变；取数工具说明在 AgentTools.promptText）
+/// 手机用的提示词（电脑 core/tag_organize.PROMPT 的精简版：条件和规则写法不变；merge 手机拆成加标签、去标签交给 Mac（AgentMerge.swift）；取数工具说明在 AgentTools.promptText）
 enum AgentPrompt {
     static let template = """
     你是 {name}，帮用户整理 Spark 笔记库。笔记库里有剪藏、论文、播客、演讲、信息文章，每篇有若干标签。你看不到正文，也不能直接改文件：你只把用户的意思翻成指令，手机按指令在本地筛出文章、给用户看预览，用户点了「执行」才生效。
@@ -15,9 +15,9 @@ enum AgentPrompt {
     每次只输出一个 JSON 对象，不写别的字（不写解释，不加代码块）：
     {"reply": "给用户看的一两句话", "plans": [指令, …]}
 
-    reply 必须有。plans 可以是空列表，最多 8 条，每条是一张独立的指令卡片。用户的话说不清要整理什么，就在 reply 里问清楚，plans 留空。
+    reply 必须有。plans 可以是空列表，最多 8 条，每条是一张独立的指令卡片。用户的话说不清要整理什么，就在 reply 里问清楚，plans 留空；也可以看下面的已有标签和写法相近的标签，直接提出几条合并建议。
 
-    指令有十一种（前五种整理列表，后六种改备注、名字、文件、图标）：
+    指令有十二种（前六种整理列表，后六种改备注、名字、文件、图标）：
     {"action": "fold", "name": "组名", "where": {条件}}
       存一条长期的折叠规则：命中的文章在列表里收成一组，组名就是 name（比如「a16z 投资短讯」）；只改显示，不改文章。以后新进来的文章命中了也自动归进这一组。用户说「折叠」「收起来」「归成一组」「这类短讯别占地方」时用它。fold 的条件只能用 types、domains、source_contains、folder、title_contains。
     {"action": "delete_rule", "rule": "规则 id"}
@@ -26,6 +26,8 @@ enum AgentPrompt {
       给筛出来的文章加标签。
     {"action": "remove_tag", "tag": "标签", "where": {条件}}
       从筛出来的文章去掉标签。
+    {"action": "merge", "src": ["标签1", "标签2"], "dst": "标签", "suggest": ["已有标签"]}
+      把 src 里的已有标签都并到 dst，dst 可以是新标签。merge 不带 where。手机会给每篇有 src 的文章加上 dst、去掉 src，用户点了「执行」才生效。
     {"action": "query", "where": {条件}}
       只把筛出来的文章列给用户看，不改任何东西。回答「有多少篇」「有哪些」这类问题用它。
 
@@ -57,8 +59,8 @@ enum AgentPrompt {
     - date_from、date_to：日期范围，写 YYYY-MM-DD，两头都算
 
     规则：
-    1. 标签照用户说的写，可以是新标签，不超过 20 个字，不用「AI」「人工智能」「科技」「技术」这类泛词。
-    2. 只能用上面这些动作、字段和条件。合并标签还没做。按正文内容筛、移动文章、改文件夹名、删除文章都做不了：按上面的三句话说明，plans 留空。
+    1. 标签照用户说的写，可以是新标签，不超过 20 个字，不用「AI」「人工智能」「科技」「技术」这类泛词（这四个词不能当 add_tag、merge 里的标签）。用户要的标签跟已有标签意思相同或写法相近时，照用户的写，把那几个已有标签放进 suggest（只能从下面的已有标签里选，最多 3 个）。
+    2. 只能用上面这些动作、字段和条件。按正文内容筛、移动文章、改文件夹名、删除文章都做不了：按上面的三句话说明，plans 留空。
     来源 rel 照「来源 rel」清单写。
     3. 来源名、域名、文件夹尽量照下面清单里的写法。
     4. 用户要改前面的某条指令，就拿「前面给过的指令」里那条改好，作为新的一条放进 plans；没改的不要重复给。
@@ -66,6 +68,9 @@ enum AgentPrompt {
 
     已有标签（篇数）：
     {vocab}
+
+    写法相近的已有标签（程序按字面找的，供参考）：
+    {similar}
 
     来源名（篇数）：
     {sources}
@@ -122,6 +127,8 @@ enum AgentPrompt {
             if !top.isEmpty { folders[top, default: 0] += 1 }
             for t in Set(m.full.tags) { tags[t, default: 0] += 1 }
         }
+        let similar = AgentMerge.similarPairs(tags.sorted { $0.value != $1.value ? $0.value > $1.value : OrganizeRules.less($0.key, $1.key) }.map(\.key))
+            .map { "\($0.0) / \($0.1)" }.joined(separator: "、")
         let vocab = tags.sorted { $0.value != $1.value ? $0.value > $1.value : OrganizeRules.less($0.key, $1.key) }.prefix(vocabMax)
             .map { "\($0.key)（\($0.value)）" }.joined(separator: "、")
         let rels = store.sources.prefix(listMax).map { "\(String($0.rel.prefix(80)))（\(String($0.name.prefix(40)))，\($0.kind)，\($0.count)）" }.joined(separator: "、")
@@ -130,12 +137,12 @@ enum AgentPrompt {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd"
-        let fill = ["{name}": name, "{today}": f.string(from: .now), "{vocab}": vocab.isEmpty ? "（还没有）" : vocab,
+        let fill = ["{name}": name, "{today}": f.string(from: .now), "{vocab}": vocab.isEmpty ? "（还没有）" : vocab, "{similar}": similar.isEmpty ? "（没有）" : similar,
                     "{sources}": counted(sources), "{rels}": rels.isEmpty ? "（没有）" : rels, "{domains}": counted(domains), "{folders}": counted(folders),
                     "{rules}": rules.isEmpty ? "（还没有）" : rules, "{tools}": AgentTools.promptText, "{plans}": plans.isEmpty ? "（还没有）" : plans.suffix(16).joined(separator: "\n"),
                     "{history}": talk]
         var out = "", rest = Substring(template)
-        while let r = rest.range(of: #"\{(name|today|vocab|sources|rels|domains|folders|rules|tools|plans|history)\}"#, options: .regularExpression) {
+        while let r = rest.range(of: #"\{(name|today|vocab|similar|sources|rels|domains|folders|rules|tools|plans|history)\}"#, options: .regularExpression) {
             out += rest[..<r.lowerBound]
             out += fill[String(rest[r])] ?? ""
             rest = rest[r.upperBound...]
@@ -160,6 +167,8 @@ struct AgentCard: Identifiable {
     var descText: String?
     /// 新操作（AgentOps）卡片：执行那一刻记下的一句话（交给电脑几篇、选了哪张图）
     var summary: String?
+    /// 合并标签：拆成几件操作（先加后去），执行后记下的操作 id，按先后
+    var opIDs: [String] = []
 }
 
 struct AgentMessage: Identifiable {
@@ -214,7 +223,7 @@ final class AgentChat {
         let history = messages.filter { $0.notice == nil }.map { (user: $0.user, text: $0.text) }
         let earlier = messages.flatMap(\.cards).compactMap { c -> String? in
             guard let p = c.plan else { return nil }
-            let state = c.opID.flatMap { store.op($0) }.map { $0.undone ? "[已撤销]" : "[已执行]" } ?? (c.dismissed ? "[用户不要这条]" : "[还没执行]")
+            let state = (c.opID ?? c.opIDs.first).flatMap { store.op($0) }.map { $0.undone ? "[已撤销]" : "[已执行]" } ?? (c.dismissed ? "[用户不要这条]" : "[还没执行]")
             return "\(state) \(OrganizeOp.json(p))"
         }
         let prompt = AgentPrompt.build(name: store.agentName, store: store, history: history, plans: earlier)
@@ -223,7 +232,10 @@ final class AgentChat {
         do {
             let data = AgentToolData(entries: store.members.map(\.full).filter { !$0.type.isEmpty },
                                      sources: store.sources.map { .init(rel: $0.rel, name: $0.name, kind: $0.kind, count: $0.count) },
-                                     resolve: { [index = store.tagIndex] in index.resolve($0) })
+                                     resolve: { [index = store.tagIndex] in index.resolve($0) },
+                                     readFile: { rel in OrganizeStore.onMain { store.agentRead(rel) } },
+                                     note: { kind, path in OrganizeStore.onMain { store.agentNote(kind: kind, path: path) } },
+                                     hasNote: { e in OrganizeStore.onMain { store.agentHasNote(e) } })
             text = try await AgentLoop.run(prompt: prompt, budget: AgentPrompt.dataBudget(history), data: data,
                                            ask: { try await Self.reply($0, said: said) }, status: { self.toolStatus = $0 }).answer
         } catch is CancellationError {
@@ -244,6 +256,7 @@ final class AgentChat {
                     if let a = (raw as? [String: Any])?["action"] as? String, AgentOps.isAgentOp(a) {
                         return AgentCard(plan: try AgentOps.validate(raw, known: store.agentKnown, draft: a == "set_icon"))
                     }
+                    if (raw as? [String: Any])?["action"] as? String == "merge" { return AgentCard(plan: try AgentMerge.validate(raw)) }
                     return AgentCard(plan: try OrganizePlan.validate(raw))
                 } catch let e as OrganizeRules.Failure {
                     return AgentCard(plan: nil, error: e.message)
@@ -295,6 +308,9 @@ enum FixtureAgent {
         if said.contains("折叠") || said.contains("收起") || said.lowercased().contains("fold") {
             reply = "好，把 Example Lab Blog 的文章收成一组。"
             plans = [["action": "fold", "name": "Example Lab 实验笔记", "where": ["folder": "信息跟进/Example Lab Blog"]]]
+        } else if said.contains("合并") || said.lowercased().contains("merge") {
+            reply = "把两个标签并到一起。"
+            plans = [["action": "merge", "src": ["跑步"], "dst": "运动"]]
         } else if said.contains("标签") || said.lowercased().contains("tag") {
             reply = "给剪藏里讲跑步的加上标签。"
             plans = [["action": "add_tag", "tag": "跑步", "where": ["types": ["clip"], "title_contains": "夜跑"]]]
@@ -303,7 +319,7 @@ enum FixtureAgent {
             plans = [["action": "delete_rule", "rule": OrganizeStore.shared.rules.first?.id ?? "000000000000"]]
         } else {
             reply = "这些是剪藏。"
-            plans = [["action": "query", "where": ["types": ["clip"]]], ["action": "merge", "src": ["a"], "dst": "b"]]
+            plans = [["action": "query", "where": ["types": ["clip"]]], ["action": "move", "src": ["a"], "dst": "b"]]
         }
         let d = (try? JSONSerialization.data(withJSONObject: ["reply": reply, "plans": plans])) ?? Data()
         return String(decoding: d, as: UTF8.self)
@@ -455,6 +471,8 @@ struct AgentChatView: View {
                 ForEach(m.cards) { c in
                     if let a = c.plan?["action"] as? String, AgentOps.isAgentOp(a) {
                         AgentOpCardView(card: c, said: lastUserText(before: m))
+                    } else if c.plan?["action"] as? String == "merge" {
+                        AgentMergeCardView(card: c, said: lastUserText(before: m))
                     } else {
                         AgentCardView(card: c, said: lastUserText(before: m)) { openRule = $0 }
                     }

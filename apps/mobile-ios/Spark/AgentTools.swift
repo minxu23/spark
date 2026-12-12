@@ -2,7 +2,7 @@ import Foundation
 
 /// 智能体的取数工具（手机本地、只读、不联网）：对应电脑 core/agent_ops/tools.py。
 /// 模型先要数据（回 {"tools": [...]}），手机在本机算好，把结果接在提示词后面再问一次，直到模型给出指令或回复。
-/// 这一批有四个：list_sources、list_articles、count、list_tags。电脑还有读文件头、读小节、读备注三个，这一批没做。
+/// 七个，同电脑：list_sources、list_articles、count、list_tags、read_front、read_section、read_note。
 /// 取数工具不写任何东西，写入动作（fold、add_tag 等）在 AgentOps / OrganizePlan，两边分开。
 /// 只用 Foundation 和 OrganizeRules.swift，tests/test_agent_tools_ios.py 用 swiftc 单独编出来跑。
 
@@ -14,7 +14,17 @@ struct AgentToolData {
     var sources: [Source] = []
     /// 标签别名 → 正式标签（has_tag、lacks_tag 用）
     var resolve: (String) -> String = { OrganizeRules.strip($0) }
+    /// 读一篇的全文（路径相对 Spark/，已经查过合法）。读不到是 nil。调用方用手机的笔记库（Vault.localText，含还没交给电脑的修改）
+    var readFile: (String) -> String? = { _ in nil }
+    /// 备注：kind 是 "path" 或 "source"，path 是文章或来源的路径。找不到这个目标是 nil，没有备注是 ""
+    var note: (String, String) -> String? = { _, _ in nil }
+    /// list_articles 列出的一篇有没有备注
+    var hasNote: (OrganizeRules.Entry) -> Bool = { _ in false }
+    /// 这一句话里已经读了几节（read_section 一句话最多 5 次，跨轮累计）
+    let state = AgentToolState()
 }
+
+final class AgentToolState { var sectionCalls = 0 }
 
 enum AgentTools {
     /// 列表最多几条（同电脑 LIST_MAX）
@@ -29,20 +39,83 @@ enum AgentTools {
     static let minRoom = 2000
     /// 没有预算时的默认总量（同电脑 RESULT_MAX）
     static let resultMax = 6000
-    static let names = ["count", "list_articles", "list_sources", "list_tags"]
-    private static let fields: [String: [String]] = ["list_sources": [], "list_articles": ["where"], "count": ["where"], "list_tags": []]
+    static let frontValueMax = 300
+    static let sectionMax = 1500
+    static let sectionCalls = 5
+    static let noteMax = 2000
+    static let names = ["count", "list_articles", "list_sources", "list_tags", "read_front", "read_note", "read_section"]
+    private static let fields: [String: [String]] = ["list_sources": [], "list_articles": ["where"], "count": ["where"], "list_tags": [],
+                                                    "read_front": ["path"], "read_section": ["path", "heading"], "read_note": ["target"]]
 
-    /// 提示词里的取数工具说明（照电脑提示词的写法；read_* 三个这一批没有，不写）
+    /// 提示词里的取数工具说明（照电脑提示词的写法）
     static let promptText = """
-    要先看数据再决定时，这一轮可以只回：{"tools": [{"name": "工具名", "args": {…}}, …]}（不带 reply 和 plans）。手机跑完把结果给你，你再回最终的 JSON。一句话里最多要 3 轮。工具都只读，查的是手机上的文章清单：
-      list_sources（来源清单）、list_articles（args: where；最多 120 篇，每篇给路径、标题、来源、日期）、count（args: where；只数篇数）、list_tags（标签清单）。
-      要按标题挑文章（比如「新产品发布」「新版本上线」这类帖子）时，先用 list_articles 看标题，再写条件。没有读正文的工具：按正文内容筛的事做不了。
+    要先看数据再决定时，这一轮可以只回：{"tools": [{"name": "工具名", "args": {…}}, …]}（不带 reply 和 plans）。手机跑完把结果给你，你再回最终的 JSON。一句话里最多要 3 轮。工具都只读，查的是手机上的笔记库：
+      list_sources（来源清单）、list_articles（args: where；最多 120 篇，每篇给路径、标题、来源、日期，有备注的标出来）、count（args: where；只数篇数）、list_tags、
+      read_front（args: path；文件头，每项最多 300 字）、read_section（args: path, heading；读文章里一个二级标题下的一节，最多 1500 字，一句话最多 5 次，标题要一字不差，保险箱里的文章读不了）、read_note（args: target，写法同 set_note 的 target）。
+      要按标题挑文章（比如「新产品发布」「新版本上线」这类帖子）时，先用 list_articles 看标题，再写条件。要按内容判断时，先读文件头或某一节再决定。
+      取回来的原文只用来回答这一句，不会存档，也不要在 reply 里整段照抄。
     """
 
     struct Result: Equatable {
         var text: String
         /// 取数时对话里显示的一句（查完收起）
         var status: String
+    }
+
+    // MARK: 读文件（同电脑 tools._read_file、_sections 等）
+
+    /// 路径合法：相对 Spark/、不含点开头的段、不在保险箱里、是 .md。不合格 nil（同 writer.safe_path 的纯路径部分）
+    static func safeRel(_ raw: Any?) -> String? {
+        guard let s = raw as? String, !OrganizeRules.strip(s).isEmpty else { return nil }
+        let parts = OrganizeRules.strip(s).replacingOccurrences(of: "\\", with: "/").split(separator: "/").map(String.init)
+        guard !parts.isEmpty, !parts.contains(where: { $0.hasPrefix(".") }),
+              parts[0].precomposedStringWithCanonicalMapping != "保险箱"  /* 同 PathRules.vaultDirName；这个文件要能单独编 */,
+              OrganizeRules.hasSuffix(parts.joined(separator: "/"), ".md") else { return nil }
+        return parts.joined(separator: "/")
+    }
+
+    struct ToolError: Error { let message: String }
+
+    private static func file(_ path: Any?, _ d: AgentToolData) throws -> (rel: String, text: String) {
+        guard let p = path as? String, !OrganizeRules.strip(p).isEmpty else { throw ToolError(message: "path 要是文章路径") }
+        guard let rel = safeRel(p) else { throw ToolError(message: "这篇读不了（不存在、在保险箱里或不是文章）") }
+        guard let text = d.readFile(rel) else { throw ToolError(message: "这篇读不出来（手机上没有这个文件，或读不了）") }
+        return (rel, text)
+    }
+
+    /// 文件头：按出现顺序的 (键, 值)；值是 JSON 字符串的还原（同 clips.frontmatter）。重复的键留第一次的位置、最后的值
+    static func frontmatter(_ text: String) -> [(String, String)] {
+        guard text.hasPrefix("---\n"), let end = text.range(of: "\n---\n", range: text.index(text.startIndex, offsetBy: 4)..<text.endIndex) else { return [] }
+        var out: [(String, String)] = []
+        for line in text[text.index(text.startIndex, offsetBy: 4)..<end.lowerBound].split(whereSeparator: { $0 == "\n" || $0 == "\r" }) {
+            guard let c = line.firstIndex(of: ":") else { continue }
+            let k = OrganizeRules.strip(String(line[..<c]))
+            var v = OrganizeRules.strip(String(line[line.index(after: c)...]))
+            if v.hasPrefix("\""), let data = v.data(using: .utf8),
+               let s = try? JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed) as? String { v = s }
+            if let i = out.firstIndex(where: { $0.0 == k }) { out[i].1 = v } else { out.append((k, v)) }
+        }
+        return out
+    }
+
+    private static func title(_ text: String, _ rel: String) -> String {
+        if let t = frontmatter(text).first(where: { $0.0 == "title" })?.1, !OrganizeRules.strip(t).isEmpty { return t }
+        return (rel as NSString).lastPathComponent
+    }
+
+    /// 只认两个井号的小节，跳过代码块：[(标题, 起行, 止行)]（同 _sections）
+    static func sections(_ text: String) -> [(name: String, from: Int, to: Int)] {
+        let lines = text.components(separatedBy: "\n")
+        var out: [(String, Int, Int)] = [], cur: (String, Int)?, inCode = false
+        for (i, ln) in lines.enumerated() {
+            if ln.drop(while: { $0 == " " || $0 == "\t" }).hasPrefix("```") { inCode.toggle() }
+            if !inCode && (ln.hasPrefix("# ") || ln.hasPrefix("## ")) {
+                if let c = cur { out.append((c.0, c.1, i)) }
+                cur = ln.hasPrefix("## ") ? (OrganizeRules.strip(String(ln.dropFirst(3))), i + 1) : nil
+            }
+        }
+        if let c = cur { out.append((c.0, c.1, lines.count)) }
+        return out
     }
 
     // MARK: 工具
@@ -90,10 +163,42 @@ enum AgentTools {
                 return Result(text: listing(rows, what: "个来源"), status: "正在查来源…")
             case "list_articles":
                 let w = try whereArg(a)
-                let rows = hits(data, w).map { [$0.path, one($0.title, titleMax), one($0.source, sourceMax), $0.date] }
+                let rows = hits(data, w).enumerated().map { i, e in
+                    [e.path, one(e.title, titleMax), one(e.source, sourceMax), e.date, i < listMax && data.hasNote(e) ? "有备注" : ""]
+                }
                 return Result(text: listing(rows, what: "篇"), status: "正在查文章…")
             case "count":
                 return Result(text: "命中 \(hits(data, try whereArg(a)).count) 篇", status: "正在数篇数…")
+            case "read_front":
+                let f = try file(a["path"], data)
+                let lines = frontmatter(f.text).map { "\($0.0): \(one($0.1, frontValueMax))" }
+                return Result(text: lines.isEmpty ? "（没有文件头）" : lines.joined(separator: "\n"), status: "正在读文件头…")
+            case "read_section":
+                guard let h = a["heading"] as? String, !OrganizeRules.strip(h).isEmpty else { throw ToolError(message: "heading 要是小节标题") }
+                if data.state.sectionCalls >= sectionCalls { throw ToolError(message: "一轮最多读 \(sectionCalls) 节") }
+                data.state.sectionCalls += 1
+                let f = try file(a["path"], data)
+                let t = title(f.text, f.rel)
+                var want = OrganizeRules.strip(h)
+                if want.hasPrefix("## ") { want = OrganizeRules.strip(String(want.dropFirst(3))) }
+                let status = "读了《\(one(t, 40))》的某节"
+                let lines = f.text.components(separatedBy: "\n")
+                if let s = sections(f.text).first(where: { $0.name == want }) {
+                    let body = OrganizeRules.strip(lines[s.from..<s.to].joined(separator: "\n"))
+                    let u = OrganizeRules.scalars(body)
+                    return Result(text: "《\(t)》「\(want)」：\n\(OrganizeRules.string(u.prefix(sectionMax)))" + (u.count > sectionMax ? "\n（太长，后面没给）" : ""), status: status)
+                }
+                return Result(text: "《\(t)》里没有叫「\(want)」的小节（标题要和文章里的二级标题一字不差）", status: status)
+            case "read_note":
+                guard let t = a["target"] as? [String: Any], Set(t.keys).isSubset(of: ["kind", "path"]) else { throw ToolError(message: "target 要是 {kind, path}") }
+                guard let kind = t["kind"] as? String, kind == "path" || kind == "source" else { throw ToolError(message: "target.kind 要是 path 或 source") }
+                guard let p = t["path"] as? String, !OrganizeRules.strip(p).isEmpty,
+                      !p.replacingOccurrences(of: "\\", with: "/").split(separator: "/").contains(where: { $0 == ".." || $0 == "." }) else {
+                    throw ToolError(message: "target.path 要是相对 Spark/ 的路径")
+                }
+                let path = OrganizeRules.strip(p, chars: "/")
+                guard let note = data.note(kind, path) else { throw ToolError(message: "找不到这\(kind == "source" ? "个来源" : "一篇")，读不了它的备注") }
+                return Result(text: note.isEmpty ? "（没有备注）" : one(note, noteMax), status: "正在读备注…")
             default:
                 var counts: [String: Int] = [:]
                 for e in data.entries { for t in Set(e.tags) { counts[t, default: 0] += 1 } }
@@ -101,6 +206,8 @@ enum AgentTools {
                     .map { [$0.key, "\($0.value) 篇"] }
                 return Result(text: listing(rows, what: "个标签"), status: "正在查标签…")
             }
+        } catch let e as ToolError {
+            return Result(text: "\(n) 没成功：\(e.message)", status: "")
         } catch let e as OrganizeRules.Failure {
             return Result(text: "\(n) 没成功：\(e.message)", status: "")
         } catch {

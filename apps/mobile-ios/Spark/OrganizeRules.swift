@@ -114,6 +114,8 @@ enum OrganizeRules {
         var date: String = ""
         /// 付费文章（文件头 paid: true，只有前半篇）；只有信息文章会是真
         var paid: Bool = false
+        /// tags 里 Mac 去不掉的那几个（来自来源文件夹自带的标签、处理记录里的分类）；合并标签的预览用
+        var fixed: [String] = []
     }
 
     /// 相对 Spark/ 的路径 → 类型；认不出来是空的

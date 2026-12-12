@@ -408,10 +408,14 @@ def test_提示词_六种新操作_取数约束_拒绝三句():
         assert f'"action": "{a}"' in src, a
     assert "这个我做不了。" in src and "暂时没有替代办法。" in src
     assert "不道歉" in src
-    # 手机本机有取数工具（AgentTools，四个）；读正文的 read_* 这一批没有，提示词里不写
+    # 手机本机有七个取数工具（AgentTools，同电脑）；说明在 AgentTools.promptText，提示词里用 {tools} 带进去
+    tools = swift_src("Spark/AgentTools.swift")
     assert "没有取数工具" not in src and "{tools}" in src and "AgentTools.promptText" in src
-    assert "read_section" not in src and "read_section" not in swift_src("Spark/AgentTools.swift")
-    assert "合并标签还没做" in src and "到 Mac 上说" not in src
+    for n in ("read_front", "read_section", "read_note"):
+        assert n in tools[tools.index("promptText"):tools.index("struct Result")], n
+    # 合并标签做了：提示词有 merge 和相近标签，不再写「还没做」；十二种指令
+    assert "合并标签还没做" not in src and "到 Mac 上说" not in src
+    assert '{"action": "merge", "src"' in src and "{similar}" in src and "指令有十二种（前六种整理列表" in src
     assert "不能用在播客单集和演讲上" in src
     assert "AgentCannotStore.shared" in src
 

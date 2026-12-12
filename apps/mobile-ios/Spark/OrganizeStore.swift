@@ -43,8 +43,12 @@ final class OrganizeStore {
     /// 待交副本被 Mac 退回时给人看的一句（键是笔记库里的路径）
     private(set) var pendingNotes: [String: String] = [:]
 
+    /// 智能体取数工具读文件、读备注用（reload 时记下）
+    @ObservationIgnored private weak var vault: Vault?
+
     /// 同步完、书架重建后调：重读规则文件、名字，重算每一篇的条目
     func reload(_ vault: Vault) async {
+        self.vault = vault
         let lib = vault.library, root = Vault.root
         let tags = TagIndex(json: vault.localText("Spark/.tags.json"))
         lastSync = vault.lastSync?.timeIntervalSince1970
@@ -268,6 +272,47 @@ final class OrganizeStore {
         saveOps()
     }
 
+    // MARK: 智能体读文件、读备注（AgentTools 的 read_front、read_section、read_note、list_articles 的「有备注」）
+
+    /// 在主线程跑一段（取数循环不在主线程；主线程这时在等 await，不会卡住）
+    nonisolated static func onMain<T>(_ f: @MainActor () -> T) -> T {
+        if Thread.isMainThread { return MainActor.assumeIsolated(f) }
+        return DispatchQueue.main.sync { MainActor.assumeIsolated(f) }
+    }
+
+    /// 一篇的全文，手机上看到的那份（含还没交给电脑的修改）；没有是 nil。路径相对 Spark/，NFC、NFD 两种写法都试
+    func agentRead(_ rel: String) -> String? {
+        guard let vault else { return nil }
+        for p in [rel, rel.precomposedStringWithCanonicalMapping, rel.decomposedStringWithCanonicalMapping] {
+            if let t = vault.localText("Spark/" + p) { return t }
+        }
+        return nil
+    }
+
+    private func member(_ path: String) -> OrganizeMember? {
+        let k = path.precomposedStringWithCanonicalMapping
+        return members.first { $0.key == k }
+    }
+
+    /// read_note：kind 是 path 或 source。找不到这个目标是 nil，没有备注是空串
+    func agentNote(kind: String, path: String) -> String? {
+        if kind == "source" {
+            let k = path.precomposedStringWithCanonicalMapping
+            guard sources.contains(where: { $0.rel.precomposedStringWithCanonicalMapping == k }) else { return nil }
+            return RemarkStore.shared.note(.source(rel: path))
+        }
+        guard let m = member(path) else { return nil }
+        if case .episode(let e) = m.item { return e.headerNote.isEmpty ? RemarkStore.shared.itemNote(of: e) : e.headerNote }
+        guard let text = agentRead(m.rel) else { return nil }
+        return RemarkOps.fileNote(text)
+    }
+
+    func agentHasNote(_ e: OrganizeRules.Entry) -> Bool {
+        guard let m = member(e.path) else { return false }
+        if case .episode(let ep) = m.item { return RemarkStore.shared.hasNote(ep) }
+        return agentRead(m.rel).map { !RemarkOps.fileNote($0).isEmpty } ?? false
+    }
+
     // MARK: 智能助手的新操作（set_note、rename_source、edit_front、replace_text、set_icon、clear_icon）
 
     /// 新操作校验时对照的本地数据（NFC）：来源 rel、文章路径
@@ -379,6 +424,7 @@ struct OrganizeMember: Identifiable {
                                            host: cleanHost(url), type: type)
             let item = TagItem(ref: d.path, type: type, paths: [path], headerTags: meta?.tags ?? [], title: title, source: full.source)
             full.tags = tags.tags(of: item)
+            full.fixed = tags.fixedTags(of: item)
             full.date = meta.map { $0.clipped.isEmpty ? $0.published : $0.clipped } ?? dash(d.date)
             full.paid = (meta?.paid ?? false) && type == "track"
             out.append(OrganizeMember(item: .doc(d), rel: path, row: row, full: full, title: title, tldr: meta?.tldr ?? d.tldr))
@@ -396,8 +442,10 @@ struct OrganizeMember: Identifiable {
                 let type = OrganizeOps.entryType(category: e.kind.rawValue, brief: false)
                 let row = OrganizeRules.rowEntry(path: main, title: e.title, source: "", url: e.url, paid: e.paid)
                 var full = OrganizeRules.Entry(path: main, title: e.title, source: e.showName, host: cleanHost(e.url), type: type)
-                full.tags = tags.tags(of: TagItem(ref: e.id, type: type, paths: paths, headerTags: e.headerTags, title: e.title,
-                                                  source: e.showName, date: dash(e.date), categories: e.categories))
+                let tagItem = TagItem(ref: e.id, type: type, paths: paths, headerTags: e.headerTags, title: e.title,
+                                      source: e.showName, date: dash(e.date), categories: e.categories)
+                full.tags = tags.tags(of: tagItem)
+                full.fixed = tags.fixedTags(of: tagItem)
                 full.date = dash(e.date)
                 full.paid = e.paid && type == "track"
                 out.append(OrganizeMember(item: .episode(e), rel: main, row: row, full: full, title: e.title, tldr: e.tldr))

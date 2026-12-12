@@ -121,6 +121,13 @@ struct TagIndex {
         return base + cleaned(it.categories).filter { !base.contains($0) }
     }
 
+    /// tags(of:) 里来自来源文件夹自带标签、处理记录分类的那几个（过了别名）：电脑的 remove_tag 去不掉它们（tag_organize._classify）。
+    /// 剪藏、论文没有
+    func fixedTags(of it: TagItem) -> [String] {
+        if it.type == "clip" || it.type == "paper" { return [] }
+        return cleaned(sourceTags(Self.folder(of: it.paths)) + cleaned(it.categories))
+    }
+
     /// 有这个标签的条目数（一篇里两个写法指向同一个只算一次），≥ minCount 的；按篇数降序，同数按标签升序
     func cloud(_ items: [TagItem], minCount: Int) -> [CloudTag] {
         var count: [String: Int] = [:]

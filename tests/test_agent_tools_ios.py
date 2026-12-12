@@ -53,7 +53,7 @@ out["count"] = run("count", ["where": ["title_contains": "新产品发布"]])
 out["countAll"] = run("count", nil)
 out["countBig"] = run("count", ["where": ["source_contains": "Big"]], large)
 out["tags"] = run("list_tags", nil)
-out["unknownTool"] = run("read_front", [:])
+out["unknownTool"] = run("read_bogus", [:])
 out["noName"] = run(nil, [:])
 out["badArg"] = run("count", ["path": "x"])
 out["badArgNone"] = run("list_tags", ["where": [:]])
@@ -237,7 +237,7 @@ def test_count_list_tags():
 @needs_swiftc
 def test_参数和条件错_给可读原因():
     o = _o()
-    assert o["unknownTool"].startswith("没有「read_front」这个工具。可用：count、list_articles、list_sources、list_tags")
+    assert o["unknownTool"].startswith("没有「read_bogus」这个工具。可用：count、list_articles、list_sources、list_tags、read_front、read_note、read_section")
     assert o["noName"].startswith("没有「")
     assert o["badArg"] == "count 的参数只能有：where"
     assert o["badArgNone"] == "list_tags 的参数只能有：（没有参数）"
