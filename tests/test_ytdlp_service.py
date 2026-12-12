@@ -107,3 +107,35 @@ def test_没有yt_dlp_说清楚(svc, monkeypatch):
 def test_不用cookie_不读用户配置():
     src = open(os.path.join(ROOT, "services", "yt-dlp", "server.py"), encoding="utf-8").read()
     assert "--ignore-config" in src and "cookies" not in src.replace("不用 cookie", "").replace("--cookies*", "")
+
+
+# ---- 规格 4.4（2026-12-12）：密钥状态进设置页；登录时不自动启动
+def test_设置页显示yt_dlp密钥状态_不带密钥内容(tmp_path, monkeypatch):
+    from core import keys, settings
+    monkeypatch.delenv("SPARK_YTDLP_API_KEY", raising=False)
+    monkeypatch.setattr(keys, "SEARCH_DIRS", (str(tmp_path),))
+    assert settings.describe()["ytdlp_key"]["set"] is False
+    (tmp_path / "ytdlp.key").write_text(KEY)
+    st = settings.describe()["ytdlp_key"]
+    assert st["set"] is True and st["source"] == "file" and KEY not in json.dumps(st)
+    monkeypatch.setenv("SPARK_YTDLP_API_KEY", KEY)
+    st = settings.describe()["ytdlp_key"]
+    assert st["source"] == "env" and KEY not in json.dumps(st)
+
+
+def test_设置页有yt_dlp这一栏():
+    html = open(os.path.join(ROOT, "static", "settings.html"), encoding="utf-8").read()
+    js = open(os.path.join(ROOT, "static", "settings.js"), encoding="utf-8").read()
+    assert 'id="ytdlpKey"' in html and "d.ytdlp_key" in js
+
+
+def test_登录时不自动启动_不写LaunchAgents_不装到登录项():
+    d = os.path.join(ROOT, "services", "yt-dlp")
+    for name in ("install.sh", "ytdlpctl", "run-server.sh", "README.md"):
+        body = open(os.path.join(d, name), encoding="utf-8").read()
+        code = "\n".join(ln for ln in body.splitlines() if not ln.lstrip().startswith("#"))
+        assert "LaunchAgents" not in code and "LaunchDaemons" not in code, name
+        assert "launchctl enable" not in code and "loginitems" not in code.lower(), name
+    ctl = open(os.path.join(d, "ytdlpctl"), encoding="utf-8").read()
+    assert 'PLIST="$HOME_DIR/launchd/$LABEL.plist"' in ctl   # plist 放在服务目录里，launchd 登录时不会去扫
+    assert "launchctl bootstrap" in ctl and "bootout" in ctl   # 只在 ytdlpctl start 时加载

@@ -140,14 +140,16 @@ def ytdlp_download(tweet_url: str, dest: str, max_bytes: int) -> None:
 
 
 def info(text: str) -> dict:
-    """文件头里的视频信息：{url, seconds, gif, file, pending}，没有视频返回 {}。"""
+    """文件头里的视频信息：{url, seconds, gif, file, pending, confirm}；confirm 是自动处理发现超过 100 MB、等用户确认的字节数（0：没有），没有视频返回 {}。"""
     fm = clips.frontmatter(text)
     url = fm.get("video_url") or ""
     if not url and fm.get("video_link") != "true":   # video_link：有视频但没有 mp4 直链（交给 yt-dlp）
         return {}
     sec = fm.get("video_seconds") or ""
+    conf = fm.get("video_confirm") or ""
     return {"url": url, "seconds": int(sec) if sec.isdigit() else 0, "gif": fm.get("video_gif") == "true",
-            "file": fm.get("video_file") or "", "pending": fm.get("video_pending") == "true"}
+            "file": fm.get("video_file") or "", "pending": fm.get("video_pending") == "true",
+            "confirm": int(conf) if conf.isdigit() else 0}
 
 
 def state(text: str, folder: str = "") -> str:
@@ -190,11 +192,11 @@ def _note_failure(full: str, reason: str) -> None:
 
 
 def _with_file(text: str, rel_file: str) -> str:
-    """文件头写 video_file、去掉 video_pending；正文那行视频链接后面加「本地文件」。"""
+    """文件头写 video_file、去掉 video_pending 和 video_confirm；正文那行视频链接后面加「本地文件」。"""
     m = annotations._FRONT_RE.match(text)
     if not m:
         return text
-    head = [ln for ln in m.group(1).split("\n") if not ln.startswith(("video_file:", "video_pending:"))]
+    head = [ln for ln in m.group(1).split("\n") if not ln.startswith(("video_file:", "video_pending:", "video_confirm:"))]
     at = max((i for i, ln in enumerate(head) if ln.startswith(("video_url:", "video_link:", "video_seconds:", "video_gif:"))), default=len(head) - 1)
     head.insert(at + 1, f"video_file: {clip_compose.yaml(rel_file)}")
     rest = text[m.end():]
@@ -206,6 +208,109 @@ def _with_file(text: str, rel_file: str) -> str:
             lines[i] = ln if link in ln else ln + "　" + link
             break
     return "---\n" + "\n".join(head) + "\n---\n" + "\n".join(lines)
+
+
+def _with_confirm(text: str, size: int) -> str:
+    """文件头写 video_confirm: <字节数>（超 100 MB 等用户确认）。没有文件头不改。"""
+    m = annotations._FRONT_RE.match(text)
+    if not m:
+        return text
+    head = [ln for ln in m.group(1).split("\n") if not ln.startswith("video_confirm:")]
+    at = max((i for i, ln in enumerate(head) if ln.startswith("video_pending:")), default=len(head) - 1)
+    head.insert(at + 1, f"video_confirm: {int(size)}")
+    return "---\n" + "\n".join(head) + "\n---\n" + text[m.end():]
+
+
+def _mark_confirm(full: str, size: int) -> None:
+    with clips.DOC_LOCK:
+        latest = clip_capture._read(full)
+        new = _with_confirm(latest, size)
+        if new != latest:
+            atomic.write_text(full, new)
+            vault_events.notify("clip_video", "edit")
+
+
+def _article_files(root: str):
+    """剪藏式文件夹（剪藏、论文）下的文章：(阅读用的相对路径, 全路径, 文本)。只读文件头那一段先筛，不整篇读。"""
+    for folder in clips.CLIP_DIRS:
+        d = os.path.join(root, *folder.split("/"))
+        if os.path.islink(d) or not os.path.isdir(d):
+            continue
+        for name in sorted(os.listdir(d)):
+            full = os.path.join(d, name)
+            if not name.endswith(".md") or name.startswith(".") or os.path.islink(full) or not os.path.isfile(full):
+                continue
+            try:
+                with open(full, "rb") as f:
+                    head = f.read(4096)
+            except OSError:
+                continue
+            if b"video_pending: true" not in head and b"video_confirm:" not in head:
+                continue
+            try:
+                yield f"{folder}/{name}", full, clip_capture._read(full)
+            except OSError:
+                continue
+
+
+_TRIED: set[str] = set()   # 这个进程里已经自动试过的文章：失败了不反复重试（重启后再试）
+AUTO_SECONDS = 300
+
+
+def confirm_list(root: str | None = None) -> list[dict]:
+    """超过 100 MB、等用户在 Mac 上确认的待下载项：[{path, size, seconds}]。"""
+    out = []
+    for rel, full, text in _article_files(root or vault.vault_root()):
+        v = info(text)
+        if v and v["pending"] and v["confirm"] and not v["file"]:
+            out.append({"path": rel, "size": v["confirm"], "seconds": v["seconds"]})
+    return out
+
+
+def process_pending(root: str | None = None) -> dict:
+    """Mac 的 Spark 开着时处理手机打的「待下载」：不超 100 MB 的自动下（一篇一篇来，等做完）；
+    超过的不下，文件头写 video_confirm，进待确认列表。没有可用的下载方式（直链过期又没起 yt-dlp）的留着标记，下一轮再试。
+    返回 {started, confirm, waiting}（文章路径）。"""
+    root = root or vault.vault_root()
+    out: dict = {"started": [], "confirm": [], "waiting": []}
+    for rel, full, text in _article_files(root):
+        v = info(text)
+        if not v or not v["pending"] or v["file"] or rel in _TRIED:
+            continue
+        if v["confirm"]:
+            out["confirm"].append(rel)
+            continue
+        try:
+            r = start({"path": rel})
+        except remote_tasks.TaskError:
+            out["waiting"].append(rel)
+            continue
+        if r.get("needs_confirm"):
+            _mark_confirm(full, int(r.get("size") or 0))
+            out["confirm"].append(rel)
+            continue
+        _TRIED.add(rel)
+        out["started"].append(rel)
+        for _ in range(YTDLP_WAIT_SECONDS + 60):   # 一次只下一个：等这个任务做完
+            if clip_capture.status(r["id"]).get("done"):
+                break
+            time.sleep(1)
+    return out
+
+
+def start_auto(interval: float = AUTO_SECONDS) -> threading.Thread:
+    """spark 服务起来后在后台定时处理待下载（server/server.py 调用）。先等一会儿，不跟启动抢网络。"""
+    def loop():
+        time.sleep(30)
+        while True:
+            try:
+                process_pending()
+            except Exception:  # noqa: BLE001  一轮出错不影响下一轮
+                pass
+            time.sleep(interval)
+    t = threading.Thread(target=loop, name="clip-video-pending", daemon=True)
+    t.start()
+    return t
 
 
 def start(raw: dict) -> dict:

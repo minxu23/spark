@@ -3809,6 +3809,12 @@ def api_download_clip_video():
     return jsonify(r), 200 if r.get("needs_confirm") else 202
 
 
+@app.route("/api/clips/video/confirm")
+def api_clip_video_confirm():
+    """超过 100MB、等用户确认的待下载视频：{items: [{path, size, seconds}]}（core/clip_video.confirm_list）。"""
+    return jsonify(items=clip_video.confirm_list())
+
+
 @app.route("/api/clips/refetch", methods=["POST"])
 def api_refetch_clip():
     """占位剪藏补抓正文：{path: 阅读页的路径（剪藏/…）或笔记库里的（Spark/剪藏/…）, article?: Mac App 抓好的}。

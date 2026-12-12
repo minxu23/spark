@@ -36,6 +36,8 @@ def lib(tmp_path, monkeypatch):
     full.write_text(TEXT, encoding="utf-8")
     monkeypatch.setattr(vault, "vault_root", lambda: str(tmp_path))
     monkeypatch.setattr(clip_video.vault, "vault_root", lambda: str(tmp_path))
+    monkeypatch.setattr(clip_video, "fresh_direct", lambda tweet: "")   # 自动处理的测试不联网
+    clip_video._TRIED.clear()
     return tmp_path
 
 
@@ -386,3 +388,93 @@ def test_video文件夹是符号链接_不往库外写(lib, monkeypatch):
     st = _wait(clip_video.start({"path": REL})["id"])
     assert st["phase"] == "没下成" and "符号链接" in st["error"]
     assert not list(out.iterdir())
+
+
+# ---- Mac 开着自动处理「待下载」、超 100 MB 进待确认列表（规格 4.3，2026-12-12）
+PENDING = TEXT.replace("video_seconds: 1078", "video_seconds: 1078\nvideo_pending: true")
+
+
+def _article(lib):
+    return lib / "Spark" / "剪藏" / "20261210_某条推文.md"
+
+
+def test_自动处理_待下载的小视频自动下_去掉标记(lib, monkeypatch):
+    _article(lib).write_text(PENDING, encoding="utf-8")
+    calls = _fake_net(monkeypatch, {URL: 36 * MB})
+    r = clip_video.process_pending()
+    assert r["started"] == [REL] and r["confirm"] == []
+    assert calls == [(URL, clip_video.CONFIRM_BYTES)]
+    text = _article(lib).read_text(encoding="utf-8")
+    assert "video_pending" not in text and clip_video.info(text)["file"] == "video/1234567890.mp4"
+
+
+def test_自动处理_没有待下载标记的不碰(lib, monkeypatch):
+    calls = _fake_net(monkeypatch, {URL: 36 * MB})
+    assert clip_video.process_pending() == {"started": [], "confirm": [], "waiting": []}
+    assert calls == []
+
+
+def test_自动处理_超100MB不下_进待确认列表_标记留着(lib, monkeypatch):
+    _article(lib).write_text(PENDING, encoding="utf-8")
+    calls = _fake_net(monkeypatch, {URL: 150 * MB})
+    r = clip_video.process_pending()
+    assert r["started"] == [] and r["confirm"] == [REL] and calls == []
+    text = _article(lib).read_text(encoding="utf-8")
+    assert "video_pending: true" in text and f"video_confirm: {150 * MB}" in text
+    assert clip_video.confirm_list() == [{"path": REL, "size": 150 * MB, "seconds": 1078}]
+    # 再扫一遍：已经在列表里，不重复量大小、不下
+    assert clip_video.process_pending()["started"] == [] and calls == []
+
+
+def test_待确认列表_用户确认后下载_列表清空(lib, monkeypatch):
+    _article(lib).write_text(PENDING, encoding="utf-8")
+    calls = _fake_net(monkeypatch, {URL: 150 * MB})
+    clip_video.process_pending()
+    st = _wait(clip_video.start({"path": REL, "confirm": True})["id"])
+    assert st["phase"] == "视频已下载", st
+    assert calls == [(URL, clip_video.HARD_BYTES)]
+    text = _article(lib).read_text(encoding="utf-8")
+    assert "video_confirm" not in text and "video_pending" not in text
+    assert clip_video.confirm_list() == []
+
+
+def test_自动处理_没有可用的下载方式_标记留着_下次再试(lib, monkeypatch):
+    _article(lib).write_text(PENDING.replace(f"video_url: {URL}", "video_link: true"), encoding="utf-8")
+    monkeypatch.setattr(clip_video, "ytdlp_ready", lambda: False)
+    calls = _fake_net(monkeypatch, {})
+    r = clip_video.process_pending()
+    assert r == {"started": [], "confirm": [], "waiting": [REL]} and calls == []
+    assert "video_pending: true" in _article(lib).read_text(encoding="utf-8")
+
+
+def test_自动处理_下载失败本轮不重试_原因写进笔记(lib, monkeypatch):
+    _article(lib).write_text(PENDING, encoding="utf-8")
+    _fake_net(monkeypatch, {URL: 36 * MB})
+    monkeypatch.setattr(clip_video, "ytdlp_ready", lambda: False)
+
+    def boom(url, dest, mx, timeout=60, **kw):
+        raise urllib.error.URLError("连接被重置")
+    monkeypatch.setattr(sources, "http_download", boom)
+    clip_video.process_pending()
+    text = _article(lib).read_text(encoding="utf-8")
+    assert "没下成：连接被重置" in text and "video_pending: true" in text
+    assert clip_video.process_pending()["started"] == []   # 同一进程里不反复重试
+    clip_video._TRIED.clear()
+
+
+def test_自动处理_只在服务里起一个后台线程且可关(monkeypatch):
+    started = []
+    monkeypatch.setattr(clip_video.threading, "Thread", lambda **kw: type("T", (), {"start": lambda s: started.append(kw.get("name"))})())
+    clip_video.start_auto()
+    assert started == ["clip-video-pending"]
+    src = open(os.path.join(os.path.dirname(os.path.dirname(__file__)), "server", "server.py"), encoding="utf-8").read()
+    assert "clip_video.start_auto()" in src
+
+
+def test_接口_待确认列表(lib, monkeypatch):
+    _article(lib).write_text(PENDING, encoding="utf-8")
+    _fake_net(monkeypatch, {URL: 150 * MB})
+    clip_video.process_pending()
+    from apps.read import server as read_server
+    r = read_server.app.test_client().get("/api/clips/video/confirm")
+    assert r.status_code == 200 and r.get_json() == {"items": [{"path": REL, "size": 150 * MB, "seconds": 1078}]}

@@ -705,6 +705,19 @@ def _asr_key_status() -> dict:
     return out
 
 
+def _ytdlp_key_status() -> dict:
+    """本机 yt-dlp 下载服务（services/yt-dlp）的密钥状态，不带内容。同 ASR：只显示状态，key 存成 ~/.spark/keys/ytdlp.key（install.sh 放好）。"""
+    from core import keys
+    src = keys.source_of("ytdlp")
+    env_name = keys.ENV_VARS["ytdlp"]
+    if src == "env":
+        return {"set": True, "source": "env", "label": f"已设置（环境变量 {env_name}）"}
+    if src:
+        return {"set": True, "source": "file", "label": f"已设置（本机 key 文件 {src}）"}
+    return {"set": False, "source": "", "label":
+            f"未设置（运行 services/yt-dlp/install.sh 会放好；或设环境变量 {env_name}，或把 key 存成 {keys.display_dir('ytdlp')}/ytdlp.key）"}
+
+
 def describe() -> dict:
     """设置页用：保存的值、实际生效的值、来源（settings / env / default），以及 key 状态。"""
     from core import vault
@@ -814,6 +827,7 @@ def describe() -> dict:
         "speech_lang_modes": list(SPEECH_LANG_MODES),
         "asr_backends": [{"key": b, "label": ASR_BACKEND_LABELS[b]} for b in ASR_BACKENDS],
         "asr_keys": _asr_key_status(),
+        "ytdlp_key": _ytdlp_key_status(),
         "device_entry_status": _device_entry_status(),
     }
 

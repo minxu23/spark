@@ -65,6 +65,7 @@ def run(cfg: server_config.ServerConfig, built: Built) -> None:
     import time
 
     from core import cleanup
+    from core import clip_video
     from core import github_sync
     from core import jobs as core_jobs
     from core import model_catalog
@@ -90,6 +91,8 @@ def run(cfg: server_config.ServerConfig, built: Built) -> None:
     _start_vault_events()
     # 模型下拉框里的 Anthropic 模型列表每天联网刷新一次
     model_catalog.start_background_refresh()
+    # 手机上标了「待下载」的 X 视频：Mac 开着就自动下（不超 100 MB），超过的进待确认列表（core/clip_video）
+    clip_video.start_auto()
     # 手机上添加的任务：设置里开了才会去 GitHub 看，没开就空转
     # 手机任务直接调服务函数（core/services/direct，决定 6）
     remote_tasks.start(services_direct.DIRECT)

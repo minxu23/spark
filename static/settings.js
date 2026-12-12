@@ -220,6 +220,13 @@
       }));
     }
 
+    if ($("ytdlpKey")) {
+      const yk = d.ytdlp_key || {};
+      const li = node("li");
+      li.append(node("b", {}, "yt-dlp 下载服务"), node("span", { className: yk.set ? "on" : "off" }, yk.label || ""));
+      $("ytdlpKey").replaceChildren(li);
+    }
+
     const BROWSER_TEXT = { chrome: "Chrome", safari: "Safari", firefox: "Firefox", edge: "Edge",
                            brave: "Brave", chromium: "Chromium" };
     const yt = { key: "youtube.cookies_browser", label: "借用哪个浏览器里 YouTube 的登录状态", type: "select",

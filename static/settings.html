@@ -253,6 +253,16 @@
       </div>
     </section>
 
+    <section aria-labelledby="h-ytdlp">
+      <h2 id="h-ytdlp">X 视频下载（yt-dlp）</h2>
+      <p class="desc">X 贴文里的视频：先用接口给的 mp4 直链下载，直链用不了才会找本机的 yt-dlp 服务。Spark 不安装也不启动它：要用时自己运行 <code>services/yt-dlp/install.sh</code>，再 <code>ytdlpctl start</code>。它不会在登录时自动启动。</p>
+      <div class="field">
+        <div style="font-weight:600;font-size:14px">yt-dlp 服务 API Key</div>
+        <div class="hint">与语音识别一样，这里只显示状态，不保存 key 本身。</div>
+        <ul class="keys" id="ytdlpKey"></ul>
+      </div>
+    </section>
+
     <section aria-labelledby="h-youtube">
       <h2 id="h-youtube">YouTube</h2>
       <p class="desc">YouTube 对没登录的批量请求越来越容易要求"验证不是机器人"，整个网络被临时拦下，字幕和节目列表都拿不到。借用浏览器里 YouTube 的登录状态（cookies）能少被拦很多。第一次用 Chrome 时 macOS 会弹窗问是否允许读取「Chrome Safe Storage」，点允许；用 Safari 需要给运行这个程序的终端「完全磁盘访问权限」。</p>
