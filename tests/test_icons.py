@@ -76,21 +76,13 @@ def test_候选三张_同一rel两次字节相同(lib):
     assert len({c["png"] for c in a}) == 3
 
 
-def test_候选颜色互不相同_取自色板下标(lib):
+def test_三个候选外观不同_同一来源色相一致(lib):
     from PIL import Image
-    rel = "播客/硅谷101"
-    seed = icons._seed(rel)
-    cs = icons.candidates(rel)
-    seen = []
-    for k, c in enumerate(cs):
-        want = icon_palette.LIGHT[(seed + 3 * k) % 8]
-        want2 = icon_palette.LIGHT[(seed + 3 * k + 4) % 8]
-        px = Image.open(io.BytesIO(c["png"])).convert("RGBA")
-        present = {col[1][:3] for col in px.getcolors(maxcolors=65536)}
-        # 图上有斜纹、同心圆这些半透明叠层，不是每个色板色都原样出现：至少要有这一档的两个色之一
-        assert want in present or want2 in present, k
-        seen.append(want)
-    assert len(set(seen)) == 3
+    cs = icons.candidates("会议/All-In Davos 2026", "All-In Davos 2026")
+    ims = [Image.open(io.BytesIO(c["png"])).convert("RGBA") for c in cs]
+    assert len({im.tobytes() for im in ims}) == 3
+    # 角落是透明的（圆角方块），中间不透明
+    assert all(im.getpixel((0, 0))[3] == 0 and im.getpixel((128, 128))[3] == 255 for im in ims)
 
 
 def test_色板和Swift的badgePalette一致():
@@ -101,17 +93,19 @@ def test_色板和Swift的badgePalette一致():
     assert tuple(lights) == icon_palette.LIGHT and len(lights) == 8
 
 
-def test_字母取文件夹名_汉字名不画字不报错(lib):
-    assert icons._letter("Lex Fridman") == "L" and icons._letter("硅谷101") == ""
-    # 会议名：先取全大写缩写，没有再取首字母；中文名不放字
-    assert icons._letter("2026 OCP Global Summit") == "OCP"
-    assert icons._letter("AI Ascent 2026") == "AI"
-    assert icons._letter("YC Startup School 2026") == "YC"
-    assert icons._letter("红杉 - Own Your Intelligence") == "O"
-    assert icons._letter("Dreamforce 2026 Main Stage") == "D"
-    assert icons._letter("2026 OCP APAC Summit") == "OCP"
-    assert ">LF<" in icons.candidates("播客/Lex Fridman")[0]["svg"]  # c1 取各词首字母
-    assert "<text" not in icons.candidates("播客/硅谷101")[0]["svg"]
+def test_区分词_徽记_按名字挑(lib):
+    from core.agent_ops import icon_emblems as e
+    assert e.label_words("2026 OCP Global Summit") == ["OCP", "Global"]
+    assert e.label_words("All-In Summit 2026") == ["All-In", "Summit"]
+    assert e.label_words("Dreamforce 2026 Main Stage") == ["Dreamforce"]
+    assert e.label_words("红杉 - Own Your Intelligence") == ["红杉"]
+    assert e.family("All-In Davos 2026") == e.family("All-In Liquidity Summit 2026") == "all-in"
+    assert e.family("AI Ascent 2026") == "ascent" and e.family("Mistral - AI Now Summit 2026") == "mistral"
+    assert e.pick_emblem("All-In Davos 2026") == "peaks" and e.pick_emblem("All-In Liquidity Summit 2026") == "drop"
+    assert e.pick_emblem("2026 OCP Global Summit") == "globe" and e.pick_emblem("Agentic AI Summit 2026") == "nodes"
+    svg = icons.candidates("播客/Lex Fridman")[0]["svg"]
+    assert ">LEX<" in svg and ">FRIDMAN<" in svg
+    assert "<text" in icons.candidates("播客/硅谷101")[0]["svg"]    # 汉字名也放字
 
 
 def test_候选尺寸256_小于256KB(lib):
@@ -323,13 +317,16 @@ def test_撤销clear_icon_之后又设了新图标_跳过说明(lib):
     assert source_icons.get(rel)["candidate"] == "c2"
 
 
-def test_候选的字各不相同_一批来源不会都是AI():
-    names = ["AI Ascent 2026", "AI Infra Summit 2026", "Agentic AI Summit 2026", "All-In Davos 2026",
-             "All-In Liquidity Summit 2026", "All-In Summit 2026", "Oracle Health and Life Sciences Summit 2026"]
-    firsts = [icons._letters(n)[0] for n in names]
-    assert len(set(firsts)) == len(names), firsts
-    assert icons._letters("Oracle Health and Life Sciences Summit 2026")[0] == "OHL"
-    assert icons._letters("2026 OCP Global Summit")[2] == "OCP" and icons._letters("YC Startup School 2026")[2] == "YC"
-    assert icons._letters("硅谷101") == ("", "", "")
-    # 同一个来源的三个候选字不一样（只有 c1 和 c2 偶尔撞：这里至少 c1、c2 不同）
-    assert icons._letters("Agentic AI Summit 2026")[0] != icons._letters("Agentic AI Summit 2026")[1]
+def test_一批会议_徽记加区分词各不相同_同主办方同色相():
+    from core.agent_ops import icon_emblems as e
+    names = ["YC Startup School 2026", "2026 OCP Global Summit", "2026 Frontier and Pioneer Symposium",
+             "All-In Summit 2026", "All-In Davos 2026", "2026 OCP APAC Summit - Future Technologies Symposium",
+             "红杉 - Own Your Intelligence", "Oracle Health and Life Sciences Summit 2026",
+             "Mistral - AI Now Summit 2026", "Dreamforce 2026 Main Stage", "All-In Liquidity Summit 2026",
+             "AI Now Summit 2026 \u2014 Vision Track", "AI Infra Summit 2026", "AI Ascent 2026",
+             "Agentic AI Summit 2026"]
+    keys = [(e.pick_emblem(n), tuple(e.label_words(n))) for n in names]
+    assert len(set(keys)) == len(names), keys
+    assert len({e.pick_emblem(n) for n in names}) >= 12
+    assert e._hue(e.family("All-In Davos 2026")) == e._hue(e.family("All-In Summit 2026"))
+    assert e._hue(e.family("All-In Davos 2026")) != e._hue(e.family("2026 OCP Global Summit"))

@@ -9,13 +9,15 @@ import unicodedata
 from typing import Optional
 
 from core import source_icons, vault
-from core.agent_ops import base, icon_palette
+from core.agent_ops import base, icon_emblems
 from core.agent_ops.base import OpError, Operation
 
 SIZE = 256
 NO_PILLOW = "这台电脑没装 Pillow，不能生成图标"
 IDS = ("c1", "c2", "c3")
 _FONTS = ("/System/Library/Fonts/Helvetica.ttc", "Arial.ttf", "/Library/Fonts/Arial.ttf")
+_CJK_FONTS = ("/System/Library/Fonts/PingFang.ttc", "/System/Library/Fonts/STHeiti Medium.ttc",
+              "/System/Library/Fonts/Hiragino Sans GB.ttc")
 
 
 class IconError(OpError):
@@ -48,52 +50,11 @@ def _seed(rel: str) -> int:
     return int.from_bytes(hashlib.sha256(_nfc(rel).encode("utf-8")).digest()[:8], "big")
 
 
-def _letter(folder: str) -> str:
-    """图标上的字：先找全大写的缩写（OCP、AI、YC，2 到 4 个字母），没有就取第一个拉丁字母。
-    只用拉丁字母：服务端字体不一定带中文字形；中文名没有拉丁字母时图标上不放字。"""
-    m = re.search(r"(?<![A-Za-z])[A-Z]{2,4}(?![A-Za-z])", folder)
-    if m:
-        return m.group(0)
-    m = re.search(r"[A-Za-z]", folder)
-    return m.group(0).upper() if m else ""
-
-
-# 名字里太常见、区分不了来源的词：不拿来当图标上的字
-_GENERIC = {"ai", "summit", "symposium", "conference", "global", "world", "track", "stage", "main", "vision",
-            "future", "technologies", "technology", "the", "and", "of", "for", "in", "now", "annual", "keynote",
-            "podcast", "show", "blog", "news", "weekly", "daily", "apac", "emea", "us", "tech", "talks", "talk"}
-
-
-def _words(folder: str) -> list:
-    """名字里的拉丁词（去掉年份、连字符连着的算一个词）。"""
-    return [w for w in re.findall(r"[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*", folder)]
-
-
-def _key_word(folder: str) -> str:
-    """最能区分这个来源的词：没被 _GENERIC 收的词里最长的一个（一样长取靠前的）；都收了就取第一个词。"""
-    ws = _words(folder)
-    keys = [w for w in ws if w.lower() not in _GENERIC]
-    if keys:
-        return max(keys, key=len)
-    return ws[0] if ws else ""
-
-
-def _letters(folder: str) -> tuple:
-    """三个候选各用不一样的字，免得一批来源的图标都是同一个「AI」：
-    c1 取各个词的首字母（最多 3 个，AI 也算一个词：Agentic AI Summit → AAS，AI Ascent → AA）；
-    c2 取最能区分的那个词的前两个字母（Davos → Da）；
-    c3 取名字里的全大写缩写（OCP、YC），缩写是 AI 这类太常见的就取区分词的第一个字母。"""
-    ws = [w for w in _words(folder) if not w.isdigit()]
-    initials = "".join(w[0].upper() for w in ws if w.lower() not in ("and", "the", "of", "for"))[:3]
-    key = _key_word(folder)
-    two = key[:2].upper()
-    abbr = _letter(folder)
-    third = abbr if abbr.lower() not in _GENERIC and len(abbr) >= 2 else (key[:1].upper() if key else "")
-    return initials, two, third
-
-
-def _font(ImageFont, size: int = 120):
-    for name in _FONTS:
+def _font(ImageFont, size: int = 120, text: str = ""):
+    names = _FONTS
+    if re.search(r"[\u4e00-\u9fff]", text):
+        names = _CJK_FONTS + _FONTS
+    for name in names:
         for idx in (1, 0):   # Helvetica.ttc 的第 1 个是粗体
             try:
                 return ImageFont.truetype(name, size, index=idx)
@@ -108,7 +69,7 @@ def _font(ImageFont, size: int = 120):
 def _fit(ImageFont, text: str, size: int, max_w: int) -> int:
     """字号从 size 往下减，直到这串字不超过 max_w 宽。"""
     while size > 12:
-        f = _font(ImageFont, size)
+        f = _font(ImageFont, size, text)
         if f is None or not hasattr(f, "getlength") or f.getlength(text) <= max_w:
             return size
         size -= 4
@@ -118,66 +79,10 @@ def _fit(ImageFont, text: str, size: int, max_w: int) -> int:
 WHITE = (255, 255, 255)
 
 
-def _t(text: str, x: int, y: int, size: int, alpha: float = 1.0) -> tuple:
-    return ("text", (x, y, text, size), WHITE + (int(255 * alpha),))
-
-
-def _mix(c1: tuple, c2: tuple, t: float) -> tuple:
-    return tuple(int(a + (b - a) * t) for a, b in zip(c1, c2))
-
-
-def _design(k: int, rel: str, folder: str, color: tuple, color2: tuple, seed: int) -> dict:
-    """一个候选的描述：{"clip": 外形, "items": [图形和字]}。
-    c1 名牌：圆角方块，斜纹底，上面各词首字母，下面区分词；c2 圆：同心圆，中间区分词前两个字母；
-    c3 纯图形：没有字，按来源名排出一组图形（同一个来源永远一样，不同来源的组合不一样）。"""
+def _design(k: int, rel: str, folder: str, *_unused) -> dict:
+    """一个候选的描述：{"clip": 外形, "items": [图形和字]}。设计在 icon_emblems.py。"""
     _, _, ImageFont = _pil()
-    initials, two, third = _letters(folder)
-    key = _key_word(folder).upper()[:14]
-    dark = _mix(color, (0, 0, 0), 0.25)
-    if k == 0:
-        items = [("rrect", (0, 0, SIZE, SIZE, 0), color)]
-        for i, off in enumerate((-40, 40, 120)):    # 斜纹
-            w = 34
-            items.append(("poly", [(off, 0), (off + w, 0), (off + w + SIZE, SIZE), (off + SIZE, SIZE)],
-                          WHITE + (26,)))
-        if initials:
-            sz = _fit(ImageFont, initials, 104, 190)
-            items.append(_t(initials, 128, 108 if key else 128, sz))
-        if key and key.title() != initials:
-            items.append(("rect", (84, 168, 172, 171), WHITE + (150,)))
-            items.append(_t(key, 128, 200, _fit(ImageFont, key, 38, 196), 0.92))
-        return {"clip": ("rrect", (16, 16, 240, 240, 56)), "items": items}
-    if k == 1:
-        items = [("rect", (0, 0, SIZE, SIZE), color),
-                 ("circle", (128, 128, 118), WHITE + (30,)),
-                 ("circle", (128, 128, 84), color2 + (255,)),
-                 ("circle", (128, 128, 84), color2 + (255,))]
-        if two:
-            items.append(_t(two, 128, 128, _fit(ImageFont, two, 104, 130)))
-        else:
-            items.append(("circle", (128, 128, 24), WHITE + (230,)))
-        return {"clip": ("circle", (128, 128, 112)), "items": items}
-    # c3：字标——名字里的词（去掉年份）一行一个叠起来，最多 3 行，每行按宽度缩字号；没有拉丁词就按 seed 排几何图形
-    words = [w.upper() for w in _words(folder) if w.lower() not in ("and", "the", "of", "for")][:3]
-    items = [("rect", (0, 0, SIZE, SIZE), color2 if seed % 2 else color)]
-    base = color2 if seed % 2 else color
-    if words:
-        accent = color if seed % 2 else color2
-        items.append(("rect", (0, 0, 22, SIZE), accent))
-        sizes = [_fit(ImageFont, w, 60, 196) for w in words]
-        gap = 14
-        total = sum(sizes) + gap * (len(words) - 1)
-        y = 128 - total // 2
-        for w, sz in zip(words, sizes):
-            items.append(_t(w, 134, y + sz // 2, sz))
-            y += sz + gap
-        return {"clip": ("rrect", (16, 16, 240, 240, 36)), "items": items}
-    r1 = 50 + (seed >> 3) % 50
-    x1, y1 = 60 + (seed >> 8) % 90, 60 + (seed >> 12) % 90
-    items += [("circle", (x1, y1, r1), color if seed % 2 else color2),
-              ("poly", [(256 - (seed >> 16) % 120, 256), (256, 256), (256, 256 - (seed >> 20) % 120 - 60)], WHITE + (225,)),
-              ("circle", (200 - (seed >> 24) % 60, 60 + (seed >> 28) % 40, 22), WHITE + (130,))]
-    return {"clip": ("rrect", (16, 16, 240, 240, 36)), "items": items}
+    return icon_emblems.design(k, folder, lambda text, size, max_w: _fit(ImageFont, text, size, max_w))
 
 
 def _fill_css(fill: tuple) -> str:
@@ -210,7 +115,7 @@ def _svg(d: dict) -> str:
             out.append(f'<circle cx="{cx}" cy="{cy}" r="{r}" {f}/>')
         elif kind == "text":
             x, y, text, size = geom
-            out.append(f'<text x="{x}" y="{y}" font-family="Helvetica, Arial, sans-serif" font-size="{size}" '
+            out.append(f'<text x="{x}" y="{y}" font-family="Helvetica, Arial, PingFang SC, sans-serif" font-size="{size}" '
                        f'font-weight="700" {f} text-anchor="middle" dominant-baseline="central">{text}</text>')
         else:
             pts = " ".join(f"{x},{y}" for x, y in geom)
@@ -237,7 +142,7 @@ def _png(d: dict) -> bytes:
             dr.ellipse((cx - r, cy - r, cx + r, cy + r), fill=fill)
         elif kind == "text":
             x, y, text, size = geom
-            font = _font(ImageFont, size)
+            font = _font(ImageFont, size, text)
             if font is not None:
                 dr.text((x, y), text, fill=fill, font=font, anchor="mm")
         else:
@@ -263,12 +168,9 @@ def candidates(rel: str, folder: Optional[str] = None) -> list[dict]:
     """三个候选 [{id, png(bytes), svg}]。同一个 rel 永远一样。字取文件夹名（不取显示名）。"""
     _pil()
     folder = folder if folder is not None else _nfc(rel).rsplit("/", 1)[-1]
-    seed = _seed(rel)
     out = []
     for k in range(3):
-        color = icon_palette.LIGHT[(seed + 3 * k) % 8]
-        color2 = icon_palette.LIGHT[(seed + 3 * k + 4) % 8]
-        d = _design(k, rel, folder, color, color2, seed >> 8)
+        d = _design(k, rel, folder)
         png = _png(d)
         if len(png) >= 256 * 1024:
             raise IconError("生成的图标太大")
