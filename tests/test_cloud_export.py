@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import io
+import os
 import json
 import pathlib
 import zipfile
@@ -178,3 +179,21 @@ def test_流没读完时占着租约_关掉响应就释放(env):
     assert _export(env).status_code == 409                              # 还在传
     first.close()                                                       # 客户端断线
     assert _export(env).status_code == 200
+
+
+def test_导出不含保存的服务商钥匙(env, tmp_path, monkeypatch):
+    from cloud.private import report_jobs
+    keyfile = tmp_path / "test-report-key"
+    keyfile.write_bytes(os.urandom(32))
+    monkeypatch.setenv(report_jobs.KEY_ENV, str(keyfile))
+    env["c"].c.application.extensions["spark_report_cipher"] = report_jobs.load_cipher()   # env 夹具先建应用，后设钥匙文件
+    key = "fixture-saved-key-export-0001"
+    r = env["c"].call("PUT", "/api/v1/workbench/settings", token=env["t"][A],
+                      body={"provider": "openrouter", "key": key, "model": "example/m"})
+    assert r.status_code == 200, r.get_data(as_text=True)
+    c = db.open_db(str(env["root"]))
+    cipher = c.execute("SELECT credential FROM private_workbench_settings").fetchone()[0]
+    c.close()
+    z = _zip(_export(env))
+    blob = b"".join(z.read(n) for n in z.namelist())
+    assert key.encode() not in blob and bytes(cipher) not in blob and b"example/m" not in blob

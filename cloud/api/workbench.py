@@ -6,10 +6,13 @@ from urllib.parse import urlsplit
 
 from flask import Blueprint, current_app, g, jsonify, request
 
+from cloud.accounts import ratelimit
 from cloud.api.app import db
+from cloud.api.auth import _rate_limited
 from cloud.api.private import limits, private_root
-from cloud.private import audio, feeds, files, meeting_previews, report_jobs
+from cloud.private import audio, feeds, files, meeting_previews, report_jobs, workbench_settings
 from cloud.public import subscriptions as public_subscriptions
+from core import model_catalog
 from core.api_v1.errors import ApiError
 from core.sources import extract_urls
 MEETING_OUTPUTS = ("transcript", "summary", "speech", "overall")
@@ -17,6 +20,8 @@ MEETING_OUTPUTS = ("transcript", "summary", "speech", "overall")
 bp = Blueprint("workbench", __name__)
 TRANSCRIBE_ENDPOINT = "workbench.submit_transcription"
 MAX_LINKS = 6
+SETTINGS_WRITES_PER_MINUTE = 20
+MODEL_PATTERN = re.compile(r"[A-Za-z0-9_./~:-]{1,160}")
 
 
 def _cipher():
@@ -36,6 +41,40 @@ def _api_key(value, provider):
     if not isinstance(value, str) or not report_jobs.API_KEY_PATTERN.fullmatch(value):
         raise ApiError(400, "bad_request", f"请填写有效的 {provider} API 密钥")
     return value
+
+
+def _task_key(cipher, value, provider):
+    if value is None or value == "":
+        value = workbench_settings.credential(db(), cipher, g.session.account_id, provider)
+    return _api_key(value, workbench_settings.PROVIDERS[provider])
+
+
+@bp.route("/settings", methods=["PUT"], provide_automatic_options=False)
+def update_settings():
+    cipher = _cipher()
+    try:
+        ratelimit.reserve(db(), ratelimit.key("workbench-settings", g.session.account_id, ""),
+                          limit=SETTINGS_WRITES_PER_MINUTE, window=60)
+    except ratelimit.RateLimited as e:
+        raise _rate_limited(e.retry_after) from None
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or set(data) - {"provider", "key", "model"}:
+        raise ApiError(400, "bad_request", "请选择要保存的服务设置")
+    provider = data.get("provider")
+    if not isinstance(provider, str) or provider not in workbench_settings.PROVIDERS:
+        raise ApiError(400, "bad_request", "请选择有效的服务")
+    changes = {}
+    if "key" in data:
+        changes["key"] = None if data["key"] is None else _api_key(data["key"], workbench_settings.PROVIDERS[provider])
+    if "model" in data:
+        model = data["model"]
+        if (provider != "openrouter" or not isinstance(model, str)
+                or model and not MODEL_PATTERN.fullmatch(model)):
+            raise ApiError(400, "bad_request", "请填写有效的 OpenRouter 模型")
+        changes["model"] = model
+    if not changes:
+        raise ApiError(400, "bad_request", "请填写要保存的设置")
+    return jsonify(workbench_settings.update(db(), cipher, g.session.account_id, provider, changes))
 
 
 def _https_url(value):
@@ -69,6 +108,8 @@ def reports():
         "max_links": MAX_LINKS,
         "meeting_preview": meeting_previews.PREVIEW_LIMIT,
         "workbench_tools": True,
+        "settings": workbench_settings.status(db(), g.session.account_id),
+        "openrouter_models": model_catalog.openrouter_options(),
         "transcription_queue": report_jobs.transcription_queue(db(), g.session.account_id),
     })
 
@@ -92,6 +133,9 @@ def _meeting_options(raw):
     summary_length = raw.get("summary_length", "medium")
     speech_language = raw.get("speech_language", "original")
     subtitle = raw.get("subtitle", "auto")
+    model = raw.get("model", "")
+    if not isinstance(model, str) or model and not MODEL_PATTERN.fullmatch(model):
+        raise ApiError(400, "bad_request", "请选择有效的 OpenRouter 模型")
     if (not isinstance(outputs, list) or not outputs or len(outputs) > len(MEETING_OUTPUTS)
             or any(output not in MEETING_OUTPUTS for output in outputs)
             or summary_length not in ("short", "medium", "detailed")
@@ -99,7 +143,7 @@ def _meeting_options(raw):
             or subtitle not in ("auto", "zh", "en")):
         raise ApiError(400, "bad_request", "请选择有效的稿件类型、语言和小结篇幅")
     return {"outputs": list(dict.fromkeys(outputs)), "summary_length": summary_length,
-            "speech_language": speech_language, "subtitle": subtitle}
+            "speech_language": speech_language, "subtitle": subtitle, "model": model}
 
 
 @bp.route("/meeting-topics", methods=["POST"], provide_automatic_options=False)
@@ -152,7 +196,7 @@ def submit_report():
         if (variant not in ("reading", "topic", "claims", "clips", "picked", "discuss")
                 or depth not in ("brief", "standard", "deep")
                 or not isinstance(focus, str) or len(focus) > 1500
-                or not isinstance(selected_model, str) or selected_model and not re.fullmatch(r"[A-Za-z0-9_./~:-]{1,160}", selected_model)
+                or not isinstance(selected_model, str) or selected_model and not MODEL_PATTERN.fullmatch(selected_model)
                 or type(days) is not int or not 1 <= days <= 365
                 or type(months) is not int or not 1 <= months <= 60):
             raise ApiError(400, "bad_request", "请选择有效的复盘类型、模型和时间范围")
@@ -163,7 +207,7 @@ def submit_report():
     else:
         if data.get("consent") is not True:
             raise ApiError(400, "bad_request", "请确认本次使用 OpenRouter 处理所选材料")
-        api_key = _api_key(data.get("api_key"), "OpenRouter")
+        api_key = _task_key(cipher, data.get("api_key"), "openrouter")
     links = data.get("links")
     link_text = data.get("link_text")
     if link_text is not None:
@@ -224,7 +268,7 @@ def submit_transcription():
         if request.form.get("consent") != "true":
             raise ApiError(400, "bad_request", "请确认将本次录音交给 OpenAI 转写")
         title = _title(request.form.get("title"))
-        api_key = _api_key(request.form.get("api_key"), "OpenAI")
+        api_key = _task_key(cipher, request.form.get("api_key"), "openai")
         upload = request.files.get("audio")
         if upload is None:
             raise ApiError(400, "bad_request", "请选择录音文件")
@@ -277,7 +321,7 @@ def submit_transcription_link():
     url = _https_url(body.get("url"))
     ext = audio.extension(urlsplit(url).path)
     title = _title(body.get("title"))
-    key = _api_key(body.get("api_key"), "OpenAI")
+    key = _task_key(cipher, body.get("api_key"), "openai")
     return jsonify(_enqueue(cipher, "transcribe", title, {"linked": True, "ext": ext},
                             json.dumps({"url": url, "key": key}))), 202
 

@@ -82,6 +82,7 @@ LOGGED_IN_PRIVATE = {
     ("reading.flags", "GET"), ("reading.update_flag", "PUT"), ("reading.read_jotting", "GET"),
     ("reading.save_jotting", "POST"), ("reading.save_jotting", "PUT"),
     ("reading.annotations", "GET"), ("reading.annotations", "PUT"),
+    ("workbench.update_settings", "PUT"),
     ("workbench.reports", "GET"), ("workbench.submit_report", "POST"), ("workbench.submit_transcription", "POST"),
     ("workbench.meeting_topics", "POST"), ("workbench.meeting_topics_result", "GET"),
     ("workbench.private_subscriptions", "GET"), ("workbench.add_subscription", "POST"),

@@ -224,6 +224,11 @@ def refresh(*, api_key: str = "", get_json: Optional[Callable] = None) -> dict:
         return cache
 
 
+def openrouter_options(models: list[tuple[str, str]] | None = None) -> list[dict]:
+    """不读个人设置或缓存，直接生成 OpenRouter 选项。"""
+    return build_options(models or BUILTIN_OPENROUTER, latest_aliases=True) + OPENROUTER_PICKS + OPENROUTER_COMMON
+
+
 def catalog(*, max_age: float = REFRESH_SECONDS, allow_fetch: bool = True,
             get_json: Optional[Callable] = None) -> dict:
     """给前端的目录。缓存超过 max_age 没检查过就先刷新一次（allow_fetch=False 时不联网）。"""
@@ -234,7 +239,7 @@ def catalog(*, max_age: float = REFRESH_SECONDS, allow_fetch: bool = True,
     orr = [tuple(x) for x in cache.get("openrouter") or []] or BUILTIN_OPENROUTER
     return {
         "api": build_options(api),
-        "openrouter": build_options(orr, latest_aliases=True) + OPENROUTER_PICKS + OPENROUTER_COMMON,
+        "openrouter": openrouter_options(orr),
         "source": {"api": "live" if cache.get("api") else "builtin",
                    "openrouter": "live" if cache.get("openrouter") else "builtin"},
         "updated_at": {"api": cache.get("api_at"), "openrouter": cache.get("openrouter_at")},

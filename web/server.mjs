@@ -57,6 +57,7 @@ const CLOUD_API_METHODS = new Map([
   ['/private/usage', ['GET']],
   ['/private/file', ['GET', 'PUT', 'DELETE']],
   ['/private/trash', ['GET']],
+  ['/workbench/settings', ['PUT']],
   ['/workbench/reports', ['GET', 'POST']],
   ['/workbench/meeting-topics', ['POST']],
   ['/workbench/transcriptions', ['POST', 'PUT']],

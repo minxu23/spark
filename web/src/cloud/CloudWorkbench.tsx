@@ -6,6 +6,8 @@ import CloudMine, { PrivateReader } from './CloudMine';
 import CloudFeedWorkspace from './CloudFeedWorkspace';
 import CloudReadingWorkspace from './CloudReadingWorkspace';
 import CloudPrivateFeeds from './CloudPrivateFeeds';
+import CloudWorkbenchSettings from './CloudWorkbenchSettings';
+import CloudModelField from './CloudModelField';
 import CloudTranscriptionQueue from './CloudTranscriptionQueue';
 import '../../../static/common/spark-nav.css';
 
@@ -75,9 +77,11 @@ export default function CloudWorkbench({ token, onExpired, onBack }: {
   const [searchText, setSearchText] = useState('');
   const [matches, setMatches] = useState<PrivateFile[] | null>(null);
   const [days, setDays] = useState(30);
-  const [defaultModel, setDefaultModel] = useState('');
   const isReport = mode === 'insight' || mode === 'review';
   const advanced = Boolean(listing?.workbench_tools);
+  const modelOptions = listing?.openrouter_models;
+  const accountModel = listing?.settings?.openrouter.model;
+  const defaultModelLabel = accountModel ? `使用账号默认模型（${accountModel}）` : '使用服务器默认模型';
   const isMeeting = mode === 'meeting';
   const isLinked = isMeeting && meetingSource === 'links';
   const pasted = isMeeting && !isLinked ? transcript.trim() : '';
@@ -248,6 +252,7 @@ export default function CloudWorkbench({ token, onExpired, onBack }: {
           summary_length: String(fields.get('summary-length') ?? 'medium'),
           speech_language: String(fields.get('speech-language') ?? 'original'),
           subtitle: String(fields.get('subtitle') ?? 'auto'),
+          ...(modelOptions?.length && requiresModel ? { model: String(fields.get('model') ?? '').trim() } : {}),
         } } : {}),
         ...(isReport && advanced ? { report_options: {
           variant: reviewType,
@@ -332,15 +337,9 @@ export default function CloudWorkbench({ token, onExpired, onBack }: {
             }} />}
           {mode === 'reading' && <CloudReadingWorkspace files={files} token={token} onExpired={onExpired} />}
           {mode === 'cleanup' && <CloudMine key={mode} tool={mode} token={token} onExpired={onExpired} />}
-          {mode === 'settings' && <section className="cloud-panel cloud-form" aria-label="系统设置">
-            <h2>系统设置</h2>
-            <p>工作台服务：{listing?.enabled ? '已连接' : '未启用'}</p>
-            <label htmlFor="workbench-default-model">本次会话默认的 OpenRouter 模型</label>
-            <input id="workbench-default-model" value={defaultModel} maxLength={160}
-              onChange={(event) => setDefaultModel(event.target.value)} placeholder="留空使用服务器默认模型" />
-            <p className="cloud-muted">应用到洞察和复盘。云端不保存模型密钥：每次提交任务时在表单里填一次，只用于这次任务，任务结束后清除。</p>
-            <a href="/cloud-reset">重设账号密码</a>
-          </section>}
+          {mode === 'settings' && <CloudWorkbenchSettings token={token} settings={listing?.settings} models={modelOptions}
+            enabled={Boolean(listing?.enabled)} onExpired={onExpired}
+            onSaved={(settings) => setListing((current) => current ? { ...current, settings } : current)} />}
           {(isReport || isMeeting) && listing?.enabled && <form key={mode} className="cloud-panel cloud-form" onSubmit={launch}>
             {isReport && <h2>{MODES[mode]}</h2>}
             {mode === 'review' && advanced && <>
@@ -385,8 +384,8 @@ export default function CloudWorkbench({ token, onExpired, onBack }: {
             {isReport && advanced && <>
               <label htmlFor="report-focus">{mode === 'review' && reviewType === 'discuss' ? '想讨论的问题' : '关注点（可选）'}</label>
               <textarea id="report-focus" name="focus" rows={3} maxLength={1500} disabled={busy} />
-              <label htmlFor="report-model">OpenRouter 模型（可选）</label>
-              <input id="report-model" name="model" maxLength={160} disabled={busy} defaultValue={defaultModel} />
+              <CloudModelField id="report-model" label="OpenRouter 模型" options={modelOptions}
+                fallback={defaultModelLabel} disabled={busy || pending} />
             </>}
             <label htmlFor="report-title">{isMeeting ? '会议标题' : '主题'}</label>
             {isMeeting ? <input id="report-title" name="title" maxLength={100} required disabled={busy}
@@ -527,12 +526,11 @@ export default function CloudWorkbench({ token, onExpired, onBack }: {
               </>}
             </fieldset>}
             {requiresModel && <>
-              <label htmlFor="report-api-key">本次使用的 OpenRouter API 密钥</label>
-              <input id="report-api-key" name="api_key" type="password" autoComplete="off" required disabled={busy || pending}
-                aria-describedby="report-api-key-note" />
-              <p id="report-api-key-note" className="cloud-muted">
-                云端不保存这把密钥：只用于这次任务，任务结束后清除。每次提交都要填写，其他设置页没有同一把钥匙的另一个入口。
-              </p>
+              {detailedMeeting && Boolean(modelOptions?.length) && <CloudModelField id="meeting-model"
+                label="OpenRouter 模型" options={modelOptions} fallback={defaultModelLabel} disabled={busy || pending} />}
+              <label htmlFor="report-api-key">OpenRouter API 密钥{listing.settings?.openrouter.configured ? '（留空使用已保存的密钥）' : ''}</label>
+              <input id="report-api-key" name="api_key" type="password" autoComplete="off"
+                required={!listing.settings?.openrouter.configured} disabled={busy || pending} />
               <label className="cloud-report-consent">
                 <input type="checkbox" name="consent" required disabled={busy || pending} />
                 我同意本次将所选材料交给 OpenRouter，结果保存在我的私有库。

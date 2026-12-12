@@ -373,3 +373,23 @@ def test_墓碑账号不能被启用_清除开始后私有库不再被写(env):
         store.set_status(c, tomb, "active")
     assert _row(env, A)["status"] == "disabled"
     c.close()
+
+
+def test_清除_保存的服务商钥匙密文也删掉_别人的不动(env):
+    """线上版本把用户的钥匙密文存在 private_workbench_settings。账号行留着（墓碑），外键级联不会触发，要显式删。"""
+    a, b = env["ids"][A], env["ids"][B]
+    c = _conn(env)
+    for acct in (a, b):
+        c.execute("INSERT INTO private_workbench_settings (account_id, provider, credential, model) VALUES (?, 'openrouter', ?, 'm')",
+                  (acct, b"\x01\x02"))
+        c.execute("INSERT INTO private_workbench_settings (account_id, provider, credential, model) VALUES (?, 'openai', ?, '')",
+                  (acct, b"\x03"))
+    c.commit()
+    c.close()
+    _close(env)
+    at = _row(env, A)["closing_at"]
+    c = _conn(env)
+    assert closing.run_due(c, str(env["root"]), now=at + 30 * DAY) == {"closed": 1, "failed": 0}
+    assert c.execute("SELECT COUNT(*) FROM private_workbench_settings WHERE account_id = ?", (a,)).fetchone()[0] == 0
+    assert c.execute("SELECT COUNT(*) FROM private_workbench_settings WHERE account_id = ?", (b,)).fetchone()[0] == 2
+    c.close()
