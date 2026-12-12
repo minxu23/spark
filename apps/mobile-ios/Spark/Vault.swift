@@ -358,6 +358,7 @@ final class Vault {
 
     private func write(_ data: Data, to path: String) throws {
         let url = fileURL(path)
+        diskTextCache.drop(path)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: url, options: .atomic)
     }
@@ -377,9 +378,15 @@ final class Vault {
 
     /// 本地文件本身
     func diskText(_ path: String) -> String? {
-        guard local[path] != nil, let data = try? Data(contentsOf: fileURL(path)) else { return nil }
-        return String(decoding: data, as: UTF8.self)
+        guard local[path] != nil else { return nil }
+        let url = fileURL(path)
+        let v = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+        let stamp = v.map { DiskTextCache.Stamp(modified: $0.contentModificationDate, size: $0.fileSize ?? -1) }
+        return diskTextCache.text(path, stamp: stamp) { DiskTextCache.decode(try? Data(contentsOf: url)) }
     }
+
+    /// 读盘文本的缓存（只在内存里）：ReaderShell 的计算属性每次重算都会读，不再每次读整个文件
+    @ObservationIgnored private var diskTextCache = DiskTextCache()
 
     /// 打开整理稿或文字记录时正在用流量、又设了只在 Wi-Fi 下载
     struct OnCellular: LocalizedError {
@@ -849,7 +856,10 @@ final class Vault {
             return url
         }
         guard let item = tree[path], let github, let data = try? await github.blob(item.sha) else { return nil }
-        try? write(data, to: path)
+        do { try write(data, to: path) } catch {
+            lastError = "文件存不到手机上：\(error.localizedDescription)"
+            return nil   // 没写成就不记成已下载
+        }
         local[path] = item.sha
         return url
     }
@@ -1037,6 +1047,7 @@ final class Vault {
                 let old = trash.filter { PhoneTrash.purgeable($0, deviceNow: device, networkNow: net) }
                 if !old.isEmpty { erase(old) }
             }
+            await retryPurgeResubmit()
             await runImagePurge()
         }
     }
@@ -1071,11 +1082,37 @@ final class Vault {
             guard !images.isEmpty else { continue }
             imagePurgeQueue = Array(Set(imagePurgeQueue + images)).sorted()
             guard ElsewhereDeleted.sendsPurge(deleteFailed: item.deleteFailed, elsewhere: item.elsewhere) else { continue }
-            Task {
-                _ = try? await submitTask((title: "彻底删除\(item.kind)的图片：\(item.title)",
-                                           task: ["type": "purge_images", "path": item.path, "images": images,
-                                                  "edited_at": Int64(Date().timeIntervalSince1970 * 1000)] as [String: Any]))
+            let spec = (title: "彻底删除\(item.kind)的图片：\(item.title)",
+                        task: ["type": "purge_images", "path": item.path, "images": images,
+                               "edited_at": Int64(Date().timeIntervalSince1970 * 1000)] as [String: Any])
+            Task { await submitPurge(spec) }
+        }
+    }
+
+    /// 交 purge_images 给电脑。交不出去（发件箱写不进）就记进待重交（存着，重启不丢），下次 purgeTrash 再交，不丢
+    private func submitPurge(_ spec: (title: String, task: [String: Any])) async {
+        do { _ = try await submitTask(spec) } catch {
+            lastError = "释放图片的任务没交出去，稍后自动重试：\(error.localizedDescription)"
+            let obj: [String: Any] = ["title": spec.title, "task": spec.task]
+            if let d = try? JSONSerialization.data(withJSONObject: obj), let t = String(data: d, encoding: .utf8) {
+                purgeResubmit.append(t)
             }
+        }
+    }
+
+    /// 没交出去的 purge_images 任务（JSON 文本：{title, task}）
+    private(set) var purgeResubmit: [String] = UserDefaults.standard.stringArray(forKey: "trash.purgeResubmit") ?? [] {
+        didSet { UserDefaults.standard.set(purgeResubmit, forKey: "trash.purgeResubmit") }
+    }
+
+    private func retryPurgeResubmit() async {
+        let pending = purgeResubmit
+        guard !pending.isEmpty else { return }
+        purgeResubmit = []
+        for t in pending {
+            guard let d = t.data(using: .utf8), let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+                  let title = o["title"] as? String, let task = o["task"] as? [String: Any] else { continue }
+            await submitPurge((title: title, task: task))
         }
     }
 
@@ -1456,8 +1493,12 @@ final class Vault {
     /// 每篇一条，存在 App 自己的 Application Support 里（不在电脑会整个盖掉的笔记库文件夹里），整个文件原子写
     private(set) var pending: [String: PendingEdits.Record] = Vault.loadPending() {
         didSet {
-            try? FileManager.default.createDirectory(at: Fixture.support(URL.applicationSupportDirectory), withIntermediateDirectories: true)
-            if let data = try? JSONEncoder().encode(pending) { try? data.write(to: Self.pendingURL, options: .atomic) }
+            do {
+                try FileManager.default.createDirectory(at: Fixture.support(URL.applicationSupportDirectory), withIntermediateDirectories: true)
+                try JSONEncoder().encode(pending).write(to: Self.pendingURL, options: .atomic)
+            } catch {
+                lastError = "待确认的修改存不上：\(error.localizedDescription)"
+            }
         }
     }
 
@@ -1786,11 +1827,11 @@ final class Vault {
     }
 
     /// 待交的论文 PDF 原件没了、副本还在：副本拷回原处（先拷成同文件夹的 .<名字>.restoring 再改名）。
-    /// 在发件箱的串行队列上等它做完：不跟后台的对账交错。拷不成也不放手（keepGenerated 照旧留着），副本不动
+    /// 放到发件箱的串行队列上做（不在主线程等）：排在后台对账前后，不交错。拷不成也不放手（keepGenerated 照旧留着），副本不动
     private func restorePDFFromOutbox(_ path: String) {
         guard let name = PDFOutbox.outboxName(path), let dir = SharedStore.groupDir("pdfs") else { return }
         let dst = fileURL(path)
-        Self.pdfOutboxQueue.sync {
+        Self.pdfOutboxQueue.async {
             let fm = FileManager.default
             let src = dir.appending(path: name)
             guard fm.fileExists(atPath: src.path), !fm.fileExists(atPath: dst.path) else { return }
@@ -1957,8 +1998,13 @@ final class Vault {
         generatedPending = []
         lastSync = nil
         headSHA = ""
+        headDate = nil
+        lastCable = nil          // 重连后同一份清单还要能收进来
+        cableStamp = []
+        lastSource = "GitHub"
         library = .empty
         libraryCache.clear()
+        diskTextCache.clear()
         github = nil
     }
 
@@ -2106,3 +2152,4 @@ final class NetClock {
         return nil
     }
 }
+

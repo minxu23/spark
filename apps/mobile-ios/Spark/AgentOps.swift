@@ -509,7 +509,7 @@ enum AgentOps {
 
     /// 交给电脑的 shas：勾选的篇写预览时那份的 sha，没勾的写 skipSha（电脑对不上就跳过）
     static func shas(for changes: [Change], selected: Set<String>) -> [String: String] {
-        Dictionary(uniqueKeysWithValues: changes.map { ($0.path, selected.contains($0.path) ? $0.sha : skipSha) })
+        Dictionary(changes.map { ($0.path, selected.contains($0.path) ? $0.sha : skipSha) }, uniquingKeysWith: { a, _ in a })
     }
 
     // MARK: 卡片上的字
