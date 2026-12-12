@@ -54,6 +54,17 @@ enum LLM {
                           apiBase: d.string(forKey: "llm.base.\(p.rawValue)") ?? "", key: key)
         }
 
+        /// 智能体对话用的配置（AgentModel.choose 的顺序）：设置里的智能体模型 → 内置默认 → 全局配置。别的功能不走这里
+        static func agent() -> Config? {
+            let d = UserDefaults.standard
+            let global = load()
+            guard let c = AgentModel.choose(provider: d.string(forKey: AgentModel.providerKey) ?? "", model: d.string(forKey: AgentModel.modelKey) ?? "",
+                                            globalProvider: global?.provider.rawValue, hasKey: { Provider(rawValue: $0).flatMap(readKey).map { !$0.isEmpty } ?? false }),
+                  let p = Provider(rawValue: c.provider), let key = readKey(p), !key.isEmpty else { return global }
+            let s = stored(p)
+            return Config(provider: p, model: c.model ?? s.model, apiBase: s.apiBase, key: key)
+        }
+
         /// 表单里现填的值拼成配置，不写任何地方（设置页「测试一下」用）。key 为空时沿用钥匙串里已有的；都没有返回 nil
         static func draft(provider p: Provider, model: String, apiBase: String, key: String) -> Config? {
             let typed = key.trimmingCharacters(in: .whitespacesAndNewlines)

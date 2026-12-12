@@ -408,8 +408,10 @@ def test_提示词_六种新操作_取数约束_拒绝三句():
         assert f'"action": "{a}"' in src, a
     assert "这个我做不了。" in src and "暂时没有替代办法。" in src
     assert "不道歉" in src
-    # 手机本机没有服务端的取数工具：只能按下面的清单做依据
-    assert "没有取数工具" in src and "read_section" not in src
+    # 手机本机有取数工具（AgentTools，四个）；读正文的 read_* 这一批没有，提示词里不写
+    assert "没有取数工具" not in src and "{tools}" in src and "AgentTools.promptText" in src
+    assert "read_section" not in src and "read_section" not in swift_src("Spark/AgentTools.swift")
+    assert "合并标签还没做" in src and "到 Mac 上说" not in src
     assert "不能用在播客单集和演讲上" in src
     assert "AgentCannotStore.shared" in src
 

@@ -7,7 +7,7 @@ import SwiftUI
 
 struct AgentRoute: Hashable {}
 
-/// 手机用的提示词（电脑 core/tag_organize.PROMPT 的精简版：去掉 merge、相近标签，条件和规则写法不变）
+/// 手机用的提示词（电脑 core/tag_organize.PROMPT 的精简版：去掉 merge、相近标签，条件和规则写法不变；取数工具说明在 AgentTools.promptText）
 enum AgentPrompt {
     static let template = """
     你是 {name}，帮用户整理 Spark 笔记库。笔记库里有剪藏、论文、播客、演讲、信息文章，每篇有若干标签。你看不到正文，也不能直接改文件：你只把用户的意思翻成指令，手机按指令在本地筛出文章、给用户看预览，用户点了「执行」才生效。
@@ -42,7 +42,7 @@ enum AgentPrompt {
     {"action": "clear_icon", "rel": "来源 rel"}
       清除来源自选的图标，回到原来的封面。
 
-    取数：你没有取数工具，只能用下面清单里的来源、标签、域名、文件夹、规则做依据。要看正文、要核对文章内容的事，你做不了，照拒绝话术说。
+    {tools}
 
     做不到的事，reply 写三句话，plans 留空：第一句以「这个我做不了。」开头，说清做不了什么；第二句说缺什么；第三句说能不能换办法，没有就写「暂时没有替代办法。」。不道歉，不绕弯。
 
@@ -58,7 +58,7 @@ enum AgentPrompt {
 
     规则：
     1. 标签照用户说的写，可以是新标签，不超过 20 个字，不用「AI」「人工智能」「科技」「技术」这类泛词。
-    2. 只能用上面这些动作、字段和条件。合并标签在手机上做不了，请用户到 Mac 上说。按正文内容筛、移动文章、改文件夹名、删除文章都做不了：按上面的三句话说明，plans 留空。
+    2. 只能用上面这些动作、字段和条件。合并标签还没做。按正文内容筛、移动文章、改文件夹名、删除文章都做不了：按上面的三句话说明，plans 留空。
     来源 rel 照「来源 rel」清单写。
     3. 来源名、域名、文件夹尽量照下面清单里的写法。
     4. 用户要改前面的某条指令，就拿「前面给过的指令」里那条改好，作为新的一条放进 plans；没改的不要重复给。
@@ -91,9 +91,19 @@ enum AgentPrompt {
 
     static let listMax = 120
     static let vocabMax = 300
-    static let historyMessages = 20
-    static let historyChars = 8000
-    static let messageChars = 2000
+    static let historyMessages = AgentHistory.messages
+    static let historyChars = AgentHistory.chars
+    static let messageChars = AgentHistory.messageChars
+
+    /// 带进提示词的对话：去掉拒绝话术，给取数结果留 AgentTools.minRoom 字
+    static func talkHistory(_ history: [(user: Bool, text: String)]) -> [(user: Bool, text: String)] {
+        AgentHistory.trimmed(history, limit: historyChars - AgentTools.minRoom)
+    }
+
+    /// 取数结果合计能给多少字（同电脑：对话加数据不超过 historyChars）
+    static func dataBudget(_ history: [(user: Bool, text: String)]) -> Int {
+        max(0, historyChars - talkHistory(history).reduce(0) { $0 + $1.text.count })
+    }
 
     static func counted(_ c: [String: Int]) -> String {
         let rows = c.sorted { $0.value != $1.value ? $0.value > $1.value : OrganizeRules.less($0.key, $1.key) }.prefix(listMax)
@@ -116,18 +126,16 @@ enum AgentPrompt {
             .map { "\($0.key)（\($0.value)）" }.joined(separator: "、")
         let rels = store.sources.prefix(listMax).map { "\(String($0.rel.prefix(80)))（\(String($0.name.prefix(40)))，\($0.kind)，\($0.count)）" }.joined(separator: "、")
         let rules = store.rules.map { "- \($0.id)「\(String($0.name.prefix(40)))」：\(OrganizeRules.describe($0.whereJSON))" }.joined(separator: "\n")
-        var msgs = history.suffix(historyMessages).map { ($0.user, String($0.text.prefix(messageChars))) }
-        while msgs.count > 1 && msgs.reduce(0, { $0 + $1.1.count }) > historyChars { msgs.removeFirst() }
-        let talk = msgs.map { "\($0.0 ? "用户" : "智能体")：\($0.1)" }.joined(separator: "\n")
+        let talk = talkHistory(history).map { "\($0.user ? "用户" : "智能体")：\($0.text)" }.joined(separator: "\n")
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd"
         let fill = ["{name}": name, "{today}": f.string(from: .now), "{vocab}": vocab.isEmpty ? "（还没有）" : vocab,
                     "{sources}": counted(sources), "{rels}": rels.isEmpty ? "（没有）" : rels, "{domains}": counted(domains), "{folders}": counted(folders),
-                    "{rules}": rules.isEmpty ? "（还没有）" : rules, "{plans}": plans.isEmpty ? "（还没有）" : plans.suffix(16).joined(separator: "\n"),
+                    "{rules}": rules.isEmpty ? "（还没有）" : rules, "{tools}": AgentTools.promptText, "{plans}": plans.isEmpty ? "（还没有）" : plans.suffix(16).joined(separator: "\n"),
                     "{history}": talk]
         var out = "", rest = Substring(template)
-        while let r = rest.range(of: #"\{(name|today|vocab|sources|rels|domains|folders|rules|plans|history)\}"#, options: .regularExpression) {
+        while let r = rest.range(of: #"\{(name|today|vocab|sources|rels|domains|folders|rules|tools|plans|history)\}"#, options: .regularExpression) {
             out += rest[..<r.lowerBound]
             out += fill[String(rest[r])] ?? ""
             rest = rest[r.upperBound...]
@@ -170,6 +178,8 @@ final class AgentChat {
     static let shared = AgentChat()
     var messages: [AgentMessage] = []
     var thinking = false
+    /// 正在本机取数时的一句（「正在查文章…」），查完是 nil
+    var toolStatus: String?
     /// 这一轮是被「停下」中止的
     var stopped = false
     /// 这一轮发出去的时间（等待状态显示已等的秒数）
@@ -209,8 +219,13 @@ final class AgentChat {
         }
         let prompt = AgentPrompt.build(name: store.agentName, store: store, history: history, plans: earlier)
         let text: String
+        defer { toolStatus = nil }
         do {
-            text = try await Self.reply(prompt, said: said)
+            let data = AgentToolData(entries: store.members.map(\.full).filter { !$0.type.isEmpty },
+                                     sources: store.sources.map { .init(rel: $0.rel, name: $0.name, kind: $0.kind, count: $0.count) },
+                                     resolve: { [index = store.tagIndex] in index.resolve($0) })
+            text = try await AgentLoop.run(prompt: prompt, budget: AgentPrompt.dataBudget(history), data: data,
+                                           ask: { try await Self.reply($0, said: said) }, status: { self.toolStatus = $0 }).answer
         } catch is CancellationError {
             stopped = true
             return
@@ -256,7 +271,7 @@ final class AgentChat {
             return FixtureAgent.reply(said)
         }
         #endif
-        guard let cfg = LLM.Config.load() else { throw NoModel() }
+        guard let cfg = LLM.Config.agent() else { throw NoModel() }
         return try await LLM.complete(prompt, config: cfg, maxTokens: 4000, timeout: 180)
     }
 
@@ -328,7 +343,7 @@ struct AgentChatView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 8) {
                                 ProgressView()
-                                Text("\(store.agentName) 在想…  \(secs) 秒").foregroundStyle(p.ink2)
+                                Text("\(chat.toolStatus ?? "\(store.agentName) 在想…")  \(secs) 秒").foregroundStyle(p.ink2)
                                 Button("停下") { chat.stop() }.foregroundStyle(p.accent).buttonStyle(.plain)
                             }
                             if secs > 15 { Text("还在等模型回复").font(.system(size: 12.5)).foregroundStyle(p.ink2) }

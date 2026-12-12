@@ -10,6 +10,9 @@ struct ModelSettingsView: View {
     @State private var model = ""
     @State private var quality = ""
     @State private var apiBase = ""
+    /// 智能体用的模型：空串 = 默认（OpenRouter 的 Gemini 3.8 Flash）。改了马上存 UserDefaults，不跟下面的「保存」
+    @State private var agentProvider = UserDefaults.standard.string(forKey: AgentModel.providerKey) ?? ""
+    @State private var agentModel = UserDefaults.standard.string(forKey: AgentModel.modelKey) ?? ""
     @State private var hasKey = false
     @State private var testing = false
     @State private var note: String?
@@ -64,6 +67,32 @@ struct ModelSettingsView: View {
                     Text("只在点「重写摘要」时用，文章和论文都算。调用失败时改用上面的模型。新收的、批量的照旧用上面的模型。")
                 }
 
+                Section {
+                    Picker("用哪家", selection: $agentProvider) {
+                        Text("默认（OpenRouter）").tag("")
+                        ForEach(LLM.Provider.allCases) { Text($0.label).tag($0.rawValue) }
+                    }
+                    TextField("留空：\(agentProvider.isEmpty || agentProvider == "openrouter" ? AgentModel.defaultModel : "那一家上面填的模型")", text: $agentModel)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(agentSuggestions, id: \.self) { m in
+                                Button(m) { agentModel = m }
+                                    .font(.system(size: 12.5)).padding(.horizontal, 10).frame(minHeight: 32)
+                                    .foregroundStyle(agentModel == m ? p.paper : p.accent)
+                                    .background(agentModel == m ? p.accent : .clear, in: Capsule())
+                                    .overlay(Capsule().stroke(p.accent))
+                                    .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .contentMargins(.horizontal, 0, for: .scrollContent)
+                } header: { Text("智能体模型") } footer: {
+                    Text("只管智能体对话，摘要等功能照上面的模型。默认用 OpenRouter 的 \(AgentModel.defaultModel)，要有 OpenRouter 的 Key；没有就用上面的模型。")
+                }
+                .onChange(of: agentProvider) { _, v in UserDefaults.standard.set(v, forKey: AgentModel.providerKey) }
+                .onChange(of: agentModel) { _, v in UserDefaults.standard.set(v.trimmingCharacters(in: .whitespacesAndNewlines), forKey: AgentModel.modelKey) }
+
                 if provider != .anthropic {
                     Section {
                         TextField(provider == .openrouter ? LLM.Config.openrouterBase : "https://api.deepseek.com/v1", text: $apiBase)
@@ -102,6 +131,11 @@ struct ModelSettingsView: View {
                 }
             }
         }
+    }
+
+    /// 智能体模型的备选：选了哪家就用哪家的，默认档用 OpenRouter 的
+    private var agentSuggestions: [String] {
+        (LLM.Provider(rawValue: agentProvider) ?? .openrouter).suggestedModels
     }
 
     /// 能试的条件：有 Key（新填的或钥匙串里已有的）；第三方接口还要接口地址和模型名
