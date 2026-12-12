@@ -92,7 +92,9 @@ cmd_start() {
 	fi
 
 	export SPARK_NO_BROWSER=1 SPARK_CLOUD_DATA="$DATA" PYTHONUNBUFFERED=1
-	spawn api "$PY" "$ROOT/bin/spark-cloud" api --domain "$DOMAIN" --port "$API_PORT"
+	# 接口也要读这把钥匙，否则网页显示「这台服务器尚未启用云端工作台」，订阅建议等入口不出现
+	SPARK_CLOUD_REPORT_KEY_FILE="$BASE/report.key" \
+		spawn api "$PY" "$ROOT/bin/spark-cloud" api --domain "$DOMAIN" --port "$API_PORT"
 	# worker 要一把模型钥匙才肯起：给一个占位字符串，不是真钥匙；本环境里没有自动检查的订阅，不会联网
 	SPARK_CLOUD_OPENROUTER_API_KEY="local-dev-placeholder" \
 		spawn worker "$PY" "$ROOT/bin/spark-cloud" worker --model local-none
