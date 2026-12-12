@@ -98,13 +98,15 @@ def test_区分词_徽记_按名字挑(lib):
     assert e.label_words("2026 OCP Global Summit") == ["OCP", "Global"]
     assert e.label_words("All-In Summit 2026") == ["All-In", "Summit"]
     assert e.label_words("Dreamforce 2026 Main Stage") == ["Dreamforce"]
-    assert e.label_words("红杉 - Own Your Intelligence") == ["红杉"]
+    assert e.label_words("红杉 - Own Your Intelligence") == ["红杉", "Own", "Intelligence"]
+    assert e.label_words("Oracle Health and Life Sciences Summit 2026") == ["Oracle", "Health", "Life Sciences"]
+    assert e.year_of("All-In Summit 2026") == "2026" and e.year_of("Lex Fridman") == ""
     assert e.family("All-In Davos 2026") == e.family("All-In Liquidity Summit 2026") == "all-in"
     assert e.family("AI Ascent 2026") == "ascent" and e.family("Mistral - AI Now Summit 2026") == "mistral"
     assert e.pick_emblem("All-In Davos 2026") == "peaks" and e.pick_emblem("All-In Liquidity Summit 2026") == "drop"
     assert e.pick_emblem("2026 OCP Global Summit") == "globe" and e.pick_emblem("Agentic AI Summit 2026") == "nodes"
     svg = icons.candidates("播客/Lex Fridman")[0]["svg"]
-    assert ">LEX<" in svg and ">FRIDMAN<" in svg
+    assert ">Lex<" in svg and ">Fridman<" in svg    # 保持原来的大小写，不全大写
     assert "<text" in icons.candidates("播客/硅谷101")[0]["svg"]    # 汉字名也放字
 
 

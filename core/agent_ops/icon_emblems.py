@@ -19,7 +19,7 @@ WHITE = (255, 255, 255)
 
 # 区分词里不算数的词；全拉丁名字才用它们筛
 _FILLER = {"summit", "symposium", "conference", "main", "stage", "track", "future", "technologies", "technology",
-           "now", "and", "the", "of", "for", "in", "school", "annual", "keynote", "series", "show", "podcast"}
+           "now", "and", "the", "of", "for", "in", "your", "our", "to", "a", "school", "annual", "keynote", "series", "show", "podcast"}
 _FAMILY_SKIP = _FILLER | {"ai", "global", "apac", "emea", "us", "world"}
 
 
@@ -37,19 +37,27 @@ def cjk(folder: str) -> str:
 
 
 def label_words(folder: str) -> list:
-    """图标下面的区分词，最多两个。All-In Summit 这种只剩一个词的，把 Summit 补回来。"""
+    """图标下面的区分词（保持原来的大小写），最多三行。
+    一个词一行；词多于三个，多出来的并进最后一行（Life Sciences）。只剩一个词的 Summit 之类补回来。
+    汉字开头的名字：汉字名一行，后面接最多两个拉丁区分词。"""
     ws = words(folder)
     keep = [w for w in ws if w.lower() not in _FILLER]
-    if len(keep) < 2 and len(ws) > len(keep):
+    zh = cjk(folder)
+    if zh and folder.strip()[:1] in zh:
+        keep = [zh[:4]] + keep[:2]
+    elif len(keep) < 2 and len(ws) > len(keep):
         extra = [w for w in ws if w.lower() in ("summit", "symposium", "conference")]
         keep = keep + extra[:1]
-    if not keep:
-        zh = cjk(folder)
-        return [zh[:4]] if zh else []
-    zh = cjk(folder)
-    if zh and len(keep) >= 1 and folder.strip()[:1] in zh:      # 汉字开头：汉字名当主词
-        return [zh[:4]]
-    return keep[:2]
+    if not keep and zh:
+        keep = [zh[:4]]
+    if len(keep) > 3:
+        keep = keep[:2] + [" ".join(keep[2:])]
+    return keep
+
+
+def year_of(folder: str) -> str:
+    m = re.search(r"(?<!\d)(20\d\d)(?!\d)", folder)
+    return m.group(1) if m else ""
 
 
 def family(folder: str) -> str:
@@ -223,41 +231,45 @@ def design(k: int, folder: str, fit) -> dict:
     fam = family(folder)
     h = _hue(fam)
     emb = pick_emblem(folder)
-    labels = [w.upper() for w in label_words(folder)]
+    lines = label_words(folder)
+    year = year_of(folder)
     clip = ("rrect", (14, 14, 242, 242, 58))
     if k == 0:       # 色底，徽记在上，字在下面的深色带里
         base, band = _rgb(h, .58, .42), _rgb(h, .62, .27)
-        items = [("rect", (0, 0, SIZE, SIZE), base), ("rect", (0, 158, SIZE, SIZE), band)]
-        items += _emblem_items(emb, 128, 88, 1.18, WHITE + (245,), base, _rgb(h, .9, .8))
-        text_top, text_bot, fg = 166, 236, WHITE
+        items = [("rect", (0, 0, SIZE, SIZE), base), ("rect", (0, 138, SIZE, SIZE), band)]
+        items += _emblem_items(emb, 128, 76, 1.0, WHITE + (245,), base, _rgb(h, .9, .8))
+        text_top, text_bot = 142, 238
     elif k == 1:     # 深色底，徽记用亮色
         base = _rgb(h, .35, .13)
-        glow = _rgb(h, .6, .2)
-        items = [("rect", (0, 0, SIZE, SIZE), base), ("circle", (128, 86, 104), glow)]
-        items += _emblem_items(emb, 128, 88, 1.18, _rgb(h, .85, .66) + (255,), base, _rgb(h, .9, .86))
-        text_top, text_bot, fg = 166, 236, WHITE
-    else:            # 两色斜分，徽记大一些，字压在徽记下面
+        items = [("rect", (0, 0, SIZE, SIZE), base), ("circle", (128, 74, 92), _rgb(h, .6, .2))]
+        items += _emblem_items(emb, 128, 76, 1.0, _rgb(h, .85, .66) + (255,), base, _rgb(h, .9, .86))
+        text_top, text_bot = 142, 238
+    else:            # 两色斜分，徽记大一些
         base, other = _rgb(h, .6, .45), _rgb((h + .08) % 1.0, .6, .3)
         items = [("rect", (0, 0, SIZE, SIZE), base), ("poly", [(256, 0), (256, 256), (0, 256)], other)]
-        items += _emblem_items(emb, 128, 94, 1.34, WHITE + (240,), other, _rgb((h + .08) % 1.0, .85, .82))
-        text_top, text_bot, fg = 170, 238, WHITE
-    items += _label_items(labels, text_top, text_bot, fit, fg)
+        items += _emblem_items(emb, 128, 80, 1.12, WHITE + (240,), other, _rgb((h + .08) % 1.0, .85, .82))
+        text_top, text_bot = 148, 240
+    items += _label_items(lines, year, text_top, text_bot, fit)
     return {"clip": clip, "items": items}
 
 
-def _label_items(labels: list, top: int, bot: int, fit, fg) -> list:
-    """一行或两行字，居中，按宽度缩字号。"""
-    if not labels:
+def _label_items(lines: list, year: str, top: int, bot: int, fit) -> list:
+    """两到三行字，居中，保持原来的大小写；年份放最后一行，小一点、淡一点。"""
+    rows = [(w, 1.0) for w in lines] + ([(year, .72)] if year else [])
+    if not rows:
         return []
-    n = len(labels)
+    n = len(rows)
+    gap = 3
     avail = bot - top
-    gap = 4
-    cap = min(46, (avail - gap * (n - 1)) // n)
-    sizes = [fit(w, cap, 204) for w in labels]
+    cap = min(40, (avail - gap * (n - 1)) // n)
+    sizes = []
+    for w, a in rows:
+        c = cap if a == 1.0 else max(18, int(cap * .7))
+        sizes.append(fit(w, c, 184))
     total = sum(sizes) + gap * (n - 1)
     y = top + (avail - total) // 2
     out = []
-    for w, sz in zip(labels, sizes):
-        out.append(("text", (128, y + sz // 2, w, sz), fg + (255,)))
+    for (w, a), sz in zip(rows, sizes):
+        out.append(("text", (128, y + sz // 2, w, sz), WHITE + (int(255 * a),)))
         y += sz + gap
     return out
