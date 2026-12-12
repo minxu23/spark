@@ -16,7 +16,9 @@ os.environ.setdefault("SPARK_NO_BROWSER", "1")
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 MAC = ROOT / "apps" / "macos" / "Sources" / "Spark"
 SF_SYMBOLS = {"square.grid.2x2", "person.crop.square", "doc.text", "doc.richtext", "chart.bar.doc.horizontal", "dot.radiowaves.up.forward"}
-CLOUD_FILES = ["CloudLogic.swift", "CloudModel.swift", "CloudView.swift", "CloudPrivate.swift"]
+CLOUD_FILES = ["CloudLogic.swift", "CloudModel.swift", "CloudView.swift", "CloudPrivate.swift",
+               "CloudNotesLogic.swift", "CloudNotesModel.swift", "CloudNotesView.swift",   # M6：公共文章上的笔记界面
+               "CloudAccountLogic.swift", "CloudAccountModel.swift", "CloudAccountView.swift"]   # M7：导出我的数据、注销账号、取消注销
 
 
 def _code_lines(name):
@@ -334,3 +336,57 @@ def test_渲染页里图片地址是spark_cloud_img_且Swift检查认得(tmp_pat
                        capture_output=True, text=True, timeout=600)
     assert p.returncode == 0, (p.stdout + p.stderr)[-2000:]
     assert "Executed 1 test" in p.stdout + p.stderr and "skipped" not in (p.stdout + p.stderr).lower().split("executed")[-1]
+
+
+def test_静态_公共文章笔记界面_M6():
+    """划线、批注、读后感：只对公共库的条目；页面脚本是随 App 打包的固定文字，不放宽 CSP，文字不进 innerHTML。"""
+    model = _text("CloudModel.swift")
+    # 只在公共文章 ready 之后取笔记；「我的」里的文件和换文章都先清掉
+    assert "if case .pub = target { self.notes.begin(path: path, markdown: text) }" in model
+    assert model.count("notes.reset()") >= 3
+    assert "CloudNotesScript.library" in _block(model, "final class CloudReaderPane")
+    # 导航门没有被改：放行判断的条数不变（见上面的 test_静态_导航策略_默认取消）
+    view = _text("CloudView.swift")
+    assert "if meta.pub { CloudNotesBar(notes: model.notes) }" in view
+    assert "if model.meta?.pub == true { CloudNotesDock(notes: model.notes) }" in view
+    # 脚本：不用 innerHTML 一类，提示条用 textContent，样式用构造的样式表
+    js = _text("CloudNotesScript.swift")
+    for bad in ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function", "fetch(", "XMLHttpRequest", "WebSocket", "sendBeacon"]:
+        assert bad not in js, bad
+    assert "textContent" in js and "adoptedStyleSheets" in js and "CSS.highlights" in js
+    # 只认固定的几个函数名；参数走 JSON 转义
+    assert 'contains(fn)' in js and "jsonLiteral" in js
+    # 新文件不碰令牌、不读写钥匙串；日志不写笔记原文
+    for name in ["CloudNotesLogic.swift", "CloudNotesModel.swift", "CloudNotesView.swift", "CloudNotesScript.swift"]:
+        t = _text(name)
+        assert not re.search(r"\b(print|debugPrint|NSLog|os_log|dump)\(|Logger\(", t), name
+        assert "CloudSession" not in t and "CloudTokenStore" not in t, name
+    # 设置：「···」菜单里的开关，服务器不支持时不显示
+    side = (MAC / "SidebarView.swift").read_text(encoding="utf-8")
+    assert "CloudSocialToggle(social: cloud.social)" in side
+    assert "计入「N 人划过」" in (MAC / "CloudNotesLogic.swift").read_text(encoding="utf-8")
+    # 昵称：公开要先有昵称，沿用 CloudNicknameSheet，关掉后重试一次
+    assert "onDismiss: { cloud.notes.nicknameSheetClosed() }) { CloudNicknameSheet() }" in view
+    # 不做批 8 的整篇替换划线（PUT /public-notes/highlights）
+    for name in ["CloudNotesModel.swift", "CloudNotesView.swift", "CloudNotesLogic.swift"]:
+        assert "public-notes/highlights" not in _text(name) and "replaceHighlights" not in _text(name), name
+
+
+def test_静态_账号导出和注销界面_M7():
+    """云端页在注销中换成注销中页；保存位置的文件操作只在 ExportSaver.swift；详细的接线检查在 tests/test_cloud_account_client.py。"""
+    view = _text("CloudView.swift")
+    assert "case .content where session.closing != nil:" in view
+    assert "CloudClosingPage(model: model, closing: c)" in view
+    # 退出登录、换服务器时丢掉没做完的导出和表单
+    model = _text("CloudModel.swift")
+    assert "accountFlow.sessionChanged()" in _block(model, "func logout()")
+    assert "model.accountFlow.sessionChanged()" in view
+    # 文件操作（移动 zip）只在 ExportSaver.swift，它不碰会话和令牌
+    saver = _text("ExportSaver.swift")
+    assert "moveItem" in saver and "NSSavePanel()" in saver
+    assert not re.search(r"Cloud(Store|Session|Model|Reader)|Bearer|SecItem", saver)
+    # 菜单：注销中时订阅目录、昵称、开关都不可用（它们会发被拒的请求）
+    side = (MAC / "SidebarView.swift").read_text(encoding="utf-8")
+    assert "CloudAccountLogic.menu(loggedIn: a.loggedIn, closing: closing, exporting: cloud.accountFlow.exporting)" in side
+    assert "if menu.others { CloudSocialToggle(social: cloud.social) }" in side
+    assert 'Button("订阅目录…") { cloud.showFollows = true }.disabled(!menu.others)' in side

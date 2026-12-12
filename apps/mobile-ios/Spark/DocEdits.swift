@@ -485,6 +485,10 @@ struct MarkableText: UIViewRepresentable {
     let onUnmark: ([Piece]) -> Void                     // 取消选区碰到的划线（每项里选中的范围）
     var onAnnotate: (([Piece]) -> Void)? = nil          // 给选中的字写批注
     var onOpenURL: ((URL) -> Void)? = nil               // 点了批注号这类站内链接
+    /// 云端公共文章（CloudNotesViews.swift）：选中后的菜单是「划线」「批注…」，底色按 CloudMarkAttr 画，
+    /// 点「N 人划过」交给 onPeople；文章作者自己的「==」不画底色。本地笔记库的文章不开
+    var cloud = false
+    var onPeople: ((Int) -> Void)? = nil
 
     /// 文章页要滚到某一块（object 是块的下标）：落在一个多段文本框中间的，由这个文本框自己滚到那一段
     static let scrollToBlock = Notification.Name("spark.scrollToBlock")
@@ -565,6 +569,8 @@ struct MarkableText: UIViewRepresentable {
 
     /// 批注号：值是「spark-note:编号」。不走系统的链接（链接的颜色统一、藏不掉那个字符），点按由这里自己接
     static let noteKey = NSAttributedString.Key("spark.note")
+    /// 「N 人划过」：值是人数（云端公共文章）
+    static let peopleKey = NSAttributedString.Key("spark.people")
     /// 引用：值是这段引用是文章的第几块；PenTextView 按它画左边的竖线
     static let quoteKey = NSAttributedString.Key("spark.quote")
     /// 批注号前后垫的细空格（只为了排版，原文里没有，取选中的字时要去掉）
@@ -762,7 +768,13 @@ struct MarkableText: UIViewRepresentable {
                 continue
             }
             if let url = run.link { attrs[.link] = url }
-            if run.backgroundColor != nil { attrs[.backgroundColor] = Self.markColor }
+            if cloud {
+                if let m = run[CloudMarkAttr.self] {
+                    attrs[.backgroundColor] = m.uiColor
+                    if m == .note { attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue }
+                    if case .people(let n) = m { attrs[Self.peopleKey] = n }
+                }
+            } else if run.backgroundColor != nil { attrs[.backgroundColor] = Self.markColor }
             out.append(NSAttributedString(string: piece, attributes: attrs))
         }
     }
@@ -779,6 +791,11 @@ struct MarkableText: UIViewRepresentable {
             guard let tr = v.characterRange(at: pt) else { return }
             let i = v.offset(from: v.beginningOfDocument, to: tr.start)
             let text = v.attributedText!
+            // 云端公共文章：只认「N 人划过」，点一下报人数；别的不弹菜单
+            if parent?.cloud == true {
+                if i >= 0, i < text.length, let n = text.attribute(MarkableText.peopleKey, at: i, effectiveRange: nil) as? Int { parent?.onPeople?(n) }
+                return
+            }
             // 点在气泡上（它小，左右各让两个字符的位置）：打开这条批注
             for j in [i, i - 1, i + 1, i - 2, i + 2] where j >= 0 && j < text.length {
                 if let url = text.attribute(MarkableText.noteKey, at: j, effectiveRange: nil) as? URL { parent?.onOpenURL?(url); return }
@@ -986,6 +1003,21 @@ struct MarkableText: UIViewRepresentable {
 
         func textView(_ v: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
             guard let parent, range.length > 0 else { return nil }
+            if parent.cloud {
+                let sel = pieces(v, range)
+                guard !sel.isEmpty else { return nil }
+                var items: [UIMenuElement] = [UIAction(title: "划线", image: UIImage(systemName: "highlighter")) { [weak v] _ in
+                    v?.selectedRange = NSRange(location: range.location, length: 0)
+                    parent.onMark(sel)
+                }]
+                if let annotate = parent.onAnnotate {
+                    items.append(UIAction(title: "批注…", image: UIImage(systemName: "square.and.pencil")) { [weak v] _ in
+                        v?.selectedRange = NSRange(location: range.location, length: 0)
+                        annotate(sel)
+                    })
+                }
+                return UIMenu(children: items + suggestedActions)
+            }
             // 选中范围碰到的已划的字
             let hit = marked(v, range).hits
             let sel = pieces(v, range)

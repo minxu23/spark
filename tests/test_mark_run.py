@@ -21,7 +21,7 @@ import pytest
 ROOT = os.path.join(os.path.dirname(__file__), "..", "apps", "mobile-ios", "Spark")
 SHARED = os.path.join(os.path.dirname(__file__), "..", "apps", "mobile-ios", "Shared")
 FILES = [os.path.join(ROOT, n) for n in ("MarkRule.swift", "MarkRun.swift", "MarkAnchor.swift", "InlineSource.swift", "PathRules.swift",
-                                          "ReaderFeatures.swift", "ReaderPlace.swift")]
+                                          "ReaderFeatures.swift", "ReaderPlace.swift", "CloudNoteSentinel.swift")]
 
 
 def _read(name):

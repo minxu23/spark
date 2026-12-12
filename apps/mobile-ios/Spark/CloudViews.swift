@@ -22,6 +22,8 @@ struct CloudSettingsCard: View {
     @State private var confirmChange = false
     @State private var confirmLogout = false
     @State private var editNickname = false
+    @State private var showExport = false
+    @State private var passwordSheet: CloudPasswordSheet.Mode?
 
     /// 填的地址规范化以后跟已存的是不是同一个
     private var pending: Bool {
@@ -52,8 +54,15 @@ struct CloudSettingsCard: View {
                 if session.loggedIn {
                     divider
                     HStack { Text("已登录：\(session.email)").lineLimit(1); Spacer() }.frame(minHeight: 48)
+                    // 注销中：昵称、N 人划过会发请求（被拒），不显示；换成注销状态和取消入口
+                    let rows = CloudAccountRules.rows(loggedIn: true, closing: session.closing != nil, exporting: false)
+                    if let c = session.closing {
+                        divider
+                        Text(c.purgeDay.isEmpty ? "账号注销中" : "账号注销中，\(CloudAccountRules.dayText(c.purgeDay)) 清除")
+                            .foregroundStyle(p.danger).fixedSize(horizontal: false, vertical: true).padding(.vertical, 12)
+                    }
                     // 服务器没有昵称功能、还没问到：不显示
-                    if session.nickname != .unsupported && session.nickname != .unknown {
+                    if rows.others && session.nickname != .unsupported && session.nickname != .unknown {
                         divider
                         Button { editNickname = true } label: {
                             HStack {
@@ -66,6 +75,7 @@ struct CloudSettingsCard: View {
                         }
                         .buttonStyle(.plain)
                     }
+                    if rows.others && session.nickname != .unsupported { CloudSocialRow() }
                     if session.tokenOnlyInMemory {
                         divider
                         Text(CloudSession.tokenOnlyInMemoryNotice).font(.system(size: 13)).foregroundStyle(p.danger).padding(.vertical, 10)
@@ -73,6 +83,16 @@ struct CloudSettingsCard: View {
                     if let exp = session.expiresAt {
                         divider
                         HStack { Text("登录有效期到 \(exp.formatted(cloudDateStyle))").foregroundStyle(p.ink2); Spacer() }.frame(minHeight: 48)
+                    }
+                    divider
+                    action(CloudAccountRules.exportTitle) { showExport = true }
+                    if rows.close {
+                        divider
+                        action(CloudAccountRules.closeTitle, destructive: true) { passwordSheet = .close }
+                    }
+                    if rows.cancel {
+                        divider
+                        action(CloudAccountRules.cancelTitle) { passwordSheet = .cancel }
                     }
                     divider
                     action("退出登录", destructive: true) { confirmLogout = true }
@@ -100,7 +120,12 @@ struct CloudSettingsCard: View {
         }
         .sheet(item: $sheet) { CloudAuthSheet(mode: $0) }
         .sheet(isPresented: $editNickname) { CloudNicknameSheet() }
-        .task(id: session.generation) { await session.refreshAccount() }
+        .sheet(isPresented: $showExport) { CloudExportSheet() }
+        .sheet(item: $passwordSheet) { CloudPasswordSheet(mode: $0) }
+        .task(id: session.generation) {
+            await CloudAccountGate.shared.check()              // 先问是不是注销中：是就别再发会被拒的请求
+            if session.closing == nil { await session.refreshAccount() }
+        }
         .confirmationDialog("换了服务器地址，会退出登录并清掉云端内容的缓存，要重新登录。", isPresented: $confirmChange, titleVisibility: .visible) {
             Button("换地址", role: .destructive) { apply() }
         }
@@ -259,7 +284,21 @@ struct CloudView: View {
     @AppStorage("cloud.tab") private var tabRaw = CloudKinds.defaultTab
     private var tab: String { CloudKinds.shown(tabRaw, catalog: store.catalog) }
 
+    /// 注销中：整个云端区换成注销中页。进页先问一次 GET /account，问完才显示内容
     var body: some View {
+        Group {
+            if session.loggedIn && session.closing != nil {
+                CloudClosingPage().navigationTitle("云端")
+            } else if CloudAccountGate.shared.pending {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity).pageStyle().navigationTitle("云端")
+            } else {
+                content
+            }
+        }
+        .task(id: session.generation) { await CloudAccountGate.shared.check() }
+    }
+
+    private var content: some View {
         List {
             if !session.loggedIn {
                 loggedOut
@@ -693,33 +732,27 @@ struct CloudArticleView: View {
     /// 播客单集正在读的那份稿子；nil 是条目的主文件（ref.path）。推荐始终推主文件
     @State private var reading: String?
     @State private var pageWidth: CGFloat = 0
+    /// 公共文章的笔记（「我的」里的文件没有）。取不到时 nil 或 available == false，界面不显示笔记
+    @State private var notes: CloudNotesModel?
+    @State private var raw = ""
+    @State private var mathy = false
+    @State private var showNotes = false
+    @State private var jumpRow: Int?
+    @State private var toast: (id: UUID, text: String)?
     @Environment(\.dismiss) private var dismiss
+
+    /// 能划线、批注：公共文章、取到了笔记、不是带公式的（整篇交给网页排，选不了字）
+    private var noting: Bool { !ref.priv && notes?.available == true && !mathy }
 
     private var files: [CloudEpisodeFile] { ref.priv || ref.episodeFiles.count < 2 ? [] : ref.episodeFiles }
     private var current: String { reading ?? ref.path }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Text(ref.title).font(.heading(24)).foregroundStyle(p.ink)
-                if !ref.meta.isEmpty { Text(ref.meta).font(.system(size: 13)).foregroundStyle(p.ink2) }
-                if cached { Text("没连上网，显示上次看过的内容").font(.system(size: 13)).foregroundStyle(p.ink2) }
-                if let error {
-                    Text(error).foregroundStyle(error.hasPrefix(CloudMineRules.notOpenableText) ? p.ink2 : p.danger)
-                } else if !loaded {
-                    ProgressView()
-                } else {
-                    MarkdownView(blocks: blocks)
-                        .environment(\.mdOfflineOnly, true)      // 外链图不取，公式网页不联网
-                        .environment(\.mdCloudImage, { [path = current, priv = ref.priv] src in
-                            guard !priv, let full = CloudPath.imagePath(article: path, src: src) else { return nil }
-                            return await CloudStore.shared.image(full)
-                        })
-                }
-            }
-            .padding(.horizontal, 20).padding(.vertical, 16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
+        ScrollViewReader { proxy in articleScroll.onChange(of: jumpRow) { _, row in
+            guard let row else { return }
+            withMotion { proxy.scrollTo(row, anchor: .top) }
+            jumpRow = nil
+        } }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
         .readableColumn()
         .pageStyle()
@@ -733,13 +766,81 @@ struct CloudArticleView: View {
                     Button { recommending = true } label: { Label("推荐", systemImage: "heart") }
                 }
             }
+            if !ref.priv, let notes, notes.available {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showNotes = true } label: { Label("笔记", systemImage: "note.text") }
+                }
+            }
         }
         .sheet(isPresented: $recommending) { CloudRecommendSheet(path: ref.path, title: ref.title) }
+        .sheet(isPresented: $showNotes) {
+            if let notes { CloudNotesSheet(model: notes) { quote in showNotes = false; scrollTo(quote) } }
+        }
+        .sheet(item: Binding(get: { notes?.draft }, set: { notes?.draft = $0 })) { d in
+            if let notes { CloudNoteEditor(model: notes, draft: d) }
+        }
         .task(id: current) { gen0 = session.generation; await load() }
+        .onChange(of: notes?.version) { _, _ in rebuild() }
         // 退出登录、换服务器、登录过期：这一篇是旧服务器的内容，清空并退回上一页
         .onChange(of: session.generation) { _, now in
-            if now != gen0 { blocks = []; loaded = false; error = nil; dismiss() }
+            if now != gen0 { blocks = []; loaded = false; error = nil; notes = nil; raw = ""; dismiss() }
         }
+    }
+
+    private var articleScroll: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text(ref.title).font(.heading(24)).foregroundStyle(p.ink)
+                if !ref.meta.isEmpty { Text(ref.meta).font(.system(size: 13)).foregroundStyle(p.ink2) }
+                if cached { Text("没连上网，显示上次看过的内容").font(.system(size: 13)).foregroundStyle(p.ink2) }
+                if let error {
+                    Text(error).foregroundStyle(error.hasPrefix(CloudMineRules.notOpenableText) ? p.ink2 : p.danger)
+                } else if !loaded {
+                    ProgressView()
+                } else {
+                    MarkdownView(blocks: blocks)
+                        .environment(\.mdCloud, noting ? cloudHooks : nil)
+                        .environment(\.mdOfflineOnly, true)      // 外链图不取，公式网页不联网
+                        .environment(\.mdCloudImage, { [path = current, priv = ref.priv] src in
+                            guard !priv, let full = CloudPath.imagePath(article: path, src: src) else { return nil }
+                            return await CloudStore.shared.image(full)
+                        })
+                }
+            }
+            .padding(.horizontal, 20).padding(.vertical, 16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .overlay(alignment: .bottom) {
+            if let t = toast {
+                Text(verbatim: t.text)
+                    .font(.system(size: 15)).foregroundStyle(p.ink)
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(p.paper2, in: Capsule())
+                    .overlay(Capsule().stroke(p.rule))
+                    .padding(.bottom, 16)
+                    .onTapGesture { toast = nil }
+                    .task(id: t.id) { try? await Task.sleep(for: .seconds(2.5)); if toast?.id == t.id { toast = nil } }
+                    .accessibilityAddTraits(.isStaticText)
+            }
+        }
+        .onChange(of: notes?.quickError) { _, m in if let m { toast = (UUID(), m); notes?.quickError = nil } }
+    }
+
+    /// 选字后的操作。笔记模型在 noting 时才有
+    private var cloudHooks: MDCloud? {
+        guard let notes else { return nil }
+        return MDCloud(
+            highlight: { q, b in Task { await notes.highlight(quote: q, before: b) } },
+            annotate: { q, b in notes.draft = CloudNoteDraft(mode: .newNote(quote: q, before: b)) },
+            people: { n in toast = (UUID(), "\(n) 人划过") })
+    }
+
+    /// 回到笔记在文章里的位置：按选中那段字的开头找第一块；找不到不处理
+    private func scrollTo(_ quote: String) {
+        let first = quote.split(whereSeparator: \.isNewline).first.map(String.init) ?? quote
+        guard let i = DocNotes.blockIndex(of: first, in: blocks) else { return }
+        let row = MarkdownView.rowStart(i, blocks, grouped: noting)
+        Task { try? await Task.sleep(for: .milliseconds(350)); jumpRow = row }
     }
 
     /// 我的里的一个文件：GET /private/file，不缓存
@@ -759,17 +860,38 @@ struct CloudArticleView: View {
         do {
             let r = ref.priv ? try await privateText(path) : try await CloudStore.shared.article(path)
             guard path == current else { return }
-            let b = Markdown.stripPreamble(Markdown.parse(r.text))
-            blocks = ref.priv ? b : Self.noteBody(b)     // 公共库的文章都去掉点不开的整理稿、文字记录（服务端没给页签时也一样）
+            raw = r.text
+            notes = nil
+            rebuild()
             cached = r.fromCache
             error = nil
             loaded = true
+            // 公共库的条目取笔记（划线、批注、N 人划过）。取不到静默：不显示笔记区
+            if !ref.priv, !r.fromCache {
+                let m = CloudNotesModel(path: path)
+                await m.load(md: r.text)
+                guard path == current else { return }
+                notes = m
+            }
         } catch is CancellationError {
         } catch {
             // 旧请求晚于新请求报错：不覆盖新页签的状态
             guard path == current else { return }
             self.error = cloudMessage(error)
         }
+    }
+
+    /// 按原文和笔记排出正文：有标记就用带记号的源文本，没有就是原文。带公式的整篇交给网页排，不画标记
+    private func rebuild() {
+        let plain = Markdown.stripPreamble(Markdown.parse(raw))
+        mathy = MathHTML.hasMath(plain)
+        var b = plain
+        if !ref.priv, !mathy, let src = notes?.markedSource(), let base = notes?.source {
+            // 记号可能改了块的结构（例如行首的列表序号变成了段落）：去掉记号后跟原文排出来的不一样，就不标
+            let marked = Markdown.stripPreamble(Markdown.parse(src))
+            if CloudNoteSentinel.stripAll(marked) == Markdown.stripPreamble(Markdown.parse(base)) { b = CloudNoteSentinel.clean(marked) }
+        }
+        blocks = ref.priv ? b : Self.noteBody(b)     // 公共库的文章都去掉点不开的整理稿、文字记录（服务端没给页签时也一样）
     }
 
     /// 稿子页签：跟 ReaderShell.tabPicker 一样，窄屏（Duo 合上、SE）用 CompactTabs，别的用系统分段控件
@@ -780,7 +902,7 @@ struct CloudArticleView: View {
             get: { files.first(where: { $0.path == current }).flatMap { ReaderTab(rawValue: $0.role.rawValue) } ?? .note },
             set: { t in
                 guard let f = files.first(where: { $0.role.rawValue == t.rawValue }), f.path != current else { return }
-                blocks = []; loaded = false; error = nil; cached = false
+                blocks = []; loaded = false; error = nil; cached = false; notes = nil
                 reading = f.path
             })
         if pageWidth > 0 && pageWidth < 390 {

@@ -229,6 +229,8 @@ enum Markdown {
             }
             if let open = a.range(of: "\u{E002}") { a.removeSubrange(open) }
         }
+        // 云端公共文章里的笔记标记（CloudNoteMarkup 插的私有区记号）：换成样式。别处的文字里没有这些字
+        if CloudNoteSentinel.has(t) { CloudNoteSentinel.apply(&a) }
         return a
     }
 
@@ -399,6 +401,8 @@ struct MarkdownView: View {
     @Environment(ReadPrefs.self) private var prefs
     @Environment(\.palette) private var p
     @Environment(\.mdEdit) private var edit
+    /// 云端公共文章的笔记（CloudNotesViews.swift）：有它就按能选字的文本框排，选字后划线、批注
+    @Environment(\.mdCloud) private var cloud
     @Environment(\.openURL) private var openURL
     @State private var localGuideFolded = false
     private var guideFolded: Bool {
@@ -428,10 +432,10 @@ struct MarkdownView: View {
             MathArticle(blocks: blocks, refs: refs, notes: noteList())
         } else {
             LazyVStack(alignment: .leading, spacing: prefs.paraSpacing) {
-                let grouped = edit?.mark != nil
+                let grouped = edit?.mark != nil || cloud != nil
                 let rows = Self.rows(blocks, grouped: grouped)
                 // 每项在整页同样的项里是第几个：文件里同样的字有几处时按它定是哪一处（MarkAnchor 规则 5）
-                let ord = grouped ? MarkRun.ordinals(blocks, rows: rows, translated: translated, listed: listed, simpleQuote: Self.simpleQuote) : [:]
+                let ord = edit?.mark != nil ? MarkRun.ordinals(blocks, rows: rows, translated: translated, listed: listed, simpleQuote: Self.simpleQuote) : [:]
                 let guide = Markdown.guideRange(blocks)
                 let guided = guide.map { g in rows.filter { !guideFolded || !((g.lowerBound + 1)..<g.upperBound).contains($0.lowerBound) } } ?? rows
                 let shown = refs.map { f in guided.filter { refsOpen || !((f.lowerBound + 1)..<f.upperBound).contains($0.lowerBound) } } ?? guided
@@ -581,7 +585,23 @@ struct MarkdownView: View {
     private func runText(_ r: Range<Int>, _ ord: [MarkRun.Unit.ID: (ordinal: Int, total: Int)]) -> some View {
         let units = MarkRun.units(blocks, r, translated: translated, listed: listed)
         let ls = prefs.lineSpacing(latin: latin)
-        if let edit, let mark = edit.mark {
+        if let cloud, edit?.mark == nil {
+            // 云端公共文章：选中的字（不是文件里的行）交给笔记。每项显示的字用来取前文
+            let shown = units.map { String(Markdown.inline($0.text).characters) }
+            let pick = { (pieces: [MarkableText.Piece]) in
+                CloudNoteMarkup.selection(units: shown, pieces: pieces.map { (unit: $0.para, range: $0.range) })
+            }
+            MarkableText(blocks: units.map { .init(text: Markdown.inline($0.text), style: $0.style, block: $0.block, joinsNext: $0.joinsNext) },
+                         font: prefs.bodyUIFont,
+                         color: UIColor(p.ink), softColor: UIColor(p.ink2), ruleColor: UIColor(p.rule),
+                         linkColor: UIColor(p.accent), lineSpacing: ls,
+                         paraSpacing: max(0, prefs.paraSpacing - ls), justify: prefs.align == .justify,
+                         onMark: { if let s = pick($0) { cloud.highlight(s.quote, s.before) } },
+                         onUnmark: { _ in },
+                         onAnnotate: { if let s = pick($0) { cloud.annotate(s.quote, s.before) } },
+                         onOpenURL: { openURL($0) },
+                         cloud: true, onPeople: cloud.people)
+        } else if let edit, let mark = edit.mark {
             let target = { (piece: MarkableText.Piece) -> MarkAnchor.Target in
                 MarkRun.target(units[piece.para], ord, display: piece.display, selection: piece.range, render: Markdown.displayed)
             }

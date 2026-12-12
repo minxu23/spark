@@ -820,6 +820,11 @@ def test_静态_令牌只经钥匙串_不落盘_UserDefaults白名单():
         t = _text(name)
         if name == "CloudClient.swift":
             t = t.replace(write_fn, "")
+        if name == "CloudHTTP.swift":
+            # M7 导出：下载代理把系统的临时文件移到自己的临时文件名下（只此一处，zip 之后由调用的人移到用户选的位置）
+            fin = _block(t, "func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo")
+            assert fin.count("moveItem(at: location, to: dest)") == 1 and "temporaryDirectory" in fin
+            t = t.replace(fin, "")
         # 磁盘写入只有 CloudCache.write 一处
         assert not re.search(r"\.write\(to:|\.write\(contentsOf|createFile|\.moveItem|\.copyItem|\.replaceItem|OutputStream|FileHandle\(forWriting", t), name
         assert not re.search(r"\b(print|debugPrint|NSLog|os_log|dump)\(|Logger\(|CrashLog|\.logger\b|Logger\b", t), f"{name} 新代码不写日志、崩溃记录"
@@ -887,7 +892,8 @@ def test_静态_URLSession拒绝重定向_不缓存_证书照常校验():
         assert need in send, need
     # 放宽等待时间的只有推荐剪藏的建草稿、传图、发布三步，和「我的」上传一个文件（都是上传大），别的请求照旧 CloudRequest.timeout
     core = _text("CloudCore.swift")
-    assert core.count("spec.timeout = uploadTimeout") == 4 and core.count(".timeout = ") == 4
+    assert core.count("spec.timeout = uploadTimeout") == 4 and core.count(".timeout = ") == 5      # 第 5 个：GET /account 问一次，10 秒（M7）
+    assert "spec.timeout = 10" in _block(core, "static func account(")
     assert "spec.timeout = uploadTimeout" in _block(core, "static func privateUpload(")
     assert "static let timeout: TimeInterval = 30" in core
     assert "h.expectedContentLength > Int64(maxBytes)" in redir and "dataTask.cancel()" in redir
@@ -904,7 +910,7 @@ def test_静态_URLSession拒绝重定向_不缓存_证书照常校验():
 def test_静态_云端内容不进笔记库_搜索_最新页_同步():
     mentions = {p.name for p in [*SPARK.glob("*.swift"), *SHARED.glob("*.swift")] if re.search(r"\bCloud(Store|Session|View|ArticleRef|ArticleView|Cache|HTTP|Path|Parse|Request|Image|Race)\b|mdCloudImage", p.read_text(encoding="utf-8"))}
     assert mentions <= {"CloudCore.swift", "CloudClient.swift", "CloudHTTP.swift", "CloudViews.swift", "CloudFixtureStub.swift", "SparkApp.swift", "MeView.swift", "Markdown.swift",
-                        "CloudClipFlow.swift"}, mentions
+                        "CloudClipFlow.swift", "CloudNotesViews.swift", "CloudAccountViews.swift"}, mentions
     for n in ["Vault.swift", "LibrarySearch.swift", "LatestView.swift", "DeviceSync.swift", "Library.swift", "LocalNotes.swift", "ServerLink.swift"]:
         assert n not in mentions, n
     for name in ALL_CLOUD + ["CloudFixtureStub.swift"]:
@@ -926,7 +932,9 @@ def test_静态_云端内容不进笔记库_搜索_最新页_同步():
     assert "CloudShelf" not in lib and "cloudTab" not in lib                  # 云端已搬到底栏（细查在 test_cloud_tab_ios.py）
     view = _text("CloudViews.swift")
     art = view[view.index("struct CloudArticleView"):]
-    assert "mdEdit" not in art and "highlight" not in art.lower() and "ReaderShell" not in art
+    # 正文只读：不能改文章、不进本地阅读器。M6 起读公共文章能划线、批注，但那是存到服务器的笔记（CloudNotesAPI），不写文件
+    assert "mdEdit" not in art and "ReaderShell" not in art and "DocEdits" not in art
+    assert "/Vault" not in art and "Vault.shared" not in art and "vault." not in art
     assert ".environment(\\.mdOfflineOnly, true)" in art
 
 
@@ -934,7 +942,7 @@ def test_静态_登录过期_换地址_退出_清干净():
     client = _text("CloudClient.swift")
     session = _block(client, "final class CloudSession")
     a = _block(session, "func authed(")
-    assert "r.status == 401" in a and "expire()" in a
+    assert "failure(r)" in a and "r.status == 401" in _block(session, "private func failure(") and "expire()" in _block(session, "private func failure(")
     e = _block(session, "func expire()")
     assert "clearAll(keepNotice: true)" in e and "CloudError.unauthorized.text" in e
     c = _block(session, "private func clearAll")
@@ -963,7 +971,8 @@ def test_静态_登录过期_换地址_退出_清干净():
     assert "applyLookup(CloudTokenStore.lookup(account: ep.id))" in init
     assert re.search(r"case \.unavailable:[^\n]*keychainLocked = true", look) and not re.search(r"case \.unavailable:[^\n]*forgetProfile", look)
     assert re.search(r"case \.missing:[^\n]*forgetProfile\(\)", look)
-    assert re.search(r"case \.unavailable[^\n]*\n?[^\n]*CloudError\.network", a) or "unavailable" in a
+    tf = _block(session, "private func tokenFor(")
+    assert re.search(r"case \.unavailable[^\n]*\n?[^\n]*CloudError\.network", tf) and "keychainLocked = true" in tf
     # 数据层：旧请求的取消不改界面
     store_cls = _block(client, "final class CloudStore")
     sf = _block(store_cls, "func setFollow")
@@ -1018,7 +1027,7 @@ def test_IP地址_钥匙串account和缓存文件夹名不涉及(probe):
     assert "kSecAttrAccount as String: account" in client                                                # account 直接用 endpoint.id
 
 
-KEY_NAMES = {"spark.cloud.token", "cloud.host", "cloud.email", "cloud.expires", "cloud.tab", "doc.text", "doc.richtext", "square.and.arrow.up"}   # doc.text 等是 SF Symbol 名     # 钥匙串 service 和 UserDefaults 键名，不是域名
+KEY_NAMES = {"spark-export.zip", "spark.cloud.token", "cloud.host", "cloud.email", "cloud.expires", "cloud.tab", "doc.text", "doc.richtext", "square.and.arrow.up", "note.text"}   # doc.text 等是 SF Symbol 名     # 钥匙串 service 和 UserDefaults 键名，不是域名
 
 
 def test_静态_Cloud代码里没有域名字面量():
@@ -1166,8 +1175,9 @@ def test_静态_finishAuth写钥匙串失败_令牌放内存照常登录():
     assert fa.index("CloudTokenStore.write") < fa.index("loggedIn = true")
     assert not re.search(r"CloudFormError\([^)]*token", session)
     # 内存令牌：authed 先用它（同一地址），logout 用它作废，clearAll 清掉（退出、换地址、401 都经 clearAll）
-    au = _block(session, "func authed(")
+    au = _block(session, "private func tokenFor(")                          # M7：authed 和 authedDownload 共用的取令牌
     assert au.index("memoryToken") < au.index("CloudTokenStore.lookup") and "m.account == ep.id" in au
+    assert "tokenFor(ep)" in _block(session, "func authed(") and "tokenFor(ep)" in _block(session, "func authedDownload(")
     assert "currentToken(ep)" in _block(session, "func logout()")
     assert "keychainLocked = false" in fa      # 内存登录后 retryKeychain 不能把人踢回登录卡片
     ct = _block(session, "private func currentToken")

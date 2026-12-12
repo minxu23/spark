@@ -79,7 +79,7 @@ final class FetchWorker {
     private let runner = FetchRunner(
         transport: LiveFetchTransport(),
         enabled: { UserDefaults.standard.bool(forKey: FetchLogic.defaultsKey) },
-        loggedIn: { MainActor.assumeIsolated { CloudSession.shared.loggedIn } })
+        loggedIn: { MainActor.assumeIsolated { CloudSession.shared.loggedIn && CloudSession.shared.closing == nil } })      // 账号在注销中：不领任务（服务端会拒绝）
     private var loop: Task<Void, Never>?
     private var nextRun = Date()
     private var seenGeneration = -1

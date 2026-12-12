@@ -152,12 +152,14 @@ private struct CloudSectionHeader: View {
 
     var body: some View {
         let a = cloud.account
+        let closing = cloud.closing != nil
+        let menu = CloudAccountLogic.menu(loggedIn: a.loggedIn, closing: closing, exporting: cloud.accountFlow.exporting)
         HStack {
             Text("云端")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(SparkTheme.inkMuted)
             Spacer(minLength: 0)
-            if a.hasEndpoint && a.loggedIn {
+            if a.hasEndpoint && a.loggedIn && !closing {
                 // 新用户找关注入口：菜单旁放一个直接的按钮，打开同一个订阅目录
                 Button { cloud.showFollows = true } label: {
                     Image(systemName: "plus.circle")
@@ -170,18 +172,26 @@ private struct CloudSectionHeader: View {
             }
             if a.hasEndpoint {
                 Menu {
-                    Button("订阅目录…") { cloud.showFollows = true }.disabled(!a.loggedIn)
+                    Button("订阅目录…") { cloud.showFollows = true }.disabled(!menu.others)
                     Divider()
                     if a.loggedIn {
                         Text("账号：\(a.email)")
                         if let exp = a.expires { Text("有效期到 \(exp.formatted(date: .abbreviated, time: .omitted))") }
-                        if let t = CloudLogic.nicknameMenuTitle(a.nickname) { Button(t) { cloud.showNickname = true } }
+                        if let t = CloudLogic.nicknameMenuTitle(a.nickname) { Button(t) { cloud.showNickname = true }.disabled(!menu.others) }
                     } else {
                         Text("账号：未登录")
                     }
                     Text("服务器：\(a.host)")
                     Divider()
-                    if a.loggedIn { FetchHelpToggle() }
+                    if menu.others { CloudSocialToggle(social: cloud.social) }
+                    if menu.others { FetchHelpToggle() }
+                    if a.loggedIn {
+                        Divider()
+                        Button("导出我的数据…") { cloud.accountFlow.startExport() }.disabled(!menu.export)
+                        if closing { Button("取消注销…") { cloud.accountFlow.openCancel() }.disabled(!menu.cancel) }
+                        else { Button("注销账号…") { cloud.accountFlow.openClose() }.disabled(!menu.close) }
+                        Divider()
+                    }
                     Button("更换服务器…") { cloud.confirmChange = true }
                     Button("退出登录") { cloud.logout() }.disabled(!a.loggedIn)
                 } label: {

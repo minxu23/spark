@@ -78,30 +78,67 @@ final class CloudImageSchemeHandler: NSObject, WKURLSchemeHandler {
 // MARK: 网页
 
 @MainActor
-final class CloudReaderPane: NSObject, WKNavigationDelegate, WKUIDelegate {
+final class CloudReaderPane: NSObject, WKNavigationDelegate, WKUIDelegate, CloudNotesPage {
     let webView: WKWebView
     private let images = CloudImageSchemeHandler()
     private var gate = CloudLogic.NavGate(base: SparkServer.baseURL)
+    /// 页面加载完了没有（笔记的标记要等它）。show、clear 时置 false，didFinish 置 true
+    private var loaded = false
+    private var waiting: [@MainActor () -> Void] = []
+    /// 正文里有没有选中的字（页面脚本通知）
+    var onSelection: (Bool) -> Void = { _ in }
 
     override init() {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()       // 云端文章不落盘
         config.setURLSchemeHandler(images, forURLScheme: CloudLogic.imageScheme)
+        // 划线标记脚本：随应用打包的固定文字，不含文章内容；通知只带一个布尔值
+        config.userContentController.addUserScript(WKUserScript(source: CloudNotesScript.library, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         webView = WKWebView(frame: .zero, configuration: config)
         webView.setValue(false, forKey: "drawsBackground")
         super.init()
+        config.userContentController.add(SelectionRelay(self), name: CloudNotesScript.handlerName)
         webView.navigationDelegate = self
         webView.uiDelegate = self
+    }
+
+    private final class SelectionRelay: NSObject, WKScriptMessageHandler {
+        weak var pane: CloudReaderPane?
+        init(_ pane: CloudReaderPane) { self.pane = pane }
+        func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard let has = message.body as? Bool else { return }
+            Task { @MainActor [weak pane] in pane?.onSelection(has) }
+        }
+    }
+
+    func afterLoad(_ work: @escaping @MainActor () -> Void) {
+        if loaded { work() } else { waiting.append(work) }
+    }
+
+    func run(_ script: String) async -> String? {
+        guard loaded else { return nil }
+        return try? await webView.evaluateJavaScript(script) as? String
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        loaded = true
+        let work = waiting
+        waiting = []
+        for w in work { w() }
     }
 
     /// 公共文章取图，「我的」里的不取
     func show(html: String, images imagesOn: Bool) {
         images.enabled = imagesOn
+        loaded = false; waiting = []
+        onSelection(false)
         gate.arm()
         webView.loadHTMLString(html, baseURL: SparkServer.baseURL)
     }
 
     func clear() {
+        loaded = false; waiting = []
+        onSelection(false)
         webView.loadHTMLString("", baseURL: nil)         // about:blank
     }
 
@@ -161,7 +198,12 @@ final class CloudModel: ObservableObject {
     @Published var confirmChange = false
     /// ⌘R 在「我的」里加一，清单重取
     @Published private(set) var mineReload = 0
-    let reader = CloudReaderPane()
+    let reader: CloudReaderPane
+    /// 公共文章上的划线、批注、读后感、「N 人划过」；「计入「N 人划过」」开关
+    let notes: CloudNotesModel
+    let social = CloudSocialSetting(backend: LiveCloudNotesBackend())
+    /// 导出我的数据、注销账号、取消注销（v0.7 批 7b、7c）
+    let accountFlow = CloudAccountModel(backend: LiveCloudAccountBackend(), destination: LiveExportDestination())
     private var loadTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
     private var shownTab: String?
@@ -173,6 +215,15 @@ final class CloudModel: ObservableObject {
         CloudLogic.sidebarRows(hasEndpoint: CloudSession.shared.endpoint != nil, catalog: CloudStore.shared.catalog)
     }
 
+    init() {
+        let pane = CloudReaderPane()
+        reader = pane
+        notes = CloudNotesModel(backend: LiveCloudNotesBackend(), page: pane)
+        pane.onSelection = { [weak notes] in notes?.selectionChanged($0) }
+        notes.hasNickname = { CloudSession.shared.nickname.name != nil }
+        notes.askNickname = { [weak self] in self?.showNickname = true }
+    }
+
     var account: CloudLogic.Account {
         let s = CloudSession.shared
         return CloudLogic.Account(hasEndpoint: s.endpoint != nil, loggedIn: s.loggedIn, email: s.email,
@@ -182,7 +233,16 @@ final class CloudModel: ObservableObject {
     /// 存着的栏现在没有了：按目录回落（只用来显示和高亮，不写回，存着的「其他」在目录还没取到时不丢）
     func shownTab(_ tab: String) -> String { CloudKinds.shown(tab, catalog: CloudStore.shared.catalog) }
 
-    func logout() { CloudSession.shared.logout() }
+    func logout() {
+        accountFlow.sessionChanged()
+        CloudSession.shared.logout()
+    }
+
+    /// 问过 GET /account 的会话代号（切到别的页再回来不重问）。没问过 CloudView 不显示内容
+    @Published var accountCheckedGeneration = -1
+
+    /// 账号在注销中（会话里记着）：云端页换成注销中页
+    var closing: CloudClosing? { CloudSession.shared.closing }
 
     // MARK: 读一篇
 
@@ -200,6 +260,7 @@ final class CloudModel: ObservableObject {
         // 不是 .md：不取、不渲染、不下载、不写盘，右边只写一句话和文件名
         if case .unsupported(let name) = CloudLogic.mineOpen(path) {
             loadTask?.cancel(); loadTask = nil
+            notes.reset()
             lastTarget = nil
             meta = nil; sourceURL = nil
             reader.clear()
@@ -211,6 +272,7 @@ final class CloudModel: ObservableObject {
 
     private func load(_ target: Target) {
         loadTask?.cancel()
+        notes.reset()
         lastTarget = target
         let path: String
         switch target {
@@ -241,6 +303,8 @@ final class CloudModel: ObservableObject {
                 self.reader.show(html: html, images: images)
                 self.sourceURL = CloudLogic.sourceURL(markdown: text)
                 self.state = .ready(fromCache: fromCache)
+                // 公共库的条目取笔记；「我的」里的文件不调
+                if case .pub = target { self.notes.begin(path: path, markdown: text) }
             } catch is CancellationError {
             } catch {
                 guard let self, !Task.isCancelled, self.meta?.readingPath == path, CloudSession.shared.generation == gen else { return }
@@ -279,6 +343,7 @@ final class CloudModel: ObservableObject {
 
     func reset() {
         loadTask?.cancel(); loadTask = nil
+        notes.reset()
         seenGeneration = CloudSession.shared.generation
         lastTarget = nil
         picked = nil; meta = nil; sourceURL = nil; state = .idle

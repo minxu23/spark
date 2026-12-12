@@ -186,6 +186,11 @@ final class CloudSession {
     /// 昵称只在内存里：登录、注册时从账号对象取；以前登录的，进设置页或云端页时问一次 /auth/session
     private(set) var nickname: CloudNickname = .unknown
 
+    /// 账号在注销中（v0.7 批 7c）：GET /account 带 closing、申请成功、任何请求回 403 account_closing 时进入。
+    /// 云端页换成「注销中」页；这时被服务端拒绝的请求不再发出去（authed 里拦）
+    private(set) var closingTracker = CloudClosingTracker()
+    var closing: CloudClosing? { closingTracker.current }
+
     private init() {
         let d = UserDefaults.standard
         email = d.string(forKey: Key.email) ?? ""
@@ -284,6 +289,7 @@ final class CloudSession {
         d.set(auth.expiresAt.timeIntervalSince1970, forKey: Key.expires)
         loggedIn = true
         notice = nil
+        closingTracker.reset()           // 新登录：账号在不在注销中，进云端页时问 GET /account
         generation += 1
     }
 
@@ -330,6 +336,7 @@ final class CloudSession {
         CloudStore.shared.reset()
         forgetProfile()
         nickname = .unknown
+        closingTracker.reset()
         loggedIn = false
         keychainLocked = false
         if !keepNotice { notice = nil }
@@ -375,29 +382,88 @@ final class CloudSession {
 
     // MARK: 带令牌的请求
 
+    /// 取令牌。钥匙串暂时读不了：这次不加载，不当成登录过期
+    private func tokenFor(_ ep: CloudEndpoint) throws -> String {
+        let found: CloudTokenStore.Lookup
+        if let m = memoryToken, m.account == ep.id { found = .token(m.token) } else { found = CloudTokenStore.lookup(account: ep.id) }
+        switch found {
+        case .token(let t): return t
+        case .missing: throw CloudError.unauthorized
+        case .unavailable: keychainLocked = true; throw CloudError.network
+        }
+    }
+
+    /// 账号在注销中时，服务端会拒绝的请求不发出去：静默丢弃（CancellationError），界面已经换成注销中页
+    private func gate(_ spec: CloudRequestSpec) throws {
+        if !closingTracker.allows(method: spec.method, path: CloudClosingRules.apiPath(of: spec.url)) { throw CancellationError() }
+    }
+
+    /// 非 2xx 的响应：401 清登录；403 account_closing 进注销中状态（静默，不当普通错误）；别的按错误码分类
+    private func failure(_ r: CloudResponse) -> Error {
+        if r.status == 401 {
+            expire()
+            return CloudError.unauthorized
+        }
+        let e = CloudText.parseError(status: r.status, body: r.body, retryAfter: r.headers["retry-after"])
+        if r.status == 403, closingTracker.observe(e) { return CancellationError() }
+        return e
+    }
+
     /// 取令牌、发请求、按状态码分类。401：清掉本机登录。
     /// 等的时候登录状态或地址变了：成功还是失败（超时、证书、401）都丢掉（CancellationError），不碰新状态
     func authed(maxBytes: Int = 8_000_000, _ make: (CloudEndpoint, String) throws -> CloudRequestSpec) async throws -> CloudResponse {
         guard let ep = endpoint else { throw CloudError.unauthorized }
-        let token: String
-        let found: CloudTokenStore.Lookup
-        if let m = memoryToken, m.account == ep.id { found = .token(m.token) } else { found = CloudTokenStore.lookup(account: ep.id) }
-        switch found {
-        case .token(let t): token = t
-        case .missing: throw CloudError.unauthorized
-        case .unavailable: keychainLocked = true; throw CloudError.network     // 钥匙串暂时读不了：这次不加载，不当成登录过期
-        }
+        let token = try tokenFor(ep)
         let gen = generation
         let spec = try make(ep, token)
+        try gate(spec)
         let r = try await CloudRace.guarded(isCurrent: { gen == generation && ep == endpoint }) { try await CloudHTTP.send(spec, maxBytes: maxBytes) }
-        if r.status == 401 {
-            expire()
-            throw CloudError.unauthorized
-        }
-        guard (200..<300).contains(r.status) else {
-            throw CloudText.parseError(status: r.status, body: r.body, retryAfter: r.headers["retry-after"])
-        }
+        guard (200..<300).contains(r.status) else { throw failure(r) }
         return r
+    }
+
+    /// 带令牌下载到临时文件（导出）。规矩同 authed。非 2xx：下载代理已把错误体解析成 CloudError
+    func authedDownload(progress: @escaping @Sendable (Int64) -> Void, _ make: (CloudEndpoint, String) throws -> CloudRequestSpec) async throws -> CloudDownload {
+        guard let ep = endpoint else { throw CloudError.unauthorized }
+        let token = try tokenFor(ep)
+        let gen = generation
+        let spec = try make(ep, token)
+        try gate(spec)
+        do {
+            let d = try await CloudHTTP.download(spec, progress: progress)
+            // 下载完时登录状态或地址变了：文件是整个账号的数据，不留在临时目录里
+            guard gen == generation, ep == endpoint else {
+                try? FileManager.default.removeItem(at: d.file)
+                throw CancellationError()
+            }
+            return d
+        } catch let e as CloudError {
+            guard gen == generation, ep == endpoint else { throw CancellationError() }
+            if e == .unauthorized { expire() }
+            else if closingTracker.observe(e) { throw CancellationError() }
+            throw e
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            guard gen == generation, ep == endpoint else { throw CancellationError() }
+            throw error
+        }
+    }
+
+    // MARK: 注销中
+
+    /// GET /account 的结果。注销中变回正常（别的设备上取消了）：会话代号加 1，云端页重新加载
+    func applyAccount(_ info: CloudAccountInfo) {
+        if closingTracker.apply(account: info.closing) == .left { generation += 1 }
+    }
+
+    /// 申请注销成功
+    func closingRequested(_ c: CloudClosing) { closingTracker.requested(c) }
+
+    /// 取消注销成功：回到正常，会话代号加 1，云端页重新加载
+    func closingCancelled() {
+        closingTracker.cancelled()
+        generation += 1
     }
 }
 
@@ -1054,6 +1120,156 @@ final class CloudMine {
         if created > 0 && g == CloudSession.shared.generation {
             treeVersion += 1
             await loadCaps()
+        }
+    }
+}
+
+// MARK: 公共文章上的批注和「N 人划过」（v0.7，docs/云端规格/v0.7-社交与数据主权.md 第三节）
+
+/// 接口调用。每个函数只发一次请求，返回解析好的模型；失败抛 CloudError（用 cloudMessage 取中文），本地检查没过抛 CloudFormError。
+/// 不缓存、不写盘、不写日志：笔记原文只在内存里。
+/// 公开笔记回 403 nickname_required：记下本机昵称过时了，抛「公开之前要先在设置里设昵称」。
+/// 不含 PUT /public-notes/highlights（个人版的整篇划线上行，v0.8 批 8）。
+@MainActor
+enum CloudNotesAPI {
+    private static func call<T>(_ make: (CloudEndpoint, String) throws -> CloudRequestSpec, _ parse: (Data) throws -> T) async throws -> T {
+        do {
+            let r = try await CloudSession.shared.authed(make)
+            return try parse(r.body)
+        } catch CloudError.api(403, "nickname_required", _, _) {
+            CloudSession.shared.markNicknameUnset()
+            throw CloudFormError(CloudNoteRules.nicknameText)
+        }
+    }
+
+    /// 一篇文章的社交信息。path 是公共库里的路径（.md）
+    static func view(path: String) async throws -> CloudNotesView {
+        try await call({ try CloudRequest.publicNotes($0, path: path, token: $1) }, CloudParse.notesView)
+    }
+
+    /// 划线。quote 是选中的原文，before 是它前面的几个字（用 PublicNoteRules.before 取）。同一段再划一次，服务端返回已有的那条
+    static func highlight(path: String, quote: String, before: String) async throws -> CloudMyNote {
+        if let p = CloudNoteRules.quoteProblem(quote) { throw CloudFormError(p) }
+        return try await call({ try CloudRequest.publicNoteCreate($0, path: path, kind: .highlight, quote: quote, before: before, text: nil, token: $1) },
+                              CloudParse.myNote)
+    }
+
+    /// 批注：划一段，写一句话
+    static func note(path: String, quote: String, before: String, text: String) async throws -> CloudMyNote {
+        if let p = CloudNoteRules.quoteProblem(quote) { throw CloudFormError(p) }
+        if let p = CloudNoteRules.textProblem(kind: .note, text: text) { throw CloudFormError(p) }
+        return try await call({ try CloudRequest.publicNoteCreate($0, path: path, kind: .note, quote: quote, before: before, text: text, token: $1) },
+                              CloudParse.myNote)
+    }
+
+    /// 读后感：每篇每人一条（已经有：409 reflection_exists，请改用 update）
+    static func reflection(path: String, text: String) async throws -> CloudMyNote {
+        if let p = CloudNoteRules.textProblem(kind: .reflection, text: text) { throw CloudFormError(p) }
+        return try await call({ try CloudRequest.publicNoteCreate($0, path: path, kind: .reflection, quote: nil, before: nil, text: text, token: $1) },
+                              CloudParse.myNote)
+    }
+
+    /// 改文字或可见范围。text 的上限看这条笔记的种类，所以种类也要给
+    static func update(id: String, kind: CloudNoteKind, text: String? = nil, visibility: String? = nil) async throws -> CloudMyNote {
+        if let text, let p = CloudNoteRules.textProblem(kind: kind, text: text) { throw CloudFormError(p) }
+        return try await call({ try CloudRequest.publicNoteUpdate($0, id: id, text: text, visibility: visibility, token: $1) }, CloudParse.myNote)
+    }
+
+    static func delete(id: String) async throws {
+        try await call({ try CloudRequest.publicNoteDelete($0, id: id, token: $1) }, { _ in () })
+    }
+
+    /// 我所有的笔记，一页 50 条。第一页 before 给 nil，往后用上一页的 next
+    static func mine(before: String?) async throws -> CloudNotePage {
+        try await call({ try CloudRequest.publicNotesMine($0, before: before, token: $1) }, CloudParse.notesMine)
+    }
+
+    /// 我的划线算不算进别人看到的「N 人划过」
+    static func countHighlights() async throws -> Bool {
+        try await call({ try CloudRequest.socialGet($0, token: $1) }, CloudParse.social)
+    }
+
+    @discardableResult
+    static func setCountHighlights(_ on: Bool) async throws -> Bool {
+        try await call({ try CloudRequest.socialSet($0, countHighlights: on, token: $1) }, CloudParse.social)
+    }
+}
+
+/// 服务端的模型 + 本地的文章源文本 → 源文本里的范围。PublicSkeleton.swift 不依赖 Cloud 模型，这里接上
+extension CloudNotesView {
+    /// md：这篇文章的源文本（GET /public/file 取到的正文）。骨架长度、sha 对得上才信服务端的下标
+    func doc(md: String) -> PublicNoteDoc { PublicNoteDoc(md: md, server: (skeleton.length, skeleton.sha)) }
+}
+
+extension CloudMyNote {
+    /// 在 doc.skeleton.source（NFC 文本）里的范围（标量下标）。nil：原文已变，或是读后感。before：本地存了前文才有
+    func range(in doc: PublicNoteDoc, before: String = "") -> Range<Int>? {
+        kind == CloudNoteKind.reflection.rawValue ? nil : doc.range(quote: quote, start: start, end: end, before: before)
+    }
+}
+
+extension CloudOtherNote {
+    func range(in doc: PublicNoteDoc) -> Range<Int>? {
+        kind == CloudNoteKind.reflection.rawValue ? nil : doc.range(quote: quote, start: start, end: end)
+    }
+}
+
+extension CloudPeopleRange {
+    /// 下标不可信时 nil：这一段没有可搜的字，只能不画
+    func range(in doc: PublicNoteDoc) -> Range<Int>? { doc.peopleRange(start: start, end: end) }
+}
+
+// MARK: 账号：导出我的数据、注销账号（v0.7 批 7b、7c，docs/云端规格/v0.7-社交与数据主权.md 第四、五节）
+
+/// 接口调用。每个函数只发一次请求；失败抛 CloudFormError（中文，用 cloudMessage 取）。
+/// 账号在注销中时，被服务端拒绝的请求不会发出，也不会抛错：抛 CancellationError（调用处静默丢弃），状态在 CloudSession.closing。
+/// 密码只放请求体，不进日志、不存盘、不进错误文字；zip 内容只落在临时文件里，由调用的人移走。
+@MainActor
+enum CloudAccountAPI {
+    private static func call<T>(_ action: CloudAccountText.Action, _ run: () async throws -> T) async throws -> T {
+        do {
+            return try await run()
+        } catch let e as CloudError {
+            if e == .unauthorized { throw e }                           // 登录过期：照常走（authed 已清登录）
+            throw CloudFormError(CloudAccountText.message(e, action: action))
+        }
+    }
+
+    /// GET /account：本人信息。注销中带 closing；结果记进 CloudSession（进入、退出注销中状态）
+    @discardableResult
+    static func info() async throws -> CloudAccountInfo {
+        let r = try await CloudSession.shared.authed { try CloudRequest.account($0, token: $1) }
+        let a = try CloudParse.account(r.body)
+        CloudSession.shared.applyAccount(a)
+        return a
+    }
+
+    /// 申请注销。密码不能空。成功：账号进注销中，返回清除日期
+    @discardableResult
+    static func requestClosing(password: String) async throws -> CloudClosing {
+        if password.isEmpty { throw CloudFormError(CloudAccountText.passwordRequired) }
+        return try await call(.close) {
+            let r = try await CloudSession.shared.authed { try CloudRequest.closeAccount($0, password: password, token: $1) }
+            let c = try CloudParse.closingState(r.body)
+            CloudSession.shared.closingRequested(c)
+            return c
+        }
+    }
+
+    /// 取消注销。成功：账号回到正常，云端页重新加载
+    static func cancelClosing(password: String) async throws {
+        if password.isEmpty { throw CloudFormError(CloudAccountText.passwordRequired) }
+        try await call(.cancel) {
+            _ = try await CloudSession.shared.authed { try CloudRequest.cancelClosing($0, password: password, token: $1) }
+            CloudSession.shared.closingCancelled()
+        }
+    }
+
+    /// 导出我的数据：下载 zip 到临时文件，返回文件和服务端建议的文件名。progress 是已下载的字节数（后台线程）。
+    /// 注销中也能导出。409 export_running、503 export_busy、429（24 小时内最多 3 次）有专门的话
+    static func export(progress: @escaping @Sendable (Int64) -> Void) async throws -> CloudDownload {
+        try await call(.export) {
+            try await CloudSession.shared.authedDownload(progress: progress) { try CloudRequest.exportAccount($0, token: $1) }
         }
     }
 }

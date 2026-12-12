@@ -3,7 +3,7 @@ import UniformTypeIdentifiers
 
 /// 侧栏「云端」一节里某一栏的内容：没填地址、没登录、登录过期都是登录卡片（CloudGate，登录后还在这一栏）；
 /// 登录后星标、稍后再读是「还在做」；种类栏和广场左边列表右边阅读页（服务器没有广场时也是「还在做」）；「我的」是私有区清单。
-/// 只读：没有划线、批注、星标、放进保险箱；公共条目能推荐到广场。内容不进「最新」、搜索、笔记库
+/// 公共文章只读，可以在上面划线、批注、写读后感（笔记界面在 CloudNotesView.swift）；没有星标、放进保险箱；公共条目能推荐到广场。内容不进「最新」、搜索、笔记库
 struct CloudView: View {
     @ObservedObject var model: CloudModel
     let tab: String
@@ -15,6 +15,16 @@ struct CloudView: View {
             switch CloudLogic.stage(hasEndpoint: session.endpoint != nil, loggedIn: session.loggedIn) {
             case .gate:
                 CloudGate()
+            case .content where session.closing != nil:
+                if let c = session.closing { CloudClosingPage(model: model, closing: c) }
+            case .content where model.accountCheckedGeneration != session.generation:
+                ProgressView().controlSize(.small)
+                    .task(id: session.generation) {
+                        let gen = session.generation
+                        // 失败（老服务器没有这个接口、断网）不管：照常显示内容，各处自己报错
+                        _ = try? await CloudAccountAPI.info()
+                        if gen == session.generation { model.accountCheckedGeneration = gen }
+                    }
             case .content:
                 VStack(spacing: 0) {
                     if session.tokenOnlyInMemory {
@@ -31,12 +41,16 @@ struct CloudView: View {
                     .task(id: "\(session.generation)|account") {
                         await session.refreshAccount()
                         if store.squareSupported == nil { await store.reloadSquare() }
+                        await model.social.load(session: session.generation)
                     }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(SparkTheme.bgWindow)
-        .onChange(of: session.generation) { model.reset() }
+        .onChange(of: session.generation) {
+            model.reset()
+            model.accountFlow.sessionChanged()
+        }
         .onChange(of: CloudKinds.shown(tab, catalog: store.catalog)) { _, now in model.tabChanged(now) }
         .onAppear {
             model.resetIfStale()   // 停在别的页面时换了服务器、重新登录：回来先丢掉旧文章
@@ -51,8 +65,10 @@ struct CloudDialogs: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .modifier(CloudAccountDialogs(flow: cloud.accountFlow))
             .sheet(isPresented: $cloud.showFollows) { CloudFollowSheet() }
-            .sheet(isPresented: $cloud.showNickname) { CloudNicknameSheet() }
+            .sheet(isPresented: $cloud.showNickname, onDismiss: { cloud.notes.nicknameSheetClosed() }) { CloudNicknameSheet() }
+            .modifier(CloudSocialAlert(social: cloud.social))
             .confirmationDialog("换服务器会退出登录，并清掉云端内容的缓存，要重新登录。", isPresented: $cloud.confirmChange, titleVisibility: .visible) {
                 Button("退出并换服务器", role: .destructive) { cloud.logout() }
             }
@@ -420,6 +436,7 @@ private struct CloudBrowser: View {
                     }
                     Spacer()
                     if case .ready(true) = model.state { Text("离线").font(.caption).foregroundStyle(SparkTheme.statusWarn) }
+                    if meta.pub { CloudNotesBar(notes: model.notes) }
                     if meta.pub && store.canRecommend {
                         CloudRecommendButton(path: meta.path)
                     }
@@ -467,6 +484,7 @@ private struct CloudBrowser: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if model.meta?.pub == true { CloudNotesDock(notes: model.notes) }
         }
     }
 

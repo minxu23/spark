@@ -403,6 +403,17 @@ enum CloudText {
         "bad_precondition": "客户端出错了，请更新 App",
         "quota_exceeded": "云端空间满了。先清一下回收区或删掉不用的文件",
         "too_many_entries": "云端的文件太多了，先删掉一些",
+        // v0.7：公共文章上的划线、批注、读后感（文字跟服务端的 message 一致）。nickname_required 沿用上面那条：
+        // 公开笔记时的那句「公开之前要先设昵称」由 CloudNotesAPI 换上（CloudNoteRules.nicknameText）
+        "quote_not_found": "在文章里找不到你选的这段",
+        "ambiguous_quote": "这句在文章里出现多次，请多选几个字",
+        "quote_too_short": "选的字太少了",
+        "quote_too_long": "一次最多选 500 个字",
+        "highlight_stays_private": "划线不能公开，它只会以人数出现",
+        "reflection_exists": "这篇已经有你的读后感了，请直接修改",
+        "too_many_notes": "划线、批注太多了，先删一些",
+        "document_too_large": "这篇文章太大，不能划线",
+        "bad_text_encoding": "这篇文章不是 UTF-8 文本",
     ]
 
     static func message(status: Int, code: String, message: String, retryAfter: Int?) -> String {
@@ -413,6 +424,9 @@ enum CloudText {
         }
         // 空间满了：服务端的消息带已用和上限（不带路径），照原样显示
         if code == "quota_exceeded", !message.isEmpty, message.count <= 200 { return message }
+        // 批注、读后感太长：服务端的消息写明是哪一种、上限多少（「批注最多 2000 个字」），照原样显示
+        if code == "text_too_long", !message.isEmpty, message.count <= 100 { return message }
+        if code == "text_too_long" { return "文字太长了" }
         if let t = byCode[code] { return t }
         if status >= 500 { return "服务器出错了，过一会儿再试" }
         return "服务器没接受这个请求（\(status)）"
@@ -1095,5 +1109,477 @@ extension CloudParse {
         }
         let days = (o["retention_days"] as? NSNumber)?.intValue
         return CloudTrashList(items: items, truncated: o["truncated"] as? Bool ?? false, retentionDays: days.flatMap { $0 >= 1 ? $0 : nil })
+    }
+}
+
+// MARK: 公共文章上的批注和「N 人划过」（v0.7 批 7a，docs/云端规格/v0.7-社交与数据主权.md 第三节；服务端 cloud/api/public_notes.py）
+
+/// 笔记种类。划线永远私有，只以人数出现；批注、读后感可以公开（要昵称）。读后感每篇每人一条，没有选中的原文
+enum CloudNoteKind: String, CaseIterable {
+    case highlight, note, reflection
+}
+
+/// GET /public-notes 里的 skeleton：服务端那边骨架文本的长度（Unicode 码点）和 SHA-256（十六进制小写）
+struct CloudNoteSkeletonInfo: Equatable {
+    let length: Int
+    let sha: String
+}
+
+/// 「N 人划过」的一个区间：骨架下标 [start, end)，people ≥ 2，text 是文章自己的原文片段（不是任何人选的字）
+struct CloudPeopleRange: Equatable {
+    let start: Int
+    let end: Int
+    let people: Int
+    let text: String
+}
+
+/// 我的一条笔记（GET /public-notes 的 mine，POST、PUT 的返回）。
+/// start、end：骨架下标；读后感没有；stale（原文已变，服务端找不到了）时也是 nil。quote 读后感是 ""。
+/// 划线的 text 是 ""。updatedAt：Unix 秒
+struct CloudMyNote: Equatable, Identifiable {
+    let id: String
+    let kind: String
+    let quote: String
+    let start: Int?
+    let end: Int?
+    let text: String
+    let visibility: String
+    let stale: Bool
+    let updatedAt: Int
+
+    var isPublic: Bool { visibility == "public" }
+}
+
+/// 别人公开的批注或读后感。只有昵称，没有账号 id、邮箱。读后感的 quote 是 ""、start、end 是 nil
+struct CloudOtherNote: Equatable, Identifiable {
+    let id: String
+    let nickname: String
+    let kind: String
+    let quote: String
+    let start: Int?
+    let end: Int?
+    let text: String
+    let publishedAt: Int
+}
+
+/// GET /public-notes?path=
+struct CloudNotesView: Equatable {
+    /// 文章的 git blob sha（服务端读到的那一版）
+    let sha: String
+    let skeleton: CloudNoteSkeletonInfo
+    let people: [CloudPeopleRange]
+    let mine: [CloudMyNote]
+    let others: [CloudOtherNote]
+}
+
+/// GET /public-notes/mine 里的一条（所有文章上我的笔记，最近的在前）。没有下标：要看位置得打开那篇文章
+struct CloudNoteEntry: Equatable, Identifiable {
+    let id: String
+    let path: String
+    let kind: String
+    let quote: String
+    let text: String
+    let visibility: String
+    let updatedAt: Int
+}
+
+struct CloudNotePage: Equatable {
+    let entries: [CloudNoteEntry]
+    /// 下一页的游标（"<updated_at>:<id>"，原样放进 ?before=）；nil：没有了
+    let next: String?
+}
+
+/// 公共文章笔记的本地检查，同服务端限额。只有纯逻辑
+enum CloudNoteRules {
+    static let quoteMax = 500, noteMax = 2000, reflectionMax = 10000
+    static let nicknameText = "公开之前要先在设置里设昵称"
+
+    /// 笔记 id：服务端 secrets.token_hex(16)，32 位小写十六进制。不合规的不拼进网址
+    static func validID(_ id: String) -> Bool {
+        id.utf8.count == 32 && id.utf8.allSatisfy { ($0 >= 0x30 && $0 <= 0x39) || ($0 >= 0x61 && $0 <= 0x66) }
+    }
+
+    /// 能划线、批注的文章路径：路径合规，且是 .md（服务端：不是 .md 一律 404）
+    static func validDocument(_ path: String) -> Bool {
+        CloudPath.valid(path) && path.lowercased().hasSuffix(".md")
+    }
+
+    /// 批注、读后感的文字：转 NFC、去首尾空白，不能空，不超限。没问题返回 nil。
+    /// 控制字符、看不见的字符由服务端查（400 bad_request「…里有不能用的字符」）
+    static func textProblem(kind: CloudNoteKind, text: String) -> String? {
+        let t = text.precomposedStringWithCanonicalMapping.trimmingCharacters(in: .whitespacesAndNewlines)
+        let what = kind == .reflection ? "读后感" : "批注"
+        if t.isEmpty { return "\(what)不能是空的" }
+        let limit = kind == .reflection ? reflectionMax : noteMax
+        return t.unicodeScalars.count > limit ? "\(what)最多 \(limit) 个字" : nil
+    }
+
+    /// 选中的原文：NFC、去首尾空白后不超过 500 个字。没问题返回 nil。太短（骨架不到 2 个字）要用 PublicSkeleton 才能判断
+    static func quoteProblem(_ quote: String) -> String? {
+        let q = quote.precomposedStringWithCanonicalMapping.trimmingCharacters(in: .whitespacesAndNewlines)
+        if q.isEmpty { return "请选中一段原文" }
+        return q.unicodeScalars.count > quoteMax ? "一次最多选 \(quoteMax) 个字" : nil
+    }
+}
+
+extension CloudRequest {
+    /// 一篇文章的社交信息：人数区间、我的笔记、别人公开的批注和读后感
+    static func publicNotes(_ ep: CloudEndpoint, path: String, token: String) throws -> CloudRequestSpec {
+        guard CloudNoteRules.validDocument(path) else { throw BuildError.badName }
+        return try make(ep, method: "GET", path: "/public-notes", query: [("path", path)], token: token)
+    }
+
+    /// 新建。highlight、note 要 quote（选中的原文），before 是它前面的几个字（重复句消歧用）；note、reflection 要 text。
+    /// 不合规的参数在这里就拦下，不发请求
+    static func publicNoteCreate(_ ep: CloudEndpoint, path: String, kind: CloudNoteKind, quote: String?, before: String?, text: String?,
+                                 token: String) throws -> CloudRequestSpec {
+        guard CloudNoteRules.validDocument(path) else { throw BuildError.badName }
+        var body: [String: Any] = ["path": path, "kind": kind.rawValue]
+        switch kind {
+        case .highlight, .note:
+            guard let quote, CloudNoteRules.quoteProblem(quote) == nil else { throw BuildError.badName }
+            body["quote"] = quote
+            if let before, !before.isEmpty { body["before"] = before }
+        case .reflection:
+            guard quote == nil, before == nil else { throw BuildError.badName }
+        }
+        switch kind {
+        case .highlight:
+            guard text == nil else { throw BuildError.badName }
+        case .note, .reflection:
+            guard let text, CloudNoteRules.textProblem(kind: kind, text: text) == nil else { throw BuildError.badName }
+            body["text"] = text
+        }
+        return try make(ep, method: "POST", path: "/public-notes", token: token, json: body)
+    }
+
+    /// 改文字（批注、读后感）或可见范围（"private"、"public"）。两个都不给不发。
+    /// 划线没有文字可改、不能公开：服务端回 400、409 highlight_stays_private
+    static func publicNoteUpdate(_ ep: CloudEndpoint, id: String, text: String?, visibility: String?, token: String) throws -> CloudRequestSpec {
+        guard CloudNoteRules.validID(id), text != nil || visibility != nil else { throw BuildError.badName }
+        var body: [String: Any] = [:]
+        if let text { body["text"] = text }
+        if let visibility {
+            guard visibility == "private" || visibility == "public" else { throw BuildError.badName }
+            body["visibility"] = visibility
+        }
+        return try make(ep, method: "PUT", path: "/public-notes/" + id, token: token, json: body)
+    }
+
+    static func publicNoteDelete(_ ep: CloudEndpoint, id: String, token: String) throws -> CloudRequestSpec {
+        guard CloudNoteRules.validID(id) else { throw BuildError.badName }
+        return try make(ep, method: "DELETE", path: "/public-notes/" + id, token: token)
+    }
+
+    /// 我所有的笔记，一页 50 条。before 是上一页返回的 next
+    static func publicNotesMine(_ ep: CloudEndpoint, before: String?, token: String) throws -> CloudRequestSpec {
+        try make(ep, method: "GET", path: "/public-notes/mine", query: before.map { [("before", $0)] } ?? [], token: token)
+    }
+
+    static func socialGet(_ ep: CloudEndpoint, token: String) throws -> CloudRequestSpec {
+        try make(ep, method: "GET", path: "/account/social", token: token)
+    }
+
+    /// 我的划线算不算进别人看到的「N 人划过」
+    static func socialSet(_ ep: CloudEndpoint, countHighlights: Bool, token: String) throws -> CloudRequestSpec {
+        try make(ep, method: "PUT", path: "/account/social", token: token, json: ["count_highlights": countHighlights])
+    }
+}
+
+extension CloudParse {
+    private static func int(_ x: Any?) -> Int? {
+        // JSON 里的布尔也是 NSNumber：不当整数
+        guard let n = x as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
+        return n.intValue
+    }
+
+    private static func myNote(_ x: [String: Any]) throws -> CloudMyNote {
+        guard let id = x["id"] as? String, let kind = x["kind"] as? String, let vis = x["visibility"] as? String else { throw CloudError.badResponse }
+        return CloudMyNote(id: id, kind: kind, quote: x["quote"] as? String ?? "", start: int(x["start"]), end: int(x["end"]),
+                           text: x["text"] as? String ?? "", visibility: vis, stale: x["stale"] as? Bool ?? false, updatedAt: int(x["updated_at"]) ?? 0)
+    }
+
+    /// POST /public-notes（201）、PUT /public-notes/<id> 的返回：一条笔记
+    static func myNote(_ data: Data) throws -> CloudMyNote {
+        guard let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { throw CloudError.badResponse }
+        return try myNote(o)
+    }
+
+    /// GET /public-notes。下标都是骨架里的下标（Unicode 码点），要配 PublicNoteDoc 的「可信」判断才能用
+    static func notesView(_ data: Data) throws -> CloudNotesView {
+        guard let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], let sha = o["sha"] as? String,
+              let sk = o["skeleton"] as? [String: Any], let len = int(sk["length"]), let skSha = sk["sha"] as? String
+        else { throw CloudError.badResponse }
+        let people = try (o["people"] as? [[String: Any]] ?? []).map { x -> CloudPeopleRange in
+            guard let s = int(x["start"]), let e = int(x["end"]), let n = int(x["people"]) else { throw CloudError.badResponse }
+            return CloudPeopleRange(start: s, end: e, people: n, text: x["text"] as? String ?? "")
+        }
+        let mine = try (o["mine"] as? [[String: Any]] ?? []).map { try myNote($0) }
+        let others = try (o["others"] as? [[String: Any]] ?? []).map { x -> CloudOtherNote in
+            guard let id = x["id"] as? String, let nick = x["nickname"] as? String, let kind = x["kind"] as? String else { throw CloudError.badResponse }
+            return CloudOtherNote(id: id, nickname: nick, kind: kind, quote: x["quote"] as? String ?? "", start: int(x["start"]), end: int(x["end"]),
+                                  text: x["text"] as? String ?? "", publishedAt: int(x["published_at"]) ?? 0)
+        }
+        return CloudNotesView(sha: sha, skeleton: CloudNoteSkeletonInfo(length: len, sha: skSha), people: people, mine: mine, others: others)
+    }
+
+    /// GET /public-notes/mine。{"entries": [...], "next": 游标或 null}
+    static func notesMine(_ data: Data) throws -> CloudNotePage {
+        guard let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], let raw = o["entries"] as? [[String: Any]]
+        else { throw CloudError.badResponse }
+        let entries = try raw.map { x -> CloudNoteEntry in
+            guard let id = x["id"] as? String, let path = x["path"] as? String, let kind = x["kind"] as? String,
+                  let vis = x["visibility"] as? String else { throw CloudError.badResponse }
+            return CloudNoteEntry(id: id, path: path, kind: kind, quote: x["quote"] as? String ?? "", text: x["text"] as? String ?? "",
+                                  visibility: vis, updatedAt: int(x["updated_at"]) ?? 0)
+        }
+        return CloudNotePage(entries: entries, next: (o["next"] as? String).flatMap { $0.isEmpty ? nil : $0 })
+    }
+
+    /// GET、PUT /account/social 的返回
+    static func social(_ data: Data) throws -> Bool {
+        guard let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], let n = o["count_highlights"] as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID()
+        else { throw CloudError.badResponse }       // 1、0 不当布尔
+        return n.boolValue
+    }
+}
+
+// MARK: 账号：导出我的数据、注销账号（v0.7 批 7b、7c，docs/云端规格/v0.7-社交与数据主权.md 第四、五节）
+
+/// 注销中的状态。purgeDay 是清除日（UTC，YYYY-MM-DD）。by 在只收到 403 account_closing 时还不知道
+struct CloudClosing: Equatable {
+    enum Starter: String, Equatable { case own = "self", admin }
+    var purgeDay: String
+    var purgeAt: Date? = nil
+    var by: Starter? = nil
+
+    /// UTC 的 YYYY-MM-DD，跟服务端 403 里写的日期同一个算法（time.gmtime）
+    static func day(_ d: Date) -> String {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "UTC") ?? .gmt
+        let c = cal.dateComponents([.year, .month, .day], from: d)
+        return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+    }
+}
+
+/// GET /account。注销中多一项 closing
+struct CloudAccountInfo: Equatable {
+    var id: String
+    var email: String
+    var role: String
+    var nickname: String?
+    var closing: CloudClosing?
+}
+
+extension CloudRequest {
+    static func account(_ ep: CloudEndpoint, token: String) throws -> CloudRequestSpec {
+        var spec = try make(ep, method: "GET", path: "/account", token: token)
+        spec.timeout = 10          // 进云端页前问一次：服务器慢时别让页面等 30 秒
+        return spec
+    }
+
+    /// 申请注销。密码只在请求体里，不进网址、不进日志
+    static func closeAccount(_ ep: CloudEndpoint, password: String, token: String) throws -> CloudRequestSpec {
+        try make(ep, method: "POST", path: "/account/closing", token: token, json: ["password": password])
+    }
+
+    static func cancelClosing(_ ep: CloudEndpoint, password: String, token: String) throws -> CloudRequestSpec {
+        try make(ep, method: "POST", path: "/account/closing/cancel", token: token, json: ["password": password])
+    }
+
+    /// 导出 zip。流式，等得比普通请求久：每次收到数据就重新计时（见 CloudHTTP.download）
+    static func exportAccount(_ ep: CloudEndpoint, token: String) throws -> CloudRequestSpec {
+        try make(ep, method: "GET", path: "/account/export", token: token, accept: "application/zip")
+    }
+}
+
+extension CloudParse {
+    private static func closingObject(_ x: [String: Any]) throws -> CloudClosing {
+        guard let purge = (x["purge_at"] as? NSNumber), CFGetTypeID(purge) != CFBooleanGetTypeID() else { throw CloudError.badResponse }
+        let at = Date(timeIntervalSince1970: purge.doubleValue)
+        return CloudClosing(purgeDay: CloudClosing.day(at), purgeAt: at, by: (x["by"] as? String).flatMap(CloudClosing.Starter.init(rawValue:)))
+    }
+
+    /// GET /account：{id, email, role, nickname, closing?}。没有 closing 这一项（或是 null）就是正常账号
+    static func account(_ data: Data) throws -> CloudAccountInfo {
+        guard let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let id = o["id"] as? String, let email = o["email"] as? String, let role = o["role"] as? String
+        else { throw CloudError.badResponse }
+        var closing: CloudClosing?
+        if let c = o["closing"], !(c is NSNull) {
+            guard let x = c as? [String: Any] else { throw CloudError.badResponse }
+            closing = try closingObject(x)
+        }
+        return CloudAccountInfo(id: id, email: email, role: role, nickname: o["nickname"] as? String, closing: closing)
+    }
+
+    /// POST /account/closing 的返回：{"closing": {at, purge_at, by}}
+    static func closingState(_ data: Data) throws -> CloudClosing {
+        guard let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], let x = o["closing"] as? [String: Any]
+        else { throw CloudError.badResponse }
+        return try closingObject(x)
+    }
+}
+
+/// 注销中的门：服务端只放行几个接口（cloud/api/app.py 的 CLOSING_ALLOWED），其余回 403 account_closing。
+/// 客户端知道账号在注销中以后，被拒的请求不再发出去
+enum CloudClosingRules {
+    /// path 是 /api/v1 之后的部分
+    static func allows(method: String, path: String) -> Bool {
+        switch (method.uppercased(), path) {
+        case ("GET", "/account"), ("GET", "/auth/session"), ("GET", "/account/export"),
+             ("POST", "/account/closing/cancel"), ("POST", "/auth/logout"): return true
+        default: return false
+        }
+    }
+
+    static func apiPath(of url: URL) -> String {
+        let p = url.path
+        return p.hasPrefix(CloudRequest.apiPrefix) ? String(p.dropFirst(CloudRequest.apiPrefix.count)) : p
+    }
+
+    /// 服务端 403 的话里写着「账号将于 YYYY-MM-DD 清除…」：取出日期。取不到是 nil
+    static func day(inMessage m: String) -> String? {
+        guard let r = m.range(of: #"\d{4}-\d{2}-\d{2}"#, options: .regularExpression) else { return nil }
+        return String(m[r])
+    }
+
+    /// 这个错误是不是「账号在注销中」。是：返回能知道的信息
+    static func closing(from error: CloudError) -> CloudClosing? {
+        guard case .api(403, "account_closing", let message, _) = error else { return nil }
+        return CloudClosing(purgeDay: day(inMessage: message) ?? "")
+    }
+}
+
+/// 本机记的「账号在注销中」。进入：GET /account 带 closing、申请成功、任何请求回 403 account_closing。
+/// 退出：取消成功、GET /account 不带 closing、退出登录、换服务器、登录过期。纯值，CloudSession 持有一份
+struct CloudClosingTracker: Equatable {
+    private(set) var current: CloudClosing?
+    enum Change: Equatable { case none, entered, updated, left }
+
+    /// GET /account 的结果。注销中变成正常（比如在别的设备上取消了）算 .left
+    mutating func apply(account closing: CloudClosing?) -> Change {
+        defer { current = closing }
+        switch (current, closing) {
+        case (nil, nil): return .none
+        case (nil, _): return .entered
+        case (_, nil): return .left
+        case let (a, b) where a == b: return .none
+        default: return .updated
+        }
+    }
+
+    /// 申请注销成功
+    mutating func requested(_ c: CloudClosing) { current = c }
+
+    /// 收到 403 account_closing。已经知道详细信息的不覆盖。返回是不是这个错误
+    @discardableResult
+    mutating func observe(_ error: CloudError) -> Bool {
+        guard let c = CloudClosingRules.closing(from: error) else { return false }
+        if current == nil || (current?.purgeAt == nil && current?.purgeDay != c.purgeDay) { current = c }
+        return true
+    }
+
+    /// 取消注销成功
+    mutating func cancelled() { current = nil }
+
+    mutating func reset() { current = nil }
+
+    /// 不在注销中：什么都放行；注销中：只放行白名单里的
+    func allows(method: String, path: String) -> Bool {
+        current == nil || CloudClosingRules.allows(method: method, path: path)
+    }
+}
+
+/// 导出文件名：取 Content-Disposition 里的 filename。只留文件名（不带目录），去掉控制字符；取不到用 fallback
+enum CloudDownloadName {
+    static let fallback = "spark-export.zip"
+    private static let dq = Character(UnicodeScalar(0x22))       // 双引号
+    private static let bs = Character(UnicodeScalar(0x5C))       // 反斜杠
+
+    /// 本机起的默认名，跟服务端同一个样子（spark-export-YYYYMMDD.zip，日期按 UTC）
+    static func suggested(now: Date) -> String {
+        "spark-export-" + CloudClosing.day(now).replacingOccurrences(of: "-", with: "") + ".zip"
+    }
+
+    static func parse(_ header: String?) -> String {
+        guard let header, !header.isEmpty else { return fallback }
+        // 参数用分号隔开；引号里可以有分号
+        var parts: [String] = [], cur = "", quoted = false, escaped = false
+        for ch in header {
+            if escaped { cur.append(ch); escaped = false; continue }
+            if quoted && ch == bs { escaped = true; cur.append(ch); continue }
+            if ch == dq { quoted.toggle(); cur.append(ch); continue }
+            if ch == ";" && !quoted { parts.append(cur); cur = ""; continue }
+            cur.append(ch)
+        }
+        parts.append(cur)
+        var plain: String?, star: String?
+        for p in parts.dropFirst() {
+            guard let eq = p.firstIndex(of: "=") else { continue }
+            let key = p[..<eq].trimmingCharacters(in: .whitespaces).lowercased()
+            let val = String(p[p.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
+            if key == "filename*" { star = decodeExtended(val) }
+            else if key == "filename" { plain = unquote(val) }
+        }
+        return clean(star ?? plain) ?? fallback
+    }
+
+    private static func unquote(_ v: String) -> String {
+        guard v.count >= 2, v.first == dq, v.last == dq else { return v }
+        var out = "", esc = false
+        for ch in v.dropFirst().dropLast() {
+            if esc { out.append(ch); esc = false } else if ch == bs { esc = true } else { out.append(ch) }
+        }
+        return out
+    }
+
+    /// RFC 5987：UTF-8''%E5%AF%BC%E5%87%BA.zip
+    private static func decodeExtended(_ v: String) -> String? {
+        let bits = v.split(separator: "'", maxSplits: 2, omittingEmptySubsequences: false)
+        guard bits.count == 3, bits[0].lowercased() == "utf-8" else { return nil }
+        return String(bits[2]).removingPercentEncoding
+    }
+
+    private static func clean(_ raw: String?) -> String? {
+        guard var s = raw else { return nil }
+        s = s.replacingOccurrences(of: "\\", with: "/")
+        s = String(s.split(separator: "/", omittingEmptySubsequences: true).last ?? "")
+        s = String(s.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) && $0 != ":" }.map(Character.init))
+        s = s.trimmingCharacters(in: .whitespaces)
+        if s.isEmpty || s == "." || s == ".." { return nil }
+        if s.utf8.count > 200 { s = String(s.prefix(100)) }
+        return s
+    }
+}
+
+/// 账号这几个动作的错误文字。跟服务端的 code 一一对应（cloud/accounts/closing.py、cloud/api/export.py）。
+/// wrong_password 在这里是「密码不对」，不是改密码时的「旧密码不对」
+enum CloudAccountText {
+    static let byCode: [String: String] = [
+        "wrong_password": "密码不对",
+        "last_admin": "你是最后一个管理员，不能注销",
+        "already_closing": "账号已经在注销中",
+        "not_closing": "账号没有在注销",
+        "already_purging": "已经开始清除，不能取消了",
+        "export_running": "已经有一个导出在跑",
+        "export_busy": "服务器正忙，稍后再试",
+        "account_closing": "账号在注销中，这个操作暂时不能用",
+    ]
+    static let exportLimit = "24 小时内最多导出 3 次，请稍后再试"
+    static let passwordRequired = "请输入密码"
+
+    enum Action { case close, cancel, export }
+
+    /// 换成给人看的话。别的 CloudError 用它自己的 text
+    static func message(_ error: Error, action: Action) -> String {
+        if case CloudError.api(let status, let code, _, let retry) = error {
+            if action == .export, status == 429 { return exportLimit }
+            if let t = byCode[code] { return t }
+            if status == 429, let s = retry, s > 0 { return "密码试得太多了，请 \(s) 秒后再试" }
+            if status == 429 { return "密码试得太多了，请稍后再试" }
+        }
+        if let e = error as? CloudError { return e.text }
+        return "出错了，请再试一次"
     }
 }
