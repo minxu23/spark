@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from core.api_v1.errors import ApiError
 from cloud import config
 from cloud.db import connect, db_path, open_db
-from cloud.private import audio, feeds, files, meeting_previews, report_jobs, vaults
+from cloud.private import audio, feeds, files, meeting_previews, report_jobs, vaults, workbench_settings
 from cloud.workbench import feed as private_feed, links as private_links
 from cloud.worker import urlguard
 
@@ -97,6 +97,7 @@ def _make_content(job, payload, pv, cache, key, model, limits, stop):
 
 def _meeting_documents(conn, job, payload, pv, cache, credential, model, limits, stop):
     title, options = job["title"], payload["meeting_options"]
+    model = options.get("model") or model
     chosen = set(options["outputs"])
     missing = []
     if payload.get("linked"):
@@ -213,6 +214,9 @@ def run_one(conn, data_root, cipher, model, limits, stop, log) -> bool:
         vaults.ensure(pv)
         cache = files.AccountCache(pv.account_id)
         transcribing = job["kind"] == "transcribe"
+        if not transcribing:
+            saved_model = workbench_settings.status(conn, job["account_id"])["openrouter"]["model"]
+            model = saved_model or model
         target = _output_path(job, payload)
         if transcribing and payload.get("feed_id") and not feeds.get(conn, job["account_id"], payload["feed_id"]):
             error = "这项播客订阅已移除"

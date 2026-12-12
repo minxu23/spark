@@ -144,8 +144,9 @@ export default function CloudTranscriptionQueue({
         <input id="audio-file" name="audio" type="file" accept={supported.join(',')}
           multiple={Boolean(queue)} required disabled={busy} />
       </>}
-      <label htmlFor="audio-key">OpenAI API 密钥</label>
-      <input id="audio-key" name="api_key" type="password" autoComplete="off" required disabled={busy} />
+      <label htmlFor="audio-key">OpenAI API 密钥{listing.settings?.openai.configured ? '（留空使用已保存的密钥）' : ''}</label>
+      <input id="audio-key" name="api_key" type="password" autoComplete="off"
+        required={!listing.settings?.openai.configured} disabled={busy} />
       <label className="cloud-report-consent">
         <input type="checkbox" name="consent" value="true" required disabled={busy} />
         我同意将这些录音交给 OpenAI 转写。文字记录会保存到我的私有库。

@@ -8,6 +8,7 @@ import pytest
 
 from cloud import db
 from cloud.accounts import passwords, service, sessions
+from cloud.api import workbench as workbench_api
 from cloud.api.app import create_app
 from cloud.private import files, report_jobs
 from cloud.workbench.runner import run_one, run_preview_once
@@ -439,7 +440,12 @@ def test_recording_provider_request_uses_fixed_endpoint(monkeypatch):
     assert seam.private_transcription(b"RIFF", ".wav", "audio/wav", "fixture-recording-key") == "fixture provider transcription"
 
 
-def test_linked_meeting_uses_imported_text_and_stores_sources_separately(setup, monkeypatch):
+@pytest.mark.parametrize("timing", [
+    "00:00:01.000 --> 00:00:05.000",
+    "00:01.000 --> 00:05.000",
+    "59:59.500 --> 01:00:00.500 align:start",
+])
+def test_linked_meeting_uses_imported_text_and_stores_sources_separately(setup, monkeypatch, timing):
     from cloud.worker import urlguard
     from core import llm
 
@@ -456,7 +462,7 @@ def test_linked_meeting_uses_imported_text_and_stores_sources_separately(setup, 
                     b"<p>Alice agreed to deploy the revised documentation by Friday.</p>"
                     b"</article></body></html>"), url
         assert url == captions
-        return b"WEBVTT\n\n00:00:01.000 --> 00:00:05.000\nBob will review the test results.\n\n", url
+        return f"WEBVTT\n\n{timing}\nBob will review the test results.\n\n".encode(), url
 
     def generate(prompt, provider, **config):
         assert "Alice agreed to deploy" in prompt and "Bob will review" in prompt
@@ -679,24 +685,35 @@ def test_preview_and_generate_selected_meeting_documents(setup, monkeypatch):
     assert preview["entries"][-1]["full_session"]
     assert call(client, "GET", result_uri, bob).status_code == 404
 
+    models = call(client, "GET", REPORTS, alice).json["openrouter_models"]
+    selected_model = models[0]["v"]
+    assert call(client, "PUT", "/api/v1/workbench/settings", alice,
+                json={"provider": "openrouter", "model": "test/account-default"}).status_code == 200
+
     def generate_summary(title, text, length, key, model, stop):
-        assert length == "detailed" and key == KEY
+        assert (length, key, model) == ("detailed", KEY, selected_model)
         return f"{title} 的议题小结"
 
     def generate_speech(title, text, subtitle, language, key, model, stop):
-        assert (subtitle, language, key) == ("en", "separate", KEY)
+        assert (subtitle, language, key, model) == ("en", "separate", KEY, selected_model)
         return [("整理稿（中文）", "中文版"), ("整理稿（英文）", "English version")]
 
     monkeypatch.setattr(seam, "private_youtube_material", captions)
     monkeypatch.setattr(seam, "private_topic_summary", generate_summary)
     monkeypatch.setattr(seam, "private_speech_scripts", generate_speech)
-    monkeypatch.setattr(seam, "private_meeting", lambda title, text, *args:
-                        "# 大会总结\n\n" + text if text.index("Talk B") < text.index("Talk A") else pytest.fail())
+    def generate_overall(title, text, key, model, stop):
+        assert model == selected_model
+        assert text.index("Talk B") < text.index("Talk A")
+        return "# 大会总结\n\n" + text
+
+    monkeypatch.setattr(seam, "private_meeting", generate_overall)
     payload = {"kind": "meeting", "title": "公开技术会议", "links": [second, first],
                "api_key": KEY, "consent": True, "meeting_options": {
                    "outputs": ["transcript", "summary", "speech", "overall"], "subtitle": "en",
-                   "speech_language": "separate", "summary_length": "detailed",
+                   "speech_language": "separate", "summary_length": "detailed", "model": selected_model,
                }}
+    invalid = {**payload, "meeting_options": {**payload["meeting_options"], "model": "invalid model id"}}
+    assert call(client, "POST", REPORTS, alice, json=invalid).status_code == 400
     response = call(client, "POST", REPORTS, alice, json=payload)
     assert response.status_code == 202, response.json
     with closing(db.connect(db.db_path(str(root)))) as conn:
@@ -899,3 +916,75 @@ def test_停用账号_排队任务取消_密钥清掉_订阅停用(setup):
             "SELECT account_id, status, credential FROM private_report_jobs").fetchall()}
     assert rows[ids[0]]["status"] == "failed" and rows[ids[0]]["credential"] is None
     assert rows[ids[1]]["status"] == "queued" and rows[ids[1]]["credential"] is not None
+
+
+def test_workbench_defaults_are_private_and_task_override_wins(setup):
+    root, app, (alice, bob) = setup
+    client = app.test_client()
+    settings = "/api/v1/workbench/settings"
+    update = {"provider": "openrouter", "key": KEY, "model": "example/custom"}
+    assert call(client, "PUT", settings, json=update).status_code == 401
+    assert call(client, "PUT", settings, alice, json={**update, "account_id": "bob"}).status_code == 400
+    saved = call(client, "PUT", settings, alice, json=update)
+    assert saved.json["openrouter"] == {"configured": True, "model": "example/custom"}
+    assert KEY not in saved.get_data(as_text=True)
+    assert not call(client, "GET", REPORTS, bob).json["settings"]["openrouter"]["configured"]
+    sha = add_source(client, alice, "# Alice")
+    request = {**body("insight", sha), "api_key": ""}
+    assert call(client, "POST", REPORTS, alice, json={**request, "consent": False}).status_code == 400
+    assert call(client, "POST", REPORTS, bob, json=request).status_code == 400
+    assert call(client, "POST", REPORTS, alice, json=request).status_code == 202
+    with closing(db.connect(db.db_path(str(root)))) as conn:
+        cipher = report_jobs.load_cipher()
+        job = report_jobs.claim(conn)
+        assert report_jobs.credential(cipher, job) == KEY
+        report_jobs.finish(conn, job["id"], error="fixture")
+        stored = conn.execute("SELECT credential FROM private_workbench_settings").fetchone()[0]
+        assert KEY.encode() not in stored
+    override = "fixture-temporary-key"
+    assert call(client, "POST", REPORTS, alice, json={**request, "api_key": override}).status_code == 202
+    with closing(db.connect(db.db_path(str(root)))) as conn:
+        job = report_jobs.claim(conn)
+        assert report_jobs.credential(cipher, job) == override
+        report_jobs.finish(conn, job["id"], error="fixture")
+    assert call(client, "PUT", settings, alice, json={"provider": "openrouter", "key": None}).status_code == 200
+    assert call(client, "POST", REPORTS, alice, json=request).status_code == 400
+
+
+def test_workbench_settings_write_is_rate_limited(setup):
+    root, app, (alice, bob) = setup
+    client = app.test_client()
+    settings = "/api/v1/workbench/settings"
+    clear = {"provider": "openrouter", "key": None}
+    for _ in range(workbench_api.SETTINGS_WRITES_PER_MINUTE):
+        assert call(client, "PUT", settings, alice, json=clear).status_code == 200
+    limited = call(client, "PUT", settings, alice, json=clear)
+    assert limited.status_code == 429 and int(limited.headers["Retry-After"]) >= 1
+    assert call(client, "PUT", settings, bob, json=clear).status_code == 200      # 别的账号不受影响
+
+
+def test_第三方库异常带着钥匙_日志和任务状态里都没有(setup, monkeypatch):
+    """服务商的错误文字可能回显请求里的钥匙。运行日志只写异常类型名，任务状态是固定句子。"""
+    from apps.insight import llm as insight_llm
+    from core import llm
+    root, app, (alice, _bob) = setup
+    client = app.test_client()
+    saved_key = "fixture-saved-key-0001"
+    assert call(client, "PUT", "/api/v1/workbench/settings", alice,
+                json={"provider": "openrouter", "key": saved_key}).status_code == 200
+    sha = add_source(client, alice, "# 笔记\n正文")
+    assert call(client, "POST", REPORTS, alice, json={**body("insight", sha), "api_key": ""}).status_code == 202
+
+    def boom(prompt, backend, **config):
+        raise RuntimeError(f"401 invalid key {config['api_key']} for {config['api_base']}")
+
+    monkeypatch.setattr(insight_llm, "complete", boom)
+    monkeypatch.setattr(llm, "complete", boom)
+    logs = []
+    with closing(db.connect(db.db_path(str(root)))) as conn:
+        assert run_one(conn, str(root), report_jobs.load_cipher(), "test/model", files.Limits(),
+                       threading.Event(), logs.append)
+    assert logs and not any(saved_key in line for line in logs)
+    listing = call(client, "GET", REPORTS, alice)
+    assert listing.json["jobs"][0]["status"] == "failed"
+    assert saved_key not in listing.get_data(as_text=True)

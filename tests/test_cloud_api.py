@@ -72,6 +72,7 @@ WORKBENCH = [(m, f"/api/v1/{r}") for m, r in [
     ("GET", "reading/annotations"), ("PUT", "reading/annotations"), ("GET", "reading/flags"), ("PUT", "reading/flags"),
     ("GET", "reading/jottings"), ("POST", "reading/jottings"), ("PUT", "reading/jottings"),
     ("POST", "workbench/meeting-topics"), ("GET", "workbench/meeting-topics/<preview_id>"),
+    ("PUT", "workbench/settings"),
     ("GET", "workbench/reports"), ("POST", "workbench/reports"),
     ("GET", "workbench/subscription-inbox"), ("GET", "workbench/subscription-library"),
     ("GET", "workbench/subscriptions"), ("POST", "workbench/subscriptions"),

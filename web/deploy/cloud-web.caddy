@@ -38,7 +38,7 @@
 			(method('GET') && (path_regexp('^/workbench/subscriptions/[0-9a-f]{32}/(items|candidates)$') || path_regexp('^/workbench/meeting-topics/[0-9a-f]{32}$'))) ||
 			(method('GET') && path('/health', '/catalog', '/latest', '/public/file', '/square', '/recommendations', '/private/tree', '/private/usage', '/private/file', '/private/trash', '/workbench/reports', '/workbench/subscriptions', '/workbench/subscription-inbox', '/workbench/subscription-library', '/reading/flags', '/reading/jottings', '/reading/annotations')) ||
 			(method('POST') && path_regexp('^/(auth/(login|register|logout)|recommend|workbench/(reports|meeting-topics|subscriptions(/[0-9a-f]{32}/candidates)?|transcription-links)|reading/jottings|private/trash/[0-9]{8}-[0-9]{6}-[a-f0-9]{16}/restore)$')) ||
-			(method('PUT') && path_regexp('^/(account/nickname|reading/(flags|jottings|annotations)|workbench/(transcriptions|subscriptions/[0-9a-f]{32})|follows/[A-Za-z0-9_-]+)$')) ||
+			(method('PUT') && path_regexp('^/(account/nickname|reading/(flags|jottings|annotations)|workbench/(settings|transcriptions|subscriptions/[0-9a-f]{32})|follows/[A-Za-z0-9_-]+)$')) ||
 			(method('DELETE') && path_regexp('^/(recommend|private/file|workbench/(subscriptions|transcriptions)/[0-9a-f]{32}|follows/[A-Za-z0-9_-]+|private/trash/[0-9]{8}-[0-9]{6}-[a-f0-9]{16})$'))
 			CEL
 		route {

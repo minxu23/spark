@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Children, isValidElement, useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { getCatalog, getLatest, getNote, getPublicFile, isUnauthorized, messageFor, register, setFollowing, signIn, signOut } from './api';
 import type { CloudEntry, CloudSession, CloudSubscription } from './api';
-import { episodeVersions, markdownBody, noteImagePath, subscriptionKind, subscriptionKinds, subscriptionLabel } from './reading';
+import {
+  episodeVersions, externalNoteLink, isEpisodeLinkRow, linkedPublicMarkdown, markdownBody, noteImagePath,
+  subscriptionKind, subscriptionKinds, subscriptionLabel,
+} from './reading';
 import type { SubscriptionKind } from './reading';
 import { NicknameForm, Recommendations, Square } from './CloudCommunity';
 import CloudMine from './CloudMine';
@@ -93,21 +96,25 @@ function Note({ item, token, nickname, backLabel, onExpired, onBack, onEditNickn
   onEditNickname: () => void;
   onRecommendation: (count: number) => void;
 }) {
-  const [path, setPath] = useState(item.path);
+  const [documents, setDocuments] = useState([item.path]);
+  const path = documents[documents.length - 1];
   const [showRecommendations, setShowRecommendations] = useState(false);
   const versions = item.kind === 'episode' ? episodeVersions(item.path, item.episode_files) : [];
-  const source = item.source && /^https?:\/\//i.test(item.source) ? item.source : null;
+  const source = item.source ? externalNoteLink(item.source, window.location.origin) : null;
 
   return (
     <main className="container cloud-page cloud-note-page">
-      <button type="button" className="btn" onClick={onBack}>{backLabel}</button>
+      <button type="button" className="btn" onClick={() => {
+        if (documents.length > 1) setDocuments((open) => open.slice(0, -1));
+        else onBack();
+      }}>{documents.length > 1 ? '返回上一篇' : backLabel}</button>
       <h1>{item.title}</h1>
       <p className="cloud-muted">{[item.sub_name, item.date].filter(Boolean).join(' · ')}</p>
       {source && <p><a className="cloud-reset-link" href={source} target="_blank" rel="noreferrer">查看原文</a></p>}
       <div className="cloud-note-tools">
         {versions.length > 0 && <div className="cloud-options" role="group" aria-label="播客稿件">
           {versions.map((version) => <button type="button" className="btn sm" key={version.id}
-            aria-pressed={path === version.path} onClick={() => setPath(version.path)}>{version.label}</button>)}
+            aria-pressed={path === version.path} onClick={() => setDocuments([version.path])}>{version.label}</button>)}
         </div>}
         {nickname !== undefined && <button type="button" className="btn sm" aria-expanded={showRecommendations}
           onClick={() => setShowRecommendations((visible) => !visible)}>
@@ -119,7 +126,8 @@ function Note({ item, token, nickname, backLabel, onExpired, onBack, onEditNickn
       </div>
       {showRecommendations && nickname !== undefined && <Recommendations token={token} path={item.path}
         nickname={nickname} onEditNickname={onEditNickname} onExpired={onExpired} onChanged={onRecommendation} />}
-      <NoteBody key={path} path={path} token={token} onExpired={onExpired} />
+      <NoteBody key={path} path={path} token={token} onExpired={onExpired} episode={item.kind === 'episode'}
+        onOpenDocument={(next) => setDocuments((open) => [...open, next])} />
     </main>
   );
 }
@@ -158,11 +166,19 @@ function PublicImage({ token, path, alt, onExpired }: {
   return url ? <img src={url} alt={alt} /> : <span className="cloud-muted">{alt || '正在读取图片…'}</span>;
 }
 
-function NoteBody({ path, token, onExpired }: { path: string; token: string; onExpired: () => void }) {
+function NoteBody({ path, token, onExpired, onOpenDocument, episode }: {
+  path: string;
+  token: string;
+  onExpired: () => void;
+  onOpenDocument: (path: string) => void;
+  episode: boolean;
+}) {
   const [content, setContent] = useState<string | null>(null);
   const [error, setError] = useState('');
+  const markdown = /\.md$/iu.test(path);
 
   useEffect(() => {
+    if (!markdown) return;
     const controller = new AbortController();
     void getNote(token, path, controller.signal).then((text) => {
       if (!controller.signal.aborted) setContent(text);
@@ -172,17 +188,39 @@ function NoteBody({ path, token, onExpired }: { path: string; token: string; onE
       else setError(messageFor(error));
     });
     return () => controller.abort();
-  }, [path, onExpired, token]);
+  }, [markdown, path, onExpired, token]);
 
+  if (!markdown) return <p className="cloud-muted">这个文件无法在阅读器中预览。</p>;
   if (error) return <p className="error-banner" role="alert">{error}</p>;
   if (content === null) return <p role="status">正在读取笔记…</p>;
-  return <article className="cloud-note"><Markdown remarkPlugins={[remarkGfm]} skipHtml components={{
-    img({ src, alt }) {
-      const image = typeof src === 'string' ? noteImagePath(path, src, 'Spark') : null;
-      return image ? <PublicImage key={image} token={token} path={image} alt={alt ?? ''} onExpired={onExpired} /> :
-        <span className="cloud-muted">{alt || '外部图片'}</span>;
-    },
-  }}>{markdownBody(content)}</Markdown></article>;
+  return <article className="cloud-note">
+    <Markdown remarkPlugins={[remarkGfm]} skipHtml components={{
+      p({ node, children }) {
+        if (!episode || !isEpisodeLinkRow(node)) return <p>{children}</p>;
+        return <div className="cloud-episode-links" role="group" aria-label="稿件和来源">
+          {Children.toArray(children).filter(isValidElement)}
+        </div>;
+      },
+      img({ src, alt }) {
+        const image = typeof src === 'string' ? noteImagePath(path, src, 'Spark') : null;
+        return image ? <PublicImage key={image} token={token} path={image} alt={alt ?? ''} onExpired={onExpired} /> :
+          <span className="cloud-muted">{alt || '外部图片'}</span>;
+      },
+      a({ href, children }) {
+        if (!href) return <>{children}</>;
+        if (href.startsWith('#')) return <a href={href}>{children}</a>;
+        const origin = window.location.origin;
+        const document = linkedPublicMarkdown(path, href, origin);
+        if (document && document !== path) {
+          return <button type="button" className="cloud-document-link" onClick={() => onOpenDocument(document)}>
+            {children}
+          </button>;
+        }
+        const external = externalNoteLink(href, origin);
+        return external ? <a href={external} target="_blank" rel="noreferrer">{children}</a> : <>{children}</>;
+      },
+    }}>{markdownBody(content)}</Markdown>
+  </article>;
 }
 
 function Workspace({ session, onEnd }: { session: CloudSession; onEnd: (notice?: string) => void }) {

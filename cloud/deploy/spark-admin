@@ -4,4 +4,7 @@
 # 用法：spark-admin <admin 的子命令和选项>，例如 spark-admin account list。
 # 它跑的就是 README 第 3.7 节的旧写法：在 / 下，以 spark 用户，指定数据根目录 /mnt/spark。
 # 输密码的命令（account add）要有终端：ssh 加 -t。
+if [ -x /opt/spark/sqlite-3.51.3/sqlite3 ]; then
+    cd / && exec sudo -u spark -- /usr/bin/env LD_LIBRARY_PATH=/opt/spark/sqlite-3.51.3 /opt/spark/app/venv/bin/python /opt/spark/app/bin/spark-cloud admin --data-root /mnt/spark "$@"
+fi
 cd / && exec sudo -u spark /opt/spark/app/venv/bin/python /opt/spark/app/bin/spark-cloud admin --data-root /mnt/spark "$@"

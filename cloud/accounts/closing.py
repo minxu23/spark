@@ -173,7 +173,8 @@ def finish(conn: sqlite3.Connection, account_id: str, *, lib=None, now: Optional
             return False
         for table in ("public_notes", "reading_flags", "private_feeds", "private_report_jobs",
                       "private_meeting_previews", "private_transcription_pauses", "merge_offers", "fetch_grants",
-                      "follows", "recommendations", "sessions", "password_resets", "export_leases"):
+                      "follows", "recommendations", "sessions", "password_resets", "export_leases",
+                      "private_workbench_settings"):   # 保存的服务商钥匙密文：账号行留着，外键级联不会触发
             conn.execute(f"DELETE FROM {table} WHERE account_id = ?", (account_id,))
         conn.execute("DELETE FROM subscription_suggestions WHERE account_id = ? AND status NOT IN ('approved')",
                      (account_id,))

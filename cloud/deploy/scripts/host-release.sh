@@ -104,7 +104,11 @@ check_short() {
 }
 
 admin() {
-	(cd / && runuser -u spark -- "$APP/venv/bin/python" "$APP/bin/spark-cloud" admin --data-root "$DATA" "$@")
+	if [ -x "$BASE/sqlite-3.51.3/sqlite3" ]; then
+		(cd / && runuser -u spark -- /usr/bin/env LD_LIBRARY_PATH="$BASE/sqlite-3.51.3" "$APP/venv/bin/python" "$APP/bin/spark-cloud" admin --data-root "$DATA" "$@")
+	else
+		(cd / && runuser -u spark -- "$APP/venv/bin/python" "$APP/bin/spark-cloud" admin --data-root "$DATA" "$@")
+	fi
 }
 
 need_root() {

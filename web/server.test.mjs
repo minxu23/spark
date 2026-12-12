@@ -251,6 +251,7 @@ test('云端代理保留会话与文档路径，隔离个人版令牌并拒绝�
     { method: 'DELETE', route: `/recommend?${query}` },
     { method: 'GET', route: '/private/tree' },
     { method: 'GET', route: '/private/usage' },
+    { method: 'PUT', route: '/workbench/settings' },
     { method: 'GET', route: '/workbench/reports' },
     { method: 'POST', route: '/workbench/reports' },
     { method: 'POST', route: '/workbench/meeting-topics' },
