@@ -370,6 +370,13 @@ final class Vault {
         return local[path] == item.sha
     }
 
+    /// 手机上是旧副本：没有待确认的修改，文件在文件树里，手机上的文件跟文件树的 sha 不一样（电脑上有新版，还没下载）。
+    /// 智能体改文章不能拿它当基准，不然交给电脑时会盖掉新版（电脑那边变成 note-conflicts）
+    func isStale(_ path: String) -> Bool {
+        guard pending[path] == nil, let item = tree[path], let have = local[path] else { return false }
+        return have != item.sha
+    }
+
     /// 手机上看到的这篇：有还没确认电脑收下的修改，用那份修改（电脑同步过来的文件可能已经把本地文件盖了，见 PendingEdits）
     func localText(_ path: String) -> String? {
         if let r = pending[path] { return r.content }

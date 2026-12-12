@@ -85,9 +85,10 @@ def test_A4_GitHub路径写失败不记已下载():
 
 
 def test_A5_shas重复路径不崩():
-    s = swift_src("Spark/AgentOps.swift")
-    assert "uniqueKeysWithValues: changes.map" not in s
-    assert "uniquingKeysWith" in s[s.index("static func shas("):][:300]
+    # 交给电脑的 shas 表没有了（本地执行）；勾选的路径 → sha 表在卡片里建，重复路径同样不能崩
+    s = swift_src("Spark/AgentLocalOpCard.swift")
+    assert "uniqueKeysWithValues" not in s
+    assert "uniquingKeysWith" in s[s.index("let expect = Dictionary("):][:200]
 
 
 def test_B1_断开连接重置同步状态():

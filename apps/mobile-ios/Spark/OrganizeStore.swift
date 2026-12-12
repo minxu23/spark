@@ -45,6 +45,8 @@ final class OrganizeStore {
 
     /// 智能体取数工具读文件、读备注用（reload 时记下）
     @ObservationIgnored private weak var vault: Vault?
+    /// 本地执行的操作（AgentFileOpStore）读写笔记库用
+    var agentVault: Vault? { vault }
 
     /// 同步完、书架重建后调：重读规则文件、名字，重算每一篇的条目
     func reload(_ vault: Vault) async {
@@ -289,7 +291,16 @@ final class OrganizeStore {
         return nil
     }
 
-    private func member(_ path: String) -> OrganizeMember? {
+    /// 这篇手机上是旧副本（电脑上有新版）。路径相对 Spark/，NFC、NFD 两种写法都试
+    func agentStale(_ rel: String) -> Bool {
+        guard let vault else { return false }
+        for p in [rel, rel.precomposedStringWithCanonicalMapping, rel.decomposedStringWithCanonicalMapping] where vault.localText("Spark/" + p) != nil {
+            return vault.isStale("Spark/" + p)
+        }
+        return false
+    }
+
+    func member(_ path: String) -> OrganizeMember? {
         let k = path.precomposedStringWithCanonicalMapping
         return members.first { $0.key == k }
     }
@@ -330,25 +341,20 @@ final class OrganizeStore {
         .sorted { ($0.item.order, $0.id) > ($1.item.order, $1.id) }
     }
 
-    /// 交给电脑时能不能带 shas（勾选哪几篇靠它）：Shared/ServerTasks.requestBody 把 shas 放进请求体才行
-    static var shasPassThrough: Bool {
-        let body = ServerTasks.requestBody(["type": "agent_op", "op_id": "000000000000", "plan": ["action": "clear_icon"], "shas": ["a": "b"]])
-        return (body?["params"] as? [String: Any])?["shas"] != nil
-    }
-
-    /// 交一条新操作给电脑：任务 agent_op，体 {op_id, plan, shas?}，排进整理的队列路径（排在前面的指令后面）。
+    /// 交一条「只能电脑执行」的操作给电脑：rename_source、set_icon、clear_icon（显示名和自选图标存在电脑的设置目录里，手机同步不到）。
+    /// 任务 agent_op，体 {op_id, plan}，排进整理的队列路径（排在前面的指令后面）。
     /// 提交即执行；回包里 result.status 是 applied 或 noop，电脑不收（400）时任务终结失败，卡片显示「没交成」。
-    /// 手机本机不改任何东西。没配对：排不进队列，说明原因
+    /// 手机本机不改任何东西。没配对：排不进队列，说明原因。
+    /// set_note、edit_front、replace_text 在手机本地执行（AgentFileOpStore），不走这里。
     @discardableResult
-    func executeAgentOp(_ plan: [String: Any], said: String, title: String, shas: [String: String]? = nil) async throws -> OrganizeOp {
-        guard let action = plan["action"] as? String, AgentOps.isAgentOp(action) else {
-            throw OrganizeRules.Failure(message: "这条不是文件类操作")
+    func executeAgentOp(_ plan: [String: Any], said: String, title: String) async throws -> OrganizeOp {
+        guard let action = plan["action"] as? String, AgentOps.macNames.contains(action) else {
+            throw OrganizeRules.Failure(message: "这条在手机上执行，不交给电脑")
         }
         let opID = OrganizeRules.newID()
         var op = OrganizeOp(id: opID, action: action, plan: OrganizeOp.json(plan), said: String(said.prefix(2000)), at: Date().timeIntervalSince1970)
         op.name = title
-        var task: [String: Any] = ["type": "agent_op", "op_id": opID, "plan": plan]
-        if let shas, !shas.isEmpty { task["shas"] = shas }
+        let task: [String: Any] = ["type": "agent_op", "op_id": opID, "plan": plan]
         op.queueID = ServerTasks.enqueue((title: "助手：\(title)", task: task), path: OrganizeOps.queuePath)
         if op.queueID == nil { throw OrganizeRules.Failure(message: "这台手机还没跟电脑配对，要先配对才能交给 Mac") }
         ops.append(op)

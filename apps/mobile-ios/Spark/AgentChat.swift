@@ -2,7 +2,7 @@ import SwiftUI
 
 /// 跟智能体说一句话整理列表（docs/方案-Spark智能体与折叠综述.md 第 5 节）：「最新」右上角的按钮推出这一页。
 /// 提示词、解析、校验、预览都在手机上做（OrganizeRules / OrganizePlan，规则同电脑 core/tag_organize），
-/// 模型用手机自己的模型设置（LLM.swift）。动作有 fold、delete_rule、add_tag、remove_tag、query，加上交给电脑做的六种（AgentOps：set_note、rename_source、edit_front、replace_text、set_icon、clear_icon；卡片在 AgentOpCards.swift）。
+/// 模型用手机自己的模型设置（LLM.swift）。动作有 fold、delete_rule、add_tag、remove_tag、query，加上六种（AgentOps）：set_note、edit_front、replace_text 在手机本地执行（AgentFileOpStore，卡片在 AgentLocalOpCard.swift）；rename_source、set_icon、clear_icon 存在电脑的设置目录里，手机同步不到，交给电脑（卡片在 AgentOpCards.swift）。
 /// 执行、撤销见 OrganizeStore。对话只在这次打开 App 期间留着，不存盘。
 
 struct AgentRoute: Hashable {}
@@ -32,17 +32,17 @@ enum AgentPrompt {
       只把筛出来的文章列给用户看，不改任何东西。回答「有多少篇」「有哪些」这类问题用它。
 
     {"action": "set_note", "target": {"kind": "source" 或 "path", "path": "来源 rel 或文章路径"}, "note": "备注"}
-      给来源或一篇文章写备注（写自己的话，不是改正文）。note 是空字符串表示清除备注。note 最多 2000 字。
+      给来源或一篇文章写备注（写自己的话，不是改正文）。note 是空字符串表示清除备注。note 最多 2000 字。手机上执行，点「执行」后马上生效，可以撤销。
     {"action": "rename_source", "rel": "来源 rel", "name": "新名字"}
-      只改来源在列表里的显示名（1 到 60 个字，不含 / 和换行），不改文件夹名。
+      只改来源在列表里的显示名（1 到 60 个字，不含 / 和换行），不改文件夹名。显示名存在电脑上，点「执行」后排队交给电脑改，连上电脑才生效。
     {"action": "edit_front", "key": "字段", "value": "新值", "where": {条件}}
-      改文章文件头的一个字段：title、author、published、url 这类，一次最多 50 篇。不能用在播客单集和演讲上。
+      改文章文件头的一个字段：title、source、author、published、tldr、lang，一次最多 50 篇。不能用在播客单集和演讲上。手机上执行，点「执行」后马上生效，可以撤销，改动同步回电脑。
     {"action": "replace_text", "find": "原文", "replace": "新文字", "where": {条件}, "case_sensitive": true 或 false}
-      把命中文章正文里的普通文字替换掉（find 最多 200 字，不含换行；不动划线、批注、读后感、代码块）。一次最多 50 篇、500 处。不能用在播客单集和演讲上。
+      把命中文章正文里的普通文字替换掉（find 最多 200 字，不含换行；不动划线、批注、读后感、代码块）。一次最多 50 篇、500 处。不能用在播客单集和演讲上。手机上执行，点「执行」后马上生效，可以撤销，改动同步回电脑。
     {"action": "set_icon", "rel": "来源 rel"}
-      给来源换一个图标。你不用挑图：卡片会向电脑要三张候选，用户点一张再执行。
+      给来源换一个图标。你不用挑图：卡片会向电脑要三张候选，用户点一张再执行。图标存在电脑上，要连上电脑才能选和执行。
     {"action": "clear_icon", "rel": "来源 rel"}
-      清除来源自选的图标，回到原来的封面。
+      清除来源自选的图标，回到原来的封面。图标存在电脑上，点「执行」后排队交给电脑，连上电脑才生效。
 
     {tools}
 
@@ -165,8 +165,10 @@ struct AgentCard: Identifiable {
     var frozen: OrganizePreview?
     /// 卡片第一次生成的说明（删规则：规则删掉以后条件还在这里）
     var descText: String?
-    /// 新操作（AgentOps）卡片：执行那一刻记下的一句话（交给电脑几篇、选了哪张图）
+    /// 新操作（AgentOps）卡片：执行那一刻记下的一句话（选了哪张图、备注没有变化）
     var summary: String?
+    /// 手机本地执行的三种（set_note、edit_front、replace_text）：撤销记录的 id（AgentFileOpStore）；"none" 是没有变化、没有记录
+    var localOpID: String?
     /// 合并标签：拆成几件操作（先加后去），执行后记下的操作 id，按先后
     var opIDs: [String] = []
 }
@@ -223,7 +225,8 @@ final class AgentChat {
         let history = messages.filter { $0.notice == nil }.map { (user: $0.user, text: $0.text) }
         let earlier = messages.flatMap(\.cards).compactMap { c -> String? in
             guard let p = c.plan else { return nil }
-            let state = (c.opID ?? c.opIDs.first).flatMap { store.op($0) }.map { $0.undone ? "[已撤销]" : "[已执行]" } ?? (c.dismissed ? "[用户不要这条]" : "[还没执行]")
+            let local = c.localOpID.map { id in AgentFileOpStore.shared.record(id).map { $0.undone ? "[已撤销]" : "[已执行]" } ?? "[已执行]" }
+            let state = local ?? (c.opID ?? c.opIDs.first).flatMap { store.op($0) }.map { $0.undone ? "[已撤销]" : "[已执行]" } ?? (c.dismissed ? "[用户不要这条]" : "[还没执行]")
             return "\(state) \(OrganizeOp.json(p))"
         }
         let prompt = AgentPrompt.build(name: store.agentName, store: store, history: history, plans: earlier)
@@ -288,6 +291,8 @@ final class AgentChat {
         return try await LLM.complete(prompt, config: cfg, maxTokens: 4000, timeout: 180)
     }
 
+    func card(_ id: UUID) -> AgentCard? { messages.lazy.flatMap(\.cards).first { $0.id == id } }
+
     func update(_ cardID: UUID, _ change: (inout AgentCard) -> Void) {
         for i in messages.indices {
             if let j = messages[i].cards.firstIndex(where: { $0.id == cardID }) { change(&messages[i].cards[j]); return }
@@ -308,6 +313,12 @@ enum FixtureAgent {
         if said.contains("折叠") || said.contains("收起") || said.lowercased().contains("fold") {
             reply = "好，把 Example Lab Blog 的文章收成一组。"
             plans = [["action": "fold", "name": "Example Lab 实验笔记", "where": ["folder": "信息跟进/Example Lab Blog"]]]
+        } else if said.contains("改名") || said.lowercased().contains("rename") {
+            reply = "把这个来源的显示名改掉。"
+            plans = [["action": "rename_source", "rel": OrganizeStore.shared.sources.first?.rel ?? "信息/例子", "name": "新名字"]]
+        } else if said.contains("替换") || said.lowercased().contains("replace") {
+            reply = "把剪藏正文里的「夜跑」换成「跑步」。"
+            plans = [["action": "replace_text", "find": "夜跑", "replace": "跑步", "where": ["types": ["clip"]]]]
         } else if said.contains("合并") || said.lowercased().contains("merge") {
             reply = "把两个标签并到一起。"
             plans = [["action": "merge", "src": ["跑步"], "dst": "运动"]]
@@ -336,6 +347,7 @@ struct AgentChatView: View {
     @State private var newName = ""
     @State private var renameError: String?
     @State private var showSettings = false
+    @State private var showRecent = false
     @State private var openRule: String?
     @FocusState private var focused: Bool
     private var store: OrganizeStore { .shared }
@@ -397,6 +409,12 @@ struct AgentChatView: View {
             Text("1–\(OrganizeStore.nameMax) 个字。所有设备共用一个名字。")
         }
         .sheet(isPresented: $showSettings) { ModelSettingsView() }
+        .sheet(isPresented: $showRecent) { AgentRecentOpsView() }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("最近操作") { showRecent = true }.foregroundStyle(p.accent)
+            }
+        }
         .navigationDestination(item: $openRule) { FoldDigestView(ruleID: $0) }
     }
 
@@ -469,7 +487,9 @@ struct AgentChatView: View {
             VStack(alignment: .leading, spacing: 10) {
                 if !m.text.isEmpty { Text(m.text).font(.system(size: 15)).lineSpacing(3).foregroundStyle(p.ink) }
                 ForEach(m.cards) { c in
-                    if let a = c.plan?["action"] as? String, AgentOps.isAgentOp(a) {
+                    if let a = c.plan?["action"] as? String, AgentOps.isLocal(a) {
+                        AgentLocalOpCardView(card: c, said: lastUserText(before: m))
+                    } else if let a = c.plan?["action"] as? String, AgentOps.isAgentOp(a) {
                         AgentOpCardView(card: c, said: lastUserText(before: m))
                     } else if c.plan?["action"] as? String == "merge" {
                         AgentMergeCardView(card: c, said: lastUserText(before: m))

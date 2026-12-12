@@ -5,13 +5,20 @@ import CryptoKit
 /// 只用 Foundation、CryptoKit、OrganizeRules、RemarkOps、DocTime，tests/test_agent_ops_ios.py 用 swiftc 单独编出来跑。
 ///
 /// - 校验规则、错误文字跟电脑 core/agent_ops/files.py、icons.py 一致：两边读同一份用例表 tests/fixtures/agent_ops_cases.json。
-/// - 这六种都不在手机上改文件：手机只校验、给预览，用户点「执行」后交给电脑（任务 agent_op，OrganizeStore.executeAgentOp）。
-/// - 预览（replace_text、edit_front 的逐篇改前改后）用手机上同步来的那份文章算。电脑执行时按每篇的 sha256 核对，
-///   手机这份跟电脑上的不一样（同步还没跟上）的篇，电脑会跳过并说明，不会改错。
+/// - 分两类：
+///   手机本地执行（localNames）：set_note、edit_front、replace_text。改的是笔记库里的 .md，手机在本地改，走 Vault.saveEdited，
+///   同步通道带回电脑（AgentFileOps.swift、AgentFileOpStore）。
+///   交给电脑（macNames）：rename_source、set_icon、clear_icon。显示名和自选图标存在电脑的设置目录里（source-names.json、
+///   source-icons/），不在笔记库，不同步；候选图要电脑生成。点「执行」排任务 agent_op（OrganizeStore.executeAgentOp）。
+/// - 预览（replace_text、edit_front 的逐篇改前改后）用手机上现在的那份文章算；执行时逐篇再核对 sha（AgentFileOps.prepare）。
 enum AgentOps {
     typealias Failure = OrganizeRules.Failure
 
     static let names = ["set_note", "rename_source", "edit_front", "replace_text", "set_icon", "clear_icon"]
+    /// 手机本地执行的三种
+    static let localNames = ["set_note", "edit_front", "replace_text"]
+    /// 只能电脑执行的三种：来源显示名和自选图标存在电脑的设置目录里，手机同步不到
+    static let macNames = ["rename_source", "set_icon", "clear_icon"]
     static let editMax = 50          // 一次最多改几篇（同电脑 EDIT_MAX）
     static let hitsMax = 500         // replace_text 一次最多几处
     static let findMax = 200
@@ -23,10 +30,9 @@ enum AgentOps {
     static let notAllowedTypes = ["episode", "talk"]
     static let iconIDs = ["c1", "c2", "c3"]
     static let nameMax = 60
-    /// 取不到 sha 的、用户在预览里取消勾选的篇：交给电脑时 sha 写成这个，电脑对不上就跳过（agent_op 没有 paths 参数）
-    static let skipSha = String(repeating: "0", count: 64)
 
     static func isAgentOp(_ action: String) -> Bool { names.contains(action) }
+    static func isLocal(_ action: String) -> Bool { localNames.contains(action) }
 
     /// 校验要对照的手机本地数据。nil：不查（共用用例表里纯参数的用例）
     struct Known {
@@ -479,13 +485,20 @@ enum AgentOps {
     }
 
     /// 算预览。files：筛到的文章（路径、标题、全文；读不出来的全文给 nil）
-    static func preview(_ plan: [String: Any], files: [(path: String, title: String, text: String?)]) -> Preview {
+    /// 手机上这篇是旧副本：电脑上有新版（文件树的 sha 跟手机上的文件不一样），又没有待确认的修改。以它为基准改会盖掉电脑的新版
+    static let staleReason = "电脑上有新版，先同步"
+    static let bomReason = "文件开头有 BOM，没动"
+
+    /// stale：手机上是旧副本的篇（路径），预览和执行都跳过
+    static func preview(_ plan: [String: Any], files: [(path: String, title: String, text: String?)], stale: Set<String> = []) -> Preview {
         var out = Preview()
         guard let action = plan["action"] as? String else { return out }
         out.matched = files.count
         for f in files {
             guard pathOK(f.path) else { out.skipped.append((f.path, "不是文章文件")); continue }
             guard let text = f.text else { out.skipped.append((f.path, "读不出来")); continue }
+            guard !stale.contains(f.path) else { out.skipped.append((f.path, staleReason)); continue }
+            guard !text.hasPrefix("\u{FEFF}") else { out.skipped.append((f.path, bomReason)); continue }
             guard text.hasPrefix("---\n") else { out.skipped.append((f.path, "旧写法，没有文件头")); continue }
             if action == "replace_text" {
                 let (new, hits) = replaceInText(text, find: plan["find"] as? String ?? "", replace: plan["replace"] as? String ?? "",
@@ -505,11 +518,6 @@ enum AgentOps {
         if out.changes.count > editMax { out.over = "超过 \(editMax) 篇（命中 \(out.changes.count) 篇），请缩小范围" }
         else if out.totalHits > hitsMax { out.over = "超过 \(hitsMax) 处（命中 \(out.totalHits) 处），请缩小范围" }
         return out
-    }
-
-    /// 交给电脑的 shas：勾选的篇写预览时那份的 sha，没勾的写 skipSha（电脑对不上就跳过）
-    static func shas(for changes: [Change], selected: Set<String>) -> [String: String] {
-        Dictionary(changes.map { ($0.path, selected.contains($0.path) ? $0.sha : skipSha) }, uniquingKeysWith: { a, _ in a })
     }
 
     // MARK: 卡片上的字
@@ -533,21 +541,12 @@ enum AgentOps {
         ["title": "标题", "source": "来源", "author": "作者", "published": "发布时间", "tldr": "一句话摘要", "lang": "语言"][k] ?? k
     }
 
-    /// 电脑回的结果（agent_op 的 202 回包 result）→ 卡片上的一句话。applied 且 changed 为 0 不会出现（电脑回 noop）
-    static func resultLine(_ r: [String: Any], action: String) -> String {
-        let changed = (r["changed"] as? NSNumber)?.intValue ?? 0
-        let skipped = (r["skipped"] as? NSNumber)?.intValue ?? 0
+    /// 电脑回的结果（agent_op 的 202 回包 result）→ 卡片上的一句话。电脑回 noop 表示没有变化
+    static func resultLine(_ r: [String: Any]) -> String {
         let warning = r["warning"] as? String ?? ""
         if r["status"] as? String == "noop" { return "没有变化" + (warning.isEmpty ? "" : "：\(warning)") }
-        var s = "✓ 已执行"
-        if action == "edit_front" || action == "replace_text" {
-            s += "：改了 \(changed) 篇" + (skipped > 0 ? "，跳过 \(skipped) 篇" : "")
-        }
-        return s
+        return "✓ 已执行"
     }
-
-    /// 出门时的预览（只有条数和范围）
-    static let awayNote = "回到家里才能看逐篇变化"
 
     static func shortened(_ s: String, _ n: Int) -> String {
         let one = s.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).joined(separator: " ")

@@ -4,9 +4,9 @@
   1. 校验读电脑那份共用用例表 tests/fixtures/agent_ops_cases.json，结果要跟电脑一致；Swift 函数缺失判失败，不跳过；
   2. set_icon 电脑那份表里没有用例，这里自己加；
   3. replace_text、edit_front 的本机预览跟电脑 core/agent_ops/files.py 跑同样的文章，结果要一样；
-  4. 指纹、勾选、出门时的限制。
+  4. 指纹。（执行、勾选、撤销在 tests/test_agent_file_ops_ios.py）
 - AgentCannot.swift：做不到的事记在手机本地（规格 §6.7），格式、去重、上限同电脑 core/agent_cannot.py。
-- 文本检查：提示词、图标候选只在能连上电脑时取、不入队、被拒的卡片字样、设置页入口。
+- 文本检查：提示词、图标候选只在能连上电脑时取、只有三种交给电脑、被拒的卡片字样、设置页入口。
 不联网，不碰笔记库。
 """
 
@@ -71,8 +71,6 @@ if let p = input["preview"] as? [String: Any] {
         },
         "skipped": pv.skipped.map { [$0.path, $0.reason] },
     ]
-    let sel = Set(p["selected"] as! [String])
-    out["shas"] = AgentOps.shas(for: pv.changes, selected: sel)
 }
 if let cases = input["lineDiff"] as? [[String]] {
     out["lineDiff"] = cases.map { c in AgentOps.lineDiff(c[0], c[1]).map { [$0.before, $0.after] } }
@@ -322,9 +320,7 @@ def test_预览_每篇最多5处_总数_跳过_勾选():
     reasons = dict(map(tuple, pv["skipped"]))
     assert reasons["剪藏/c.md"] == "旧写法，没有文件头" and reasons["剪藏/索引.md"] == "不是文章文件"
     assert reasons["保险箱/d.md"] == "不是文章文件" and reasons["剪藏/e.md"] == "读不出来"
-    # 勾选：没勾的 sha 写成 64 个 0，电脑对不上就跳过
-    assert out["shas"]["剪藏/a.md"] == by["剪藏/a.md"]["sha"]
-    assert out["shas"]["剪藏/b.md"] == "0" * 64
+    assert "shas" not in out         # 勾选在本地执行时核对（AgentFileOps.prepare），不再生成交给电脑的 sha 表
 
 
 @needs_swiftc
@@ -423,17 +419,24 @@ def test_提示词_六种新操作_取数约束_拒绝三句():
 AGENT_ACTIONS = ["set_note", "rename_source", "edit_front", "replace_text", "set_icon", "clear_icon"]
 
 
-def test_交给电脑_走agent_op_体是op_id_plan_shas():
+def test_只有三种交给电脑_走agent_op_体是op_id_plan():
     store = swift_src("Spark/OrganizeStore.swift")
-    assert '"type": "agent_op"' in store and '"shas"' in store
-    assert "func executeAgentOp(" in store
+    assert '"type": "agent_op"' in store and "func executeAgentOp(" in store
+    body = store[store.index("func executeAgentOp("):]
+    body = body[:body.index("/// 这件新操作电脑回的结果")]
+    # 只收 rename_source、set_icon、clear_icon；改文章、写备注在手机本地执行，不排 agent_op
+    assert "AgentOps.macNames.contains(action)" in body and '"shas"' not in body and "shasPassThrough" not in store
+    ops = swift_src("Spark/AgentOps.swift")
+    assert 'static let macNames = ["rename_source", "set_icon", "clear_icon"]' in ops
+    assert 'static let localNames = ["set_note", "edit_front", "replace_text"]' in ops
     # 出门（连不上电脑）不入队选图标：图标走候选卡，没取到图就不能点执行
     cards = swift_src("Spark/AgentOpCards.swift")
     assert "/api/v1/agent/icons/candidates" in cards
     assert "现在连不上电脑" in cards and "回到家连上电脑后再选图标" in cards
     assert "没交成" in cards and "电脑没接受" in cards
-    assert "回到家里才能看逐篇变化" in cards or "AgentOps.awayNote" in cards
     assert "只能撤销最近 20 次操作" in cards
+    # 卡片里不再有逐篇预览、勾选、出门限制那一套
+    assert "filesContent" not in cards and "awayNote" not in cards and "回到家里才能看逐篇变化" not in cards
 
 
 def test_新操作不是旧六项_不走本机效果():
