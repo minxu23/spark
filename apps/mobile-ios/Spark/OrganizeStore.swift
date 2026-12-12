@@ -205,10 +205,10 @@ final class OrganizeStore {
         return ServerSync.queuedIDs().contains(queueID) ? .waiting : .sent
     }
 
-    /// 执行一条校验过的指令（fold、delete_rule、add_tag、remove_tag）。返回记下的操作
+    /// 执行一条校验过的指令（fold、delete_rule、add_tag、remove_tag、merge）。返回记下的操作
     @discardableResult
     func execute(_ plan: [String: Any], said: String, preview: OrganizePreview) async throws -> OrganizeOp {
-        guard let action = plan["action"] as? String, ["fold", "delete_rule", "add_tag", "remove_tag"].contains(action) else {
+        guard let action = plan["action"] as? String, ["fold", "delete_rule", "add_tag", "remove_tag", "merge"].contains(action) else {
             throw OrganizeRules.Failure(message: "这条只是看看，不用执行")
         }
         // 要删的是本机刚折、还没落定的那条：改成撤销那次折叠，不新建删除
@@ -238,16 +238,19 @@ final class OrganizeStore {
             op.ruleID = rid
             op.name = r.name
             op.ruleJSON = OrganizeOp.json(r.raw)
+        case "merge":
+            op.name = plan["dst"] as? String
         default:
             op.name = plan["tag"] as? String
         }
         op.plan = OrganizeOp.json(sent)
         var task: [String: Any] = ["type": "organize_plan", "op_id": opID, "plan": sent, "said": op.said]
         // 加标签、去标签：只交预览里命中、而且真要改的那几篇（Mac 按这些路径核对，仍然命中、仍然要改的才改）
-        if !op.isRule { task["paths"] = Array(preview.changePaths.prefix(OrganizePreview.pathsMax)) }
+        // merge 只改别名表，电脑不看 paths
+        if !op.isRule && action != "merge" { task["paths"] = Array(preview.changePaths.prefix(OrganizePreview.pathsMax)) }
         op.queueID = ServerTasks.enqueue((title: "整理：\(preview.title)", task: task), path: OrganizeOps.queuePath)
         if op.queueID == nil, !op.isRule {
-            throw OrganizeRules.Failure(message: "这台手机还没跟电脑配对，加标签、去标签要交给 Mac 做")
+            throw OrganizeRules.Failure(message: action == "merge" ? AgentMerge.blockedNoPair : "这台手机还没跟电脑配对，加标签、去标签要交给 Mac 做")
         }
         ops.append(op)
         saveOps()

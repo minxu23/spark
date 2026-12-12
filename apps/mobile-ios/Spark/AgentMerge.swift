@@ -3,16 +3,23 @@ import Foundation
 /// 合并标签、相近标签（手机这一份，纯函数，只用 Foundation 和 OrganizeRules.swift；tests/test_agent_merge_ios.py 用 swiftc 单独编）。
 /// 对应电脑 core/tag_organize.py 的 merge、similar_tags、_similar_pairs。
 ///
-/// 和电脑的差别：电脑合并是改标签别名表（Spark/.tags.json），文章不动；手机不能写别名表（只读，电脑写、同步过来），
-/// 电脑也不收手机交来的 merge（core/organize_remote.PLAN_ACTIONS 只有四种）。
-/// 所以手机把一条 merge 拆成已有的两种指令，走和 add_tag、remove_tag 同一条路（交给 Mac）：
-/// 每个 src 先给命中的文章加 dst（add_tag），再给这些文章去掉 src（remove_tag）。结果是文章上 src 换成 dst，别名表不变。
+/// 和电脑一样：合并是改标签别名表（Spark/.tags.json），文章不动。手机不能写别名表（只读，电脑写、同步过来），
+/// 所以手机把一次合并交给电脑，只交一步 merge {src, dst}（core/organize_remote.PLAN_ACTIONS 收 merge，428f739 起），
+/// 一次合并是一个操作，src 有几个也是一条；撤销只撤这一条（电脑还原别名）。不再拆成 add_tag、remove_tag。
+/// 手机读别名表（TagIndex.resolve），同步回来以后 src 的文章自然算在 dst 下面。
+/// 电脑端是旧版（打包早于 428f739）时会回 400「只收…」，手机显示 oldMacText，不回退成拆步骤。
 enum AgentMerge {
     typealias R = OrganizeRules
     static let srcMax = 20          // 同电脑 MERGE_SRC_MAX
     static let suggestMax = 5       // 同电脑 SUGGEST_MAX
     static let pairsMax = 30        // 同电脑 SIMILAR_PAIRS_MAX
-    static let blockedNoPair = "这台手机还没跟电脑配对，合并标签要交给 Mac 改文章"
+    static let blockedNoPair = "这台手机还没跟电脑配对，合并标签要交给 Mac 改别名表"
+    static let oldMacText = "电脑端版本太旧，不支持合并，请更新 Spark"
+
+    /// Mac 没收时的原因。旧版电脑端回「手机交来的整理只收 fold、…」（列表里没有 merge）：换成清楚的一句；别的原因照原样
+    static func rejectedText(_ why: String) -> String {
+        why.contains("只收") && !why.contains("merge") ? oldMacText : why
+    }
 
     // MARK: 校验（同 validate_plan 的 merge 分支）
 
@@ -115,20 +122,17 @@ enum AgentMerge {
         return out
     }
 
-    // MARK: 预览（同 _merge_check、_preview_merge）和拆成的步骤
+    // MARK: 预览（同 _merge_check、_preview_merge）和要交的那一步
 
+    /// 要交给电脑的那一步：merge。paths 只给界面数「影响多少篇」，不交给电脑（电脑不看 paths）
     struct Step: Equatable {
-        /// add_tag 或 remove_tag
-        var action: String
-        var tag: String
-        /// 条件里的 has_tag（被并掉的标签）
-        var from: String
-        /// 真要改的文章（相对 Spark/）
+        var action = "merge"
+        var src: [String]
+        var dst: String
+        /// 现在有任一 src 的文章（相对 Spark/），只用来显示
         var paths: [String]
-        var plan: [String: Any] {
-            ["action": action, "tag": tag, "where": ["has_tag": from], "suggest": [String]()]
-        }
-        static func == (a: Step, b: Step) -> Bool { a.action == b.action && a.tag == b.tag && a.from == b.from && a.paths == b.paths }
+        var plan: [String: Any] { ["action": action, "src": src, "dst": dst, "suggest": [String]()] }
+        static func == (a: Step, b: Step) -> Bool { a.action == b.action && a.src == b.src && a.dst == b.dst && a.paths == b.paths }
     }
 
     struct Src: Equatable { var tag: String; var count: Int; var via: String }
@@ -140,14 +144,13 @@ enum AgentMerge {
         var dstCount: Int
         /// 并完以后有 dst 的文章数（原来有 dst 或任一 src 的并集）
         var total: Int
+        /// 要交的步骤：永远只有一条 merge
         var steps: [Step]
-        /// 有 src、但 src 来自来源文件夹或分类、Mac 去不掉的篇数（这些篇加了 dst，src 还在）
-        var stuck: Int
+        /// 现在有任一 src 的文章数（并完以后它们算在 dst 下面）
+        var affected: Int
         var suggest: [(tag: String, count: Int)]
         /// 不能执行的原因；nil 能执行
         var blocked: String?
-        var addCount: Int { steps.filter { $0.action == "add_tag" }.reduce(0) { $0 + $1.paths.count } }
-        var removeCount: Int { steps.filter { $0.action == "remove_tag" }.reduce(0) { $0 + $1.paths.count } }
     }
 
     /// 对一份条目（只含有类型的）算预览。aliases 是别名表，resolve 过别名。
@@ -163,36 +166,22 @@ enum AgentMerge {
             if resolve(s) == dst { throw R.Failure(message: "「\(s)」已经并在「\(dst)」下面了") }
         }
         let canon = srcRaw.map(resolve)
-        var order: [String] = []
-        for c in canon where !order.contains(c) { order.append(c) }
         let union = entries.filter { $0.tags.contains(dst) || canon.contains(where: $0.tags.contains) }
-        var hasDst = Set(entries.filter { $0.tags.contains(dst) }.map(\.path))
-        var steps: [Step] = [], stuck = Set<String>()
-        for c in order {
-            let have = entries.filter { $0.tags.contains(c) }
-            let add = have.filter { !hasDst.contains($0.path) }.map(\.path)
-            if !add.isEmpty { steps.append(Step(action: "add_tag", tag: dst, from: c, paths: add)); hasDst.formUnion(add) }
-            let fixed = have.filter { $0.fixed.contains(c) }
-            fixed.forEach { stuck.insert($0.path) }
-            let rem = have.filter { !$0.fixed.contains(c) }.map(\.path)
-            if !rem.isEmpty { steps.append(Step(action: "remove_tag", tag: c, from: c, paths: rem)) }
-        }
+        let have = entries.filter { e in canon.contains(where: e.tags.contains) }
         let new = counts[dst] == nil && aliases[dst] == nil
-        var p = Preview(dst: dst, newTag: new,
-                        srcs: zip(srcRaw, canon).map { Src(tag: $0, count: counts[$1] ?? 0, via: $1 != $0 ? $1 : "") },
-                        dstCount: counts[dst] ?? 0, total: union.count, steps: steps, stuck: stuck.count,
-                        suggest: new ? similarTags(dstRaw, counts: counts, aliases: aliases, resolve: resolve,
-                                                   model: plan["suggest"] as? [String] ?? []) : [], blocked: nil)
-        if steps.isEmpty { p.blocked = "没有要改的文章" }
-        return p
+        return Preview(dst: dst, newTag: new,
+                       srcs: zip(srcRaw, canon).map { Src(tag: $0, count: counts[$1] ?? 0, via: $1 != $0 ? $1 : "") },
+                       dstCount: counts[dst] ?? 0, total: union.count,
+                       steps: [Step(src: srcRaw, dst: dstRaw, paths: have.map(\.path))], affected: have.count,
+                       suggest: new ? similarTags(dstRaw, counts: counts, aliases: aliases, resolve: resolve,
+                                                  model: plan["suggest"] as? [String] ?? []) : [], blocked: nil)
     }
 
     /// 卡片上的一句话
     static func describe(_ p: Preview) -> String {
         let from = p.srcs.map { "「\($0.tag)」\($0.count) 篇" }.joined(separator: "、")
         var s = "把 \(from) 并到「\(p.dst)」\(p.newTag ? "（新标签）" : "（已有 \(p.dstCount) 篇）")，合并后共 \(p.total) 篇。"
-        s += "要给 \(p.addCount) 篇加「\(p.dst)」，给 \(p.removeCount) 篇去掉原标签。"
-        if p.stuck > 0 { s += "另有 \(p.stuck) 篇的原标签来自来源文件夹或分类，去不掉，只会加上「\(p.dst)」。" }
+        s += "只改标签别名表，文章不动；影响 \(p.affected) 篇。"
         return s
     }
 }

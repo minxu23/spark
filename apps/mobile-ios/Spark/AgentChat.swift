@@ -7,7 +7,7 @@ import SwiftUI
 
 struct AgentRoute: Hashable {}
 
-/// 手机用的提示词（电脑 core/tag_organize.PROMPT 的精简版：条件和规则写法不变；merge 手机拆成加标签、去标签交给 Mac（AgentMerge.swift）；取数工具说明在 AgentTools.promptText）
+/// 手机用的提示词（电脑 core/tag_organize.PROMPT 的精简版：条件和规则写法不变；merge 手机直接交 Mac 一步，Mac 改标签别名表（AgentMerge.swift）；取数工具说明在 AgentTools.promptText）
 enum AgentPrompt {
     static let template = """
     你是 {name}，帮用户整理 Spark 笔记库。笔记库里有剪藏、论文、播客、演讲、信息文章，每篇有若干标签。你看不到正文，也不能直接改文件：你只把用户的意思翻成指令，手机按指令在本地筛出文章、给用户看预览，用户点了「执行」才生效。
@@ -27,7 +27,7 @@ enum AgentPrompt {
     {"action": "remove_tag", "tag": "标签", "where": {条件}}
       从筛出来的文章去掉标签。
     {"action": "merge", "src": ["标签1", "标签2"], "dst": "标签", "suggest": ["已有标签"]}
-      把 src 里的已有标签都并到 dst，dst 可以是新标签。merge 不带 where。手机会给每篇有 src 的文章加上 dst、去掉 src，用户点了「执行」才生效。
+      把 src 里的已有标签都并到 dst，dst 可以是新标签。merge 不带 where。只改标签别名表（src 之后算 dst），文章不动，用户点了「执行」交给 Mac，Mac 改完同步回来才生效。
     {"action": "query", "where": {条件}}
       只把筛出来的文章列给用户看，不改任何东西。回答「有多少篇」「有哪些」这类问题用它。
 
@@ -169,7 +169,7 @@ struct AgentCard: Identifiable {
     var summary: String?
     /// 手机本地执行的三种（set_note、edit_front、replace_text）：撤销记录的 id（AgentFileOpStore）；"none" 是没有变化、没有记录
     var localOpID: String?
-    /// 合并标签：拆成几件操作（先加后去），执行后记下的操作 id，按先后
+    /// 合并标签：执行后记下的操作 id（一次合并只有一条 merge，所以只有一个）
     var opIDs: [String] = []
 }
 

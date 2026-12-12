@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 合并标签的卡片：命中多少篇、哪些标签并到哪个。执行时拆成几件加标签、去标签交给 Mac（逻辑在 AgentMerge.swift），撤销按相反顺序撤回。
+/// 合并标签的卡片：命中多少篇、哪些标签并到哪个。执行时只交一条 merge 给 Mac（逻辑在 AgentMerge.swift），Mac 改标签别名表，文章不动；撤销只撤这一条。
 struct AgentMergeCardView: View {
     let card: AgentCard
     let said: String
@@ -39,7 +39,7 @@ struct AgentMergeCardView: View {
                         Text("相近的已有标签：" + pv.suggest.map { "\($0.tag)（\($0.count) 篇）" }.joined(separator: "、"))
                             .font(.system(size: 12.5)).foregroundStyle(p.ink2)
                     }
-                    Text("交给 Mac 改文章的标签（先加「\(pv.dst)」，再去掉原标签），Mac 改完同步回来。撤销按相反顺序撤回。")
+                    Text("交给 Mac 合并（只改标签别名表，文章不动），Mac 改完同步回来，手机上才看得到。可以撤销。")
                         .font(.system(size: 12.5)).foregroundStyle(p.ink2)
                     actions(pv, plan)
                 case .failure(let e):
@@ -63,16 +63,14 @@ struct AgentMergeCardView: View {
             var ids: [String] = []
             do {
                 for st in pv.steps {
-                    let verb = st.action == "add_tag" ? "加标签「\(st.tag)」" : "去标签「\(st.tag)」"
-                    let prev = OrganizePreview(plan: st.plan, action: st.action, title: "合并标签：\(verb)",
-                                               conditions: OrganizeRules.describe(["has_tag": st.from]), matched: st.paths.count, unchanged: 0,
-                                               examples: [], note: "", blocked: nil, changePaths: st.paths)
+                    let prev = OrganizePreview(plan: st.plan, action: st.action, title: "合并标签：\(st.src.map { "「\($0)」" }.joined(separator: "、")) → 「\(st.dst)」",
+                                               conditions: "", matched: pv.affected, unchanged: 0,
+                                               examples: [], note: "", blocked: nil, changePaths: [])
                     ids.append(try await store.execute(st.plan, said: said, preview: prev).id)
                 }
                 chat.update(card.id) { $0.opIDs = ids; $0.runError = nil; $0.summary = AgentMerge.describe(pv) }
             } catch let e as OrganizeRules.Failure {
-                // 前面几步已经交出去的留着（能撤销），后面没交
-                chat.update(card.id) { $0.opIDs = ids; $0.runError = e.message + (ids.isEmpty ? "" : "（前 \(ids.count) 步已交出，可撤销）") }
+                chat.update(card.id) { $0.opIDs = ids; $0.runError = e.message }
             } catch {
                 chat.update(card.id) { $0.opIDs = ids; $0.runError = error.localizedDescription }
             }
@@ -108,7 +106,7 @@ struct AgentMergeCardView: View {
                 }
             }
             .buttonStyle(.plain)
-            if let why = ops.compactMap(\.rejected).first { Text("Mac 没收：\(why)").font(.system(size: 12.5)).foregroundStyle(p.danger) }
+            if let why = ops.compactMap(\.rejected).first { Text(why == AgentMerge.rejectedText(why) ? "Mac 没收：\(why)" : AgentMerge.rejectedText(why)).font(.system(size: 12.5)).foregroundStyle(p.danger) }
             if let e = card.runError { Text(e).font(.system(size: 12.5)).foregroundStyle(p.danger) }
         }
     }
