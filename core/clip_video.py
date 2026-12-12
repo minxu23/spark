@@ -263,8 +263,31 @@ def confirm_list(root: str | None = None) -> list[dict]:
     for rel, full, text in _article_files(root or vault.vault_root()):
         v = info(text)
         if v and v["pending"] and v["confirm"] and not v["file"]:
-            out.append({"path": rel, "size": v["confirm"], "seconds": v["seconds"]})
+            title = (clips.frontmatter(text).get("title") or "").strip() or os.path.splitext(rel.rsplit("/", 1)[-1])[0]
+            out.append({"path": rel, "title": title, "size": v["confirm"], "seconds": v["seconds"]})
     return out
+
+
+def ignore(path: str, root: str | None = None) -> bool:
+    """用户在 Mac 的待确认列表点「忽略」：去掉文件头的 video_pending 和 video_confirm，不再问、不再自动下。
+    以后手机再点「待下载」会重新标记。没有标记返回 False。"""
+    root = root or vault.vault_root()
+    if not isinstance(path, str) or not clips.is_article_path(path) or layout.is_vault_path(path):
+        raise remote_tasks.TaskError("只能处理文章里的视频")
+    full = os.path.join(root, *path.split("/"))
+    if os.path.islink(full) or not os.path.isfile(full):
+        raise remote_tasks.TaskError("找不到这篇文章")
+    with clips.DOC_LOCK:
+        text = clip_capture._read(full)
+        m = annotations._FRONT_RE.match(text)
+        if not m:
+            return False
+        head = [ln for ln in m.group(1).split("\n") if not ln.startswith(("video_pending:", "video_confirm:"))]
+        if len(head) == len(m.group(1).split("\n")):
+            return False
+        atomic.write_text(full, "---\n" + "\n".join(head) + "\n---\n" + text[m.end():])
+    vault_events.notify("clip_video", "edit")
+    return True
 
 
 def process_pending(root: str | None = None) -> dict:

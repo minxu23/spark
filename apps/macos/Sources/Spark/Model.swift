@@ -1248,7 +1248,15 @@ final class AppModel: ObservableObject {
     /// 下载文章里存了链接的视频（/read/api/clips/video，core/clip_video.py）。超过 100 MB 服务先回 needs_confirm：弹窗问，
     /// 点「下载」再带 confirm 来一次。进度用补摘要那一套（filling、fillStatus）
     func downloadVideo(_ item: Item, confirmed: Bool = false) {
-        guard !filling, item.video == "link" || item.video == "pending" else { return }
+        guard item.video == "link" || item.video == "pending" else { return }
+        downloadVideo(path: item.id, confirmed: confirmed) { [weak self] size, seconds in
+            self?.videoConfirm = VideoConfirm(item: item, size: size, seconds: seconds)
+        }
+    }
+
+    /// 同一套下载，按文章路径：「待确认视频」列表用（已经确认过，confirmed 传 true）
+    func downloadVideo(path: String, confirmed: Bool = false, onNeedsConfirm: ((Int, Int) -> Void)? = nil) {
+        guard !filling else { return }
         filling = true
         fillStatus = "正在查视频大小"
         Task {
@@ -1256,13 +1264,13 @@ final class AppModel: ObservableObject {
             var req = URLRequest(url: URL(string: "read/api/clips/video", relativeTo: SparkServer.baseURL)!)
             req.httpMethod = "POST"
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            var body: [String: Any] = ["path": item.id]
+            var body: [String: Any] = ["path": path]
             if confirmed { body["confirm"] = true }
             req.httpBody = try? JSONSerialization.data(withJSONObject: body)
             guard var job = await post(req) else { fillStatus = "连不上 Spark 服务"; return }
             if job["needs_confirm"] as? Bool == true {
                 fillStatus = nil
-                videoConfirm = VideoConfirm(item: item, size: job["size"] as? Int ?? 0, seconds: job["seconds"] as? Int ?? 0)
+                onNeedsConfirm?(job["size"] as? Int ?? 0, job["seconds"] as? Int ?? 0)
                 return
             }
             if let error = job["error"] as? String, job["id"] == nil { fillStatus = error; return }
@@ -1273,8 +1281,9 @@ final class AppModel: ObservableObject {
                 job = next
             }
             fillStatus = (job["error"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "视频已下载"
-            if let id = picked, id == item.id { reader.webView.reload() }
+            if let id = picked, id == path { reader.webView.reload() }
             loadList()
+            NotificationCenter.default.post(name: .pendingVideosChanged, object: nil)
         }
     }
 

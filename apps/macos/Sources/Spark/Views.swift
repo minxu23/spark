@@ -346,6 +346,7 @@ private struct ItemList: View {
             .background(Button("") { searching = true }.keyboardShortcut("f", modifiers: [.command, .shift]).hidden())
 
             if clipMode, !model.items.isEmpty { clipBar }
+            PendingVideosBanner(model: model)   // 超过 100 MB 等确认的视频（core/clip_video.confirm_list）
             SeriesFoldBanner(model: model)   // 自动折叠了定期发布的系列：一行提示，能撤销（core/series_fold.py）
             if !model.homeURL.isEmpty, model.search.isEmpty {
                 Button { model.openHome() } label: {

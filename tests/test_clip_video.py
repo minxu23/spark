@@ -421,9 +421,23 @@ def test_自动处理_超100MB不下_进待确认列表_标记留着(lib, monkey
     assert r["started"] == [] and r["confirm"] == [REL] and calls == []
     text = _article(lib).read_text(encoding="utf-8")
     assert "video_pending: true" in text and f"video_confirm: {150 * MB}" in text
-    assert clip_video.confirm_list() == [{"path": REL, "size": 150 * MB, "seconds": 1078}]
+    got = clip_video.confirm_list()
+    assert [(x["path"], x["size"], x["seconds"]) for x in got] == [(REL, 150 * MB, 1078)] and got[0]["title"]
     # 再扫一遍：已经在列表里，不重复量大小、不下
     assert clip_video.process_pending()["started"] == [] and calls == []
+
+
+def test_待确认列表_忽略后去掉标记_不再列出_不再自动下(lib, monkeypatch):
+    _article(lib).write_text(PENDING, encoding="utf-8")
+    calls = _fake_net(monkeypatch, {URL: 150 * MB})
+    clip_video.process_pending()
+    assert clip_video.ignore(REL) is True
+    text = _article(lib).read_text(encoding="utf-8")
+    assert "video_pending" not in text and "video_confirm" not in text and URL in text
+    assert clip_video.confirm_list() == [] and clip_video.process_pending()["started"] == []
+    assert clip_video.ignore(REL) is False                       # 没有标记：不改
+    with pytest.raises(clip_video.remote_tasks.TaskError):
+        clip_video.ignore("../etc/passwd")
 
 
 def test_待确认列表_用户确认后下载_列表清空(lib, monkeypatch):
@@ -477,4 +491,11 @@ def test_接口_待确认列表(lib, monkeypatch):
     clip_video.process_pending()
     from apps.read import server as read_server
     r = read_server.app.test_client().get("/api/clips/video/confirm")
-    assert r.status_code == 200 and r.get_json() == {"items": [{"path": REL, "size": 150 * MB, "seconds": 1078}]}
+    assert r.status_code == 200
+    assert r.get_json() == {"items": [{"path": REL, "title": "某条推文", "size": 150 * MB, "seconds": 1078}]}
+    # 忽略：阅读页路径（不带 Spark/）也认
+    c = read_server.app.test_client()
+    assert c.post("/api/clips/video/ignore", json={"path": REL[len("Spark/"):]}).get_json() == {"ok": True, "changed": True}
+    assert c.get("/api/clips/video/confirm").get_json() == {"items": []}
+    assert c.post("/api/clips/video/ignore", json={"path": "../x"}).status_code == 400
+    assert c.post("/api/clips/video/ignore", json=[1]).status_code == 400

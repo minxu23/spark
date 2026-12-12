@@ -3815,6 +3815,21 @@ def api_clip_video_confirm():
     return jsonify(items=clip_video.confirm_list())
 
 
+@app.route("/api/clips/video/ignore", methods=["POST"])
+def api_clip_video_ignore():
+    """待确认列表的「忽略」：{path}。去掉待下载标记，不再问。"""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify(error="要处理的文章不对"), 400
+    p = data.get("path")
+    if isinstance(p, str) and not core_clips.is_article_path(p):
+        p = f"{core_vault.SPARK_DIRNAME}/{p}"
+    try:
+        return jsonify(ok=True, changed=clip_video.ignore(p))
+    except remote_tasks.TaskError as e:
+        return jsonify(error=str(e)), 400
+
+
 @app.route("/api/clips/refetch", methods=["POST"])
 def api_refetch_clip():
     """占位剪藏补抓正文：{path: 阅读页的路径（剪藏/…）或笔记库里的（Spark/剪藏/…）, article?: Mac App 抓好的}。
