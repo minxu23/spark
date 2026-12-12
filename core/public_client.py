@@ -190,6 +190,8 @@ class PublicClient:
                 message = str(err.get("message") or message)[:200]
             if isinstance(data, dict):
                 extra = {k: v for k, v in data.items() if k != "error"}
+            if isinstance(err, dict):                      # already_public 的 sub_id 在 error 里
+                extra.update({k: v for k, v in err.items() if k not in ("code", "message")})
         except (ValueError, UnicodeDecodeError):
             pass
         try:
@@ -287,6 +289,16 @@ class PublicClient:
         if from_feed_id:
             body = {"kind": kind, "from_feed_id": from_feed_id, "title": title, "reason": reason}
         return self._json(self._ok(self._authed("POST", "/suggestions", json_body=body), 201))
+
+    def list_suggestions(self) -> list:
+        """GET /suggestions → {items:[{id, kind, title, reason, status, decision_note, created_at, decided_at, transfer_status}]}。"""
+        data = self._json(self._ok(self._authed("GET", "/suggestions")))
+        items = data.get("items") if isinstance(data, dict) else None
+        return [x for x in items if isinstance(x, dict)] if isinstance(items, list) else []
+
+    def withdraw_suggestion(self, suggestion_id: str) -> dict:
+        """DELETE /suggestions/<id>：只能撤回还在处理的；已处理的 409 already_decided。"""
+        return self._json(self._ok(self._authed("DELETE", f"/suggestions/{urllib.parse.quote(suggestion_id, safe='')}")))
 
     def post_note(self, path: str, kind: str, *, quote: str = "", before: str = "", text: str = "") -> dict:
         """POST /public-notes → 201。kind：highlight、note、reflection。批注带 quote/before/text，读后感只带 text。"""

@@ -864,3 +864,48 @@ def answer_merge(sub_id: str, accept: bool) -> tuple[dict, int]:
         _save_state(st, _RT["gen"])
     trigger()
     return status(), 200
+
+
+# ---------------------------------------------------------------- 订阅建议（设置页「向公共服务器建议订阅」）
+
+def _call_server(fn) -> tuple[dict, int]:
+    """调一次服务器接口，把客户端错误换成 (JSON, HTTP 状态)。话都是给人看的，不含密码和令牌。"""
+    cfg = config()
+    if cfg is None:
+        return {"error": "还没有连接公共服务器"}, 400
+    try:
+        return fn(_client_for(cfg)), 200
+    except LoginFailed:
+        return {"error": "登录失败，请重新连接"}, 401
+    except AccountClosing:
+        return {"error": "账号在注销中"}, 403
+    except ApiError as e:
+        out = {"error": e.message, "code": e.code}
+        if isinstance(e.extra.get("sub_id"), str):
+            out["sub_id"] = e.extra["sub_id"]
+        return out, e.status if 400 <= e.status < 600 else 502
+    except ClientError as e:
+        return {"error": f"连不上公共服务器：{e}"}, 502
+
+
+def suggestions() -> tuple[dict, int]:
+    """我提过的建议和处理结果。联网读，不缓存。"""
+    return _call_server(lambda c: {"items": c.list_suggestions()})
+
+
+def suggest(kind: str, url: str, title: str = "", reason: str = "") -> tuple[dict, int]:
+    kind, url, title, reason = (str(x or "").strip() for x in (kind, url, title, reason))
+    if kind not in ("podcast", "track"):
+        return {"error": "种类要选播客或追踪"}, 400
+    if not url:
+        return {"error": "请填链接"}, 400
+    if len(url) > 2000 or len(title) > 200 or len(reason) > 500:
+        return {"error": "链接、名字或理由太长"}, 400
+    return _call_server(lambda c: c.suggest(kind, url, title, reason))
+
+
+def withdraw_suggestion(suggestion_id: str) -> tuple[dict, int]:
+    sid = str(suggestion_id or "").strip()
+    if not sid or len(sid) > 64:
+        return {"error": "没有这条建议"}, 404
+    return _call_server(lambda c: c.withdraw_suggestion(sid))

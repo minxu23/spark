@@ -226,6 +226,28 @@ def api_public_link_merge():
     return jsonify(out), code
 
 
+@hub.route("/api/public-link/suggestions", methods=["GET"])
+def api_public_link_suggestions():
+    out, code = public_link.suggestions()
+    return jsonify(out), code
+
+
+@hub.route("/api/public-link/suggestions", methods=["POST"])
+def api_public_link_suggest():
+    """{kind: podcast|track, url, title?, reason?}：向公共服务器建议一个订阅。链接只发给公共服务器，不写日志。"""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "请求格式不对"}), 400
+    out, code = public_link.suggest(data.get("kind"), data.get("url"), data.get("title"), data.get("reason"))
+    return jsonify(out), code
+
+
+@hub.route("/api/public-link/suggestions/<suggestion_id>", methods=["DELETE"])
+def api_public_link_withdraw(suggestion_id):
+    out, code = public_link.withdraw_suggestion(suggestion_id)
+    return jsonify(out), code
+
+
 @hub.route("/api/sync/stop", methods=["POST"])
 def api_sync_stop():
     """暂停 GitHub 同步：停掉正在推的 git，推上去的批次留着，下次「现在同步」接着推剩下的。"""

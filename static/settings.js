@@ -518,6 +518,62 @@
       f("服务器地址", url), f("邮箱", email), f("密码", pw), pwHint, countLabel, row, prompts);
     anchor.parentNode.insertBefore(sec, anchor);
 
+    // ---- 向公共服务器建议订阅（只在连上之后出现）
+    const sg = node("div", { id: "psSuggest", hidden: true });
+    const sgKind = node("select", { id: "sgKind" });
+    sgKind.append(node("option", { value: "podcast" }, "播客"), node("option", { value: "track" }, "追踪（博客、网站）"));
+    const sgUrl = node("input", { type: "text", id: "sgUrl", placeholder: "订阅链接（RSS、播客主页、网址）", autocomplete: "off" });
+    const sgTitle = node("input", { type: "text", id: "sgTitle", placeholder: "名字（可不填）", autocomplete: "off", maxlength: "200" });
+    const sgReason = node("input", { type: "text", id: "sgReason", placeholder: "推荐理由（可不填）", autocomplete: "off", maxlength: "500" });
+    const sgSend = node("button", { type: "button", className: "plain", id: "sgSend" }, "提交建议");
+    const sgMsg = node("span", { className: "hint", id: "sgMsg", role: "status", "aria-live": "polite" });
+    const sgRow = node("div", { className: "sync-row" });
+    sgRow.append(sgSend, sgMsg);
+    const sgList = node("div", { id: "sgList" });
+    sg.append(node("h3", {}, "建议订阅"),
+      node("p", { className: "desc" }, "觉得公共服务器该收录某个播客或网站，在这里提交。管理员看过之后，通过的会出现在公共订阅里；链接只发给公共服务器。同时最多 10 条在处理。"),
+      f("种类", sgKind), f("链接", sgUrl), f("名字", sgTitle), f("理由", sgReason), sgRow, sgList);
+    sec.append(sg);
+    const STATUS = { pending: "等待处理", approved: "已通过", rejected: "没通过", withdrawn: "已撤回" };
+    const sgSay = (t, bad) => { sgMsg.textContent = t; sgMsg.className = bad ? "hint err" : "hint"; };
+    async function sgLoad() {
+      try {
+        const r = await fetch("/api/public-link/suggestions");
+        const d = await r.json();
+        if (!r.ok) { sgList.replaceChildren(node("div", { className: "hint err" }, d.error || "读取建议失败")); return; }
+        sgList.replaceChildren(...(d.items || []).map((it) => {
+          const box = node("div", { className: "field" });
+          const head = `${it.title || "（没写名字）"}　${it.kind === "track" ? "追踪" : "播客"}　${STATUS[it.status] || it.status}`;
+          box.append(node("div", {}, head));
+          if (it.decision_note) box.append(node("div", { className: "hint" }, "处理意见：" + it.decision_note));
+          if (it.status === "pending") {
+            const w = node("button", { type: "button", className: "plain" }, "撤回");
+            w.addEventListener("click", async () => {
+              const rr = await fetch("/api/public-link/suggestions/" + encodeURIComponent(it.id), { method: "DELETE" });
+              if (!rr.ok) sgSay((await rr.json()).error || "撤回失败", true); else sgSay("已撤回");
+              sgLoad();
+            });
+            box.append(w);
+          }
+          return box;
+        }));
+      } catch (e) { sgList.replaceChildren(node("div", { className: "hint err" }, "读取建议失败：" + e.message)); }
+    }
+    sgSend.addEventListener("click", async () => {
+      sgSend.disabled = true;
+      sgSay("提交中…");
+      try {
+        const r = await fetch("/api/public-link/suggestions", { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ kind: sgKind.value, url: sgUrl.value.trim(), title: sgTitle.value.trim(), reason: sgReason.value.trim() }) });
+        const d = await r.json();
+        if (!r.ok) sgSay(d.error || "没有成功", true);
+        else { sgSay("已提交，等管理员处理"); sgUrl.value = ""; sgTitle.value = ""; sgReason.value = ""; }
+      } catch (e) { sgSay("请求失败：" + e.message, true); }
+      sgSend.disabled = false;
+      sgLoad();
+    });
+    let sgShown = false;
+
     const asciiOnly = (s) => /^[\x20-\x7e]*$/.test(s);
     pw.addEventListener("input", () => pwHint.classList.toggle("hidden", asciiOnly(pw.value)));
     const say = (t, bad) => { status.textContent = t; status.className = bad ? "hint err" : "hint"; };
@@ -526,6 +582,9 @@
       const on = !!s.configured;
       connect.textContent = on ? "重新连接" : "连接";
       disconnect.hidden = !on;
+      sg.hidden = !on;
+      if (on && !sgShown) { sgShown = true; sgLoad(); }
+      if (!on) sgShown = false;
       syncNow.hidden = !on;
       syncNow.disabled = !!s.running;
       if (on) {

@@ -118,3 +118,70 @@ def test_接口_跨站请求被挡(link, client):
     r = client.open("/api/public-link/disconnect", method="POST", base_url="http://127.0.0.1:8760",
                     headers={"Origin": "http://evil.example.com"})
     assert r.status_code == 403
+
+
+# ---------------------------------------------------------------- 订阅建议（设置页「建议订阅」）
+
+SUG = {"kind": "podcast", "url": "https://feeds.example.com/show.xml", "title": "某播客", "reason": "我常听"}
+
+
+def test_建议_没连时回400且不碰钥匙串(link, client, monkeypatch):
+    class Boom:
+        def __getattr__(self, n):
+            raise AssertionError("碰了钥匙串")
+    monkeypatch.setattr(public_link, "KEYCHAIN", Boom())
+    assert _call(client, "GET", "/api/public-link/suggestions").status_code == 400
+    assert _call(client, "POST", "/api/public-link/suggestions", SUG).status_code == 400
+    assert _call(client, "DELETE", "/api/public-link/suggestions/x").status_code == 400
+
+
+def test_建议_提交_列出_撤回(link, client):
+    link.connect()
+    r = _call(client, "POST", "/api/public-link/suggestions", SUG)
+    assert r.status_code == 201 or r.status_code == 200, r.get_json()
+    sid = r.get_json()["id"]
+    items = _call(client, "GET", "/api/public-link/suggestions").get_json()["items"]
+    assert [(x["id"], x["status"], x["title"]) for x in items] == [(sid, "pending", "某播客")]
+    assert "url" not in items[0]                                   # 服务器不回链接
+    # 同一个源再提：409，原因给人看
+    r = _call(client, "POST", "/api/public-link/suggestions", SUG)
+    assert r.status_code == 409 and r.get_json()["code"] == "duplicate"
+    assert _call(client, "DELETE", f"/api/public-link/suggestions/{sid}").status_code == 200
+    items = _call(client, "GET", "/api/public-link/suggestions").get_json()["items"]
+    assert items[0]["status"] == "withdrawn"
+    # 已撤回的再撤回：409
+    r = _call(client, "DELETE", f"/api/public-link/suggestions/{sid}")
+    assert r.status_code == 409 and r.get_json()["code"] == "already_decided"
+
+
+@pytest.mark.parametrize("body,want", [
+    ({**SUG, "kind": "video"}, "种类"),
+    ({**SUG, "url": "  "}, "链接"),
+    ({**SUG, "reason": "字" * 501}, "太长"),
+])
+def test_建议_本地先挡坏输入_不发请求(link, client, body, want):
+    link.connect()
+    before = len(link.requests_to("/suggestions"))
+    r = _call(client, "POST", "/api/public-link/suggestions", body)
+    assert r.status_code == 400 and want in r.get_json()["error"]
+    assert len(link.requests_to("/suggestions")) == before
+
+
+def test_建议_带令牌的链接服务器拒绝_原因原样给人看(link, client):
+    link.connect()
+    r = _call(client, "POST", "/api/public-link/suggestions", {**SUG, "url": "https://u:p@feeds.example.com/x.xml"})
+    assert r.status_code == 400 and r.get_json()["error"]
+    assert "p@feeds" not in r.get_data(as_text=True)
+
+
+def test_建议_撤回别人的或不存在的回404(link, client):
+    link.connect()
+    assert _call(client, "DELETE", "/api/public-link/suggestions/nope").status_code == 404
+
+
+def test_建议_设置页脚本有建议块且带语法():
+    import pathlib
+    js = pathlib.Path(__file__).resolve().parent.parent / "static" / "settings.js"
+    text = js.read_text("utf-8")
+    for needle in ("/api/public-link/suggestions", "psSuggest", "sg.hidden = !on", "撤回"):
+        assert needle in text
