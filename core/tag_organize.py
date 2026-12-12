@@ -1553,7 +1553,9 @@ def build_prompt(history: list[dict], plans: list[dict], lib: dict, today: str) 
     from core import organize_rules
     rules = "\n".join(f"- {r['id']}「{_one_line(r['name'], 40)}」：{describe_where(r['where'])}"
                       for r in organize_rules.load(lib["root"])) or "（还没有）"
-    talk = "\n".join(f"{'用户' if m['role'] == 'user' else '智能体'}：{m['text']}" for m in history)
+    # 以前拒绝过的回复不带进提示词：小模型会照着自己上一句「这个我做不了」再拒一次，用户重说也没用
+    talk = "\n".join(f"{'用户' if m['role'] == 'user' else '智能体'}：{m['text']}" for m in history
+                     if not (m['role'] != 'user' and str(m['text']).lstrip().startswith("这个我做不了")))
     fill = {"{today}": today, "{vocab}": vocab, "{similar}": "、".join(f"{x} / {y}" for x, y in pairs) or "（没有）",
             "{sources}": _counted(sources), "{domains}": _counted(domains), "{folders}": _counted(folders),
             "{plans}": "\n".join(ctx) or "（还没有）", "{history}": talk, "{rules}": rules}
