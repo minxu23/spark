@@ -30,6 +30,8 @@ final class VaultModel: ObservableObject {
         var size: Int?
         var page: String?
         var error: String?
+        /// 文件里没有「## 摘要」（服务端 vault_safe.list_items）：菜单叫「写摘要」；旧服务没有这个字段，按有摘要算
+        var lacks_summary: Bool?
 
         var shownTitle: String { (title ?? "").isEmpty ? "（没有标题）" : title! }
     }

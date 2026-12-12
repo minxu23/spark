@@ -64,8 +64,12 @@ enum ArticleLogin {
         if a.titleGuessed == true { article["titleGuessed"] = true }
         if a.imagesOnly == true { article["imagesOnly"] = true }
         if let at = a.publishedAt, !at.isEmpty { article["publishedAt"] = at }
-        if let v = a.videoURL, !v.isEmpty {
+        if let v = a.videoURL, !v.isEmpty {   // X 贴文的视频直链、时长（只存链接，不下载）
             article["videoUrl"] = v
+        } else if a.videoLink == true {
+            article["videoLink"] = true   // 没有 mp4 直链：只写标记，下载走 yt-dlp
+        }
+        if a.videoLink == true || !(a.videoURL ?? "").isEmpty {
             if let s = a.videoSeconds { article["videoSeconds"] = s }
             if a.videoGIF == true { article["videoGif"] = true }
         }

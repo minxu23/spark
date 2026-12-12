@@ -137,8 +137,9 @@ enum Clips {
         if let m = a.translateModel, !m.isEmpty { fm.append("translate_model: \(yaml(m))") }
         if !note.isEmpty { fm.append("note: \(yaml(note))") }
         // X 贴文的视频（只存链接）：直链和时长写进文件头，阅读时「下载视频」要用（同电脑 clip_compose.render）
-        if let v = a.videoURL, !v.isEmpty {
-            fm.append("video_url: \(yaml(v))")
+        if (a.videoURL ?? "").isEmpty == false || a.videoLink == true {
+            // 没有 mp4 直链（只有 m3u8、webm）：写 video_link: true，菜单照样出「下载视频」，电脑那边走 yt-dlp
+            if let v = a.videoURL, !v.isEmpty { fm.append("video_url: \(yaml(v))") } else { fm.append("video_link: true") }
             if let s = a.videoSeconds, s > 0 { fm.append("video_seconds: \(s)") }
             if a.videoGIF == true { fm.append("video_gif: true") }
         }

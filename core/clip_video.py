@@ -36,14 +36,20 @@ def tweet_id(url: str) -> str:
 
 
 def best_mp4(video: dict) -> str:
-    """接口给的几个 mp4 里码率最高的直链；没有 formats 用顶层 url（要是 .mp4）。同手机 XPost.bestMP4。"""
+    """接口给的几个 mp4 里：码率最高且 size 不超 100 MB 的直链（size 没给的算不超）；都超就取 size 最小的
+    （下载时再弹确认）。没有 formats 用顶层 url（要是 .mp4）。同手机 XPost.bestMP4。"""
+    def num(v):
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
     def rate(f):
-        b = f.get("bitrate")
-        return b if isinstance(b, (int, float)) and not isinstance(b, bool) else 0
+        return num(f.get("bitrate")) or 0
     mp4s = [f for f in video.get("formats") or [] if isinstance(f, dict) and f.get("container") == "mp4"
             and isinstance(f.get("url"), str) and clip_compose.video_url_ok(f["url"])]
     if mp4s:
-        return max(mp4s, key=rate)["url"]
+        fits = [f for f in mp4s if num(f.get("size")) is None or num(f.get("size")) <= CONFIRM_BYTES]
+        if fits:
+            return max(fits, key=rate)["url"]
+        return min(mp4s, key=lambda f: num(f.get("size")) or 0)["url"]
     u = video.get("url")
     return u if isinstance(u, str) and clip_compose.video_url_ok(u) else ""
 
@@ -127,7 +133,7 @@ def info(text: str) -> dict:
     """文件头里的视频信息：{url, seconds, gif, file, pending}，没有视频返回 {}。"""
     fm = clips.frontmatter(text)
     url = fm.get("video_url") or ""
-    if not url:
+    if not url and fm.get("video_link") != "true":   # video_link：有视频但没有 mp4 直链（交给 yt-dlp）
         return {}
     sec = fm.get("video_seconds") or ""
     return {"url": url, "seconds": int(sec) if sec.isdigit() else 0, "gif": fm.get("video_gif") == "true",
@@ -146,21 +152,48 @@ def state(text: str, folder: str = "") -> str:
     return "pending" if v["pending"] else "link"
 
 
+_FAIL_RE = re.compile(r"　（没下成：[^）\n]*）")
+
+
+def with_failure(text: str, reason: str) -> str:
+    """下载都失败：只存链接，把原因写在正文「视频：」那一行的最后（再失败就换成新原因）。没有那一行不改。"""
+    reason = re.sub(r"[）\s]+", " ", reason).strip()[:120] or "原因不明"
+    lines = text.split("\n")
+    for i, ln in enumerate(lines):
+        if re.match(r"^(视频|动图)[（：]", ln) and "[在 X 上看](" in ln:
+            lines[i] = _FAIL_RE.sub("", ln) + f"　（没下成：{reason}）"
+            return "\n".join(lines)
+    return text
+
+
+def _note_failure(full: str, reason: str) -> None:
+    """失败原因写进笔记。写不进（文件没了、被占）不影响任务结果。"""
+    try:
+        with clips.DOC_LOCK:
+            latest = clip_capture._read(full)
+            new = with_failure(latest, reason)
+            if new != latest:
+                atomic.write_text(full, new)
+                vault_events.notify("clip_video", "edit")
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _with_file(text: str, rel_file: str) -> str:
     """文件头写 video_file、去掉 video_pending；正文那行视频链接后面加「本地文件」。"""
     m = annotations._FRONT_RE.match(text)
     if not m:
         return text
     head = [ln for ln in m.group(1).split("\n") if not ln.startswith(("video_file:", "video_pending:"))]
-    at = max((i for i, ln in enumerate(head) if ln.startswith(("video_url:", "video_seconds:", "video_gif:"))), default=len(head) - 1)
+    at = max((i for i, ln in enumerate(head) if ln.startswith(("video_url:", "video_link:", "video_seconds:", "video_gif:"))), default=len(head) - 1)
     head.insert(at + 1, f"video_file: {clip_compose.yaml(rel_file)}")
     rest = text[m.end():]
     link = f"[本地文件]({rel_file})"
     lines = rest.split("\n")
     for i, ln in enumerate(lines):
         if re.match(r"^(视频|动图)[（：]", ln) and "[在 X 上看](" in ln:
-            if link not in ln:
-                lines[i] = ln + "　" + link
+            ln = _FAIL_RE.sub("", ln)   # 以前写过的失败原因，这次下成了就去掉
+            lines[i] = ln if link in ln else ln + "　" + link
             break
     return "---\n" + "\n".join(head) + "\n---\n" + "\n".join(lines)
 
@@ -244,10 +277,13 @@ def _run(job_id: str, path: str, url: str, tid: str, limit: int, tweet: str = ""
         clip_capture._update(job_id, done=True, phase="视频已下载", path=path, error="")
     except urllib.error.URLError as e:
         reason = str(e.reason if hasattr(e, "reason") else e)
-        if "不下载" in reason and limit == CONFIRM_BYTES:
+        if "不下载" in reason and limit == CONFIRM_BYTES:   # 超 100 MB 要用户确认：不算失败，不写进笔记
             reason = "下载中发现视频超过 100 MB，没下。再点一次「下载视频」确认后下载"
+        else:
+            _note_failure(full, reason)
         clip_capture._update(job_id, done=True, phase="没下成", error=f"没下成：{reason}")
     except Exception as e:  # noqa: BLE001  不留半个文件
+        _note_failure(full, str(e))
         clip_capture._update(job_id, done=True, phase="没下成", error=f"没下成：{e}")
     finally:
         try:

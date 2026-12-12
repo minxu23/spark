@@ -448,6 +448,32 @@ def test_reader_api_resummarize_field(capture, summary_rule):
     assert got == {"A": False, "长": True}, got
 
 
+def test_reader_items_carry_lacks_summary(tmp_path, monkeypatch, summary_rule):
+    """Mac 菜单名「写摘要」/「重写摘要」按它定：没有整行「## 摘要」才是 True（同 clip_compose.lacks_summary、手机 lacksSummary）。"""
+    from apps.read import server
+    monkeypatch.setattr(server, "_CLIP_TEXT_CACHE", {})
+    cases = {"Spark/剪藏/20261205_无.md": (_file("字" * 300), True),
+             "Spark/剪藏/20261205_有.md": (_file("字" * 300, summary=True), False),
+             "Spark/剪藏/20261205_行尾.md": (_file("字" * 300).replace("## 正文", "## 摘要 \r\n\n旧\n\n## 正文"), False)}
+    for rel, (text, want) in cases.items():
+        full = tmp_path / rel
+        full.parent.mkdir(parents=True, exist_ok=True)
+        full.write_text(text, encoding="utf-8")
+        flags = server._clip_text_flags(str(full), rel, False)
+        assert len(flags) == 8 and flags[7] is want, rel
+    assert server._clip_text_flags(str(tmp_path / "没有.md"), "Spark/剪藏/没有.md", False)[7] is False   # 读不到：按有摘要算
+
+
+def test_reader_api_lacks_summary_field(capture, summary_rule):
+    from tests.test_reader import _client
+    _saved(capture, "20261205_无.md", "字" * 300)
+    has = _saved(capture, "20261205_有.md", "字" * 300)
+    (capture / has).write_text(_file("字" * 300, summary=True).replace('title: "A"', 'title: "有"').replace("# A", "# 有"), encoding="utf-8")
+    items = _client().get("/read/api/items?place=clips").json["items"]
+    got = {i["title"]: i.get("lacksSummary") for i in items}
+    assert got == {"A": True, "有": None}, got   # 有摘要的不带这个键
+
+
 # ---------------------------------------------------------------- 手机：用到的地方
 
 def test_phone_call_sites():

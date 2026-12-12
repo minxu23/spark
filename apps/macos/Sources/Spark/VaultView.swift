@@ -171,7 +171,7 @@ private struct VaultOpenView: View {
         }
         .sheet(isPresented: $changing) { VaultPasswordSheet(vault: vault) }
         .alert("这篇的正文会发给你配置的模型", isPresented: Binding(get: { confirmModel != nil }, set: { if !$0 { confirmModel = nil } })) {
-            Button(confirmModel == "translate" ? "发送并翻译" : "发送并重写摘要") {
+            Button(ArticleMenuLogic.vaultConfirmTitle(action: confirmModel, lacksSummary: vault.pickedEntry?.lacks_summary)) {
                 if let action = confirmModel, let entry = vault.pickedEntry { Task { await vault.runModel(entry, action: action) } }
                 confirmModel = nil
             }
@@ -251,7 +251,7 @@ private struct VaultOpenView: View {
                     Menu {
                         Button("移出保险箱") { Task { actionError = await vault.take(entry) } }
                         Divider()
-                        Button("重写摘要…") { confirmModel = "resummarize" }
+                        Button(ArticleMenuLogic.resummarizeTitle(lacksSummary: entry.lacks_summary) + "…") { confirmModel = "resummarize" }
                         Button("翻译成中文…") { confirmModel = "translate" }
                         Divider()
                         Button("删除…", role: .destructive) { confirmDelete = true }

@@ -18,7 +18,7 @@ enum XPost {
             throw SparkError("不是一条推文的链接")
         }
         var req = URLRequest(url: api, timeoutInterval: 20)
-        req.setValue("Spark", forHTTPHeaderField: "User-Agent")
+        req.setValue("Spark/1.0", forHTTPHeaderField: "User-Agent")
         let (data, resp) = try await URLSession.shared.data(for: req)
         guard (resp as? HTTPURLResponse)?.statusCode ?? 0 < 400,
               let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -65,19 +65,29 @@ enum XPost {
         guard !parts.isEmpty else { throw SparkError("这条推文没有内容") }
         var a = Clipper.Article(url: url.absoluteString, title: guessTitle(text), source: author, published: date,
                                 markdown: parts.joined(separator: "\n\n"), images: images, titleGuessed: true, publishedAt: at)
-        if let direct {
-            a.videoURL = direct
+        if video != nil {
+            if let direct { a.videoURL = direct } else { a.videoLink = true }   // 没有 mp4 直链：文件头写 video_link: true（同电脑 x_post）
             a.videoSeconds = seconds
             a.videoGIF = gif ? true : nil
         }
         return a
     }
 
-    /// 接口给的几个 mp4 里码率最高的直链；没有 formats 就用顶层的 url（只要它是 mp4）。m3u8、webm 不要
+    /// 视频直链最大 100 MB：不超的里取码率最高的（电脑 clip_video.CONFIRM_BYTES）
+    static let maxDirectBytes = 100 * 1024 * 1024
+
+    /// 接口给的几个 mp4 里码率最高且 size 不超 100 MB 的直链（size 没给的算不超；都超就取 size 最小的，下载时再确认）；
+    /// 没有 formats 就用顶层的 url（只要它是 mp4）。m3u8、webm 不要（电脑 clip_video.best_mp4 同一规则）
     static func bestMP4(_ v: [String: Any]) -> String? {
-        func rate(_ f: [String: Any]) -> Double { (f["bitrate"] as? Double) ?? (f["bitrate"] as? Int).map(Double.init) ?? 0 }
+        func num(_ x: Any?) -> Double? {
+            if let n = x as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() { return n.doubleValue }
+            return nil
+        }
+        func rate(_ f: [String: Any]) -> Double { num(f["bitrate"]) ?? 0 }
         let mp4s = ((v["formats"] as? [[String: Any]]) ?? []).filter { ($0["container"] as? String) == "mp4" && ($0["url"] as? String) != nil }
-        if let best = mp4s.max(by: { rate($0) < rate($1) })?["url"] as? String { return best }
+        let fits = mp4s.filter { (num($0["size"]) ?? 0) <= Double(maxDirectBytes) }
+        if let best = fits.max(by: { rate($0) < rate($1) })?["url"] as? String { return best }
+        if let small = mp4s.min(by: { (num($0["size"]) ?? 0) < (num($1["size"]) ?? 0) })?["url"] as? String { return small }
         if let u = v["url"] as? String, URL(string: u)?.path.hasSuffix(".mp4") == true { return u }
         return nil
     }

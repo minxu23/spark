@@ -821,7 +821,8 @@ def read_item(root: str, key: bytes, file_id: str) -> dict:
 
 
 def list_items(root: str, key: bytes, cache: Optional[dict] = None) -> list[dict]:
-    """[{id, title, date, source, kind, path, url, added_at, size}]，按放进的时间新到旧。解不开的列成「打不开」。"""
+    """[{id, title, date, source, kind, path, url, added_at, size, lacks_summary}]，按放进的时间新到旧。解不开的列成「打不开」。"""
+    from core import clip_compose
     box = _box()
     root = _real(root)
     cache = SESSION._meta if cache is None else cache
@@ -842,6 +843,8 @@ def list_items(root: str, key: bytes, cache: Optional[dict] = None) -> list[dict
             row = {"id": fid, "title": item.get("title") or "", "date": item.get("date") or "",
                    "source": item.get("source") or "", "kind": item.get("kind") or "", "path": item.get("path") or "",
                    "url": item.get("url") or "", "added_at": item.get("added_at") or "", "size": st.st_size}
+            # 文件里没有「## 摘要」：Mac 菜单叫「写摘要」（条目是解密后才知道，列表缓存跟着条目走）
+            row["lacks_summary"] = clip_compose.lacks_summary(markdown_of(item))
         except VaultUserError as e:
             row = {"id": fid, "title": "", "error": e.message, "size": st.st_size, "added_at": ""}
         cache[fid] = (stamp, row)
@@ -1020,8 +1023,9 @@ def model_text(root: str, rel: str, text: str, action: str, ask, progress=lambda
         if clip_capture._old_feed(rel, text):
             raise VaultUserError("旧写法的信息文章（「小结」「原文」）还不能重写摘要，只能补翻译")
         used = clip_capture._used_tags(root, clips.article_folder(rel))
+        # 文件里还没有摘要：点「重写摘要」等于第一次写，不用高质量模型、不提档（同 clip_capture._fill_one）
         summary = clip_compose.summarize(clip_compose.article_of(text, paper), used, ask,
-                                         paper=paper, rewrite=True)
+                                         paper=paper, rewrite=not clip_compose.lacks_summary(text))
         return clip_compose.with_summary(text, summary), ""
     raise VaultUserError("不认识的动作")
 

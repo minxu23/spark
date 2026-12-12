@@ -82,8 +82,9 @@ def render(article: dict, note: str, summary: Optional[dict], clipped: doctime.W
     if note:
         fm.append(f"note: {yaml(note)}")
     # X 贴文的视频（只存链接）：直链和时长写进文件头，阅读时「下载视频」要用（同手机 Clips.render）
-    if article.get("videoUrl"):
-        fm.append(f"video_url: {yaml(article['videoUrl'])}")
+    if article.get("videoUrl") or article.get("videoLink"):
+        # 没有 mp4 直链（只有 m3u8、webm）：不写 video_url，写 video_link: true，菜单照样出「下载视频」，下载走 yt-dlp
+        fm.append(f"video_url: {yaml(article['videoUrl'])}" if article.get("videoUrl") else "video_link: true")
         if article.get("videoSeconds"):
             fm.append(f"video_seconds: {int(article['videoSeconds'])}")
         if article.get("videoGif"):

@@ -74,7 +74,7 @@ enum DocEdit {
         let lines = text.components(separatedBy: "\n")
         guard lines.first == "---", let end = lines.dropFirst().firstIndex(of: "---") else { return "" }
         let head = lines[1..<end]
-        guard head.contains(where: { $0.hasPrefix("video_url:") }) else { return "" }
+        guard head.contains(where: { $0.hasPrefix("video_url:") || $0.hasPrefix("video_link:") }) else { return "" }
         if head.contains(where: { $0.hasPrefix("video_file:") }) { return "have" }
         return head.contains(where: { $0.trimmingCharacters(in: .whitespaces) == "video_pending: true" }) ? "pending" : "link"
     }

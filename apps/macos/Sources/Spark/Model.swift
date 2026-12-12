@@ -65,6 +65,8 @@ struct Item: Codable, Identifiable, Hashable {
     var fill: String?
     /// 能不能重写摘要（服务端 _clip_text_flags）：很短的文章、订阅源预告不写摘要，为 false；旧服务没有这个字段
     var resummarize: Bool?
+    /// 文件里没有「## 摘要」（服务端 _clip_text_flags，clip_compose.lacks_summary）：菜单叫「写摘要」；旧服务没有这个字段，按有摘要算
+    var lacksSummary: Bool?
     /// 文章里的视频（服务端 core/clip_video.state）：link 只存了链接（菜单给「下载视频」）、pending 手机上点了待下载、have 已下载；没有视频没有这个字段
     var video: String?
     /// 星标（能做笔记的都能加：一期节目记在小结上）、置顶（只有剪藏）：文件头 starred / pinned，跟手机同一份

@@ -85,6 +85,46 @@ def test_best_mp4只收mp4_取最高码率():
     assert clip_video.best_mp4({"url": "https://video.twimg.com/t.m3u8"}) == ""
 
 
+def test_best_mp4_码率最高且size不超100MB():
+    def f(rate, size, name):
+        d = {"container": "mp4", "bitrate": rate, "url": f"https://video.twimg.com/{name}.mp4"}
+        if size is not None:
+            d["size"] = size
+        return d
+    v = {"formats": [f(100, 5 * MB, "lo"), f(900, 300 * MB, "huge"), f(500, 90 * MB, "mid")]}
+    assert clip_video.best_mp4(v).endswith("/mid.mp4")                  # 码率最高的超了，退到不超的里最高的
+    v = {"formats": [f(100, 5 * MB, "lo"), f(900, None, "nosize")]}
+    assert clip_video.best_mp4(v).endswith("/nosize.mp4")               # 没给 size 的算不超
+    v = {"formats": [f(900, 100 * MB, "edge"), f(950, 100 * MB + 1, "over")]}
+    assert clip_video.best_mp4(v).endswith("/edge.mp4")                 # 刚好 100 MB 算不超
+    v = {"formats": [f(900, 300 * MB, "big"), f(100, 200 * MB, "less")]}
+    assert clip_video.best_mp4(v).endswith("/less.mp4")                 # 都超：取最小的，下载时再弹确认
+    v = {"formats": [{"container": "mp4", "bitrate": 9, "size": True, "url": "https://video.twimg.com/b.mp4"},
+                     f(1, "9" * 20, "s")]}
+    assert clip_video.best_mp4(v)                                         # size 不是数字：当没给
+
+
+def test_video_link_没有直链_info和state_菜单照样出(lib):
+    text = TEXT.replace(f"video_url: {URL}\n", "video_link: true\n").replace(f"　[直链（会过期）]({URL})", "")
+    v = clip_video.info(text)
+    assert v["url"] == "" and v["seconds"] == 1078
+    assert clip_video.state(text) == "link"
+    assert clip_video.state(text.replace("video_seconds", "video_pending: true\nvideo_seconds")) == "pending"
+    assert "video_file" in clip_video._with_file(text, "video/1.mp4") and "video_link: true" in clip_video._with_file(text, "video/1.mp4")
+
+
+def test_video_link_下载直接交给yt_dlp(lib, monkeypatch):
+    path = lib / "Spark" / "剪藏" / "20261210_某条推文.md"
+    path.write_text(TEXT.replace(f"video_url: {URL}\n", "video_link: true\n"), encoding="utf-8")
+    calls = _fake_net(monkeypatch, {})
+    monkeypatch.setattr(clip_video, "fresh_direct", lambda tweet_url: "")
+    monkeypatch.setattr(clip_video, "ytdlp_ready", lambda: True)
+    monkeypatch.setattr(clip_video, "ytdlp_download", lambda t, d, m: open(d, "wb").write(MP4))
+    st = _wait(clip_video.start({"path": REL})["id"])
+    assert st["phase"] == "视频已下载" and calls == []
+    assert clip_video.info(path.read_text(encoding="utf-8"))["file"] == "video/1234567890.mp4"
+
+
 def test_小于100MB直接下_写video目录和文件头(lib, monkeypatch):
     calls = _fake_net(monkeypatch, {URL: 36 * MB})
     st = _wait(clip_video.start({"path": REL})["id"])
@@ -165,6 +205,11 @@ def test_yt_dlp服务也没下成_报它给的原因(lib, monkeypatch):
     monkeypatch.setattr(clip_video, "ytdlp_download", yt)
     st = _wait(clip_video.start({"path": REL})["id"])
     assert st["phase"] == "没下成" and "该推文没有视频" in st["error"]
+    now = (lib / "Spark" / "剪藏" / "20261210_某条推文.md").read_text(encoding="utf-8")   # 原因也写进笔记
+    assert "（没下成：yt-dlp 没下成：该推文没有视频）" in now and now.count("（没下成：") == 1
+    assert "video_file" not in now and clip_video.state(now) == "link"
+    st = _wait(clip_video.start({"path": REL})["id"])    # 再失败：换成新原因，不叠加
+    assert (lib / "Spark" / "剪藏" / "20261210_某条推文.md").read_text(encoding="utf-8").count("（没下成：") == 1
 
 
 def test_ytdlp_download_只搬暂存目录里的文件(tmp_path, monkeypatch):
@@ -192,7 +237,9 @@ def test_下到的不是mp4_不留半个文件_文章不改(lib, monkeypatch):
     assert st["phase"] == "没下成" and "没下成" in st["error"]
     folder = lib / "Spark" / "剪藏"
     assert not list((folder / "video").glob("*")) if (folder / "video").exists() else True
-    assert (folder / "20261210_某条推文.md").read_text(encoding="utf-8") == TEXT
+    now = (folder / "20261210_某条推文.md").read_text(encoding="utf-8")
+    assert now == clip_video.with_failure(TEXT, "下到的不是 mp4 文件") and "　（没下成：下到的不是 mp4 文件）" in now
+    assert now.replace("　（没下成：下到的不是 mp4 文件）", "") == TEXT   # 只多了这一句
 
 
 def test_下载中途超限_报要确认(lib, monkeypatch):
@@ -203,6 +250,7 @@ def test_下载中途超限_报要确认(lib, monkeypatch):
     monkeypatch.setattr(sources, "http_download", dl)
     st = _wait(clip_video.start({"path": REL})["id"])
     assert "超过 100 MB" in st["error"]
+    assert (lib / "Spark" / "剪藏" / "20261210_某条推文.md").read_text(encoding="utf-8") == TEXT   # 要用户确认的不写进笔记
 
 
 def test_没有视频_或不是推文_拒绝(lib, monkeypatch):

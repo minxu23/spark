@@ -59,8 +59,12 @@ def parse(raw, folder=clips.CLIPS_DIR):
     }
     # X 贴文的视频（只存链接）：直链必须是 https 的 mp4，时长 0 到 12 小时；不合格的当没有，不挡住剪藏
     video = a.get('videoUrl')
-    if isinstance(video, str) and clip_compose.video_url_ok(video):
+    has_direct = isinstance(video, str) and clip_compose.video_url_ok(video)
+    if has_direct:
         article['videoUrl'] = video
+    elif a.get('videoLink') is True:
+        article['videoLink'] = True   # 有视频但没有 mp4 直链：只写标记，「下载视频」交给 yt-dlp
+    if has_direct or a.get('videoLink') is True:
         seconds = a.get('videoSeconds')
         if isinstance(seconds, int) and not isinstance(seconds, bool) and 0 < seconds <= 12 * 3600:
             article['videoSeconds'] = seconds

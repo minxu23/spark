@@ -125,6 +125,22 @@ final class ArticleMenuLogicTests: XCTestCase {
         XCTAssertFalse(ArticleMenuLogic.showsResummarize(legacy: true, resummarize: nil))   // 旧写法
     }
 
+    func testResummarizeTitleFollowsLacksSummary() {
+        XCTAssertEqual(ArticleMenuLogic.resummarizeTitle(lacksSummary: true), "写摘要")
+        XCTAssertEqual(ArticleMenuLogic.resummarizeTitle(lacksSummary: false), "重写摘要")
+        XCTAssertEqual(ArticleMenuLogic.resummarizeTitle(lacksSummary: nil), "重写摘要")   // 旧服务没有字段：按有摘要算
+        XCTAssertEqual(ArticleMenuLogic.vaultConfirmTitle(action: "resummarize", lacksSummary: true), "发送并写摘要")
+        XCTAssertEqual(ArticleMenuLogic.vaultConfirmTitle(action: "resummarize", lacksSummary: nil), "发送并重写摘要")
+        XCTAssertEqual(ArticleMenuLogic.vaultConfirmTitle(action: "translate", lacksSummary: true), "发送并翻译")
+        // 服务端的键：条目 lacksSummary、保险箱条目 lacks_summary；没有这个键就是 nil
+        let item = try? JSONDecoder().decode(Item.self, from: Data(#"{"id":"a","title":"t","date":"2026-12-01","show":"s","files":[],"read":false,"lacksSummary":true}"#.utf8))
+        XCTAssertEqual(item?.lacksSummary, true)
+        let entry = try? JSONDecoder().decode(VaultModel.Entry.self, from: Data(#"{"id":"a","lacks_summary":true}"#.utf8))
+        XCTAssertEqual(entry?.lacks_summary, true)
+        let old = try? JSONDecoder().decode(VaultModel.Entry.self, from: Data(#"{"id":"a"}"#.utf8))
+        XCTAssertNil(old?.lacks_summary)
+    }
+
     func testVideoTitle() {
         XCTAssertEqual(ArticleMenuLogic.videoTitle(video: "link"), "下载视频")
         XCTAssertEqual(ArticleMenuLogic.videoTitle(video: "pending"), "下载视频")

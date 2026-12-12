@@ -2032,15 +2032,16 @@ _CLIP_TEXT_CACHE: dict[str, tuple[tuple, tuple]] = {}   # 文件路径 → ((修
 _CLIP_TEXT_CACHE_LOCK = threading.Lock()
 
 
-def _clip_text_flags(full: str, rel: str, paper: bool) -> tuple[bool, str, bool, bool, bool, bool, str]:
-    """一篇文章要整篇读才知道的几项：(占位剪藏, 缺补, 星标, 置顶, 旧写法, 能重写摘要, 视频)。视频是 clip_video.state 的结果（不核对文件在不在，那一步在 _clip_json 做）。缺补是 clip_capture.fill_parts 的
+def _clip_text_flags(full: str, rel: str, paper: bool) -> tuple[bool, str, bool, bool, bool, bool, str, bool]:
+    """一篇文章要整篇读才知道的几项：(占位剪藏, 缺补, 星标, 置顶, 旧写法, 能重写摘要, 视频, 缺摘要)。视频是 clip_video.state 的结果（不核对文件在不在，那一步在 _clip_json 做）。缺补是 clip_capture.fill_parts 的
     ""、"summary"、"translate"、"both"（正文太短、只是订阅源预告的不算缺摘要）。旧写法：信息文章没有文件头（加不了置顶、不能重写摘要）。按文件修改时间缓存，上千篇的订阅不用每次整篇读。
     旧写法的信息文章（「## 小结」「## 原文」）没有摘要一节：缺补只看有没有英文没译。
+    缺摘要：文件里没有整行的「## 摘要」（clip_compose.lacks_summary，同手机 Clips.lacksSummary）：Mac 菜单这一项叫「写摘要」不叫「重写摘要」。
     能重写摘要：不是旧写法、不是占位剪藏，正文也不是太短或订阅源预告（clip_compose.summary_skip，同「重写摘要」任务的拦法）。"""
     try:
         st = os.stat(full)
     except OSError:
-        return (False, "", False, False, False, False, "")
+        return (False, "", False, False, False, False, "", False)
     key = (st.st_mtime_ns, st.st_size, paper)
     with _CLIP_TEXT_CACHE_LOCK:
         hit = _CLIP_TEXT_CACHE.get(full)
@@ -2059,7 +2060,8 @@ def _clip_text_flags(full: str, rel: str, paper: bool) -> tuple[bool, str, bool,
     stub = core_notes.is_stub(text)
     resummarize = bool(text) and not legacy and not stub and not clip_capture._summary_skip(rel, text)
     flags = (stub, fill, _front_flag(text, "starred"), _front_flag(text, "pinned"),
-             legacy and not text.startswith("---\n"), resummarize, clip_video.state(text))
+             legacy and not text.startswith("---\n"), resummarize, clip_video.state(text),
+             bool(text) and not legacy and clip_compose.lacks_summary(text))
     with _CLIP_TEXT_CACHE_LOCK:
         _CLIP_TEXT_CACHE[full] = (key, flags)
     return flags
@@ -2071,7 +2073,7 @@ def _clip_json(c: dict, name: str, read: set[str], show: str = "", clip_urls: se
     feed = name not in CLIP_NAMES
     full = os.path.join(_root(), *name.split("/"), c["name"])
     rel = f"{core_vault.SPARK_DIRNAME}/{name}/{c['name']}"
-    stub, fill, starred, pinned, legacy, resummarize, video = _clip_text_flags(full, rel, name == PAPERS_NAME)
+    stub, fill, starred, pinned, legacy, resummarize, video, lacks = _clip_text_flags(full, rel, name == PAPERS_NAME)
     needs = bool(fill)
     # needs：缺摘要或者英文没译完，Mac App 上能一键补；fill：缺的是哪样（summary、translate、both），菜单项按它起名；
     # stub：占位剪藏（正文还没抓到，能补抓）
@@ -2085,6 +2087,8 @@ def _clip_json(c: dict, name: str, read: set[str], show: str = "", clip_urls: se
                 resummarize=resummarize)
     if fill:
         item["fill"] = fill
+    if lacks:
+        item["lacksSummary"] = True   # 文件里没有「## 摘要」：Mac 菜单叫「写摘要」（没有这个键按「有摘要」算）
     if c.get("has_note"):
         item["note"] = True   # 有备注：列表行出小图标（只在有的时候才有这个键）
     if video:

@@ -203,6 +203,7 @@ def test_放进_原文进废纸篓_笔记库里没有明文_取出逐字节还�
     items = c.get("/read/api/vault/items").get_json()["items"]
     assert [(i["id"], i["title"], i["date"], i["source"], i["kind"]) for i in items] == \
         [(fid, TITLE, "2026-11-09", "S", "clip")]
+    assert items[0]["lacks_summary"] is False   # 这篇有「## 摘要」：Mac 菜单叫「重写摘要」
     # 阅读页和图片
     page = c.get(f"/read/vault/{fid}/")
     assert page.status_code == 200 and page.headers["Cache-Control"] == "no-store"
@@ -411,6 +412,30 @@ def test_模型动作要确认_结果写回密文_不落明文(lib, monkeypatch)
     # 中文正文：不用翻译
     r = c.post("/read/api/vault/model", json={"id": fid, "action": "translate", "confirm": True})
     assert r.status_code == 400 and r.get_json()["error"] == "这篇不用翻译"
+
+
+def test_保险箱重写摘要_缺摘要不用高质量模型不提档_有摘要才用(monkeypatch):
+    """model_text 同 clip_capture._fill_one：文件里没有「## 摘要」就按补摘要走（逐条的模型、不提档）。"""
+    from core import clip_compose
+    seen = []
+
+    def ask(prompt, max_tokens=4000, timeout=600, images=None):
+        seen.append(("逐条", clip_compose.summary_level(len(prompt))))
+        return "TLDR: 新的一句话\nTAGS: 标签\n- 要点"
+
+    def quality(prompt, max_tokens=4000, timeout=600, images=None):
+        seen.append(("高质量", 0))
+        return "TLDR: 新的一句话\nTAGS: 标签\n- 要点"
+    ask.quality = quality
+    body = "字" * clip_compose.GUIDE_MIN_CHARS
+    head = '---\ntitle: "A"\nsource: "S"\nurl: "https://example.com/a"\n---\n\n# A\n\n'
+    none = head + "## 正文\n\n" + body + "\n"
+    has = head + "## 摘要\n\n旧\n\n## 正文\n\n" + body + "\n"
+    out, _ = vault_safe.model_text("/x", "Spark/剪藏/20261109_a.md", none, "resummarize", ask)
+    assert [k for k, _ in seen] == ["逐条"] and "新的一句话" in out
+    seen.clear()
+    out, _ = vault_safe.model_text("/x", "Spark/剪藏/20261109_a.md", has, "resummarize", ask)
+    assert [k for k, _ in seen] == ["高质量"] and "新的一句话" in out
 
 
 # ---------------------------------------------------------------- 排除点

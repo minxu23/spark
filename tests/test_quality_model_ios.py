@@ -156,3 +156,55 @@ def test_没有摘要时菜单叫写摘要_判断同电脑():
     clips = swift_src("Spark/Clips.swift")
     assert 'static func lacksSummary(_ text: String) -> Bool' in clips
     assert r'(?md)^## 摘要[ \t]*\r?$' in clips
+
+
+LEVEL_MAIN = r'''
+import Foundation
+enum Clips {
+    static let brief = 0, standard = 1, detailed = 2
+    static let guideMinChars = 5000
+%s
+%s
+}
+let cases = try! JSONSerialization.jsonObject(with: FileHandle.standardInput.readDataToEndOfFile()) as! [String: Any]
+var out: [String: Any] = [:]
+out["levels"] = (cases["levels"] as! [[Any]]).map { c in
+    Clips.summaryLevel(chars: c[0] as! Int, rewrite: c[1] as! Bool, paper: c[2] as! Bool)
+}
+out["lacks"] = (cases["texts"] as! [String]).map { Clips.lacksSummary($0) }
+print(String(data: try! JSONSerialization.data(withJSONObject: out), encoding: .utf8)!)
+'''
+
+
+@needs_swiftc
+def test_swift_summary_level和lacks_summary_数值同电脑():
+    """手机 Clips.summaryLevel、lacksSummary 编出来跑，跟电脑 clip_compose.summary_level、lacks_summary 逐例对照（不只比文字）。"""
+    from core import clip_compose as cc
+    src = swift_src("Spark/Clips.swift")
+    main = LEVEL_MAIN % (decl(src, "static func summaryLevel("), decl(src, "static func lacksSummary("))
+    n = cc.GUIDE_MIN_CHARS
+    levels = [[c, r, p] for c in (0, 1, n - 1, n, n + 1, 10 ** 6) for r in (False, True) for p in (False, True)]
+    texts = ["---\n---\n\n# 题\n\n## 正文\n\n字\n", "# 题\n\n## 摘要\n\n一句话\n\n## 正文\n",
+             "# 题\n\n## 摘要 \r\n\n一句话\n\n## 正文\n", "# 题\n\n#### 摘要解读\n\n## 正文\n", "", "## 摘要", "x ## 摘要\n",
+             "## 摘要\t\n正文", "### 摘要\n"]
+    got = build("summary_level", [], main).run({"levels": levels, "texts": texts})
+    assert got["levels"] == [cc.summary_level(c, rewrite=r, paper=p) for c, r, p in levels]
+    assert got["lacks"] == [cc.lacks_summary(t) for t in texts]
+
+
+def test_mac_菜单名随状态变_写摘要或重写摘要():
+    """Mac 条目菜单、保险箱菜单和确认框按钮都走 ArticleMenuLogic.resummarizeTitle，不再写死「重写摘要」。"""
+    import os
+    mac = os.path.join(os.path.dirname(__file__), "..", "apps", "macos", "Sources", "Spark")
+
+    def read(n):
+        with open(os.path.join(mac, n), encoding="utf-8") as f:
+            return f.read()
+    logic = read("ArticleMenuLogic.swift")
+    assert 'lacksSummary == true ? "写摘要" : "重写摘要"' in logic
+    assert 'Button(ArticleMenuLogic.resummarizeTitle(lacksSummary: item.lacksSummary))' in read("Views.swift")
+    assert 'Button("重写摘要")' not in read("Views.swift")
+    vault = read("VaultView.swift")
+    assert 'ArticleMenuLogic.resummarizeTitle(lacksSummary: entry.lacks_summary) + "…"' in vault
+    assert 'ArticleMenuLogic.vaultConfirmTitle(action: confirmModel' in vault and 'Button("重写摘要…")' not in vault
+    assert "var lacksSummary: Bool?" in read("Model.swift") and "var lacks_summary: Bool?" in read("VaultModel.swift")

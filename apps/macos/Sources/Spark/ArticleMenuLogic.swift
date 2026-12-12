@@ -18,6 +18,16 @@ enum ArticleMenuLogic {
         video == "link" || video == "pending" ? "下载视频" : nil
     }
 
+    /// 那一项的名字：文件里没有摘要叫「写摘要」（点了不用高质量模型、不提档），有摘要叫「重写摘要」；读不到字段按有摘要算（同手机 ReaderShell）
+    static func resummarizeTitle(lacksSummary: Bool?) -> String {
+        lacksSummary == true ? "写摘要" : "重写摘要"
+    }
+
+    /// 保险箱里确认框的按钮：「发送并写摘要」「发送并重写摘要」「发送并翻译」
+    static func vaultConfirmTitle(action: String?, lacksSummary: Bool?) -> String {
+        action == "translate" ? "发送并翻译" : "发送并" + resummarizeTitle(lacksSummary: lacksSummary)
+    }
+
     /// 「更多」里放不放「重写摘要」：旧写法不放；服务说不能（false）不放；旧服务没有这个字段照旧放（同手机）
     static func showsResummarize(legacy: Bool?, resummarize: Bool?) -> Bool {
         legacy != true && resummarize != false

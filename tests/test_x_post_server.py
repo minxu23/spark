@@ -41,6 +41,23 @@ def test_普通推文_文字引用图片视频():
     assert a["published"] == "2026-09-21" and set(a["images"]) == {k for k in a["images"] if k.startswith("attachments/")}
 
 
+def test_视频没有mp4直链_写videoLink标记_时长动图照写():
+    post = {**POST, "media": {**POST["media"], "videos": [{"type": "gif", "duration": 3, "url": "https://video.twimg.com/x.m3u8",
+                                                           "formats": [{"url": "https://video.twimg.com/x.m3u8", "container": "m3u8"}]}]}}
+    a = x_post.article(post, "https://x.com/a/status/5")
+    assert "videoUrl" not in a and a["videoLink"] is True and a["videoSeconds"] == 3 and a["videoGif"] is True
+    assert "动图：[在 X 上看](https://x.com/a/status/5)" in a["markdown"] and "直链" not in a["markdown"]
+    b, _ = clip_capture.parse({"article": {"url": a["url"], "title": "t", "source": "s", "published": "", "markdown": "正文", "images": {},
+                                           "videoLink": True, "videoSeconds": 3}})
+    assert b["videoLink"] is True and b["videoSeconds"] == 3 and "videoUrl" not in b
+    c, _ = clip_capture.parse({"article": {"url": a["url"], "title": "t", "source": "s", "published": "", "markdown": "正文", "images": {},
+                                           "videoLink": "yes", "videoSeconds": 3}})
+    assert "videoLink" not in c and "videoSeconds" not in c
+    from core import clip_compose
+    head = clip_compose.render(b, "", None, clip_compose.doctime.now()).split("---")[1]
+    assert "video_link: true" in head and "video_url" not in head and "video_seconds: 3" in head
+
+
 def test_长文_段落类型和配图():
     a = x_post.article(LONG, "https://x.com/a/status/6")
     assert a["title"] == "长文标题" and a["titleGuessed"] is False and a["source"] == "DAN KOE"

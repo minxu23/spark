@@ -208,6 +208,30 @@ def test_重写摘要_没有摘要时按补摘要走_不用高质量模型不提
     assert used == [('高质量', '标准')]
 
 
+def test_重写摘要_ask没有quality_缺摘要和有摘要都走逐条模型_档位仍按有无摘要(capture, monkeypatch):
+    """ask 没有 .quality（没配高质量模型）：缺摘要不提档（简短），有摘要提一档（标准），两次都用同一个逐条模型。"""
+    from core import clip_compose
+    body = '字' * clip_compose.GUIDE_MIN_CHARS
+    used = []
+
+    def make():
+        def ask(prompt, max_tokens=4000, timeout=600, images=None):
+            used.append(('逐条', _level_of(prompt)))
+            return 'TLDR: 新的一句话\nTAGS: AI芯片\n- 要点'
+        assert not hasattr(ask, 'quality')
+        return ask
+    monkeypatch.setattr(clip_capture, '_ask', make)
+    rel = 'Spark/剪藏/20261109_旧.md'
+    _saved_clip(capture, body)
+    job = wait(clip_capture.start_fill({'paths': [rel], 'mode': 'resummarize'}))
+    assert not job['error'], job
+    assert used == [('逐条', '简短')]
+    used.clear()
+    job = wait(clip_capture.start_fill({'paths': [rel], 'mode': 'resummarize'}))
+    assert not job['error'], job
+    assert used == [('逐条', '标准')]
+
+
 def test_lacks_summary_只认整行的摘要标题():
     from core import clip_compose
     assert clip_compose.lacks_summary('---\n---\n\n# 题\n\n## 正文\n\n字\n')

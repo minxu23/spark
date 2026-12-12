@@ -730,7 +730,7 @@ private struct ReaderPane: View {
                                     }
                                     // 很短的文章、订阅源预告不写摘要（服务给 resummarize: false），不放这一项
                                     if ArticleMenuLogic.showsResummarize(legacy: item.legacy, resummarize: item.resummarize) {
-                                        Button("重写摘要") { model.fill([item.id], mode: "resummarize") }.disabled(model.filling)
+                                        Button(ArticleMenuLogic.resummarizeTitle(lacksSummary: item.lacksSummary)) { model.fill([item.id], mode: "resummarize") }.disabled(model.filling)
                                     }
                                     // 存了视频链接、还没下载的推文：下载到文章旁边的 video 文件夹（超过 100 MB 先问）
                                     if let title = ArticleMenuLogic.videoTitle(video: item.video) {
@@ -855,8 +855,11 @@ private struct ReadPrefs: View {
                 picker("配色", prefs.theme, prefs.themes, "theme")
                 fontPicker(prefs)
                 picker("栏宽", prefs.width, prefs.widths, "width")
-                Stepper("字号 \(prefs.sizes[prefs.size ?? 2])",
-                        onIncrement: { setSize(1) }, onDecrement: { setSize(-1) })
+                // size 来自网页 localStorage：可能越界，夹到 sizes 范围内；sizes 为空就不显示
+                if !prefs.sizes.isEmpty {
+                    Stepper("字号 \(prefs.sizes[min(max(prefs.size ?? 2, 0), prefs.sizes.count - 1)])",
+                            onIncrement: { setSize(1) }, onDecrement: { setSize(-1) })
+                }
                 picker("行间距", prefs.lineGap, prefs.lineGaps, "lineGap")
                 picker("段间距", prefs.paraGap, prefs.paraGaps, "paraGap")
             }
@@ -911,8 +914,9 @@ private struct ReadPrefs: View {
     }
 
     private func setSize(_ step: Int) {
-        guard let prefs else { return }
-        let at = min(max((prefs.size ?? 2) + step, 0), prefs.sizes.count - 1)
+        guard let prefs, !prefs.sizes.isEmpty else { return }
+        let cur = min(max(prefs.size ?? 2, 0), prefs.sizes.count - 1)
+        let at = min(max(cur + step, 0), prefs.sizes.count - 1)
         set("size: \(at)")
     }
 

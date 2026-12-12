@@ -98,10 +98,12 @@ def article(t: dict, url: str) -> dict:
         parts.append(_line(seconds, gif, url, direct))
         if direct:
             out["videoUrl"] = direct
-            if seconds:
-                out["videoSeconds"] = seconds
-            if gif:
-                out["videoGif"] = True
+        else:
+            out["videoLink"] = True   # 没有 mp4 直链：文件头写 video_link: true（同手机 XPost）
+        if seconds:
+            out["videoSeconds"] = seconds
+        if gif:
+            out["videoGif"] = True
     if not parts:
         raise RuntimeError("这条推文没有内容")
     out.update(title=_guess_title(text), markdown="\n\n".join(parts), images=images, titleGuessed=True)
