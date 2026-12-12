@@ -1714,8 +1714,9 @@ def _tool_request(answer: str) -> Optional[list]:
         obj = json.loads(s)
     except ValueError:
         return None
+    # 小模型常把「好的，我先查一下」的 reply 和 tools 写在一起：有 tools 又没有 plans，就当作要数据（reply 丢掉，最终回复在下一轮）
     if isinstance(obj, dict) and isinstance(obj.get("tools"), list) and obj["tools"] \
-            and not obj.get("reply") and not obj.get("plans"):
+            and not obj.get("plans"):
         return obj["tools"]
     return None
 

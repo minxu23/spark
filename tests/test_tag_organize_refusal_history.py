@@ -16,3 +16,14 @@ def test_refusal_not_in_prompt():
 def test_normal_reply_kept():
     hist = [{"role": "user", "text": "有多少篇"}, {"role": "agent", "text": "共 3 篇。"}]
     assert "智能体：共 3 篇。" in t.build_prompt(hist, [], LIB, "2026-12-12")
+
+
+def test_tools_with_reply_still_a_tool_request():
+    # 小模型把 reply 和 tools 写在一起：当作要数据，不当最终回复
+    s = '{"reply": "好的，我先查一下", "tools": [{"name": "list_sources", "args": {}}]}'
+    assert t._tool_request(s) == [{"name": "list_sources", "args": {}}]
+
+
+def test_tools_with_plans_is_final():
+    s = '{"reply": "好", "plans": [{"action": "query"}], "tools": [{"name": "list_sources", "args": {}}]}'
+    assert t._tool_request(s) is None
