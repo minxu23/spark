@@ -628,6 +628,12 @@ if (typeof module !== "undefined" && module.exports) module.exports = SparkCardL
       if ($("spark-rename-form").hidden) $("spark-input").focus();
     },
   };
+  // 右上角关闭：只在 Mac 外壳里显示（浏览器里没有外壳可通知）。按钮在页面里一直是 hidden，要在这里放出来、接上点击
+  const closeBtn = $("spark-close");
+  if (closeBtn && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.sparkAgent) {
+    closeBtn.hidden = false;
+    closeBtn.addEventListener("click", () => tellShell({ type: "close" }));
+  }
   showName(name);
   drawChat(null);
   loadChats();

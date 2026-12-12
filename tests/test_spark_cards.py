@@ -93,3 +93,12 @@ def test_dom_部分的接线():
     css = open(CSS, encoding="utf-8").read()
     for cls in (".icon-cands", ".dl-old", ".dl-new"):
         assert cls in css
+
+
+def test_关闭按钮_在Mac外壳里放出来并接上点击():
+    """页面里的关闭按钮一直是 hidden，spark.js 要在有 sparkAgent 时放出来、点击发 close（之前漏了这段，浮层只能点工具栏关）。"""
+    from pathlib import Path
+    js = (Path(__file__).resolve().parent.parent / "apps/read/static/spark.js").read_text(encoding="utf-8")
+    assert '$("spark-close")' in js
+    assert "closeBtn.hidden = false" in js
+    assert 'tellShell({ type: "close" })' in js
