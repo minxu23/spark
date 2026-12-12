@@ -218,8 +218,18 @@ enum RemarkOps {
         (from..<lines.count).first { lines[$0].hasPrefix("## ") } ?? lines.count
     }
 
+    /// 同电脑 core/remarks._body_block：文件头后第一个非空行是「# 标题」，标题后（隔开空行）连着的「- 」说明行里找「- 备注：」。
+    /// 没有「# 标题」就是 nil（电脑读不到的，手机也不认），说明块以外的同名行不碰
     private static func bodyLine(_ lines: [String], from: Int) -> Int? {
-        let stop = firstSection(lines, from: from)
-        return (from..<stop).first { lines[$0].hasPrefix(bodyPrefix) }
+        var i = from
+        while i < lines.count, lines[i].trimmingCharacters(in: .whitespaces).isEmpty { i += 1 }
+        guard i < lines.count, lines[i].hasPrefix("# ") else { return nil }
+        i += 1
+        while i < lines.count, lines[i].trimmingCharacters(in: .whitespaces).isEmpty { i += 1 }
+        while i < lines.count, lines[i].hasPrefix("- ") {
+            if lines[i].hasPrefix(bodyPrefix) { return i }
+            i += 1
+        }
+        return nil
     }
 }

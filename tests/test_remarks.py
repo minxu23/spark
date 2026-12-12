@@ -440,6 +440,28 @@ def test_id撞车_移动记录只动自己文件夹的(two):
     assert "x1" not in remarks.read_side()["items"]
 
 
+def test_id撞车_移动记录_新键属于别的文件夹时跳过(two):
+    remarks.update_side(lambda d: d["items"].update({
+        "x1": {"folder": "播客/乙", "note": "乙的", "at": 1},
+        "y0": {"folder": "播客/甲", "note": "甲的", "at": 1}}))
+    skipped = []
+    assert remarks.move_item_records([("y0", "播客/甲", "x1", "播客/丙")], skipped=skipped) == 0
+    items = remarks.read_side()["items"]
+    assert items["x1"] == {"folder": "播客/乙", "note": "乙的", "at": 1}      # 乙那期的备注不动
+    assert items["y0"]["note"] == "甲的"                                       # 甲的记录留在原处，下次还能处理
+    assert skipped == [("y0", "播客/甲", "x1", "播客/丙")]
+
+
+def test_id撞车_移动记录_新键属于目标文件夹时照常合并(two):
+    remarks.update_side(lambda d: d["items"].update({
+        "x1": {"folder": "播客/乙", "note": "乙的", "at": 1},
+        "y0": {"folder": "播客/甲", "note": "甲的", "at": 1}}))
+    skipped = []
+    assert remarks.move_item_records([("y0", "播客/甲", "x1", "播客/乙")], skipped=skipped) == 1
+    assert skipped == []
+    assert remarks.read_side()["items"]["x1"]["note"] == "乙的（另一处：甲的）"
+
+
 def test_id撞车_peek和take按文件夹(two):
     remarks.update_side(lambda d: d["items"].update({"x1": {"folder": "播客/甲", "note": "甲的", "at": 1}}))
     assert remarks.peek_item_note("x1", "", "播客/乙") == "" and remarks.take_item_note("x1", "", "播客/乙") == ""
@@ -477,3 +499,24 @@ def test_手机交来的保险箱文件夹拒绝(lib):
     for f in ("保险箱/x", "../x", ".hid/x"):
         with pytest.raises(remarks.RemarkError):
             remarks.set_item(f, "e1", "n", "")
+
+
+def test_无标题文件反复写备注_不堆叠旧行():
+    t = "---\ntitle: x\n---\n\nbody\n"
+    one = remarks.with_file_note(t, "one")
+    two = remarks.with_file_note(one, "two")
+    assert two.count("- 备注：") == 1 and "- 备注：two" in two and "one" not in two
+    assert remarks.with_file_note(two, "") == t
+    assert remarks.with_file_note(one, "") == t
+
+
+def test_id撞车_合并工具的输出带上跳过的数量(two):
+    from tools import merge_show_folders as msf
+    remarks.update_side(lambda d: d["items"].update({
+        "x1": {"folder": "播客/乙", "note": "乙的", "at": 1},
+        "y0": {"folder": "播客/甲", "note": "甲的", "at": 1}}))
+    plan = {"target": "播客/丙", "sources": [], "gone": [],
+            "entries": [{"id": "x1", "candidates": [{"id": "y0", "folder": "播客/甲"}]}]}
+    out = msf._move_remarks(two["root"], plan)
+    assert out == {"remarks_moved": 0, "remarks_skipped": 1}
+    assert remarks.read_side(two["root"])["items"]["x1"]["note"] == "乙的"

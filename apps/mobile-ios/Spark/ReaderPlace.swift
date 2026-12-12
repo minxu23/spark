@@ -85,11 +85,11 @@ struct ReaderPlace: Equatable {
         inFeed && notePath == nil && speechPath == nil && articlePath != nil
     }
 
-    /// 剪藏写法：开头有文件头（「---」到「---」），后面有「## 正文」一节（电脑 core/clip_compose 写的、迁移后的信息文章都是这样）
+    /// 剪藏写法：开头有文件头（「---」到「---」），而且不是旧写法（先「## 小结」后「## 原文」，原文前面没有「## 正文」）。
+    /// 同电脑 core/remarks.locate：备注存文件还是旁路，两端判断一致（AgentFileOps.feedFileBacked 同一条）。
+    /// 原文里引用的一行「## 正文」骗不了它
     static func isClipFormat(_ text: String) -> Bool {
-        let t = text.replacingOccurrences(of: "\r\n", with: "\n")
-        guard t.hasPrefix("---\n"), let end = t.range(of: "\n---\n", range: t.index(t.startIndex, offsetBy: 3)..<t.endIndex) else { return false }
-        return t[end.lowerBound...].contains("\n## 正文\n")
+        AgentFileOps.feedFileBacked(text.replacingOccurrences(of: "\r\n", with: "\n"))
     }
 
     /// 信息文章按剪藏排成一页：按文章处理的一期（splitsArticle），文件是信息文章的路径（PathRules.isFeedArticle），

@@ -761,8 +761,12 @@ def _move_remarks(vault_root: str, plan: dict) -> dict:
     names = plan["sources"] + plan.get("gone", [])
     moves = [(c["id"], c["folder"], e["id"], target)
              for e in plan["entries"] for c in e["candidates"] if c["folder"] != target]
-    return {"remarks_moved": remarks.move_item_records(moves, vault_root)
-            + remarks.move_source_records([(s, target) for s in names], vault_root)}
+    skipped: list = []
+    moved = remarks.move_item_records(moves, vault_root, skipped=skipped)
+    out = {"remarks_moved": moved + remarks.move_source_records([(s, target) for s in names], vault_root)}
+    if skipped:
+        out["remarks_skipped"] = len(skipped)      # 目标行的 id 上已有别的文件夹的备注，这些没并
+    return out
 
 
 def _move_tags(vault_root: str, plan: dict) -> dict:

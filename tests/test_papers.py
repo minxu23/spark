@@ -58,7 +58,9 @@ def test_路径规则两端一致(tmp_path):
     main = tmp_path / "main.swift"
     main.write_text(MAIN, encoding="utf-8")
     exe = tmp_path / "probe"
-    srcs = [os.path.join(IOS, n) for n in ("PathRules.swift", "ReaderFeatures.swift", "ReaderPlace.swift")]
+    srcs = [os.path.join(IOS, n) for n in ("PathRules.swift", "ReaderFeatures.swift", "ReaderPlace.swift",
+                                                  "AgentFileOps.swift", "AgentOps.swift", "AgentTools.swift", "OrganizeRules.swift",
+                                                  "RemarkOps.swift", "RemarkIndex.swift", "../Shared/DocTime.swift")]
     r = subprocess.run(["swiftc", "-o", str(exe), *srcs, str(main)], capture_output=True, text=True, timeout=300)
     assert r.returncode == 0, r.stderr
     got = json.loads(subprocess.run([str(exe)], input=json.dumps(PATHS), capture_output=True, text=True, timeout=30,

@@ -179,9 +179,21 @@ def with_file_note(text: str, note: str) -> str:
         lines[a:b] = block
         if note and a == b and not had_blank:
             lines.insert(a + len(block), "")
-    elif note:
-        # 正文没有「# 标题」+ 说明行的样子：加在文件头后面第一行之前，免得「备注」读不到
-        lines = [BODY_PREFIX + note, ""] + lines
+    else:
+        # 正文没有「# 标题」+ 说明行的样子：先删掉开头已有的「- 备注：」行（连着它后面一个空行），写空时也删
+        i = 0
+        while i < len(lines) and not lines[i].strip():
+            i += 1
+        j = i
+        while j < len(lines) and lines[j].startswith(BODY_PREFIX):
+            j += 1
+        if j > i:
+            if j < len(lines) and not lines[j].strip():
+                j += 1
+            del lines[i:j]
+        if note:
+            # 加在文件头后面第一行之前
+            lines = [BODY_PREFIX + note, ""] + lines
     return "---\n" + "\n".join(head) + "\n---\n" + "\n".join(lines)
 
 
@@ -508,18 +520,27 @@ def _merge_notes(old: str, new: str) -> str:
     return norm(f"{new}（另一处：{old}）")[:MAX_LEN]
 
 
-def move_item_records(moves: list[tuple[str, str, str, str]], root: str = "") -> int:
+def move_item_records(moves: list[tuple[str, str, str, str]], root: str = "",
+                      skipped: Optional[list] = None) -> int:
     """moves：[(旧条目 id, 旧文件夹, 新条目 id, 新文件夹)]。把旁路文件里旧记录并到新键上：
-    新键没有就直接搬；两边都有备注就合成一句（新的在前，另一句标「另一处」）；旧记录删掉。返回动了几条。可以重跑。"""
+    新键没有就直接搬；两边都有备注就合成一句（新的在前，另一句标「另一处」）；旧记录删掉。返回动了几条。可以重跑。
+    新键上的记录属于另一个还在的文件夹（id 撞了）：这条不动，旧记录留着，move 加进 skipped（给了才记）。"""
     n = 0
 
     def change(data: dict):
         nonlocal n
+        n = 0
+        if skipped is not None:
+            skipped.clear()
         for old_id, old_folder, new_id, new_folder in moves:
             rec = _item_rec(data, _clean_rel(old_folder), old_id, root)      # 别的文件夹的同编号记录不动
             if rec is None:
                 continue
             cur = data["items"].get(new_id) if new_id != old_id else None
+            if _is_note_rec(cur) and _item_rec(data, _clean_rel(new_folder), new_id, root) is None:
+                if skipped is not None:
+                    skipped.append((old_id, old_folder, new_id, new_folder))
+                continue                                                       # 新键是别的文件夹的备注，不并
             text = _merge_notes(rec["note"], cur["note"] if _is_note_rec(cur) else "")
             if new_id != old_id:
                 del data["items"][old_id]

@@ -13,6 +13,9 @@ ROOT = os.path.join(os.path.dirname(__file__), "..", "apps", "mobile-ios")
 SRC = os.path.join(ROOT, "Spark", "ReaderFeatures.swift")
 PLACE = os.path.join(ROOT, "Spark", "ReaderPlace.swift")
 RULES = os.path.join(ROOT, "Spark", "PathRules.swift")
+# isClipFormat 复用 AgentFileOps.feedFileBacked，探针要带上它和它的依赖
+FILE_OPS = [os.path.join(ROOT, f) for f in ("Spark/AgentFileOps.swift", "Spark/AgentOps.swift", "Spark/AgentTools.swift",
+            "Spark/OrganizeRules.swift", "Spark/RemarkOps.swift", "Spark/RemarkIndex.swift", "Shared/DocTime.swift")]
 TABLE = os.path.join(ROOT, "阅读功能表.md")
 
 MAIN = r'''
@@ -256,6 +259,9 @@ CLIP_FORMAT_CASES = [
     ("---\nstarred: true\n---\n\n" + OLD_TEXT, False),   # 旧写法加了星标
     ("# a\n\n## 正文\n\n正文\n", False),                 # 没有文件头
     ("---\ntitle: a\n## 正文\n", False),                    # 文件头没合上
+    # 同电脑 core/remarks.locate（有文件头且不是旧写法）：原文之后引用的「## 正文」骗不了它；没有「## 正文」的新写法也算
+    ("---\ntitle: \"a\"\n---\n\n# a\n\n## 小结\n\n**一句**\n\n## 原文\n\n正文\n\n## 正文\n\n引用\n", False),
+    ("---\ntitle: \"a\"\n---\n\n# a\n\n只有几行字\n", True),
 ]
 
 # 两节的范围：(二级标题, 块数) → [小结起, 小结止, 原文起, 原文止] 或 None
@@ -348,7 +354,7 @@ def place_out(tmp_path_factory):
     main = d / "main.swift"
     main.write_text(PLACE_MAIN, encoding="utf-8")
     exe = d / "probe"
-    r = subprocess.run(["swiftc", "-o", str(exe), RULES, SRC, PLACE, str(main)], capture_output=True, text=True, timeout=300)
+    r = subprocess.run(["swiftc", "-o", str(exe), RULES, SRC, PLACE, *FILE_OPS, str(main)], capture_output=True, text=True, timeout=300)
     assert r.returncode == 0, r.stderr
     payload = {"docs": [c[0] for c in DOC_CASES],
                "episodes": [list(c[:4]) + ([c[4], c[5], c[6]] if len(c) == 10 else [c[4] if len(c) == 8 else None, False, True])

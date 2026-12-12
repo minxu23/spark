@@ -22,6 +22,9 @@ ROOT = os.path.join(os.path.dirname(__file__), "..", "apps", "mobile-ios", "Spar
 SHARED = os.path.join(os.path.dirname(__file__), "..", "apps", "mobile-ios", "Shared")
 FILES = [os.path.join(ROOT, n) for n in ("MarkRule.swift", "MarkRun.swift", "MarkAnchor.swift", "InlineSource.swift", "PathRules.swift",
                                           "ReaderFeatures.swift", "ReaderPlace.swift", "CloudNoteSentinel.swift")]
+# ReaderPlace.isClipFormat 复用 AgentFileOps.feedFileBacked，要带上它和它的依赖
+FILES += [os.path.join(ROOT, n) for n in ("AgentFileOps.swift", "AgentOps.swift", "AgentTools.swift", "OrganizeRules.swift",
+                                           "RemarkOps.swift", "RemarkIndex.swift")] + [os.path.join(SHARED, "DocTime.swift")]
 
 
 def _read(name):

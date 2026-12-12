@@ -338,3 +338,22 @@ def test_列表上有备注的小标记():
     assert "RemarkMark()" in swift_src("Spark/LatestView.swift")
     assert "RemarkMark()" in swift_src("Spark/LibraryView.swift")
     assert 'accessibilityLabel("有备注")' in swift_src("Spark/RemarkSheet.swift")
+
+
+NO_TITLE = '---\ntitle: "x"\nnote: "头里的"\n---\n\n- 备注：正文里的\n\nbody\n'
+TITLED = '---\ntitle: "x"\nnote: "头里的"\n---\n\n# x\n\n- 来源：s\n- 备注：说明块里的\n\n## 摘要\n\n- 备注：文章里的\n'
+
+
+@needs_swiftc
+def test_读备注同电脑_只认标题后的说明块():
+    # 电脑 remarks._body_block：「# 标题」后连着的「- 」行才算；没有标题时正文里的同名行不认，读文件头
+    r = probe().run({"fileNote": [NO_TITLE, TITLED]})["fileNote"]
+    assert r == ["头里的", "说明块里的"]
+
+
+@needs_swiftc
+def test_没有标题的文件_手机写备注不往正文加行():
+    t = '---\ntitle: "x"\n---\n\nbody\n'
+    r = probe().run({"noted": [[t, "one"], [NO_TITLE, ""]]})["noted"]
+    assert r[0] == '---\ntitle: "x"\nnote: "one"\n---\n\nbody\n'
+    assert "- 备注：正文里的" in r[1] and "note:" not in r[1]   # 电脑不认的行，手机清除时也不碰
