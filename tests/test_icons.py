@@ -84,9 +84,11 @@ def test_候选颜色互不相同_取自色板下标(lib):
     seen = []
     for k, c in enumerate(cs):
         want = icon_palette.LIGHT[(seed + 3 * k) % 8]
+        want2 = icon_palette.LIGHT[(seed + 3 * k + 4) % 8]
         px = Image.open(io.BytesIO(c["png"])).convert("RGBA")
-        got = px.getpixel((128, 60)) if k == 0 else px.getpixel((128, 24)) if k == 1 else px.getpixel((20, 20))
-        assert got[:3] == want
+        present = {col[1][:3] for col in px.getcolors(maxcolors=65536)}
+        # 图上有斜纹、同心圆这些半透明叠层，不是每个色板色都原样出现：至少要有这一档的两个色之一
+        assert want in present or want2 in present, k
         seen.append(want)
     assert len(set(seen)) == 3
 
@@ -108,7 +110,7 @@ def test_字母取文件夹名_汉字名不画字不报错(lib):
     assert icons._letter("红杉 - Own Your Intelligence") == "O"
     assert icons._letter("Dreamforce 2026 Main Stage") == "D"
     assert icons._letter("2026 OCP APAC Summit") == "OCP"
-    assert ">L<" in icons.candidates("播客/Lex Fridman")[0]["svg"]
+    assert ">LF<" in icons.candidates("播客/Lex Fridman")[0]["svg"]  # c1 取各词首字母
     assert "<text" not in icons.candidates("播客/硅谷101")[0]["svg"]
 
 
@@ -319,3 +321,15 @@ def test_撤销clear_icon_之后又设了新图标_跳过说明(lib):
     out = tag_organize.undo_op(got["op"])
     assert out["restored"] == [] and "又设了图标" in out["skipped"][0]["reason"]
     assert source_icons.get(rel)["candidate"] == "c2"
+
+
+def test_候选的字各不相同_一批来源不会都是AI():
+    names = ["AI Ascent 2026", "AI Infra Summit 2026", "Agentic AI Summit 2026", "All-In Davos 2026",
+             "All-In Liquidity Summit 2026", "All-In Summit 2026", "Oracle Health and Life Sciences Summit 2026"]
+    firsts = [icons._letters(n)[0] for n in names]
+    assert len(set(firsts)) == len(names), firsts
+    assert icons._letters("Oracle Health and Life Sciences Summit 2026")[0] == "OHL"
+    assert icons._letters("2026 OCP Global Summit")[2] == "OCP" and icons._letters("YC Startup School 2026")[2] == "YC"
+    assert icons._letters("硅谷101") == ("", "", "")
+    # 同一个来源的三个候选字不一样（只有 c1 和 c2 偶尔撞：这里至少 c1、c2 不同）
+    assert icons._letters("Agentic AI Summit 2026")[0] != icons._letters("Agentic AI Summit 2026")[1]
