@@ -174,6 +174,12 @@ class Worker:
             finally:
                 after = self.meter.refresh(conn)
             counts = {k: res[k] for k in jobs.COUNT_FIELDS}
+            if res.get("blocked"):
+                try:
+                    from cloud.accounts import fetch_tasks
+                    fetch_tasks.open_tasks(conn, job_id, sub["id"], res["blocked"])      # 批 6d：被 YouTube 拦的记成补取任务
+                except sqlite3.Error as e:
+                    self.log(f"「{name}」补取任务没记上：{type(e).__name__}")
             error = "；".join(res.get("errors") or [])
             jobs.finish(conn, job_id, status="stopped" if res.get("stopped") else "ok", counts=counts, error=error)
         except Exception as e:  # noqa: BLE001  一个订阅出错不影响别的订阅

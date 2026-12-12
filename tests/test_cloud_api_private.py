@@ -599,6 +599,8 @@ def test_别的接口请求体上限仍是64KB_逐条核对(world):
                     seen_audio = True
                 elif rule.endpoint in api_app.SQUARE_CLIP_BODY_MAX and tok:   # v0.3 第 c 批：剪藏正文 13 MB、图片 20 MB
                     assert limit == {"square_clips.create": 13 * MB, "square_clips.put_image": 20 * MB}[rule.endpoint]
+                elif rule.endpoint in api_app.FETCH_BODY_MAX and tok:        # v0.6 批 6d：补取回来的字幕，最多 2 MiB（多 1 字节）
+                    assert limit == 2 * MB + 1
                 else:
                     assert limit == api_app.MAX_BODY_BYTES == 64 * KB, (m, url, tok is not None)
     assert seen_put and seen_audio

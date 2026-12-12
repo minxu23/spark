@@ -169,6 +169,14 @@ def _podcast_new(sub: dict, entries: list[dict]) -> list[dict]:
     return [e for e in new if e.get("id") in newer or e.get("id") in keep]
 
 
+def subtitle_cache(sub: dict) -> tuple[str, list[str]]:
+    """补取回来的字幕要放进哪个缓存目录（<订阅目录>/.cache/<名字>）、认哪些语言（批 6d）。
+    播客走 process_job（.cache/subtitles，LANG_PREFS）；频道和别的走 tracking.run_batch（.cache/sources，YOUTUBE_LANG_PREFS）。"""
+    if sub.get("kind") == "podcast":
+        return "subtitles", list(LANG_PREFS)
+    return "sources", list(tracking.YOUTUBE_LANG_PREFS)
+
+
 def _newest(entries: list[dict], limit: int) -> list[dict]:
     """选 limit 条：从没试过的先做，上次没成功的（等补取、模型出错，带 last_error）排在后面；
     同一类里发表时间最近的先做（find_new 已经按日期从新到旧排好，sorted 是稳定的）。
@@ -208,7 +216,7 @@ def process(lib: PublicLibrary, sub: dict, policy: _policy.Policy, *, max_items:
         new = tracking.find_new(sub, entries)
     chosen = _newest(new, max_items)
     out = {"found": len(new), "selected": len(chosen), "processed": 0, "failed": 0, "waiting": 0,
-           "pending_fetch": 0, "stopped": False, "errors": []}
+           "pending_fetch": 0, "stopped": False, "errors": [], "blocked": []}
     if not chosen:
         return out
     ids = [e["id"] for e in chosen]
@@ -220,6 +228,7 @@ def process(lib: PublicLibrary, sub: dict, policy: _policy.Policy, *, max_items:
         failed_rows = [r for r in rows if not r.get("ok") and not core_manifest.awaiting_transcription(r)]
         blocked = [r for r in failed_rows if str(r.get("error") or "") in _BLOCKED_ROW_ERRORS]
         out["pending_fetch"] = len(blocked)
+        out["blocked"] = [str((r.get("entry") or {}).get("id") or "") for r in blocked]     # 补取任务用（批 6d）
         out["failed"] = len(failed_rows) - len(blocked)
         out["waiting"] = len(result.get("waiting_entries") or [])
         out["stopped"] = bool(result.get("stopped"))
@@ -233,6 +242,7 @@ def process(lib: PublicLibrary, sub: dict, policy: _policy.Policy, *, max_items:
         out["failed"] = sum(int(f.get("count") or 1) for f in result.get("failed") or [])
         out["waiting"] = len(result.get("waiting") or [])
         out["pending_fetch"] = len(result.get("pending_fetch") or [])
+        out["blocked"] = [str(p.get("id") or "") for p in result.get("pending_fetch") or []]
         out["stopped"] = bool(result.get("stopped"))
         out["errors"] = [_scrub(f.get("error"), secrets) for f in result.get("failed") or []][:20]
     after = _ok_ids(folder)

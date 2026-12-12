@@ -58,7 +58,9 @@ PROTECTED = {("index", "GET"), ("logout", "POST"),
              ("recommend_hide", "POST"), ("recommend_unhide", "POST"),
              # v0.6 批 6a：订阅建议（只有隧道里的 admin；tests/test_cloud_suggestions.py）
              ("suggestions_list", "GET"), ("suggestions_approve", "POST"),
-             ("suggestions_reject", "POST"), ("suggestions_reprobe", "POST")}
+             ("suggestions_reject", "POST"), ("suggestions_reprobe", "POST"),
+             # v0.6 批 6d：补取（只有隧道里的 admin；tests/test_cloud_fetch.py）
+             ("fetch_show", "GET"), ("fetch_grant", "POST"), ("fetch_revoke", "POST")}
 
 
 @pytest.fixture(autouse=True)

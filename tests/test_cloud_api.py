@@ -56,7 +56,8 @@ V03C = [("POST", "/api/v1/square/clips"), ("PUT", "/api/v1/square/clips/<draft_i
 # v0.6 批 6a：订阅建议（tests/test_cloud_suggestions.py）
 V06A = [("POST", "/api/v1/suggestions"), ("GET", "/api/v1/suggestions"),
         ("DELETE", "/api/v1/suggestions/<suggestion_id>"),
-        ("GET", "/api/v1/merge-offers"), ("POST", "/api/v1/merge-offers/<offer_id>")]
+        ("GET", "/api/v1/merge-offers"), ("POST", "/api/v1/merge-offers/<offer_id>"),
+        ("POST", "/api/v1/fetch/claim"), ("PUT", "/api/v1/fetch/<task_id>/result"), ("POST", "/api/v1/fetch/<task_id>/fail")]
 # 私有工作台和阅读列表（tests/test_cloud_workbench.py）
 WORKBENCH = [(m, f"/api/v1/{r}") for m, r in [
     ("GET", "reading/annotations"), ("PUT", "reading/annotations"), ("GET", "reading/flags"), ("PUT", "reading/flags"),

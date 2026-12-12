@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}补取 · Spark Cloud 管理后台{% endblock %}
+{% block main %}
+<h1>YouTube 补取</h1>
+{% include "_messages.html" %}
+<p class="note">服务器被 YouTube 拦下的条目会记成任务。下面授权过的账号可以用自己的网络取字幕传回来。第一版只收字幕。每个账号 24 小时内最多领 {{ daily }} 个。授权前请确认这个账号可信：它传回的字幕会进公共库。</p>
+<h2>任务数</h2>
+<table class="grid">
+  <tr><th>开放</th><th>租出</th><th>完成</th><th>失败</th><th>取消</th></tr>
+  <tr><td>{{ counts.open }}</td><td>{{ counts.leased }}</td><td>{{ counts.done }}</td><td>{{ counts.failed }}</td><td>{{ counts.cancelled }}</td></tr>
+</table>
+<h2>已授权的账号</h2>
+<table class="grid">
+  <tr><th>邮箱</th><th>昵称</th><th>授权时间</th><th></th></tr>
+  {% for g in grants %}
+  <tr>
+    <td>{{ g.email }}</td><td>{{ g.nickname or "" }}</td><td>{{ g.granted_at | when }}</td>
+    <td><form method="post" action="{{ root }}/fetch/revoke" class="inline">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ g.id }}">
+      <button type="submit">收回</button></form></td>
+  </tr>
+  {% else %}
+  <tr><td colspan="4" class="note">还没有授权任何账号</td></tr>
+  {% endfor %}
+</table>
+<form method="post" action="{{ root }}/fetch/grant">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="email" name="email" maxlength="200" placeholder="账号邮箱" required>
+  <button type="submit">授权</button>
+</form>
+<h2>最近的任务</h2>
+<table class="grid">
+  <tr><th>视频</th><th>状态</th><th>次数</th><th>提交人</th><th>建立时间</th><th>完成时间</th><th>说明</th></tr>
+  {% for t in recent %}
+  <tr>
+    <td>{{ t.video_id }}</td><td>{{ t.status }}</td><td>{{ t.attempts }}</td><td>{{ t.by_email or "" }}</td>
+    <td>{{ t.created_at | when }}</td><td>{{ (t.done_at | when) if t.done_at else "" }}</td><td>{{ t.error }}</td>
+  </tr>
+  {% else %}
+  <tr><td colspan="7" class="note">还没有任务</td></tr>
+  {% endfor %}
+</table>
+{% endblock %}

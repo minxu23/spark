@@ -46,6 +46,7 @@ PUBLIC_ENDPOINTS = frozenset({"health", "auth.register", "auth.login", "auth.for
 # 请求体上限放大到私有区单个文件上限的唯一一条（cloud/api/private.PUT_ENDPOINT）
 PRIVATE_PUT_ENDPOINT = "private.put_file"
 # 广场剪藏（cloud/api/square_clips.py）：建草稿的正文、传图片。endpoint 名 → 请求体上限（字节）
+FETCH_BODY_MAX = {"fetch.result": 2 * 1024 * 1024 + 1}     # v0.6 批 6d：补取回来的字幕（最多 2 MiB，多 1 字节好让接口自己报「太大」）
 SQUARE_CLIP_BODY_MAX = {"square_clips.create": 13 * 1024 * 1024, "square_clips.put_image": 20 * 1024 * 1024}
 
 CSP = web_guard.build_csp({
@@ -132,6 +133,8 @@ def create_app(data_root: str, domain: str, *, aliases=(), source_limiter: guard
             request.max_content_length = app.extensions["spark_private_limits"].max_upload_bytes
         elif request.endpoint == workbench.TRANSCRIBE_ENDPOINT:
             request.max_content_length = audio.MAX_REQUEST_BYTES
+        elif request.endpoint in FETCH_BODY_MAX:
+            request.max_content_length = FETCH_BODY_MAX[request.endpoint]
         elif request.endpoint in SQUARE_CLIP_BODY_MAX:    # v0.3 第 c 批：剪藏正文、剪藏图片
             request.max_content_length = SQUARE_CLIP_BODY_MAX[request.endpoint]
         return None
@@ -193,6 +196,8 @@ def create_app(data_root: str, domain: str, *, aliases=(), source_limiter: guard
         raise RuntimeError("广场剪藏的 endpoint 名或请求体上限对不上")
     from cloud.api import suggestions
     app.register_blueprint(suggestions.bp, url_prefix=PREFIX)            # v0.6 批 6a：/suggestions
+    from cloud.api import fetch
+    app.register_blueprint(fetch.bp, url_prefix=PREFIX)                  # v0.6 批 6d：/fetch/claim、/fetch/<id>/result、/fetch/<id>/fail
     from cloud.api import private, reading, workbench
     from cloud.private import audio, report_jobs
     app.extensions["spark_report_cipher"] = report_jobs.load_cipher()

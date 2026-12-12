@@ -86,6 +86,7 @@ LOGGED_IN_PRIVATE = {
     # v0.6 批 6a：订阅建议（账号只取自令牌；B 撤不了 A 的建议见 tests/test_cloud_suggestions.py）
     ("suggestions.create", "POST"), ("suggestions.mine", "GET"), ("suggestions.withdraw", "DELETE"),
     ("suggestions.list_merge_offers", "GET"), ("suggestions.answer_merge_offer", "POST"),
+    ("fetch.claim", "POST"), ("fetch.result", "PUT"), ("fetch.fail", "POST"),   # v0.6 批 6d：账号只取自令牌，没授权 404
 }
 # 扫一遍时放在最后的（会换掉或作废 A 的令牌）
 LAST = {("auth.change_password", "POST"), ("auth.logout", "POST")}

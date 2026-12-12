@@ -56,7 +56,8 @@ PAGES = {("invites_list", "GET"), ("invites_create", "POST"), ("invites_created"
          ("recommend_hide", "POST"), ("recommend_unhide", "POST"),
          ("subscriptions_description", "POST"),
          ("suggestions_list", "GET"), ("suggestions_approve", "POST"),   # v0.6 批 6a（tests/test_cloud_suggestions.py）
-         ("suggestions_reject", "POST"), ("suggestions_reprobe", "POST")}   # v0.3 第 d 批（tests/test_cloud_console_public.py）
+         ("suggestions_reject", "POST"), ("suggestions_reprobe", "POST"),   # v0.3 第 d 批
+         ("fetch_show", "GET"), ("fetch_grant", "POST"), ("fetch_revoke", "POST")}   # v0.6 批 6d（tests/test_cloud_fetch.py）（tests/test_cloud_console_public.py）
 BASE = {("index", "GET"), ("logout", "POST"), ("login_form", "GET"), ("login_submit", "POST"), ("stylesheet", "GET")}
 
 
@@ -281,6 +282,8 @@ def _valid_forms(root):
         "suggestions_approve": {"id": "a" * 32},
         "suggestions_reject": {"id": "a" * 32, "note": "不合适"},
         "suggestions_reprobe": {"id": "a" * 32},
+        "fetch_grant": {"email": "nobody@example.com"},
+        "fetch_revoke": {"id": "a" * 32},
         "logout": {},
     }
 
@@ -834,7 +837,8 @@ def test_每个管理动作都有一条审计_actor是管理员的账号id(app, 
                 "subscriptions_auto_check": "admin_request.submit", "subscriptions_default": "catalog.set_default",
                 "subscriptions_description": "catalog.set_description", "spend_budget": "budget.set"}
     own = {"square_hide", "square_unhide", "recommend_hide", "recommend_unhide",   # 审计在 tests/test_cloud_recommend.py 里核对
-           "suggestions_approve", "suggestions_reject", "suggestions_reprobe"}   # 审计在 tests/test_cloud_suggestions.py 里核对
+           "suggestions_approve", "suggestions_reject", "suggestions_reprobe",   # 审计在 tests/test_cloud_suggestions.py 里核对
+           "fetch_grant", "fetch_revoke"}                                                   # 审计在 tests/test_cloud_fetch.py 里核对
     assert set(expected) == {e for e, m in PAGES if m == "POST"} - own
     for endpoint, action in expected.items():
         since = _last_audit_id(root)
