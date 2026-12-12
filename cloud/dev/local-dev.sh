@@ -106,7 +106,7 @@ cmd_start() {
 	SPARK_LOCAL_WEB_PORT="$WEB_PORT" SPARK_CLOUD_URL="http://127.0.0.1:$API_PORT" SPARK_LOCAL_CLOUD_DOMAIN="$DOMAIN" \
 		spawn web node "$ROOT/web/local-cloud-web.mjs"
 
-	wait_port "$API_PORT" || die "接口没起来，看 $LOGS/api.log"
+	wait_port "$API_PORT" || die "接口没起来：$(tail -n 1 "$LOGS/api.log" 2>/dev/null)。完整日志在 $LOGS/api.log"
 	wait_port "$WEB_PORT" || die "网页没起来，看 $LOGS/web.log"
 	say "已起："
 	say "  网页      http://127.0.0.1:$WEB_PORT/cloud.html"

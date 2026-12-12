@@ -20,7 +20,7 @@ from werkzeug.serving import BaseWSGIServer, WSGIRequestHandler, make_server
 
 from cloud.accounts import passwords, totp
 from cloud.console.app import create_app
-from cloud.db import open_db
+from cloud.db import migrate, open_db
 
 HOST = "127.0.0.1"
 SOCKET_TIMEOUT = 30
@@ -88,6 +88,9 @@ def run(cfg, console_cfg) -> int:
     try:
         passwords.warm_up()
         srv = build_server(cfg, console_cfg)
+    except migrate.MigrationError as e:      # 迁移做不下去：话里只有迁移号和 SQL 报错，没有路径
+        print(f"spark-cloud console：启动失败：{e}", file=sys.stderr)
+        return 1
     except OSError as e:
         print(f"spark-cloud console：启动失败（{type(e).__name__}）。检查数据根目录和端口 {console_cfg.port}",
               file=sys.stderr)

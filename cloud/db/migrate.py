@@ -29,6 +29,16 @@ class MigrationError(RuntimeError):
     pass
 
 
+class MigrationFailed(MigrationError, sqlite3.OperationalError):
+    """某一号迁移的 SQL 执行不下去。同时是 sqlite3.OperationalError，老的捕获写法照样接得住。"""
+
+
+def _hint(number: int, error: sqlite3.Error) -> str:
+    return (f"迁移 {number:04d} 做不下去（{type(error).__name__}：{error}）。"
+            "库里的迁移记录和这版代码对不上，要先升级迁移：先在库的副本上验证；"
+            "本机环境用 cloud/dev/local-dev.sh reset 重建")
+
+
 def available(folder: str = MIGRATIONS_DIR) -> list[tuple[int, str]]:
     """[(编号, 文件路径)]，按编号排好。编号不连续或重复，报错。"""
     found = []
@@ -100,8 +110,11 @@ def migrate(conn: sqlite3.Connection, folder: str = MIGRATIONS_DIR) -> int:
             with transaction(conn):
                 if current_version(conn) >= number:  # 锁里再看一次：别的进程可能刚做完
                     continue
-                for stmt in statements:
-                    conn.execute(stmt)
+                try:
+                    for stmt in statements:
+                        conn.execute(stmt)
+                except sqlite3.OperationalError as e:
+                    raise MigrationFailed(_hint(number, e)) from e
                 if fk_off:
                     bad = conn.execute("PRAGMA foreign_key_check").fetchall()
                     if bad:

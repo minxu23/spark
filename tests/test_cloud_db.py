@@ -371,3 +371,53 @@ def test_迁移0006_只认得到0005的代码在0006的库上拒绝启动(tmp_pa
     with pytest.raises(migrate.MigrationError, match="比代码认得的"):
         migrate.migrate(conn, str(_folder_upto(tmp_path, 5)))
     conn.close()
+
+
+# ---- 迁移做不下去时的话（2026-12-12 走查 P3：以前只报 OperationalError）
+
+def test_迁移做不下去_报迁移号和升级提示_仍是OperationalError(tmp_path):
+    folder = tmp_path / "mig"
+    folder.mkdir()
+    (folder / "0001_ok.sql").write_text("CREATE TABLE a (x INTEGER) STRICT;\n", encoding="utf-8")
+    (folder / "0002_bad.sql").write_text("THIS IS NOT SQL;\n", encoding="utf-8")
+    data = tmp_path / "data"
+    data.mkdir()
+    conn = connection.connect(connection.db_path(str(data)))
+    with pytest.raises(migrate.MigrationFailed) as info:
+        migrate.migrate(conn, str(folder))
+    assert isinstance(info.value, sqlite3.OperationalError) and isinstance(info.value, migrate.MigrationError)
+    text = str(info.value)
+    assert "迁移 0002 做不下去" in text and "要先升级迁移" in text and "local-dev.sh reset" in text
+    assert str(tmp_path) not in text                                          # 不带路径
+    conn.close()
+
+
+def test_迁移做不下去_旧库编号对不上_表已经存在(tmp_path):
+    """12-11 的本机库：当时的 0014 是别的内容，迁移改号后 0015 起要建的表已经在库里。"""
+    data = tmp_path / "data"
+    data.mkdir()
+    conn = db.open_db(str(data))
+    conn.execute("DELETE FROM schema_migrations WHERE version > 14")          # 假装库只做到 14
+    conn.close()
+    conn = connection.connect(connection.db_path(str(data)))
+    with pytest.raises(migrate.MigrationError, match=r"迁移 0015 做不下去.*already exists"):
+        migrate.migrate(conn)
+    assert migrate.current_version(conn) == 14 and not conn.in_transaction
+    conn.close()
+
+
+@pytest.mark.parametrize("module_name", ["cloud.api.server", "cloud.console.server"])
+def test_启动时迁移出错_打一句人话_不只是类名(module_name, monkeypatch, capsys):
+    import importlib
+    mod = importlib.import_module(module_name)
+    monkeypatch.setattr(mod.passwords, "warm_up", lambda: None)
+
+    def boom(*args, **kwargs):
+        raise migrate.MigrationFailed("迁移 0015 做不下去（OperationalError：table x already exists）。要先升级迁移")
+
+    monkeypatch.setattr(mod, "build_server", boom)
+    cfg = type("Cfg", (), {"port": 1})()
+    args = (cfg, cfg) if module_name.endswith("console.server") else (cfg,)
+    assert mod.run(*args) == 1
+    err = capsys.readouterr().err
+    assert "启动失败：迁移 0015 做不下去" in err and "要先升级迁移" in err

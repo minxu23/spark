@@ -23,7 +23,7 @@ from cloud.accounts import passwords
 from cloud.api.app import create_app
 from cloud.config import ConfigError, load_mail_file, load_private
 from cloud.private.files import Limits
-from cloud.db import open_db
+from cloud.db import migrate, open_db
 
 HOST = "127.0.0.1"
 # 每次读写连接的超时（两次收到数据之间最多等多久），不是整个请求的时限。50 MB 的 PDF 慢慢传，
@@ -86,6 +86,9 @@ def run(cfg) -> int:
         passwords.warm_up()
         srv = build_server(cfg)
     except ConfigError as e:            # 配置写错：原文只有项名和收到的值（读不了 cloud.json 时带它的位置）
+        print(f"spark-cloud api：启动失败：{e}", file=sys.stderr)
+        return 1
+    except migrate.MigrationError as e:      # 迁移做不下去：话里只有迁移号和 SQL 报错，没有路径
         print(f"spark-cloud api：启动失败：{e}", file=sys.stderr)
         return 1
     except OSError as e:
