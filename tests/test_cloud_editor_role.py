@@ -106,7 +106,7 @@ def test_0007_老库迁过来_数据逐行一样_索引外键都在_能存editor
     cols_before = [r[1:3] for r in conn.execute("PRAGMA table_info(accounts)")]
     others = {t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
               for t in ("sessions", "follows", "recommendations", "nickname_changes")}
-    assert migrate.migrate(conn) == 18
+    assert migrate.migrate(conn) == 19
     width = len(before[0])                 # 0018 给 accounts 加了 count_highlights 一列：原有的列逐行不变
     assert [r[:width] for r in _dump(conn)] == before
     assert [r[1:3] for r in conn.execute("PRAGMA table_info(accounts)")][:len(cols_before)] == cols_before
@@ -135,7 +135,7 @@ def test_0007_老库迁过来_数据逐行一样_索引外键都在_能存editor
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute("UPDATE accounts SET role = 'root' WHERE id = 'u2'")
     # 跑两次只做一次
-    assert migrate.migrate(conn) == 18
+    assert migrate.migrate(conn) == 19
     assert conn.execute("SELECT COUNT(*) FROM schema_migrations WHERE version = 7").fetchone()[0] == 1
     conn.close()
 

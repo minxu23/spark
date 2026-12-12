@@ -70,6 +70,7 @@ LOGGED_IN_PUBLIC = {
     ("public_notes.get_notes", "GET"), ("public_notes.post_note", "POST"), ("public_notes.mine", "GET"),
     ("public_notes.put_note", "PUT"), ("public_notes.delete_note", "DELETE"),
     ("public_notes.get_social", "GET"), ("public_notes.put_social", "PUT"),
+    ("export.download", "GET"),            # v0.7 批 7b：导出只取令牌账号自己的数据（见 tests/test_cloud_export.py）
 }
 LOGGED_IN_PRIVATE = {
     ("private.tree", "GET"), ("private.get_file", "GET"), ("private.put_file", "PUT"),

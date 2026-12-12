@@ -200,6 +200,8 @@ def create_app(data_root: str, domain: str, *, aliases=(), source_limiter: guard
     app.register_blueprint(fetch.bp, url_prefix=PREFIX)                  # v0.6 批 6d：/fetch/claim、/fetch/<id>/result、/fetch/<id>/fail
     from cloud.api import public_notes
     app.register_blueprint(public_notes.bp, url_prefix=PREFIX)           # v0.7 批 7a：/public-notes、/account/social
+    from cloud.api import export as export_api
+    app.register_blueprint(export_api.bp, url_prefix=PREFIX)             # v0.7 批 7b：/account/export
     from cloud.api import private, reading, workbench
     from cloud.private import audio, report_jobs
     app.extensions["spark_report_cipher"] = report_jobs.load_cipher()

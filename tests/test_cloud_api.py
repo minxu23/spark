@@ -61,7 +61,8 @@ V06A = [("POST", "/api/v1/suggestions"), ("GET", "/api/v1/suggestions"),
 # v0.7 批 7a：公共文章的笔记和「N 人划过」（tests/test_cloud_public_notes.py）
 V07A = [("GET", "/api/v1/public-notes"), ("POST", "/api/v1/public-notes"), ("GET", "/api/v1/public-notes/mine"),
         ("PUT", "/api/v1/public-notes/<note_id>"), ("DELETE", "/api/v1/public-notes/<note_id>"),
-        ("GET", "/api/v1/account/social"), ("PUT", "/api/v1/account/social")]
+        ("GET", "/api/v1/account/social"), ("PUT", "/api/v1/account/social"),
+        ("GET", "/api/v1/account/export")]
 # 私有工作台和阅读列表（tests/test_cloud_workbench.py）
 WORKBENCH = [(m, f"/api/v1/{r}") for m, r in [
     ("GET", "reading/annotations"), ("PUT", "reading/annotations"), ("GET", "reading/flags"), ("PUT", "reading/flags"),
