@@ -79,6 +79,42 @@ final class FetchHelpTests: XCTestCase {
 
     // MARK: 一个任务
 
+    func testPersonalFallbackOnlyForEmptyCaption() async throws {
+        let vid = "R0JKCYZ8hng"
+        let page = Data(#"{"captionTracks":[{"baseUrl":"https://www.youtube.com/api/timedtext","languageCode":"en"}]}"#.utf8)
+        for mode in ["valid", "empty", "limited", "badLanguage", "unavailable"] {
+            var calls = 0
+            let transport = LiveFetchTransport { spec, limit in
+                calls += 1
+                switch calls {
+                case 1: return CloudResponse(status: 200, body: page, headers: [:])
+                case 2:
+                    return CloudResponse(status: mode == "limited" ? 429 : 200,
+                                         body: mode == "valid" ? self.vtt : Data(), headers: [:])
+                default:
+                    XCTAssertEqual(spec.url, SparkServer.baseURL.appendingPathComponent("summit/api/fetch_subtitle"))
+                    XCTAssertEqual(spec.method, "POST")
+                    XCTAssertNil(spec.headers["Authorization"])
+                    XCTAssertNil(spec.headers["Cookie"])
+                    XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: XCTUnwrap(spec.body)),
+                                   ["video_id": vid])
+                    XCTAssertEqual(limit, FetchLogic.maxSubtitleBytes)
+                    return CloudResponse(status: mode == "unavailable" ? 404 : 200, body: self.vtt,
+                                         headers: ["content-language": mode == "badLanguage" ? "invalid" : "en-orig"])
+                }
+            }
+            let result = await transport.fetchSubtitle(videoID: vid)
+            XCTAssertEqual(calls, mode == "valid" || mode == "limited" ? 2 : 3)
+            if mode == "valid" || mode == "empty" {
+                let sub = try result.get()
+                XCTAssertEqual(sub.lang, mode == "valid" ? "en" : "en-orig")
+                XCTAssertEqual(sub.data, vtt)
+            } else if case .success = result {
+                XCTFail("不应接受字幕：\(mode)")
+            }
+        }
+    }
+
     func testSuccessPutsSubtitle() async {
         let f = Fake(); f.claimResult = (200, taskBody); f.subtitle = .success(("en", vtt))
         let t = await runner(f).tick()

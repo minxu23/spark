@@ -3,6 +3,8 @@ import SwiftUI
 /// 「帮公共订阅补取」的真实网络和后台循环。开关在 UserDefaults（FetchLogic.defaultsKey），默认关；
 /// 令牌走 CloudSession.authed；取字幕走 CloudHTTP.send（过 NetGate，临时会话：不带 Cookie 和登录，UA 写 Spark/1.0，有超时和体积上限）。
 struct LiveFetchTransport: FetchTransport {
+    var send: (CloudRequestSpec, Int) async throws -> CloudResponse = CloudHTTP.send
+
     private static func status(_ error: Error) -> Int? {
         if case CloudError.api(let s, _, _, _) = error { return s }
         return nil
@@ -37,7 +39,7 @@ struct LiveFetchTransport: FetchTransport {
     private func get(_ url: URL, maxBytes: Int) async -> Result<CloudResponse, FetchFailure> {
         let spec = CloudRequestSpec(url: url, method: "GET", headers: ["User-Agent": "Spark/1.0", "Accept-Language": "en", "Accept": "*/*"], body: nil, timeout: 20)
         do {
-            let r = try await CloudHTTP.send(spec, maxBytes: maxBytes)
+            let r = try await send(spec, maxBytes)
             switch r.status {
             case 200..<300: return .success(r)
             case 429: return .failure(.reason("YouTube 限流了"))
@@ -54,6 +56,28 @@ struct LiveFetchTransport: FetchTransport {
         }
     }
 
+    /// YouTube 有时返回 200 和空字幕。让本机个人版重取一次，只发送视频 ID。
+    private func personalSubtitle(videoID: String) async -> Result<(lang: String, data: Data), FetchFailure> {
+        guard !Task.isCancelled else { return .failure(.reason("已取消")) }
+        let url = SparkServer.baseURL.appendingPathComponent("summit/api/fetch_subtitle")
+        do {
+            let spec = CloudRequestSpec(url: url, method: "POST",
+                headers: ["Content-Type": "application/json", "Accept": "text/vtt"],
+                body: try JSONEncoder().encode(["video_id": videoID]), timeout: 180)
+            let r = try await send(spec, FetchLogic.maxSubtitleBytes)
+            guard r.status == 200 else { return .failure(.reason("本机补取字幕失败（\(r.status)）")) }
+            guard let lang = r.headers["content-language"],
+                  lang.range(of: #"^(en|zh)(-[A-Za-z0-9]{2,8})?$"#, options: .regularExpression) != nil
+            else { return .failure(.reason("本机返回的字幕语言不对")) }
+            // 跟直取的字幕一起交给 FetchRunner 做格式和大小检查。
+            return .success((lang, r.body))
+        } catch is CancellationError {
+            return .failure(.reason("已取消"))
+        } catch {
+            return .failure(.reason("本机补取失败，请检查个人版服务"))
+        }
+    }
+
     func fetchSubtitle(videoID: String) async -> Result<(lang: String, data: Data), FetchFailure> {
         guard let page = FetchLogic.watchURL(videoID) else { return .failure(.reason("视频 id 不对")) }
         let html: String
@@ -67,7 +91,9 @@ struct LiveFetchTransport: FetchTransport {
         guard let url = FetchLogic.subtitleURL(track) else { return .failure(.reason("字幕地址不对")) }
         switch await get(url, maxBytes: FetchLogic.maxSubtitleBytes) {
         case .failure(let f): return .failure(f)
-        case .success(let r): return .success((track.languageCode, r.body))
+        case .success(let r):
+            if r.body.isEmpty { return await personalSubtitle(videoID: videoID) }
+            return .success((track.languageCode, r.body))
         }
     }
 }
