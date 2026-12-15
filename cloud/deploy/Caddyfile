@@ -12,7 +12,7 @@
 #
 # 做的事：
 # - 只把 /api/v1/* 转到 127.0.0.1:8780，其它入口由下面的站点规则匹配：
-#   私有区写文件、剪藏和录音转写流式转发；别的 /api/v1/* 由 Caddy 收完请求体再转（request_buffers），慢慢发也占不住接口进程的线程。
+#   私有区写文件、剪藏、录音转写和字幕回传流式转发；别的 /api/v1/* 由 Caddy 收完请求体再转（request_buffers），慢慢发也占不住接口进程的线程。
 # - 管理后台（spark-console）默认不经 Caddy：站点块 spark_site 里没有任何通向它的规则（第 2 步方案 4.2 节，测试核对）。
 #   v0.3 第 d 批：/etc/spark/site.env 里写了 SPARK_CONSOLE_PUBLIC=1 时，spark-release 生成的 spark-sites.caddy
 #   在站点块里多 import 一个片段 spark_console_public（只有订阅这一块，要两步验证，方案 6a）。没写这一行：
@@ -23,6 +23,7 @@
 #   POST /api/v1/square/clips（剪藏推荐建草稿）13 MiB，跟 cloud/api/square_clips.py 的 CREATE_BODY_MAX 一样；
 #   PUT /api/v1/square/clips/<id>/images/<名>（剪藏传图）20 MiB，跟 IMAGE_BODY_MAX 一样（v0.3 审查后补）；
 #   POST /api/v1/workbench/transcriptions（录音转写）24 MiB，跟 cloud/private/audio.py 一致。
+#   PUT /api/v1/fetch/<id>/result（YouTube 补取字幕）2 MiB，跟 cloud/public/subtitles.py 一致。
 # - HSTS。不回 Server 头。
 # - 访问日志不记请求头、响应头，网址里的查询串换成「?…」。
 # - 证书走 Let's Encrypt。防火墙只开 443，所以关掉 HTTP 验证，只走 TLS-ALPN 验证。
@@ -60,9 +61,9 @@
 		}
 	}
 
-	# 请求体上限。四段的匹配条件互斥，每个请求只套一段：
+	# 请求体上限。各段匹配条件互斥，每个请求只套一段：
 	# 两段都套上时 Caddy 会把两个上限叠起来，生效的是小的那个（放大的就白放了）。
-	# @not_private_put 是「不是那三条放大的」：三个 not 块要同时成立。
+	# @not_private_put 排除下面使用独立上限的上传接口。
 	@private_put {
 		method PUT
 		path /api/v1/private/file
@@ -80,6 +81,10 @@
 		method POST
 		path /api/v1/workbench/transcriptions
 	}
+	@fetch_result {
+		method PUT
+		path_regexp ^/api/v1/fetch/[^/]+/result$
+	}
 	@not_private_put {
 		not {
 			method PUT
@@ -96,6 +101,10 @@
 		not {
 			method POST
 			path /api/v1/workbench/transcriptions
+		}
+		not {
+			method PUT
+			path_regexp ^/api/v1/fetch/[^/]+/result$
 		}
 	}
 	request_body @not_private_put {
@@ -127,6 +136,9 @@
 	request_body @workbench_audio {
 		max_size 24MiB
 	}
+	request_body @fetch_result {
+		max_size 2MiB
+	}
 
 	header {
 		Strict-Transport-Security "max-age=31536000"
@@ -152,6 +164,10 @@
 		not {
 			method POST
 			path /api/v1/workbench/transcriptions
+		}
+		not {
+			method PUT
+			path_regexp ^/api/v1/fetch/[^/]+/result$
 		}
 	}
 
@@ -180,6 +196,13 @@
 	}
 
 	handle @workbench_audio {
+		reverse_proxy 127.0.0.1:8780 {
+			header_up X-Forwarded-For {remote_host}
+			header_up Host {host}
+		}
+	}
+
+	handle @fetch_result {
 		reverse_proxy 127.0.0.1:8780 {
 			header_up X-Forwarded-For {remote_host}
 			header_up Host {host}

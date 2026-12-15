@@ -17,6 +17,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -1318,6 +1319,49 @@ def api_subscriptions_bulk():
             added.append(item)
 
     return jsonify({"added": added, "failed": failed})
+
+
+_FETCH_LIMIT = 2 * 1024 * 1024
+_FETCH_SLOT = threading.BoundedSemaphore(1)
+
+
+@app.post("/api/fetch_subtitle")
+def api_fetch_subtitle():
+    """Mac 公共订阅补取。只接收视频 ID，不借用私人登录，也不复用或写入私人字幕缓存。"""
+    if request.remote_addr not in ("127.0.0.1", "::1"):
+        return "", 403
+    request.max_content_length = 256
+    data = request.get_json(silent=True)
+    vid = data.get("video_id") if isinstance(data, dict) else None
+    if not isinstance(vid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{11}", vid) or len(data) != 1:
+        return "", 400
+    if not _FETCH_SLOT.acquire(blocking=False):
+        return "", 429
+    try:
+        with tempfile.TemporaryDirectory(prefix="spark-fetch-") as directory:
+            status = {}
+            result = pipeline.download_subtitle(vid, directory, tracking.YOUTUBE_LANG_PREFS,
+                                                status=status, cookies=pipeline.NO_COOKIES)
+            if not result:
+                return "", 429 if status.get("reason") == "rate_limited" else 422
+            lang = result["lang"]
+            if not re.fullmatch(r"(?:en|zh)(?:-[A-Za-z0-9]{2,8})?", lang):
+                return "", 422
+            # 只打开本轮目录中与视频、语言完全相符的文件。不要转发下载器返回的任意路径。
+            path = os.path.join(directory, f"{vid}.{lang}.vtt")
+            if os.path.islink(path) or not os.path.isfile(path):
+                return "", 422
+            with open(path, "rb") as f:
+                raw = f.read(_FETCH_LIMIT + 1)
+            if len(raw) > _FETCH_LIMIT:
+                return "", 413
+            if not raw.strip():
+                return "", 422
+            return Response(raw, mimetype="text/vtt", headers={"Content-Language": lang, "Cache-Control": "no-store"})
+    except Exception:  # 下载器的错误可能包含有时效的链接，不传给客户端
+        return "", 502
+    finally:
+        _FETCH_SLOT.release()
 
 
 @app.route("/api/subtitle_langs", methods=["POST"])
